@@ -1,0 +1,25 @@
+{
+  "$comment": "doc-keeper lint 配置。本项目为纯源码备份仓库，只维护契约+热状态+部署手册三层。",
+  "contractFiles": ["AGENTS.md"],
+  "budgets": {
+    "AGENTS.md": 16384,
+    "CHANGELOG.md": 32768
+  },
+  "maxContractLineChars": 400,
+  "maxTableRowChars": 300,
+  "maxCheckedItemChars": 240,
+  "docMapFiles": ["AGENTS.md"],
+  "taskDirs": [],
+  "investigationDirs": [],
+  "retiredPaths": [],
+  "retiredScanDirs": ["docs", ".context"],
+  "historicalGlobs": [
+    "CHANGELOG.md",
+    "changelog/**"
+  ],
+  "rootMarkdownAllowlist": [
+    "README.md",
+    "CHANGELOG.md",
+    "AGENTS.md"
+  ]
+}

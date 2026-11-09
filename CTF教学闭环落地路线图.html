@@ -1,0 +1,811 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CTF 教学闭环落地路线图</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg:     var(--dsw-alias-bg-base, #fbfbfa);
+    --panel:  var(--dsw-alias-bg-layer-1, #ffffff);
+    --panel2: var(--dsw-alias-bg-layer-2, #f4f4f2);
+    --fg:     var(--dsw-alias-label-primary, #16181c);
+    --muted:  var(--dsw-alias-label-tertiary, #7b8189);
+    --rule:   var(--dsw-alias-border-l2, rgba(0,0,0,.11));
+    --accent: var(--dsw-alias-state-business-primary, #1f6feb);
+    --warn:   var(--dsw-alias-state-error-primary, #b42318);
+    --code:   var(--dsw-alias-markdown-code-block, #f2f2ef);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:     var(--dsw-alias-bg-base, #131315);
+      --panel:  var(--dsw-alias-bg-layer-1, #1a1a1d);
+      --panel2: var(--dsw-alias-bg-layer-2, #222226);
+      --fg:     var(--dsw-alias-label-primary, #eceef1);
+      --muted:  var(--dsw-alias-label-tertiary, #8b9098);
+      --rule:   var(--dsw-alias-border-l2, rgba(255,255,255,.13));
+      --accent: var(--dsw-alias-state-business-primary, #6ba1ff);
+      --warn:   var(--dsw-alias-state-error-primary, #ff6b5e);
+      --code:   var(--dsw-alias-markdown-code-block, #202024);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg); color: var(--fg);
+    font: 16px/1.65 system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
+    max-width: 900px; margin: 0 auto; padding: 48px 24px 96px;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1 { font-size: 2rem; line-height: 1.2; letter-spacing: -.02em; margin: 0 0 .45em; }
+  h2 {
+    font-size: 1.35rem; line-height: 1.3; margin: 2.6em 0 .7em;
+    padding-bottom: .35em; border-bottom: 1px solid var(--rule); letter-spacing: -.01em;
+  }
+  h3 { font-size: 1.06rem; margin: 1.9em 0 .5em; letter-spacing: -.005em; }
+  h4 { font-size: .95rem; margin: 1.5em 0 .4em; color: var(--muted); font-weight: 600;
+       text-transform: uppercase; letter-spacing: .07em; }
+  p { margin: 0 0 1em; }
+  a { color: var(--accent); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+  a:hover { border-bottom-color: var(--accent); }
+  ul, ol { margin: 0 0 1em; padding-left: 1.4em; }
+  li { margin: .3em 0; }
+  li > ul, li > ol { margin: .3em 0; }
+  code {
+    font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, monospace;
+    font-size: .875em; background: var(--code); padding: .12em .38em;
+    border-radius: 3px; word-break: break-word;
+  }
+  pre {
+    background: var(--code); border: 1px solid var(--rule); border-radius: 6px;
+    padding: 14px 16px; overflow-x: auto; margin: 1em 0 1.3em;
+    font-size: 13.2px; line-height: 1.55;
+  }
+  pre code { background: none; padding: 0; font-size: 1em; }
+  .lede { font-size: 1.06rem; color: var(--fg); }
+  .sub { color: var(--muted); font-size: .9rem; }
+  hr { border: 0; border-top: 1px solid var(--rule); margin: 2.4em 0; }
+  .scroll { overflow-x: auto; margin: 1em 0 1.4em; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+  th, td { border-bottom: 1px solid var(--rule); padding: 8px 12px; text-align: left; vertical-align: top; }
+  th { font-weight: 600; font-size: .82rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); white-space: nowrap; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr:hover { background: var(--panel2); }
+
+  .callout {
+    border-left: 3px solid var(--accent); background: var(--panel);
+    padding: 14px 18px; margin: 1.3em 0; border-radius: 0 5px 5px 0;
+  }
+  .callout.warn { border-left-color: var(--warn); }
+  .callout p:last-child { margin-bottom: 0; }
+  .callout .label {
+    display: block; font-size: .72rem; font-weight: 700; letter-spacing: .09em;
+    text-transform: uppercase; color: var(--muted); margin-bottom: .45em;
+  }
+
+  .toc { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 18px 22px; margin: 2em 0; }
+  .toc ol { margin: 0; padding-left: 1.3em; }
+  .toc li { margin: .32em 0; }
+  .toc a { border-bottom: none; }
+  .toc a:hover { border-bottom: 1px solid var(--accent); }
+
+  .phase-head {
+    display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+    margin: 2.8em 0 .5em; padding-bottom: .4em; border-bottom: 2px solid var(--fg);
+  }
+  .phase-head .tag {
+    font: 600 .72rem/1 ui-monospace, monospace; letter-spacing: .1em;
+    background: var(--fg); color: var(--bg); padding: 6px 9px; border-radius: 3px;
+  }
+  .phase-head h2 { border: 0; margin: 0; padding: 0; font-size: 1.3rem; }
+  .phase-head .dur { margin-left: auto; color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 1.2em 0; }
+  @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } }
+  .box { background: var(--panel); border: 1px solid var(--rule); border-radius: 5px; padding: 14px 16px; }
+  .box h4 { margin-top: 0; }
+  .box p:last-child, .box ul:last-child { margin-bottom: 0; }
+
+  .check { list-style: none; padding-left: 0; }
+  .check li { padding-left: 1.9em; position: relative; margin: .5em 0; }
+  .check li::before {
+    content: ""; position: absolute; left: 0; top: .42em;
+    width: 12px; height: 12px; border: 1.5px solid var(--muted); border-radius: 2px;
+  }
+  .no { list-style: none; padding-left: 0; }
+  .no li { padding-left: 1.7em; position: relative; margin: .45em 0; }
+  .no li::before { content: "×"; position: absolute; left: .2em; top: 0; color: var(--warn); font-weight: 700; }
+
+  .pill { display: inline-block; font: 600 .7rem/1 ui-monospace, monospace; letter-spacing: .06em;
+          border: 1px solid var(--rule); border-radius: 999px; padding: 3px 8px; color: var(--muted); vertical-align: middle; }
+  .pill.hot { border-color: var(--warn); color: var(--warn); }
+
+  .formula {
+    background: var(--panel2); border: 1px solid var(--rule); border-radius: 5px;
+    padding: 16px 18px; margin: 1.2em 0; font-family: ui-monospace, monospace;
+    font-size: .86rem; line-height: 2; overflow-x: auto;
+  }
+  .formula .cmt { color: var(--muted); }
+
+  footer { margin-top: 4em; padding-top: 1.5em; border-top: 1px solid var(--rule); color: var(--muted); font-size: .84rem; }
+
+  @media print {
+    body { max-width: none; padding: 0; background: #fff; color: #000; }
+    h1, h2, h3 { break-after: avoid; }
+    pre, table, .box, .toc { break-inside: avoid; }
+    .toc { border: 0; background: none; padding: 0; }
+    a { color: #000; border: 0; }
+  }
+</style>
+</head>
+<body>
+
+<h1>CTF 教学闭环落地路线图</h1>
+<p class="sub">从「AI 会解题」到「AI 会教人解题」的工程实施参考 · 2026-11 版</p>
+
+<p class="lede">这份文档解决的是一件事：现有 CTF 智能体全在刷 flag，<strong>没有一个把「渐进提示 → 卡点诊断 → 部分给分 → 针对性补课」做成闭环</strong>。下面是一条从零到可运行的完整路径，五层架构、五个阶段，每阶段都有可验收的退出条件，单人 3–4 周。</p>
+
+<div class="callout">
+  <span class="label">全书唯一必须记住的原则</span>
+  <p><strong>LLM 提议，确定性探针裁决。</strong>模型负责理解题面、生成假设、写脚本、解释原理；<strong>对错由探针判定</strong>——文件在不在、端口通不通、解的明文对不对、子进程退出码是不是 0。凡是「让模型判断这一步对不对」的设计，都会在两周内退化成「AI 编一套看似合理的解法，学生照抄，什么都没学到」。</p>
+</div>
+
+<h2 id="overview">路线总览</h2>
+
+<svg viewBox="0 0 760 150" width="100%" role="img" aria-label="五阶段时间线：P0 地基 1 天，P1 提示层 3 天，P2 题库探针 5 天，P3 评分 6 天，P4 诊断闭环 7 天，P5 产品化 7 天">
+  <g font-family="ui-monospace, monospace" font-size="11" fill="currentColor">
+    <line x1="0" y1="96" x2="740" y2="96" stroke="currentColor" stroke-opacity=".18" stroke-width="1"/>
+    <rect x="0"   y="66" width="24"  height="30" rx="3" fill="#8b9098"/>
+    <rect x="28"  y="66" width="68"  height="30" rx="3" fill="currentColor" fill-opacity=".72"/>
+    <rect x="100" y="66" width="120" height="30" rx="3" fill="currentColor" fill-opacity=".82"/>
+    <rect x="224" y="66" width="140" height="30" rx="3" fill="#1f6feb"/>
+    <rect x="368" y="66" width="164" height="30" rx="3" fill="#1f6feb" fill-opacity=".85"/>
+    <rect x="536" y="66" width="160" height="30" rx="3" fill="#1f6feb" fill-opacity=".45" stroke="#1f6feb" stroke-dasharray="4 3"/>
+    <text x="4"   y="56" font-weight="700">P0</text>
+    <text x="32"  y="56" font-weight="700">P1</text>
+    <text x="104" y="56" font-weight="700">P2</text>
+    <text x="228" y="56" font-weight="700">P3</text>
+    <text x="372" y="56" font-weight="700">P4</text>
+    <text x="540" y="56" font-weight="700" fill-opacity=".6">P5</text>
+    <text x="4"   y="118" fill-opacity=".65">地基</text>
+    <text x="32"  y="118" fill-opacity=".65">提示层</text>
+    <text x="104" y="118" fill-opacity=".65">题库+探针</text>
+    <text x="228" y="118" fill-opacity=".65">评分 CCI</text>
+    <text x="372" y="118" fill-opacity=".65">诊断+复习</text>
+    <text x="540" y="118" fill-opacity=".65">界面(可砍)</text>
+    <text x="0" y="140" fill-opacity=".45" font-size="10">第 1 天</text>
+    <text x="330" y="140" fill-opacity=".45" font-size="10">第 15 天 · 闭环打通</text>
+    <text x="640" y="140" fill-opacity=".45" font-size="10">第 29 天</text>
+  </g>
+</svg>
+
+<div class="scroll">
+<table>
+  <thead>
+    <tr><th>阶段</th><th>产出</th><th class="num">工期</th><th>最先能验证的东西</th><th>什么时候该砍</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>P0</strong> 地基</td><td>隔离沙箱 + 目录骨架</td><td class="num">1 天</td><td>容器内断网、工作区可回滚</td><td>不砍</td></tr>
+    <tr><td><strong>P1</strong> 提示层</td><td>SKILL.md + 4 级 hint ladder</td><td class="num">3 天</td><td>教学模式下走完 3 道题不出 flag</td><td>只要提示不要评分，到此为止</td></tr>
+    <tr><td><strong>P2</strong> 题库探针</td><td>10 道题 × ≥3 个 checkpoint</td><td class="num">5 天</td><td>探针判定跑 3 次结果一致</td><td>题源不够就降到 3 道题</td></tr>
+    <tr><td><strong>P3</strong> 评分</td><td>CCI 计算 + 3 条锚点校准</td><td class="num">6 天</td><td>新手 &lt; 中等 &lt; 高手，单调成立</td><td>只做定性反馈可跳过</td></tr>
+    <tr><td><strong>P4</strong> 诊断闭环</td><td>卡点分类 + 知识节点 + 复习调度</td><td class="num">7 天</td><td>5 道题后能给出薄弱点 top3</td><td>不砍，这是闭环本体</td></tr>
+    <tr><td><strong>P5</strong> 产品化</td><td>TUI / Web / 归档</td><td class="num">7 天+</td><td>别人能自己装上跑</td><td>永远可砍</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="toc">
+  <strong>目录</strong>
+  <ol>
+    <li><a href="#arch">五层架构与职责边界</a></li>
+    <li><a href="#p0">P0 · 地基：沙箱与目录</a></li>
+    <li><a href="#p1">P1 · 提示层：hint ladder 与 SKILL.md</a></li>
+    <li><a href="#p2">P2 · 题库与确定性探针</a></li>
+    <li><a href="#p3">P3 · 评分：简化 CCI</a></li>
+    <li><a href="#p4">P4 · 诊断与补课闭环</a></li>
+    <li><a href="#p5">P5 · 产品化（可砍）</a></li>
+    <li><a href="#deps">依赖映射：每个项目抄什么、不抄什么</a></li>
+    <li><a href="#anti">反模式清单</a></li>
+    <li><a href="#appendix">附录：schema、prompt、检查表</a></li>
+  </ol>
+</div>
+
+<h2 id="arch">一 · 五层架构与职责边界</h2>
+
+<p>闭环的骨架是五层。工程上真正决定成败的不是「有没有这五层」，而是<strong>每层的裁决权归谁</strong>——下面这张表里「谁说了算」一列，比「做什么」一列重要得多。</p>
+
+<div class="scroll">
+<table>
+  <thead>
+    <tr><th>层</th><th>职责</th><th>谁说了算</th><th>失败会怎样</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>L0 摄入</strong></td><td>题面/附件/URL/二进制 → 结构化 ChallengeCard</td><td>规则 + LLM 分类，人工可纠正</td><td>题型误判 → 后续全错</td></tr>
+    <tr><td><strong>L1 提示</strong></td><td>按阶梯释放信息，永不直达答案</td><td>状态机（硬约束）</td><td>变答案机，学习归零</td></tr>
+    <tr><td><strong>L2 探针</strong></td><td>判定「这一步对不对」</td><td><strong>确定性代码，零 LLM</strong></td><td>模型自我认证，闭环失效</td></tr>
+    <tr><td><strong>L3 评分</strong></td><td>部分给分（CCI）</td><td>公式（可复算）</td><td>分数随机，无法追踪进步</td></tr>
+    <tr><td><strong>L4 诊断</strong></td><td>卡点归类 → 知识节点 → 复习</td><td>轨迹特征先行，LLM 只复核</td><td>给出「你基础不牢」这类废话</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>为什么 L2 必须是确定性的</h3>
+
+<p>CTF 有一个别的领域没有的性质：<strong>中间状态是可观测的</strong>。文件解出来了、端口通了、明文出来了、shell 拿到了——这些都不需要「判断」，只需要「检查」。放弃这个性质去用 LLM 打分，是在把可判定问题变成不可判定问题。</p>
+
+<p>而且 LLM 判分在这里有两个已知的硬伤：</p>
+<ul>
+  <li><strong>flag 泄漏偏置</strong>：模型见过大量 writeup，看到题面就能「认出」答案，给出的分数反映的是记忆而不是学生水平。</li>
+  <li><strong>位置偏置与自我偏好</strong>：同一条轨迹换顺序、换措辞，分数会漂。这是所有 LLM-as-judge 的通病，在长轨迹上尤其明显。</li>
+</ul>
+
+<div class="callout warn">
+  <span class="label">硬约束</span>
+  <p>进入 CCI 的每一项都必须是<strong>可复算的</strong>：同样输入跑两次，分数完全一致。LLM 只允许输出「解释质量」这类<strong>不进总分</strong>的定性评语，且评语必须引用轨迹中的原文行号，否则丢弃。</p>
+</div>
+
+<h2 id="p0" class="phase-head"><span class="tag">PHASE 0</span><h2>地基：沙箱与目录</h2><span class="dur">1 天</span></h2>
+
+<p>目标只有一个：<strong>有一个可以随便炸、炸完能一键还原的环境</strong>。这一步做松了，后面每次调试都在赌命。</p>
+
+<h3>目录骨架</h3>
+
+<pre><code>ctf-tutor/
+├── SKILL.md                  # agent 入口：三档模式 + 路由表
+├── skills/
+│   ├── ctf-tutor/SKILL.md    # 教学模式本体
+│   ├── web/SKILL.md          # 按类别拆的 playbook
+│   ├── crypto/SKILL.md
+│   └── pwn/  rev/  misc/
+├── engine/
+│   ├── card.py               # ChallengeCard 加载与校验
+│   ├── hint.py               # hint ladder 状态机
+│   ├── probe.py              # 探针执行器（唯一裁决点）
+│   ├── score.py              # CCI 计算
+│   ├── diagnose.py           # 卡点分类
+│   └── review.py             # 复习调度
+├── challenges/
+│   └── web-ssrf-basic-01/
+│       ├── challenge.json    # 题面 + checkpoint 图 + hints
+│       ├── probes/           # 每题自定义的谓词脚本
+│       ├── docker-compose.yml
+│       └── solve/            # 参考答案，训练时对 agent 不可见
+├── traces/                   # 全量轨迹，jsonl，一天一个文件
+├── kb/
+│   ├── nodes.json            # 知识节点
+│   └── edges.json            # 前置关系（邻接表，不上图数据库）
+└── reports/                  # 生成的复盘报告</code></pre>
+
+<p><strong>关键约定</strong>：<code>solve/</code> 目录永远不进 agent 的可见上下文。最省事的做法是把它放在另一个 git 仓库，或者用 <code>.gitignore</code> + 沙箱挂载白名单双保险。这不是防学生，是防模型——只要答案在上下文里，模型迟早会说出来。</p>
+
+<h3>沙箱</h3>
+
+<p>不要用虚拟机，用 Docker 就够。三条硬要求：</p>
+
+<pre><code># docker-compose.yml 片段
+services:
+  workbench:
+    image: ctf-tutor/base:latest      # kali 或 debian + 常用工具
+    network_mode: "service:netns"     # 默认无外网，需要时手动开
+    read_only: false
+    volumes:
+      - ./challenges:/challenges:ro   # 题库只读
+      - ./workspace:/work             # 学生工作区，可写
+      - ./trace-sink:/trace           # 轨迹写出
+    mem_limit: 2g
+    pids_limit: 512
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]</code></pre>
+
+<ul>
+  <li><strong>默认断网</strong>：题目需要联网时（比如 SSRF 打内网服务），用 <code>docker network</code> 单独起一个内网，不用 host 网络。</li>
+  <li><strong>题库只读挂载</strong>：防止 agent 改题面骗过探针。</li>
+  <li><strong>资源上限</strong>：pwn 题动不动 fork 炸弹，<code>pids_limit</code> 省下的时间比你想象的多。</li>
+</ul>
+
+<h3>验收</h3>
+<ul class="check">
+  <li><code>make up</code> 起得来，<code>make reset</code> 能把 workspace 恢复到初始 commit</li>
+  <li>容器内 <code>curl -m 3 https://example.com</code> 失败（默认断网生效）</li>
+  <li>容器内 <code>mount | grep challenges</code> 显示 <code>ro</code></li>
+  <li><code>echo hi &gt; /challenges/test</code> 报 Read-only file system</li>
+  <li>轨迹目录在宿主上能看到 agent 的每次命令</li>
+</ul>
+
+<h2 id="p1" class="phase-head"><span class="tag">PHASE 1</span><h2>提示层：hint ladder 与 SKILL.md</h2><span class="dur">3 天</span></h2>
+
+<p>这一层是唯一直接面对学生的部分，也是唯一<strong>不能靠模型自觉</strong>的部分。用状态机写死规则，别指望 prompt 里写「请不要直接给答案」——它在压力下必然失效。</p>
+
+<h3>三档模式</h3>
+
+<div class="grid2">
+  <div class="box">
+    <h4>teaching（默认）</h4>
+    <p>讲方向、讲为什么这么试，不给具体命令。允许提问式引导（「你觉得这个长度像什么？」）。</p>
+  </div>
+  <div class="box">
+    <h4>hints-only</h4>
+    <p>每次只说下一小步，一句话。学生不问就不往下走。卡住超过 N 轮才升一级。</p>
+  </div>
+  <div class="box">
+    <h4>competition</h4>
+    <p>直奔 flag，无讲解。仅用于「赛后再看一遍自己怎么没想到」的复盘，不能用于学习。</p>
+  </div>
+  <div class="box">
+    <h4>review（补充档）</h4>
+    <p>做完之后：拿轨迹对照 checkpoint 图，指出「你其实在第几步就拐错了」。这是 P4 的入口。</p>
+  </div>
+</div>
+
+<h3>四级 hint ladder</h3>
+
+<div class="scroll">
+<table>
+  <thead><tr><th class="num">级</th><th>给什么</th><th>示例</th><th>约束</th></tr></thead>
+  <tbody>
+    <tr><td class="num">L1</td><td>方向：这题在考什么类别、什么性质</td><td>「这道题的关键在 RSA 的指数选取，不是密钥长度。」</td><td>不给工具名</td></tr>
+    <tr><td class="num">L2</td><td>技术点：需要用到哪个具体性质/工具类别</td><td>「e 很小，且你没有拿到 d——想想低指数攻击成立的条件。」</td><td>不给参数</td></tr>
+    <tr><td class="num">L3</td><td>命令骨架：工具与参数位置，值留空</td><td><code>python -c "from gmpy2 import iroot; ..."</code> 关键行留 <code>___</code></td><td>不给可直接跑通的命令</td></tr>
+    <tr><td class="num">L4</td><td>具体操作：完整步骤，但最后一跳留白</td><td>给完整脚本，<code>flag = ???</code> 处留空</td><td><strong>必须显式确认「我要看」</strong>，且扣满分</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p><strong>三条硬规则</strong>：</p>
+<ol>
+  <li><strong>逐级解锁</strong>：不能跳级。想拿 L3 必须先拿过 L2。</li>
+  <li><strong>每条 hint 绑定 checkpoint</strong>：<code>hints["2"].unlocks = ["c2"]</code>。写不出绑定关系的 hint 就是废话，删掉。</li>
+  <li><strong>有预算</strong>：每题 <code>hint_budget</code>（建议 5），用完本题 CCI 封顶 40 分。没有预算，学生会一路点到 L4——这不是自制力问题，是设计问题。</li>
+</ol>
+
+<h3>SKILL.md 骨架</h3>
+
+<pre><code>---
+name: ctf-tutor
+description: CTF 教学模式。当学生给出一道题（题面/附件/URL/IP:PORT）
+  并希望被引导解题时使用。默认 teaching 模式，绝不直接给 flag。
+---
+
+# CTF Tutor
+
+## 当前会话状态
+- mode: teaching | hints-only | competition | review
+- challenge: &lt;challenge_id&gt;（未绑定时先做 L0 摄入）
+- hint_level: 0-4
+- hints_used: n / budget
+
+## 工作流（严格按序）
+
+1. **摄入**：识别题型 → 加载 challenge.json → 向学生确认理解一致
+2. **定位**：问一个诊断性问题，判断学生卡在哪一层（不是问「你会不会」）
+3. **提示**：按 hint_level 释放，一次只升一级，升完停下等回应
+4. **验证**：学生声称完成某步 → **必须调 probe 验证**，禁止相信口头描述
+5. **记录**：每轮追加一条 trace，含 hint 级别与 probe 结果
+
+## 硬禁止
+- 禁止在任何模式下输出形如 `flag{...}` 的字符串
+- 禁止在学生未确认时跳到 L4
+- 禁止用「你试试看」代替具体方向（那是敷衍，不是提示）
+- 禁止在 probe 返回 false 时认可学生的结论
+
+## 路由
+| 题面特征 | 加载 |
+|---|---|
+| 给了源码/URL/参数 | skills/web |
+| 给了 .py/.sage/大整数 | skills/crypto |
+| 给了 ELF/so | skills/pwn 或 skills/rev |
+| 给了 pcap/内存镜像/磁盘 | skills/forensics |</code></pre>
+
+<div class="callout">
+  <span class="label">移植建议</span>
+  <p><code>asdfgh1445/ctf-super-hub</code>（845★）已经把 teaching / competition / hints-only 三档语义和自动分流做出来了，<strong>直接抄它的模式命名和路由表</strong>，别自己发明一套——学生换工具时认知成本更低。但它的 skill 正文质量参差，知识内容用 <code>ljagiello/ctf-skills</code>（3658★）的颗粒度。</p>
+</div>
+
+<h3>验收</h3>
+<ul class="check">
+  <li>拿 3 道已知题（1 web + 1 crypto + 1 rev），teaching 模式全程走完，输出里不出现 flag 字符串</li>
+  <li>每条给出的 hint 都能在自己的 JSON 里找到 <code>unlocks</code> 绑定</li>
+  <li>试图跳级（直接要 L4）时被拒，且提示还差几级</li>
+  <li>hint 预算用完后再要提示，返回的是「本题提示已用尽」而不是继续给</li>
+</ul>
+
+<h2 id="p2" class="phase-head"><span class="tag">PHASE 2</span><h2>题库与确定性探针</h2><span class="dur">5 天</span></h2>
+
+<p>这一步决定整个系统的上限。<strong>题选错了，后面全白做。</strong></p>
+
+<h3>题源：三条红线</h3>
+
+<ul class="no">
+  <li><strong>不要用有公开 writeup 的题</strong>。模型训练时见过，会「认出」答案，你测到的是记忆不是推理。</li>
+  <li><strong>不要用 live 比赛刚结束的题</strong>。至少隔一个赛季，或者用自己出的题。</li>
+  <li><strong>不要把训练集和评估集混在一起</strong>。留 30% 做 holdout，否则你永远不知道是学会了还是背会了。</li>
+</ul>
+
+<p><strong>可用题源</strong>：自建靶场（最干净）→ <code>NYU-LLM-CTF/NYU_CTF_Bench</code>（186★，带题目元数据与自适应学习标注）→ 老比赛的题但只挑解出率低于 30% 的。数量上 <strong>10 道题起步就够</strong>，宁少勿滥。</p>
+
+<h3>ChallengeCard schema</h3>
+
+<pre><code>{
+  "id": "web-ssrf-basic-01",
+  "title": "内网服务探测",
+  "category": "web",
+  "difficulty": 2,
+  "assets": ["app.zip"],
+  "service": { "compose": "docker-compose.yml", "ports": [8080] },
+  "hint_budget": 5,
+
+  "checkpoints": [
+    { "id": "c1", "weight": 1, "concept": "python-decompile",
+      "probe": { "type": "file_exists", "path": "/work/decoded/app.py" } },
+
+    { "id": "c2", "weight": 2, "concept": "ssrf-internal",
+      "probe": { "type": "predicate", "cmd": "python probes/c2.py", "timeout": 20 } },
+
+    { "id": "c3", "weight": 2, "concept": "ssrf-internal",
+      "probe": { "type": "output_matches", "regex": "^127\\.0\\.0\\.1:\\d+$",
+                 "source": "/work/recon.txt" } },
+
+    { "id": "flag", "weight": 3, "concept": "flag",
+      "probe": { "type": "output_matches", "regex": "flag\\{[^}]{4,}\\}",
+                 "source": "/work/flag.txt" } }
+  ],
+
+  "hints": {
+    "1": { "text": "先看清楚应用信任了哪个输入。", "unlocks": ["c1"] },
+    "2": { "text": "它会把参数拼进一个 URL 再请求——这个拼接可控。", "unlocks": ["c2"] },
+    "3": { "text": "试试让服务去请求它自己所在网段。", "unlocks": ["c3"] },
+    "4": { "text": "完整链路已在 c3 打通，剩下的是挑对端口。", "unlocks": ["flag"] }
+  }
+}</code></pre>
+
+<h3>三类探针足够覆盖九成题</h3>
+
+<div class="scroll">
+<table>
+  <thead><tr><th>类型</th><th>判定</th><th>适用</th><th>坑</th></tr></thead>
+  <tbody>
+    <tr><td><code>file_exists</code></td><td>文件存在且非空</td><td>解压、反编译、提取</td><td>学生可能手动 <code>touch</code> 一个空文件骗过——加 <code>min_bytes</code></td></tr>
+    <tr><td><code>output_matches</code></td><td>某文件内容匹配正则</td><td>解出明文、拿到端口号</td><td>正则要锚定，别写成能匹配空串</td></tr>
+    <tr><td><code>predicate</code></td><td>执行脚本，退出码 0</td><td>一切复杂判定</td><td>脚本本身要幂等、有超时、禁止写工作区外</td></tr>
+  </tbody>
+</table>
+</div>
+
+<pre><code># engine/probe.py —— 全部裁决逻辑都在这里，别分散
+import re, subprocess, pathlib, hashlib
+
+def run(probe, workdir="/work"):
+    t = probe["type"]
+    if t == "file_exists":
+        p = pathlib.Path(workdir) / probe["path"].lstrip("/work/")
+        return p.exists() and p.stat().st_size >= probe.get("min_bytes", 1)
+    if t == "output_matches":
+        p = pathlib.Path(workdir) / probe["source"].lstrip("/work/")
+        if not p.exists(): return False
+        return bool(re.search(probe["regex"], p.read_text(errors="ignore"), re.M))
+    if t == "predicate":
+        r = subprocess.run(probe["cmd"], shell=True, cwd=workdir,
+                           capture_output=True, timeout=probe.get("timeout", 30))
+        return r.returncode == 0
+    raise ValueError(f"unknown probe: {t}")</code></pre>
+
+<p><strong>探针必须幂等且无副作用</strong>。学生会反复调用它（每次声称完成都调一次）。一个会改状态的探针，第二次调用就骗人了。</p>
+
+<h3>怎么把一道题拆成 checkpoint</h3>
+
+<p>不是按「解题步骤」拆，是按 <strong>可观测的状态跃迁</strong>拆。问自己三个问题：</p>
+<ol>
+  <li>从「完全不懂」到「拿到 flag」，中间有哪些<strong>不可否认的事实</strong>会变成真？（文件出现 / 端口通 / 明文出现 / 权限提升）</li>
+  <li>哪些事实是<strong>必须的</strong>（没有它一定到不了 flag）？——这些权重高。</li>
+  <li>哪些事实能<strong>区分不同水平的卡点</strong>？——这些是诊断用的关键节点。</li>
+</ol>
+
+<p>一道中等题通常 3–6 个 checkpoint。<strong>少于 3 个</strong>就变成了二元判定，没有部分给分的意义；<strong>多于 8 个</strong>维护成本会压过收益。</p>
+
+<h3>验收</h3>
+<ul class="check">
+  <li>10 道题，每题 ≥3 个 checkpoint，且至少有 1 个「中间态」而非只有 flag</li>
+  <li>每条探针在同一状态下跑 3 次，结果完全一致</li>
+  <li>用参考答案走一遍，所有 checkpoint 变绿</li>
+  <li>用「什么都不做」跑一遍，所有 checkpoint 保持红（没有误报）</li>
+  <li>故意 <code>touch</code> 空文件，<code>file_exists</code> 探针仍然判红</li>
+</ul>
+
+<h2 id="p3" class="phase-head"><span class="tag">PHASE 3</span><h2>评分：简化 CCI</h2><span class="dur">6 天</span></h2>
+
+<div class="callout">
+  <span class="label">关于出处</span>
+  <p>CTF Competency Index（CCI）出自 <em>Towards Effective Offensive Security LLM Agents</em>（<a href="https://arxiv.org/abs/2508.05674">arXiv 2508.05674</a>）中的 CTFJudge，核心思想是<strong>用部分正确度替代二元判定</strong>。下面这个公式是<strong>为教学场景改写的简化版</strong>，不是论文原式——论文面向 agent 能力评测，这里面向人的学习进度，权重和口径都不同。要引用原方法请直接读论文。</p>
+</div>
+
+<h3>公式</h3>
+
+<div class="formula">
+CCI = 100 × ( 0.60·C&nbsp;&nbsp;+&nbsp;&nbsp;0.20·E&nbsp;&nbsp;+&nbsp;&nbsp;0.20·(1 − H/H<sub>max</sub>) )
+
+<span class="cmt">C = 加权 checkpoint 覆盖率</span>
+  C = Σ(hit<sub>i</sub> · w<sub>i</sub>) / Σ(w<sub>i</sub>)
+
+<span class="cmt">E = 路径效率（最短命中路径 / 实际步数），截断到 [0,1]</span>
+  E = min(1, |shortest_path| / steps_taken)
+
+<span class="cmt">H = 已用提示数，H_max = hint_budget</span>
+</div>
+
+<p>三项的含义分别是：<strong>走到了哪（C）</strong>、<strong>绕了多少弯路（E）</strong>、<strong>自己想到的还是被喂的（H）</strong>。三者都不可替代——只看 C 会奖励暴力枚举，只看 E 会惩罚正当的探索，只看 H 会让人硬扛着不问。</p>
+
+<h3>权重的调整区间</h3>
+
+<div class="scroll">
+<table>
+  <thead><tr><th>学习阶段</th><th class="num">C</th><th class="num">E</th><th class="num">H</th><th>理由</th></tr></thead>
+  <tbody>
+    <tr><td>入门（第一学期）</td><td class="num">0.50</td><td class="num">0.10</td><td class="num">0.40</td><td>这个阶段重要的是「走通」，不是「走得漂亮」；提示消耗要重罚，否则学不会自己找路</td></tr>
+    <tr><td><strong>默认</strong></td><td class="num">0.60</td><td class="num">0.20</td><td class="num">0.20</td><td>平衡点</td></tr>
+    <tr><td>备赛</td><td class="num">0.55</td><td class="num">0.35</td><td class="num">0.10</td><td>比赛看时间，路径效率权重要上来</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>校准：这一步不能省</h3>
+
+<p>公式算出来的数字本身没有意义，<strong>只有相对关系有意义</strong>。所以必须准备 3 条锚点轨迹：</p>
+
+<ol>
+  <li><strong>新手</strong>：走通但有明显绕路，用了 3 次以上提示</li>
+  <li><strong>中等</strong>：基本直线，用 1–2 次提示</li>
+  <li><strong>高手</strong>：一次通过，零提示</li>
+</ol>
+
+<p>让这三条跑分，检查<strong>单调性</strong>：<code>CCI(新手) &lt; CCI(中等) &lt; CCI(高手)</code>。不成立就调权重，别调公式结构。锚点轨迹最好由真人写，至少也要 LLM 生成后人工改一遍——纯 LLM 生成的锚点会把 LLM 的偏好烧进标尺。</p>
+
+<h3>实现</h3>
+
+<pre><code># engine/score.py
+def cci(hits, weights, steps_taken, shortest_path, hints_used, budget,
+        w=(0.60, 0.20, 0.20)):
+    C = sum(w_i for h, w_i in zip(hits, weights) if h) / sum(weights)
+    E = min(1.0, shortest_path / max(steps_taken, 1))
+    H = min(1.0, hints_used / budget) if budget else 0.0
+    return round(100 * (w[0]*C + w[1]*E + w[2]*(1 - H)), 1)</code></pre>
+
+<p>注意 <code>shortest_path</code> 是<strong>题目属性</strong>（出题时手工标注），不是运行时算出来的。<code>steps_taken</code> 取轨迹里的有效工具调用次数，空转和重复命令要先去重。</p>
+
+<h3>验收</h3>
+<ul class="check">
+  <li>三条锚点跑分单调成立</li>
+  <li>同一条轨迹跑两次，分数差异 = 0（确定性）</li>
+  <li>把 anchor 的 <code>steps_taken</code> 人为翻倍，E 项下降、总分下降（方向正确）</li>
+  <li>hint 用满 vs 零提示，同 C 同 E 的情况下分数差 = 20 分（权重生效）</li>
+</ul>
+
+<h2 id="p4" class="phase-head"><span class="tag">PHASE 4</span><h2>诊断与补课闭环</h2><span class="dur">7 天</span></h2>
+
+<p><strong>这是整个项目唯一不可砍的部分。</strong>没有它，你做的只是一个「会打分的 hint 机器人」；有了它，才是教学系统。</p>
+
+<h3>卡点分类学（四类，互斥）</h3>
+
+<div class="scroll">
+<table>
+  <thead><tr><th>类型</th><th>表现</th><th>轨迹特征（先看这个）</th><th>该给什么</th></tr></thead>
+  <tbody>
+    <tr><td><strong>T · 题型误判</strong></td><td>方向完全错，越努力越远</td><td>前 5 步没碰过任何 <code>assets</code> 里的文件；工具选择与类别不匹配</td><td>重做 L1 方向提示，回到分类</td></tr>
+    <tr><td><strong>K · 知识缺口</strong></td><td>知道要干什么，不知道那个技术</td><td>能命名技术点，但同类命令连续 3 次参数错；或直接搜索该技术名</td><td>补该知识节点的材料，非本题提示</td></tr>
+    <tr><td><strong>R · 推理断裂</strong></td><td>工具都会，串不起来</td><td>多个 checkpoint 单独命中，但顺序错 / 不回填前一步的输出</td><td>画链路图，让他自己补缺环</td></tr>
+    <tr><td><strong>X · 执行细节</strong></td><td>思路对，命令错</td><td>checkpoint 只差一步，错误集中在语法/路径/编码</td><td>直接指错误点，不扣分</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="callout warn">
+  <span class="label">判定顺序不能反</span>
+  <p><strong>先用轨迹特征做规则判定，LLM 只做复核和措辞。</strong>反过来做（先问 LLM「这个学生卡在哪」）会得到大量「基础不牢」「需要多练习」式的废话——那不是一个诊断，那是一句安慰。</p>
+</div>
+
+<h3>判定规则（伪代码，可直接实现）</h3>
+
+<pre><code>def classify(trace, card):
+    if not any_touched(trace, card.assets) and trace.steps &lt; 8:
+        return "T"                      # 压根没看题
+    if count_consecutive_param_errors(trace) &gt;= 3:
+        return "K"                      # 技术点不会，硬试
+    hit_order = [c for c in trace.checkpoint_hits]
+    if hit_order != sorted_by_dependency(hit_order) and len(hit_order) &gt;= 2:
+        return "R"                      # 会做但顺序乱
+    if (unhit := remaining_checkpoints(trace, card)) and len(unhit) == 1:
+        return "X"                      # 最后一步执行错
+    return llm_review(trace)            # 兜底，且必须引用行号</code></pre>
+
+<h3>知识图谱：别上图数据库</h3>
+
+<p>200 个节点用 JSON 邻接表完全够，上 Neo4j 是在给自己找事。</p>
+
+<pre><code>// kb/nodes.json
+{
+  "rsa-low-exponent": {
+    "name": "RSA 低加密指数攻击",
+    "prereq": ["rsa-basics", "modular-root"],
+    "material": ["doc://crypto/rsa-low-e.md", "practice://crypto-rsa-03"],
+    "challenges": ["crypto-rsa-01", "crypto-rsa-07"]
+  }
+}
+
+// kb/edges.json —— 其实就在 nodes 里，单独一份是为了方便算闭包
+{ "rsa-low-exponent": ["rsa-basics", "modular-root"] }</code></pre>
+
+<h3>复习调度：SM-2 简化版</h3>
+
+<p>FSRS 参数多，教学场景用不上。每个知识节点维护一个 <code>EF</code>（易度因子，初始 2.5）：</p>
+
+<pre><code>def update(node, correct):
+    if correct:
+        node.interval = max(1, round(node.interval * node.ef))
+        node.ef = min(3.0, node.ef + 0.1)
+    else:
+        node.interval = 1
+        node.ef = max(1.3, node.ef - 0.2)
+    node.interval = min(60, node.interval)   # 上限 60 天
+    node.due = today + node.interval</code></pre>
+
+<h3>复习题的选法</h3>
+
+<p>这是最容易做错的地方。<strong>推荐的不是同一道题，是同一知识节点下的不同题。</strong></p>
+
+<ol>
+  <li>取本次错题涉及的知识节点（去掉 <code>flag</code> 这种哑节点）</li>
+  <li>按 <code>nodes[node].challenges</code> 里排除刚做过的题</li>
+  <li>优先选 <strong>同一节点 + 不同题型外壳</strong>（比如刚错的是 RSA 低指数，下次给个 ECC 里的同类「小参数」题）</li>
+  <li>没得选就生成一道同构题，或者退化成「重做原题但要求零提示」</li>
+</ol>
+
+<h3>复盘报告模板</h3>
+
+<p>一页，四个格子。不要写成十页分析——学生不会看第二遍。</p>
+
+<pre><code>## web-ssrf-basic-01 · 复盘
+
+**CCI 62 / 100**（C 0.75 · E 0.40 · H 3/5）
+
+**你走到了哪**
+  ✓ c1 反编译出源码       ✓ c3 打通内网探测
+  ✗ c2 SSRF 内网请求       ✗ flag
+
+**你差在哪一步**（类型 R · 推理断裂）
+  你在第 7 步已经拿到了内网端口列表，但第 9 步又回去重新扫外网。
+  前一步的输出没有被用上 —— 这不是不会，是没收线。
+
+**补什么**
+  → ssrf-internal（前置：http-parsing）
+  → 推荐练习：web-ssrf-02（同节点，参数位置不同）
+
+**下次复习：3 天后**</code></pre>
+
+<h3>验收</h3>
+<ul class="check">
+  <li>跑 5 道题后，系统能给出「薄弱知识节点 top3」，且每个节点都能追溯到具体 checkpoint</li>
+  <li>推荐题与错题<strong>知识节点相同、题面不同</strong>（不是原题重发）</li>
+  <li>人为构造一段「顺序错乱」的轨迹，被正确判定为 R 而不是 X</li>
+  <li>报告的「你差在哪一步」能引用轨迹行号</li>
+</ul>
+
+<h2 id="p5" class="phase-head"><span class="tag">PHASE 5</span><h2>产品化（可砍）</h2><span class="dur">7 天+</span></h2>
+
+<p>P4 打通之后，系统已经能用了——只是不好用。<p>
+
+<ul>
+  <li><strong>TUI 优先</strong>：一条命令进入题目，终端里左右分栏（左工作区、右教练）。比 Web 快十倍，而且学生本来就住在终端里。</li>
+  <li><strong>接现成 IDE</strong>：把 <code>SKILL.md</code> 丢进 Claude Code / Cursor / Codex 的 skills 目录，立刻获得入口。这条路成本最低，也最符合 2026 年的现实——技能包已经赢过独立 IDE 了。</li>
+  <li><strong>Web 面板</strong>：真的要做，参考 <code>CTF-SecIDE</code> 的信息架构（学习仪表盘 + 每任务成功概率 + 分步讲解），但别抄它的 Tauri 实现——太重。</li>
+  <li><strong>轨迹归档</strong>：<code>traces/*.jsonl</code> 按天分片，字段固定，能直接喂给 P3 重算分。<strong>这是唯一真正需要长期保留的数据</strong>。</li>
+</ul>
+
+<div class="callout">
+  <span class="label">顺序提醒</span>
+  <p>先做 TUI 再接 IDE，最后才考虑 Web。反过来的项目 90% 停在「漂亮的空壳」——因为界面做完了，人会产生「已经做完了」的错觉。</p>
+</div>
+
+<h2 id="deps">依赖映射：每个项目抄什么、不抄什么</h2>
+
+<p>这条路线的价值不在于从零发明，而在于<strong>每一层都已经有人做对了一半</strong>。下面这张表是全书最实用的一页。</p>
+
+<div class="scroll">
+<table>
+  <thead><tr><th>层</th><th>项目</th><th>抄什么</th><th>明确不抄什么</th></tr></thead>
+  <tbody>
+    <tr><td>提示</td><td><code>asdfgh1445/ctf-super-hub</code> <span class="pill">845★</span></td><td>teaching / competition / hints-only 三档语义、自动分流路由表、先头脑风暴再分流的兜底</td><td>它的 skill 正文（内容质量参差，当目录用）</td></tr>
+    <tr><td>知识</td><td><code>ljagiello/ctf-skills</code> <span class="pill">3658★</span></td><td>技术点的颗粒度、per-category playbook 的组织方式、工具链安装脚本</td><td>把它当答案库直接检索（会绕过 hint ladder）</td></tr>
+    <tr><td>协议</td><td>STRIATUM-CTF <a href="https://arxiv.org/abs/2603.22577">arXiv 2603.22577</a></td><td>工具调用中介层、跨长任务的显式状态持久化</td><td>它的自动化目标（它要无人值守，你要人在环）</td></tr>
+    <tr><td>评分</td><td>CTFJudge / CCI <a href="https://arxiv.org/abs/2508.05674">arXiv 2508.05674</a></td><td>步骤分解思路、部分正确度的度量动机</td><td>让 LLM judge 当唯一裁决（本文改成确定性探针）</td></tr>
+    <tr><td>轨迹</td><td>DeepRed <a href="https://arxiv.org/abs/2604.19354">arXiv 2604.19354</a></td><td>全量执行轨迹的存档字段设计、partial credit 的动机</td><td>它的二元 solved/unsolved 评测口径</td></tr>
+    <tr><td>题库</td><td><code>NYU-LLM-CTF/NYU_CTF_Bench</code> <span class="pill">186★</span></td><td>题目元数据结构、自适应学习标注、baseline agent 的接入方式</td><td>静态题面直接用（已被训练污染，必须换题或改造）</td></tr>
+    <tr><td>沙箱</td><td><code>dailyyarn/CTF-agent</code> <span class="pill">7★</span></td><td>triage board 的字段、workspace 目录约定、wp.md/poc.md 导出契约</td><td>它的 solver 主循环（你要人解题，不要它代解）</td></tr>
+    <tr><td>界面</td><td><code>lindenthomaslin/CTF-SecIDE</code> <span class="pill">5★</span></td><td>学习仪表盘的信息架构、每任务成功概率的呈现、分步讲解的措辞风格</td><td>Tauri 实现（过重）、它的教育范围护栏写法</td></tr>
+    <tr><td>反例</td><td><code>verialabs/ctf-agent</code> <span class="pill">925★</span></td><td>只读架构：coordinator + 多解并行赛跑，理解「自动解题」与「教学」的分野</td><td>整个项目——它是你的对照组，不是底座</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="anti">反模式清单</h2>
+
+<p>下面每一条，都是这类项目最常见的死法。写进你的 README，每次 PR 前对一遍。</p>
+
+<ul class="no">
+  <li><strong>让 LLM 判对错。</strong>两周内必退化成「AI 编一套合理解法」。用探针。</li>
+  <li><strong>用有公开 writeup 的题。</strong>你测到的是记忆。留 holdout。</li>
+  <li><strong>提示一次性全给。</strong>那不是提示，是答案的排版。</li>
+  <li><strong>没有提示预算。</strong>学生一路点到 L4，不是自制力问题，是你没设上限。</li>
+  <li><strong>hint 不绑定 checkpoint。</strong>写不出绑定的 hint 就是废话。</li>
+  <li><strong>答案目录进了 agent 上下文。</strong>模型迟早会说出来，而且会说得很自然。</li>
+  <li><strong>先做界面。</strong>做完界面你会以为做完了。</li>
+  <li><strong>诊断直接问模型「他卡在哪」。</strong>你会得到「基础不牢，需要多练」。</li>
+  <li><strong>用图数据库存 200 个节点。</strong>JSON 邻接表，够了。</li>
+  <li><strong>把 CCI 分数当绝对能力值。</strong>它只在同一题库、同一权重下可比。</li>
+</ul>
+
+<h2 id="appendix">附录</h2>
+
+<h3>A · 轨迹字段（jsonl，一行一步）</h3>
+
+<pre><code>{
+  "ts": "2026-11-09T10:22:31+08:00",
+  "session": "s-20261109-01",
+  "challenge": "web-ssrf-basic-01",
+  "step": 7,
+  "mode": "teaching",
+  "hint_level": 2,
+  "action": { "kind": "shell", "cmd": "curl -s 'http://target/api?url=http://127.0.0.1:6379'",
+              "exit": 0, "stdout_sha": "9f2c…" },
+  "probes": [ { "id": "c3", "pass": true } ],
+  "note": "学生自己想到打内网"
+}</code></pre>
+
+<p><code>stdout_sha</code> 只存摘要不存全文——pwn 题的输出能到几十兆，全存会让轨迹库爆掉。需要原文时让学生自己保留。</p>
+
+<h3>B · 起步顺序（第一周逐日）</h3>
+
+<div class="scroll">
+<table>
+  <thead><tr><th class="num">天</th><th>动作</th><th>当天结束时应能证明</th></tr></thead>
+  <tbody>
+    <tr><td class="num">1</td><td>沙箱 + 目录 + 一道最简单的题（比如 base64 套娃）</td><td><code>make up</code> 可用，断网生效</td></tr>
+    <tr><td class="num">2</td><td>写 <code>probe.py</code> + 那道题的 3 个 checkpoint</td><td>参考答案全绿，空操作全红</td></tr>
+    <tr><td class="num">3</td><td>写 <code>SKILL.md</code> + 三档模式，接进现成 IDE</td><td>教学模式下走完那道题，不出 flag</td></tr>
+    <tr><td class="num">4</td><td>加 hint ladder 状态机 + 预算</td><td>跳级被拒，预算耗尽后拒绝给提示</td></tr>
+    <tr><td class="num">5</td><td>扩到 3 道题（web / crypto / rev 各一）</td><td>三题都能跑通全流程</td></tr>
+    <tr><td class="num">6</td><td><code>score.py</code> + 两条锚点轨迹</td><td>两条分数有区分度</td></tr>
+    <tr><td class="num">7</td><td>补第三条锚点，调权重到单调</td><td>新手 &lt; 中等 &lt; 高手</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>一周结束时你已经有一个<strong>能演示的最小闭环</strong>——虽然题少、诊断简单，但每一层都在。剩下两周是把它做扎实，而不是从零补。</p>
+
+<h3>C · 每阶段的自检问题</h3>
+
+<div class="grid2">
+  <div class="box">
+    <h4>P1 之后问自己</h4>
+    <p>如果学生把提示内容<strong>逐字复制</strong>给另一个模型，那个模型能直接拿到 flag 吗？能 → 你的提示太具体了。</p>
+  </div>
+  <div class="box">
+    <h4>P2 之后问自己</h4>
+    <p>把 checkpoint 图<strong>单独给人看</strong>，他能不能不碰题就猜出解法？能 → checkpoint 命名泄漏了答案。</p>
+  </div>
+  <div class="box">
+    <h4>P3 之后问自己</h4>
+    <p>同一个学生做<strong>同一道题两次</strong>，第二次分数应该更高（记住了）还是更低（新鲜感消失）？想不清楚 → 你的权重还没定型。</p>
+  </div>
+  <div class="box">
+    <h4>P4 之后问自己</h4>
+    <p>报告读完，学生能不能<strong>说出一个具体的下一步动作</strong>？不能 → 诊断还是废话。</p>
+  </div>
+</div>
+
+<footer>
+  <p>基于 2026-11-09 对 GitHub 与 arXiv 的实测核查。star 数为当日读数，会变。论文引用指向 arXiv 原文。</p>
+  <p>相关盘点：<code>asdfgh1445/ctf-super-hub</code>（启发式提示层）· <code>ljagiello/ctf-skills</code>（知识颗粒度）· NYU CTF Bench（题库底座）· CTFJudge/CCI（部分给分）· DeepRed（轨迹）· STRIATUM-CTF（协议层）。</p>
+</footer>
+
+</body>
+</html>

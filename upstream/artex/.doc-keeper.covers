@@ -1,0 +1,19 @@
+# .doc-keeper.covers — 状态型文档 → 代码路径映射
+# 每行：<文档路径> <glob>；# 开头为注释；路径不要带空格。
+# 文档 frontmatter 已有 covers 时以 frontmatter 为准，本文件作为补充/retrofit 手段。
+
+# 部署手册依据构建资产与编排文件，任何一处变化都可能让它过期
+docs/deploy.md        Dockerfile
+docs/deploy.md        docker-compose*.yml
+docs/deploy.md        start.sh
+docs/deploy.md        web/next.config.mjs
+
+# 契约文件声明了环境事实（端口、命令、版本），构建入口变化时需复核
+AGENTS.md             cmd/artex/main.go
+AGENTS.md             go.mod
+AGENTS.md             web/package.json
+
+# 说明：docs/playbooks/*.md 未在此登记。check_stale.sh 只扫描
+# docs/architecture.md 与 docs/modules/*.md，其他路径的 covers 不会被读取；
+# 写了也不会生效，避免留下误导性的配置。手册过期改由人工复核（见
+# docs/playbooks/README.md 的「本目录的维护」）。
