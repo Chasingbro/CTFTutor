@@ -1502,10 +1502,14 @@ type createTaskReq struct {
 	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// CTF 扩展（计划书 §7.1）：mode 省略=pentest，保证旧客户端行为不变。
-	Mode          string              `json:"mode,omitempty"`
-	ChallengeCard *db.ChallengeCard   `json:"challenge_card,omitempty"`
-	Checkpoints   []db.Checkpoint     `json:"checkpoints,omitempty"`
-	TargetOwnerID *int64              `json:"owner_id,omitempty"`
+	Mode          string            `json:"mode,omitempty"`
+	ChallengeCard *db.ChallengeCard `json:"challenge_card,omitempty"`
+	Checkpoints   []db.Checkpoint   `json:"checkpoints,omitempty"`
+	// CTF 派发扩展。defer_start=true 时只建题不启动，等 POST /start。
+	Flag             string `json:"flag,omitempty"`
+	TargetAuthorized bool   `json:"target_authorized,omitempty"`
+	DeferStart       bool   `json:"defer_start,omitempty"`
+	TargetOwnerID    *int64 `json:"owner_id,omitempty"`
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -1557,7 +1561,97 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "任务级拦截规则无效："+err.Error())
 		return
 	}
-	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
+	mode := strings.TrimSpace(req.Mode)
+	if mode != "" && !validTaskMode(mode) {
+		writeErr(w, 400, "mode 只能是 pentest / solve / coach")
+		return
+	}
+	if req.ChallengeCard != nil {
+		v, ok := viewerFrom(r)
+		if !ok || (!v.isOwner() && v.Role != db.RoleCoach) {
+			writeErr(w, 403, "仅 owner / 教练可创建 CTF 题目")
+			return
+		}
+		if mode == "" {
+			mode = challengeModeSolve
+		}
+		if mode == "pentest" {
+			writeErr(w, 400, "渗透模式不能携带 challenge_card")
+			return
+		}
+	} else if strings.TrimSpace(req.Flag) != "" {
+		writeErr(w, 400, "提交 flag 需要同时提供 challenge_card")
+		return
+	}
+
+	card := req.ChallengeCard
+	flagHash := ""
+	if card != nil {
+		if card.HintMode != "" && !validHintMode(card.HintMode) {
+			writeErr(w, 400, "hint_mode 只能是 teaching / hints-only / competition")
+			return
+		}
+		if mode != challengeModeCoach {
+			// spec §5.1：solve 传非空 hint_mode 一律 400，不静默丢弃。
+			if card.HintMode != "" {
+				writeErr(w, 400, "hint_mode 仅 coach 模式可设置")
+				return
+			}
+		} else if card.HintMode == "" {
+			card.HintMode = hintModeTeaching
+		}
+		flagHash = strings.TrimSpace(card.FlagHash)
+		if plain := strings.TrimSpace(req.Flag); plain != "" {
+			flagHash = flagSHA256(plain)
+		}
+		if flagHash != "" && !validFlagHash(flagHash) {
+			writeErr(w, 400, "flag_hash 必须是 64 位小写十六进制")
+			return
+		}
+		card.FlagHash = flagHash
+		card.VerifiedFlag = ""
+		card.CheckpointTotal = 0
+		if card.HintBudget <= 0 {
+			card.HintBudget = 5
+		}
+		card.ConnectionInfo = strings.TrimSpace(card.ConnectionInfo)
+	}
+
+	checkpoints := req.Checkpoints
+	if card != nil {
+		if err := validateCheckpoints(checkpoints); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		var err error
+		checkpoints, err = autoFlagCheckpoint(checkpoints, flagHash)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		card.CheckpointTotal = len(checkpoints)
+	}
+
+	connHost, connLoopback := "", false
+	if card != nil {
+		var err error
+		connHost, connLoopback, err = connectionTarget(card.ConnectionInfo)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if !req.DeferStart && connHost != "" && !connLoopback && !req.TargetAuthorized {
+		writeErr(w, 400, "远程靶机需显式授权（target_authorized=true）后才能立即启动")
+		return
+	}
+
+	description := req.Description
+	if card != nil {
+		description = injectTargetBlock(description, card.ConnectionInfo)
+	}
+
+	t, err := s.m.CreateTaskWithOptions(description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
@@ -1580,50 +1674,61 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	ownerID := int64(0)
 	if v, ok := viewerFrom(r); ok {
 		ownerID = v.ID
-	}
-	if v, ok := viewerFrom(r); ok && v.isOwner() && req.TargetOwnerID != nil && *req.TargetOwnerID > 0 {
-		ownerID = *req.TargetOwnerID
-	}
-	if ownerID > 0 {
-		if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
-			mode := strings.TrimSpace(req.Mode)
-			if mode != "" {
-				if mode != "pentest" && mode != "solve" && mode != "coach" {
-					writeErr(w, 400, "mode 只能是 pentest / solve / coach")
-					return
-				}
-			}
-			var card *db.ChallengeCard
-			if req.ChallengeCard != nil {
-				card = req.ChallengeCard
-				if card.HintBudget <= 0 {
-					card.HintBudget = 5
-				}
-				card.CheckpointTotal = len(req.Checkpoints)
-			}
-			var modePtr *string
-			if mode != "" {
-				modePtr = &mode
-			}
-			if card != nil || modePtr != nil {
-				if err := s.m.pg.SetTaskChallengeMeta(tid, card, modePtr, &ownerID); err != nil {
-					log.Printf("[task] 写 CTF 元数据失败: %v", err)
-				}
-			} else if err := s.m.pg.SetTaskOwner(tid, ownerID); err != nil {
-				log.Printf("[task] 写归属失败: %v", err)
-			}
-			if len(req.Checkpoints) > 0 {
-				if err := s.m.pg.ReplaceCheckpoints(tid, req.Checkpoints); err != nil {
-					log.Printf("[task] 写 checkpoint 失败: %v", err)
-				}
-			}
+		if v.isOwner() && req.TargetOwnerID != nil && *req.TargetOwnerID > 0 {
+			ownerID = *req.TargetOwnerID
 		}
 	}
-	log.Printf("[task] 新建任务 #%s «%s» 目标: %s", t.ID, req.Description, req.Goal)
-	// 共享的建后流程(seed + 种子意图 + 后台目标分解 + engine.Run),与 spawn_task 复用同一段。
-	// launchTask 内部异步,不阻塞 UI —— 目标分解在后台可见地进行。
-	_ = s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+	tid := mustParseInt64(t.ID)
+	cleanup := func(status int, message string) {
+		if _, derr := s.m.DeleteTask(t.ID, DeleteTaskOptions{DeleteFiles: true}); derr != nil {
+			log.Printf("[task] 回滚新任务 #%s 失败: %v", t.ID, derr)
+		}
+		writeErr(w, status, message)
+	}
+	var modePtr *string
+	if mode != "" {
+		modePtr = &mode
+	}
+	if err := s.m.pg.SetTaskChallengeMeta(tid, card, modePtr, &ownerID); err != nil {
+		cleanup(500, "写题目元数据失败: "+err.Error())
+		return
+	}
+	if card != nil && len(checkpoints) > 0 {
+		if err := s.m.pg.ReplaceCheckpoints(tid, checkpoints); err != nil {
+			cleanup(500, "写 checkpoint 失败: "+err.Error())
+			return
+		}
+	}
+	// 只有显式授权过的远程靶机才在建题时登记 scope。defer_start 未授权时
+	// 一个字节都不写，否则 start 端的「已覆盖即放行」会把授权校验绕过。
+	if card != nil && connHost != "" && !connLoopback && req.TargetAuthorized {
+		as := s.m.Assets()
+		if as == nil {
+			cleanup(503, "asset store 未启用")
+			return
+		}
+		kind, value := scopeForHost(connHost)
+		if _, err := as.AddAgentScope(tid, kind, value, "challenge target: "+connHost, "manual"); err != nil {
+			cleanup(400, "登记靶机范围失败: "+err.Error())
+			return
+		}
+	}
+	// 只记录任务 id，避免把题面里的地址/凭据写进日志。
+	log.Printf("[task] 新建任务 #%s", t.ID)
+	if !req.DeferStart {
+		if err := s.launchTask(t, taskSeedText(t, cardOrEmpty(card)), req.SeedFirstIntent != nil && *req.SeedFirstIntent); err != nil {
+			cleanup(500, "启动失败: "+err.Error())
+			return
+		}
+	}
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
+}
+
+func cardOrEmpty(card *db.ChallengeCard) db.ChallengeCard {
+	if card == nil {
+		return db.ChallengeCard{}
+	}
+	return *card
 }
 
 func (s *Server) validateTaskProfileIDs(ids []int64) error {
@@ -1759,7 +1864,7 @@ func (s *Server) llmHost() string {
 func (s *Server) seed(t *Task, text string) {
 	scheme, host, port, ok := parseTarget(text)
 	if !ok {
-		log.Printf("[seed] task %s: 未能从 %q 解析出目标 host/IP，不创建站点（请手动配置 scope）", t.ID, text)
+		log.Printf("[seed] task %s: 无法从题面/目标解析出目标 host/IP，不创建站点（请手动配置 scope）", t.ID)
 		return
 	}
 	// P0-1 guard: never treat the configured LLM gateway as a target.

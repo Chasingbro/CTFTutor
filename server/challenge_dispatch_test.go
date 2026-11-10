@@ -100,3 +100,116 @@ func doAs(t *testing.T, s *Server, tok, method, path string, body any) (int, map
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
 }
+
+func TestCreateChallengeDeferStart(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	code, out := do("POST", "/api/tasks", map[string]any{
+		"name": "web-dispatch", "description": "SSRF 题面", "goal": "拿到 flag",
+		"mode": "solve", "defer_start": true,
+		"challenge_card": map[string]any{
+			"category": "web", "difficulty": "easy",
+			"connection_info": "http://127.0.0.1:32768",
+		},
+		"flag": "flag{dispatch_ok}",
+	})
+	if code != 201 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	id := mustParseInt64(out["id"].(string))
+	t.Cleanup(func() { _ = s.m.pg.DeleteTask(id) })
+
+	task, ok := s.m.Task(out["id"].(string))
+	if !ok {
+		t.Fatal("task not registered")
+	}
+	if !strings.HasPrefix(task.Description, "[靶机地址] http://127.0.0.1:32768") {
+		t.Fatalf("target block missing: %q", task.Description)
+	}
+	card, mode, _, err := s.m.pg.TaskChallengeMeta(id)
+	if err != nil || mode != "solve" {
+		t.Fatalf("meta: %v mode=%q", err, mode)
+	}
+	if !validFlagHash(card.FlagHash) || strings.Contains(card.FlagHash, "dispatch_ok") {
+		t.Fatalf("flag must be stored as hash only: %+v", card)
+	}
+	cps, err := s.m.pg.ListCheckpoints(id)
+	if err != nil || len(cps) != 1 || cps[0].ID != "flag" {
+		t.Fatalf("auto flag checkpoint: %v %+v", err, cps)
+	}
+}
+
+func TestCreateRejectsBadModeBeforeWrite(t *testing.T) {
+	_, do := newCTFTestServer(t)
+	code, out := do("POST", "/api/tasks", map[string]any{
+		"description": "x", "goal": "y", "mode": "nope",
+	})
+	if code != 400 {
+		t.Fatalf("bad mode should be 400, got %d %v", code, out)
+	}
+}
+
+func TestCreateRemoteNeedsAuthWhenStarting(t *testing.T) {
+	_, do := newCTFTestServer(t)
+	code, out := do("POST", "/api/tasks", map[string]any{
+		"description": "x", "goal": "y", "mode": "solve", "defer_start": false,
+		"challenge_card": map[string]any{
+			"category": "web", "connection_info": "http://10.9.8.7:31337",
+		},
+	})
+	if code != 400 {
+		t.Fatalf("remote start without auth should be 400, got %d %v", code, out)
+	}
+}
+
+// 未授权的远程靶机在 defer_start 建题时也必须零 scope 写入：
+// 否则 start 端「scope 已覆盖」会直接放行，绕过 target_authorized。
+func TestCreateRemoteDeferredWritesNoScope(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	code, out := do("POST", "/api/tasks", map[string]any{
+		"description": "x", "goal": "y", "mode": "solve", "defer_start": true,
+		"challenge_card": map[string]any{
+			"category": "web", "connection_info": "http://10.9.8.7:31337",
+		},
+	})
+	if code != 201 {
+		t.Fatalf("deferred remote create: %d %v", code, out)
+	}
+	id := mustParseInt64(out["id"].(string))
+	t.Cleanup(func() { _ = s.m.pg.DeleteTask(id) })
+	rows, _ := s.m.Assets().ListTaskScope(id)
+	if len(rows) != 0 {
+		t.Fatalf("unauthorized remote must not get scope: %+v", rows)
+	}
+}
+
+func TestCreateCoachHintMode(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	code, out := do("POST", "/api/tasks", map[string]any{
+		"description": "x", "goal": "y", "mode": "coach", "defer_start": true,
+		"challenge_card": map[string]any{
+			"category": "pwn", "hint_mode": "hints-only", "connection_info": "http://127.0.0.1:9000",
+		},
+	})
+	if code != 201 {
+		t.Fatalf("coach create: %d %v", code, out)
+	}
+	id := mustParseInt64(out["id"].(string))
+	t.Cleanup(func() { _ = s.m.pg.DeleteTask(id) })
+	card, _, _, err := s.m.pg.TaskChallengeMeta(id)
+	if err != nil || card.HintMode != "hints-only" {
+		t.Fatalf("hint_mode = %q err=%v", card.HintMode, err)
+	}
+}
+
+func TestCreateRejectsHintModeOutsideCoach(t *testing.T) {
+	_, do := newCTFTestServer(t)
+	for _, hm := range []string{"teaching", "competition"} {
+		code, out := do("POST", "/api/tasks", map[string]any{
+			"description": "x", "goal": "y", "mode": "solve", "defer_start": true,
+			"challenge_card": map[string]any{"category": "web", "hint_mode": hm},
+		})
+		if code != 400 {
+			t.Fatalf("hint_mode=%s outside coach should be 400, got %d %v", hm, code, out)
+		}
+	}
+}
