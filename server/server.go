@@ -118,7 +118,13 @@ type Server struct {
 	// channel coalesces enqueue bursts; the database remains the source of truth.
 	archiveWake chan struct{}
 	archiveWG   sync.WaitGroup
-	side        *sideQuestionState
+
+	// dispatchLocks / hintLocks 把「同一任务的派发」和「同一任务的提示生成」
+	// 串行化。派发锁覆盖 scope 校验 + 状态写入 + launchTask；提示锁覆盖
+	// 闸门读取 → LLM 调用 → 写 hint 节点，否则两个并发请求会同时越过同一档。
+	dispatchLocks keyedMutex
+	hintLocks     keyedMutex
+	side          *sideQuestionState
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -1616,7 +1622,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[task] 新建任务 #%s «%s» 目标: %s", t.ID, req.Description, req.Goal)
 	// 共享的建后流程(seed + 种子意图 + 后台目标分解 + engine.Run),与 spawn_task 复用同一段。
 	// launchTask 内部异步,不阻塞 UI —— 目标分解在后台可见地进行。
-	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+	_ = s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 

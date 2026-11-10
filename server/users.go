@@ -425,6 +425,9 @@ func (s *Server) registerCTFRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/coach/assignments", s.createCoachAssignment)
 	mux.HandleFunc("DELETE /api/coach/assignments/{coach}/{trainee}", s.deleteCoachAssignment)
 
+	// 题目派发（容器网址 + 模式选择 + 引擎启动）。
+	mux.HandleFunc("POST /api/tasks/{id}/start", s.startTask)
+
 	// 题目元数据与 checkpoint（计划书 §7.1 / §5.3）。
 	mux.HandleFunc("GET /api/tasks/{id}/checkpoints", s.listCheckpoints)
 	mux.HandleFunc("POST /api/tasks/{id}/checkpoints", s.replaceCheckpoints)

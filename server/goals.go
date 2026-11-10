@@ -25,9 +25,9 @@ type goalSpec struct {
 //     分解完再 engine.Run —— 引擎在 goal 节点就绪后才启动,避免 planner 抢在 goal 之前跑的竞态。
 //
 // 异步(goroutine)所以调用方立即返回,两条路径行为一致:秒建任务、后台拆目标。
-func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
+func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) error {
 	if !s.engine.beginTaskOperation(t.ID) {
-		return
+		return fmt.Errorf("task %s is being deleted", t.ID)
 	}
 	s.seed(t, seedText)
 	if seedFirstIntent {
@@ -36,7 +36,9 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
 		log.Printf("[concurrency] task %s 启动失败: %v", t.ID, err)
+		return err
 	}
+	return nil
 }
 
 func (s *Server) startTaskEngine(t *Task) {
