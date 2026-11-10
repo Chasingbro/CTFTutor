@@ -145,6 +145,9 @@ docker compose up -d
 | 两段式导入 | `server/challenge_import.go` | preview 只解析，commit 才写库 |
 | 赛道 playbook | `skills/ctf-*/SKILL.md` | 六个赛道，绑定 worker/planner/coach |
 | 前端入口 | `web/src/app/(main)/ctf/` | 题库 / 题目详情 / 复习 / 选手 |
+| 题目录入与派发 | `server/challenge_card_api.go`、`server/challenge_dispatch.go` | `defer_start` + `POST /tasks/{id}/start`；远程靶机必须 `target_authorized` 并登记精确 host |
+| 教练提示生成 | `server/hint_generate.go` | 教练 agent 生成 + hint gate 闸门；输出含 flag 直接拒绝 |
+| CTF 权限脱敏 | `server/challenge_redact.go` | 学员看不到 probe 原文 / flag 哈希 / 探针 observed；scope 与附件写操作仅管理者 |
 
 **验证命令**：`go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`。数据库相关
 测试需要 `ARTEX_PG_DSN`；不可达时自动 skip。测试库被多次跑污染后个别用例会失败，
