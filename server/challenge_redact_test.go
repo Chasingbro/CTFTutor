@@ -68,7 +68,13 @@ func TestTraineeScoreRedactsFlagHash(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("score: %d %v", code, out)
 	}
-	card, _ := out["card"].(map[string]any)
+	card, ok := out["card"].(map[string]any)
+	if !ok {
+		t.Fatalf("score response missing card: %v", out)
+	}
+	if card["category"] != "misc" {
+		t.Fatalf("card should keep non-secret fields: %v", card)
+	}
 	if _, leaked := card["flag_hash"]; leaked {
 		t.Fatalf("trainee must not see flag_hash: %v", card)
 	}
@@ -166,5 +172,60 @@ func TestRedactedCardJSONHasNoFlagHash(t *testing.T) {
 	b, _ := json.Marshal(card)
 	if strings.Contains(string(b), "flag_hash") || strings.Contains(string(b), "verified_flag") {
 		t.Fatalf("redacted card leaks secret fields: %s", b)
+	}
+}
+
+func TestProbeHistoryRedactsForTrainee(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	taskID := seedChallenge(t, s, seedOpts{
+		Mode: "solve",
+		Card: db.ChallengeCard{Category: "web"},
+		Checkpoints: []db.Checkpoint{{
+			ID: "c1", Title: "t", Weight: 1,
+			Probe: probeJSON(map[string]any{"id": "c1", "type": "file_exists",
+				"spec": map[string]any{"path": "no-such-file"}}),
+		}},
+	})
+	if code, out := do("POST", "/api/tasks/"+taskID+"/probes/c1/run", map[string]any{}); code != 200 {
+		t.Fatalf("run probe: %d %v", code, out)
+	}
+
+	tok := traineeToken(t, s)
+	code, out := doAs(t, s, tok, "GET", "/api/tasks/"+taskID+"/probes", nil)
+	if code != 200 {
+		t.Fatalf("history: %d %v", code, out)
+	}
+	rows, _ := out["results"].([]any)
+	if len(rows) == 0 {
+		t.Fatalf("want probe history: %v", out)
+	}
+	row := rows[0].(map[string]any)
+	if _, leaked := row["observed"]; leaked {
+		t.Fatalf("trainee must not see observed: %v", row)
+	}
+	if _, leaked := row["error"]; leaked {
+		t.Fatalf("trainee must not see error: %v", row)
+	}
+
+	code, out = do("GET", "/api/tasks/"+taskID+"/probes", nil)
+	if code != 200 {
+		t.Fatalf("owner history: %d %v", code, out)
+	}
+	row = out["results"].([]any)[0].(map[string]any)
+	if _, ok := row["observed"]; !ok {
+		t.Fatalf("owner must keep observed: %v", row)
+	}
+	if _, ok := row["error"]; !ok {
+		t.Fatalf("owner must keep error: %v", row)
+	}
+}
+
+func TestTraineeCannotDeleteFile(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedChallenge(t, s, seedOpts{Mode: "solve", Card: db.ChallengeCard{Category: "web"}})
+	tok := traineeToken(t, s)
+	code, out := doAs(t, s, tok, "DELETE", "/api/tasks/"+taskID+"/files/123", nil)
+	if code != 403 {
+		t.Fatalf("trainee delete should be 403, got %d %v", code, out)
 	}
 }
