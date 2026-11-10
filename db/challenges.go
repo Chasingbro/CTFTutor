@@ -11,22 +11,28 @@ import (
 // ChallengeCard 是 tasks.challenge_card 的结构化视图（计划书 §7.1）。
 // 出题时填写；L0 摄取、L3 评分、L4 诊断都从这里取参数。
 type ChallengeCard struct {
-	Category       string  `json:"category,omitempty"`       // web/pwn/rev/crypto/misc/forensics
-	Difficulty     string  `json:"difficulty,omitempty"`     // easy/medium/hard
-	HintBudget     int     `json:"hint_budget,omitempty"`    // 默认 5
-	ShortestPath   int     `json:"shortest_path,omitempty"`  // 参考解步数；0=未标注
-	CheckpointTotal int    `json:"checkpoint_total,omitempty"`
-	Origin         string  `json:"origin,omitempty"`      // manual/ctfd/challenge_card
-	FlagRegex      string  `json:"flag_regex,omitempty"`  // 如 flag\{[^}]+\}
-	FlagHash       string  `json:"flag_hash"`             // 预期 flag 的 sha256（hex）；永不回显明文
-	Attachments    []string `json:"attachments,omitempty"`
-	ConnectionInfo string  `json:"connection_info,omitempty"`
-	Notes          string  `json:"notes,omitempty"`
+	Category        string   `json:"category,omitempty"`      // web/pwn/rev/crypto/misc/forensics
+	Difficulty      string   `json:"difficulty,omitempty"`    // easy/medium/hard
+	HintBudget      int      `json:"hint_budget,omitempty"`   // 默认 5
+	ShortestPath    int      `json:"shortest_path,omitempty"` // 参考解步数；0=未标注
+	CheckpointTotal int      `json:"checkpoint_total,omitempty"`
+	Origin          string   `json:"origin,omitempty"`     // manual/ctfd/challenge_card
+	FlagRegex       string   `json:"flag_regex,omitempty"` // 如 flag\{[^}]+\}
+	FlagHash        string   `json:"flag_hash,omitempty"`  // 预期 flag 的 sha256（hex）；永不回显明文
+	Attachments     []string `json:"attachments,omitempty"`
+	ConnectionInfo  string   `json:"connection_info,omitempty"`
+	Notes           string   `json:"notes,omitempty"`
 	// ShortestPathSource 记录最短路径来源：manual / derived（D10 自动推导待确认）。
 	ShortestPathSource string `json:"shortest_path_source,omitempty"`
 	// VerifiedFlag 只在 flag_match 探针判定通过后写入，供 writeup 输出（计划书 §7.7）。
 	// 未验证的候选值永不落库；学员侧的接口也不回显它。
 	VerifiedFlag string `json:"verified_flag,omitempty"`
+	// HintMode 只在 coach 模式有意义：teaching / hints-only / competition。
+	// solve / pentest 一律留空，避免同一字段出现两套语义。
+	HintMode string `json:"hint_mode,omitempty"`
+	// DispatchedAt / DispatchedBy 记录首次派发（含 coach 只派发不启动引擎）。
+	DispatchedAt string `json:"dispatched_at,omitempty"`
+	DispatchedBy int64  `json:"dispatched_by,omitempty"`
 }
 
 // Checkpoint 是题目的一步可判定进度（计划书 §5.3）。以 fact 节点 +
