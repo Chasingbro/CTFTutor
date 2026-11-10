@@ -10,7 +10,7 @@ import (
 )
 
 // GET /api/tasks/{id}/challenge-card — 题目详情页的一次性聚合读取。
-// 学员拿到脱敏后的 card 与 checkpoint；管理者额外拿到 probe 原文与范围行。
+// 学员拿到脱敏后的 card、checkpoint 视图与提示历史；管理者的额外信息是 probe 原文。
 func (s *Server) getChallengeCard(w http.ResponseWriter, r *http.Request) {
 	task, ok := s.taskForRequest(w, r)
 	if !ok {
@@ -115,8 +115,11 @@ func mergeChallengeCard(old, in db.ChallengeCard, mode string) (db.ChallengeCard
 		if !validFlagHash(in.FlagHash) {
 			return out, fmt.Errorf("flag_hash 必须是 64 位小写十六进制")
 		}
+		// 重发同一哈希不是「换 flag」，不能顺手作废 writeup 依赖的已验证明文。
+		if in.FlagHash != old.FlagHash {
+			out.VerifiedFlag = ""
+		}
 		out.FlagHash = in.FlagHash
-		out.VerifiedFlag = ""
 	}
 	if out.HintBudget <= 0 {
 		out.HintBudget = 5
@@ -167,8 +170,8 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "已派发或已运行的任务不能切换模式")
 		return
 	}
-	if oldMode == "pentest" && req.ChallengeCard != nil {
-		writeErr(w, 400, "渗透任务不能设置 challenge_card")
+	if oldMode == "pentest" && (req.ChallengeCard != nil || strings.TrimSpace(req.Flag) != "") {
+		writeErr(w, 400, "渗透任务不能设置 challenge_card 或 flag")
 		return
 	}
 	// spec §5.6：靶机地址建题后不可修改——换地址等于换目标，
@@ -191,7 +194,9 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 	flagHash := merged.FlagHash
 	if plain := strings.TrimSpace(req.Flag); plain != "" {
 		flagHash = flagSHA256(plain)
-		merged.VerifiedFlag = ""
+		if flagHash != old.FlagHash {
+			merged.VerifiedFlag = ""
+		}
 	}
 	if flagHash != "" && !validFlagHash(flagHash) {
 		writeErr(w, 400, "flag_hash 必须是 64 位小写十六进制")
@@ -249,6 +254,15 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	card, mode, _, _ := s.m.pg.TaskChallengeMeta(taskID)
+	respCps := []db.Checkpoint{}
+	if nextCps != nil {
+		respCps = *nextCps
+	} else if list, lerr := s.m.pg.ListCheckpoints(taskID); lerr == nil {
+		respCps = list
+	}
+	if respCps == nil {
+		respCps = []db.Checkpoint{}
+	}
 	// 响应不返回 flag_hash / verified_flag（spec §5.6 末条）。
-	writeJSON(w, 200, map[string]any{"challenge_card": redactChallengeCard(card), "mode": mode, "checkpoints": nextCps})
+	writeJSON(w, 200, map[string]any{"challenge_card": redactChallengeCard(card), "mode": mode, "checkpoints": respCps})
 }
