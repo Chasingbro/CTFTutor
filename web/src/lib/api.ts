@@ -28,10 +28,13 @@ import type {
   ConvTokenSummary,
   CoverageAssetRefs,
   CoverageGraphData,
+  CtfChallengeAggregate,
+  CtfChallengeCard,
   CtfChallengeFile,
   CtfCheckpoint,
   CtfDiagnosis,
   CtfDueReview,
+  CtfHint,
   CtfHintGate,
   CtfHintRequest,
   CtfImportPreview,
@@ -275,6 +278,12 @@ export const api = {
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
     interceptRules?: AssetInterceptRuleInput[];
+    mode?: "solve" | "coach";
+    challengeCard?: Omit<CtfChallengeCard, "dispatched_at" | "dispatched_by" | "checkpoint_total">;
+    checkpoints?: CtfCheckpoint[];
+    flag?: string;
+    targetAuthorized?: boolean;
+    deferStart?: boolean;
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -289,6 +298,12 @@ export const api = {
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = 后端归一到默认 600(10min)
       coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭资产覆盖度功能
       intercept_rules: input.interceptRules ?? [], // 任务级资产拦截规则
+      mode: input.mode ?? "",
+      challenge_card: input.challengeCard ?? null,
+      checkpoints: input.checkpoints ?? [],
+      flag: input.flag ?? "",
+      target_authorized: input.targetAuthorized ?? false,
+      defer_start: input.deferStart ?? false,
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
@@ -1343,6 +1358,54 @@ export const api = {
     get<{ files: CtfChallengeFile[] }>(`/tasks/${taskId}/files`).then((r) => r.files ?? []),
   challengeFileUrl: (taskId: string, fileId: number) => `/api/tasks/${taskId}/files/${fileId}/download`,
   deleteChallengeFile: (taskId: string, fileId: number) => del<{ ok: boolean }>(`/tasks/${taskId}/files/${fileId}`),
+  // 题目详情聚合读取（包含脱敏后的 card、checkpoint、scope、提示历史）。
+  taskChallengeCard: (taskId: string) => get<CtfChallengeAggregate>(`/tasks/${taskId}/challenge-card`),
+  // 合并更新题目；flag 只传明文，后端负责哈希。
+  // checkpoint 不从编辑表单提交：CtfCheckpoint 是「定义 + 判定状态」的混合视图，
+  // 回传会把 pass/evaluated 与 probe 原文一起塞回去，后端只接受纯定义。
+  updateChallengeCard: (
+    taskId: string,
+    body: {
+      challenge_card?: Partial<CtfChallengeCard>;
+      mode?: "solve" | "coach";
+      flag?: string;
+    },
+  ) =>
+    post<{ challenge_card: CtfChallengeCard; mode: string; checkpoints?: CtfCheckpoint[] | null }>(
+      `/tasks/${taskId}/challenge-card`,
+      body,
+    ),
+  // 唯一派发入口。coach + start_engine=false 只登记派发。
+  startTask: (
+    taskId: string,
+    body: { start_engine?: boolean; target_authorized?: boolean; seed_first_intent?: boolean },
+  ) =>
+    post<{ started: boolean; dispatched: boolean; engine_started: boolean; mode: string }>(
+      `/tasks/${taskId}/start`,
+      body,
+    ),
+  // 由教练 agent 生成一条提示（受闸门约束）。
+  generateHint: (taskId: string, body: { level: number; checkpoint_id?: string; confirm_l4?: boolean }) =>
+    post<{ hint: CtfHint; gate: CtfHintGate }>(`/tasks/${taskId}/hints/generate`, body),
+  uploadChallengeFile: async (
+    taskId: string,
+    file: File,
+    role: "material" | "answer" | "solve_script" = "material",
+  ) => {
+    if (MOCK) return null;
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("role", role);
+    const token = getToken();
+    const r = await fetch(`/api/tasks/${taskId}/files`, {
+      method: "POST",
+      body: fd,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body?.error || `上传失败(${r.status})`);
+    return body.file as CtfChallengeFile;
+  },
 
   // 两段式导入
   previewChallengeImport: (payload: unknown) =>

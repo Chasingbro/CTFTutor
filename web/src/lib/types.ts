@@ -39,6 +39,10 @@ export interface Task {
   mode?: "pentest" | "solve" | "coach";
   /** challenge_card.category（web/pwn/rev/crypto/misc/forensics）。 */
   challenge_category?: string;
+  /** 题库列表展示用；由列表/详情 handler 填入。 */
+  challenge_connection?: string;
+  challenge_hint_mode?: "teaching" | "hints-only" | "competition";
+  challenge_dispatched_at?: string;
   source_task_ids?: string[]; // directly related tasks inherited as read-only context
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
@@ -1628,6 +1632,8 @@ export interface CtfCheckpoint {
   pass: boolean;
   evaluated: boolean;
   probe?: unknown;
+  /** 探针类型；学员能看到类型，看不到 probe 原文。 */
+  probe_type?: CtfProbeType | "";
 }
 
 export type CtfProbeType = "file_exists" | "output_matches" | "predicate" | "flag_match" | "port_open";
@@ -1672,6 +1678,11 @@ export interface CtfChallengeCard {
   connection_info?: string;
   notes?: string;
   shortest_path_source?: string;
+  verified_flag?: string;
+  /** 仅 coach 模式有意义。 */
+  hint_mode?: "teaching" | "hints-only" | "competition";
+  dispatched_at?: string;
+  dispatched_by?: number;
 }
 
 export type CtfBottleneckType = "T" | "K" | "R" | "X" | "unknown";
@@ -1693,6 +1704,39 @@ export interface CtfHintGate {
   saw_l4: boolean;
   /** 40 = 已封顶（看过 L4 或预算耗尽）。 */
   cci_cap: number;
+  /** 已释放的提示历史；旧后端可能不返回。 */
+  hints?: CtfHint[];
+}
+
+export interface CtfHint {
+  id: number;
+  level: number;
+  text: string;
+  unlocks: string[];
+  created_at: string;
+}
+
+export interface CtfScopeRow {
+  id: number;
+  kind: string;
+  domain?: string;
+  net?: string;
+  value?: string;
+  source: string;
+  reason?: string;
+}
+
+/** 题目详情页的聚合响应（GET /api/tasks/{id}/challenge-card）。 */
+export interface CtfChallengeAggregate {
+  task: Task;
+  challenge: CtfChallengeCard;
+  mode: "pentest" | "solve" | "coach";
+  can_manage: boolean;
+  has_flag: boolean;
+  scope: CtfScopeRow[];
+  checkpoints: CtfCheckpoint[];
+  hint_gate: CtfHintGate;
+  hints: CtfHint[];
 }
 
 export interface CtfHintRequest {
