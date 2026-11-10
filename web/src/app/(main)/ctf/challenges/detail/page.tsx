@@ -31,16 +31,20 @@ export default function CtfChallengeDetailPage() {
   // useSearchParams 必须位于 Suspense 边界内才能静态导出。
   return (
     <React.Suspense fallback={null}>
-      <CtfChallengeDetailContent />
+      <CtfChallengeDetailRoute />
     </React.Suspense>
   );
 }
 
-function CtfChallengeDetailContent() {
-  // 静态导出（output: export）不支持动态路由，与 findings 详情页一致改用 ?id=。
+// 静态导出（output: export）不支持动态路由，与 findings 详情页一致改用 ?id=。
+// key 让同一路由换 id 时整体重挂载：授权勾选、checkpoint 选择等一次性状态不会串题。
+function CtfChallengeDetailRoute() {
   const searchParams = useSearchParams();
   const taskId = searchParams.get("id") ?? "";
+  return <CtfChallengeDetailContent key={taskId} taskId={taskId} />;
+}
 
+function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
   const [agg, setAgg] = React.useState<CtfChallengeAggregate | null>(null);
   const [files, setFiles] = React.useState<CtfChallengeFile[]>([]);
   const [score, setScore] = React.useState<CtfScoreResponse | null>(null);
@@ -172,6 +176,7 @@ function CtfChallengeDetailContent() {
   const dispatched = Boolean(challenge.dispatched_at);
   // 派发并启动后 status 离开 created；「仅登记派发」仍停在 created，此时还能编辑。
   const started = task.status !== "created";
+  const terminal = task.status === "done" || task.status === "failed" || task.status === "timeout";
   const ctfMode = agg.mode === "solve" || agg.mode === "coach";
 
   return (
@@ -333,6 +338,7 @@ function CtfChallengeDetailContent() {
                 const disabled =
                   !next ||
                   busy === `hint-${lv}` ||
+                  terminal ||
                   gate.exhausted ||
                   (lv === 4 && !confirmL4) ||
                   // 后端要求已派发且有 checkpoint 才生成提示。
@@ -393,21 +399,23 @@ function CtfChallengeDetailContent() {
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
-          <div className="flex items-center gap-2">
-            <Input
-              type="file"
-              disabled={busy === "upload"}
-              onChange={(e) => {
-                void upload(e.target.files?.[0] ?? null);
-                e.target.value = "";
-              }}
-            />
-            {busy === "upload" ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <Upload className="size-4 text-muted-foreground" />
-            )}
-          </div>
+          {agg.can_manage ? (
+            <div className="flex items-center gap-2">
+              <Input
+                type="file"
+                disabled={busy === "upload"}
+                onChange={(e) => {
+                  void upload(e.target.files?.[0] ?? null);
+                  e.target.value = "";
+                }}
+              />
+              {busy === "upload" ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Upload className="size-4 text-muted-foreground" />
+              )}
+            </div>
+          ) : null}
           {files.length === 0 ? (
             <p className="text-sm text-muted-foreground">暂无附件。</p>
           ) : (
