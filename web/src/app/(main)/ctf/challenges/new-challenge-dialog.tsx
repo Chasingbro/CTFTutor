@@ -71,6 +71,7 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
     setAuthorized(false);
     setStartEngine(false);
     setFlag("");
+    setFile(null);
     setError("");
     setCreatedId("");
   };
