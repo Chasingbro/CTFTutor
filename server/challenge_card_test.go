@@ -112,8 +112,67 @@ func TestConnectionTarget(t *testing.T) {
 	if err != nil || host != "10.1.2.3" || loopback {
 		t.Fatalf("remote ip parse: %q %v %v", host, loopback, err)
 	}
+	host, loopback, err = connectionTarget("nc 10.1.2.3 31337")
+	if err != nil || host != "10.1.2.3" || loopback {
+		t.Fatalf("nc remote parse: %q %v %v", host, loopback, err)
+	}
+	host, loopback, err = connectionTarget("nc ::1 31337")
+	if err != nil || host != "::1" || !loopback {
+		t.Fatalf("nc ipv6 loopback parse: %q %v %v", host, loopback, err)
+	}
 	if _, _, err := connectionTarget("这不是一个地址"); err == nil {
 		t.Fatal("unparseable connection must fail")
+	}
+}
+
+func TestParseTargetForms(t *testing.T) {
+	cases := []struct {
+		in     string
+		scheme string
+		host   string
+		port   int
+		ok     bool
+	}{
+		{"nc 1.2.3.4 31337", "http", "1.2.3.4", 31337, true},
+		{"NC EXAMPLE.COM 8443", "https", "example.com", 8443, true},
+		{"1.2.3.4:31337", "http", "1.2.3.4", 31337, true},
+		{"https://example.com/x", "https", "example.com", 443, true},
+		{"http://1.2.3.4:31337/path", "http", "1.2.3.4", 31337, true},
+		{"[::1]:8080", "http", "::1", 8080, true},
+		{"http://[::1]:8080", "http", "::1", 8080, true},
+		{"nc ::1 31337", "http", "::1", 31337, true},
+		{"nc 1.2.3.4", "", "", 0, false},
+		{"这不是一个地址", "", "", 0, false},
+	}
+	for _, c := range cases {
+		scheme, host, port, ok := parseTarget(c.in)
+		if ok != c.ok {
+			t.Fatalf("parseTarget(%q) ok = %v, want %v", c.in, ok, c.ok)
+		}
+		if !c.ok {
+			continue
+		}
+		if scheme != c.scheme || host != c.host || port != c.port {
+			t.Fatalf("parseTarget(%q) = (%q, %q, %d), want (%q, %q, %d)",
+				c.in, scheme, host, port, c.scheme, c.host, c.port)
+		}
+	}
+}
+
+func TestNormalizeConnectionInfo(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"nc 1.2.3.4 31337", "1.2.3.4:31337"},
+		{"nc ::1 31337", "[::1]:31337"},
+		{"nc [::1] 31337", "[::1]:31337"},
+		{"http://127.0.0.1:8080", "http://127.0.0.1:8080"},
+		{"  10.1.2.3:31337  ", "10.1.2.3:31337"},
+		{"nc 1.2.3.4", "nc 1.2.3.4"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := normalizeConnectionInfo(c.in); got != c.want {
+			t.Fatalf("normalizeConnectionInfo(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
 

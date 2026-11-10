@@ -68,6 +68,19 @@ func TestStartRemoteRegistersScope(t *testing.T) {
 	}
 }
 
+func TestStartTraineeNotFound(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedChallenge(t, s, seedOpts{
+		Mode: "coach",
+		Card: db.ChallengeCard{Category: "web", ConnectionInfo: "http://127.0.0.1:8080"},
+	})
+	// spec §5.2：可见但非管理者的学员拿不到 403，而是与不存在同样的 404。
+	code, out := doAs(t, s, traineeToken(t, s), "POST", "/api/tasks/"+taskID+"/start", map[string]any{"start_engine": false})
+	if code != 404 {
+		t.Fatalf("trainee start should be 404, got %d %v", code, out)
+	}
+}
+
 func TestStartRejectsNonChallengeTask(t *testing.T) {
 	s, do := newCTFTestServer(t)
 	task, err := s.m.CreateTask("pentest", "goal", nil, 0, 0)

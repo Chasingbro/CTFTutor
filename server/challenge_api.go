@@ -102,6 +102,10 @@ func (s *Server) replaceCheckpoints(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	taskID := mustParseInt64(task.ID)
+	// 与 startTask 共用同一把每任务锁：checkpoint 总数写回也走整卡更新，
+	// 不能覆盖并发派发/验证刚写入的字段。
+	unlock := s.dispatchLocks.lock(taskID)
+	defer unlock()
 	if err := s.m.pg.ReplaceCheckpoints(taskID, req.Checkpoints); err != nil {
 		writeErr(w, 500, "保存失败: "+err.Error())
 		return
@@ -261,6 +265,10 @@ func (s *Server) recordVerifiedFlag(taskID int64, overrideValue string, p probe.
 	if value == "" {
 		return
 	}
+	// 与 startTask 共用同一把每任务锁：verified_flag 的整卡写回不能覆盖并发
+	// 派发状态，也不能用旧 flag_hash 覆盖并发 reflag。
+	unlock := s.dispatchLocks.lock(taskID)
+	defer unlock()
 	card, mode, ownerID, err := s.m.pg.TaskChallengeMeta(taskID)
 	if err != nil {
 		return
@@ -555,7 +563,10 @@ func (s *Server) taskScore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"score": bd, "checkpoints": in.Checkpoints, "card": redactChallengeCard(in.Card)})
+	writeJSON(w, 200, map[string]any{
+		"score": bd, "checkpoints": in.Checkpoints,
+		"card": redactChallengeCard(in.Card, s.isChallengeManager(r, taskID)),
+	})
 }
 
 // ---------- 诊断（计划书 §7.5） ----------

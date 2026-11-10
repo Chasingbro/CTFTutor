@@ -93,7 +93,8 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
 	}
 	taskID := mustParseInt64(task.ID)
 	if !s.isChallengeManager(r, taskID) {
-		writeErr(w, http.StatusForbidden, "仅 owner / 教练可派发任务")
+		// spec §5.2：非管理者一律 404，不暴露任务是否存在。
+		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
 	}
 	var req startTaskReq

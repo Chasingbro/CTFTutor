@@ -53,12 +53,15 @@ func TestTraineeCheckpointsHideProbe(t *testing.T) {
 }
 
 func TestTraineeScoreRedactsFlagHash(t *testing.T) {
-	s, _ := newCTFTestServer(t)
+	s, do := newCTFTestServer(t)
 	// 评分要求至少一条 checkpoint（否则 409），这里补一条只为让接口回 200，
 	// 断言仍然是「评分响应里的 card 不得出现 flag_hash」。
 	taskID := seedChallenge(t, s, seedOpts{
 		Mode: "solve",
-		Card: db.ChallengeCard{Category: "misc", FlagHash: flagSHA256("flag{score}"), ShortestPath: 1},
+		Card: db.ChallengeCard{
+			Category: "misc", FlagHash: flagSHA256("flag{score}"), ShortestPath: 1,
+			VerifiedFlag: "flag{score}", FlagRegex: `flag\{[^}]+\}`, Notes: "参考解法：z3",
+		},
 		Checkpoints: []db.Checkpoint{{
 			ID: "flag", Title: "提交 flag", Weight: 1,
 		}},
@@ -75,8 +78,26 @@ func TestTraineeScoreRedactsFlagHash(t *testing.T) {
 	if card["category"] != "misc" {
 		t.Fatalf("card should keep non-secret fields: %v", card)
 	}
+	for _, key := range []string{"flag_hash", "verified_flag", "flag_regex", "notes"} {
+		if _, leaked := card[key]; leaked {
+			t.Fatalf("trainee must not see %s: %v", key, card)
+		}
+	}
+
+	// 同一份卡片的管理者视角：注释与过滤器可见，flag_hash 永不回显。
+	code, out = do("GET", "/api/tasks/"+taskID+"/score", nil)
+	if code != 200 {
+		t.Fatalf("owner score: %d %v", code, out)
+	}
+	card = out["card"].(map[string]any)
+	if card["notes"] != "参考解法：z3" || card["flag_regex"] != `flag\{[^}]+\}` {
+		t.Fatalf("owner score must keep notes/flag_regex: %v", card)
+	}
+	if card["verified_flag"] != "flag{score}" {
+		t.Fatalf("owner score must keep verified_flag: %v", card)
+	}
 	if _, leaked := card["flag_hash"]; leaked {
-		t.Fatalf("trainee must not see flag_hash: %v", card)
+		t.Fatalf("owner score must not see flag_hash: %v", card)
 	}
 }
 
@@ -168,7 +189,7 @@ func TestOwnerCheckpointsKeepProbe(t *testing.T) {
 func TestRedactedCardJSONHasNoFlagHash(t *testing.T) {
 	card := redactChallengeCard(db.ChallengeCard{
 		Category: "web", FlagHash: flagSHA256("flag{x}"), VerifiedFlag: "flag{x}",
-	})
+	}, false)
 	b, _ := json.Marshal(card)
 	if strings.Contains(string(b), "flag_hash") || strings.Contains(string(b), "verified_flag") {
 		t.Fatalf("redacted card leaks secret fields: %s", b)

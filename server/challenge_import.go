@@ -280,7 +280,7 @@ func (s *Server) commitChallengeImport(w http.ResponseWriter, r *http.Request) {
 		}
 		card := db.ChallengeCard{
 			Category: ch.Category, Difficulty: ch.Difficulty, HintBudget: ch.HintBudget,
-			Origin: ch.Source, ConnectionInfo: strings.TrimSpace(ch.ConnectionInfo),
+			Origin: ch.Source, ConnectionInfo: normalizeConnectionInfo(ch.ConnectionInfo),
 			ShortestPath: ch.ShortestPath, ShortestPathSource: "manual",
 			FlagHash: flagHash, HintMode: hintMode,
 		}

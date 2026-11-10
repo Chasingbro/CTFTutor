@@ -53,9 +53,9 @@ func (s *Server) getChallengeCard(w http.ResponseWriter, r *http.Request) {
 			scope = rows
 		}
 	}
-	// card 对所有人脱敏：flag 哈希没有展示价值，has_flag 已足以提示
-	// 「本题是否已设 flag」。管理者的额外信息是 probe 原文与 scope 行。
-	viewCard := redactChallengeCard(card)
+	// flag 哈希对所有人隐藏：has_flag 已足以提示「本题是否已设 flag」。
+	// 解法备注与 flag 过滤器只给管理者，checkpoint 的 probe 原文与 scope 行同理。
+	viewCard := redactChallengeCard(card, manager)
 	out := map[string]any{
 		"task":        taskDTO(task, s.resolvedTaskStatus(task)),
 		"challenge":   viewCard,
@@ -138,6 +138,10 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 	if !s.ensureManager(w, r, taskID, "仅 owner / 教练可修改题目") {
 		return
 	}
+	// 与 startTask 共用同一把每任务锁：整卡读改写期间不允许并发派发写入
+	// dispatched_at / dispatched_by，否则写回会用旧卡把它们抹掉。
+	unlock := s.dispatchLocks.lock(taskID)
+	defer unlock()
 	var req struct {
 		ChallengeCard *db.ChallengeCard `json:"challenge_card,omitempty"`
 		Mode          string            `json:"mode,omitempty"`
@@ -263,6 +267,6 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 	if respCps == nil {
 		respCps = []db.Checkpoint{}
 	}
-	// 响应不返回 flag_hash / verified_flag（spec §5.6 末条）。
-	writeJSON(w, 200, map[string]any{"challenge_card": redactChallengeCard(card), "mode": mode, "checkpoints": respCps})
+	// 响应不返回 flag_hash / verified_flag（spec §5.6 末条），但保留 notes 等可编辑字段。
+	writeJSON(w, 200, map[string]any{"challenge_card": redactChallengeCardAfterWrite(card), "mode": mode, "checkpoints": respCps})
 }

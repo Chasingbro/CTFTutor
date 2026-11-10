@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -91,12 +92,17 @@ func TestChallengeCardTraineeForbidden(t *testing.T) {
 }
 
 func TestAggregateHidesFlagForTrainee(t *testing.T) {
-	s, _ := newCTFTestServer(t)
+	s, do := newCTFTestServer(t)
 	taskID := seedChallenge(t, s, seedOpts{
 		Mode: "coach",
-		Card: db.ChallengeCard{Category: "pwn", HintBudget: 4, FlagHash: flagSHA256("flag{agg}")},
+		Card: db.ChallengeCard{
+			Category: "pwn", HintBudget: 4, FlagHash: flagSHA256("flag{agg}"),
+			VerifiedFlag: "flag{agg}", FlagRegex: `flag\{[^}]+\}`,
+			Notes: "参考解法：sqlmap",
+		},
 	})
-	code, out := doAs(t, s, traineeToken(t, s), "GET", "/api/tasks/"+taskID+"/challenge-card", nil)
+	tok := traineeToken(t, s)
+	code, out := doAs(t, s, tok, "GET", "/api/tasks/"+taskID+"/challenge-card", nil)
 	if code != 200 {
 		t.Fatalf("aggregate: %d %v", code, out)
 	}
@@ -107,11 +113,29 @@ func TestAggregateHidesFlagForTrainee(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing challenge object: %v", out)
 	}
-	if _, leaked := ch["flag_hash"]; leaked {
-		t.Fatalf("aggregate leaks flag_hash: %v", ch)
+	for _, key := range []string{"flag_hash", "verified_flag", "flag_regex", "notes"} {
+		if _, leaked := ch[key]; leaked {
+			t.Fatalf("aggregate leaks %s to trainee: %v", key, ch)
+		}
 	}
 	if out["has_flag"] != true {
 		t.Fatalf("has_flag should still be true: %v", out)
+	}
+
+	// spec §5.3：管理者仍能看到解法备注与过滤器，但 flag_hash 对谁都不回显。
+	code, out = do("GET", "/api/tasks/"+taskID+"/challenge-card", nil)
+	if code != 200 {
+		t.Fatalf("owner aggregate: %d %v", code, out)
+	}
+	ownerCard, _ := out["challenge"].(map[string]any)
+	if ownerCard["notes"] != "参考解法：sqlmap" || ownerCard["flag_regex"] != `flag\{[^}]+\}` {
+		t.Fatalf("owner must keep notes/flag_regex: %v", ownerCard)
+	}
+	if ownerCard["verified_flag"] != "flag{agg}" {
+		t.Fatalf("owner must keep verified_flag: %v", ownerCard)
+	}
+	if _, leaked := ownerCard["flag_hash"]; leaked {
+		t.Fatalf("owner must not see flag_hash: %v", ownerCard)
 	}
 }
 
@@ -164,6 +188,41 @@ func TestChallengeCardSameFlagKeepsVerifiedFlag(t *testing.T) {
 	card, _, _, err = s.m.pg.TaskChallengeMeta(mustParseInt64(taskID))
 	if err != nil || card.VerifiedFlag != "" {
 		t.Fatalf("verified_flag should clear on real change: %v %+v", err, card)
+	}
+}
+
+// 整卡写回不得抹掉并发派发写入的 dispatched_at：锁内串行化后，
+// 无论 start 与卡片编辑谁先执行，最终都必须留下派发状态。
+func TestConcurrentDispatchAndCardEditKeepsDispatched(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	for i := 0; i < 6; i++ {
+		taskID := seedChallenge(t, s, seedOpts{
+			Mode: "coach",
+			Card: db.ChallengeCard{Category: "web", ConnectionInfo: "http://127.0.0.1:8080"},
+		})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			// 并发下返回码不作断言，最终以 DB 里的派发状态为准。
+			do("POST", "/api/tasks/"+taskID+"/start", map[string]any{"start_engine": false})
+		}()
+		go func() {
+			defer wg.Done()
+			do("POST", "/api/tasks/"+taskID+"/challenge-card", map[string]any{
+				"challenge_card": map[string]any{"notes": "concurrent"},
+			})
+		}()
+		wg.Wait()
+
+		code, out := do("GET", "/api/tasks/"+taskID+"/challenge-card", nil)
+		if code != 200 {
+			t.Fatalf("iter %d aggregate: %d %v", i, code, out)
+		}
+		ch, _ := out["challenge"].(map[string]any)
+		if ts, _ := ch["dispatched_at"].(string); ts == "" {
+			t.Fatalf("iter %d lost dispatched_at after concurrent card edit: %v", i, ch)
+		}
 	}
 }
 

@@ -1617,7 +1617,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		if card.HintBudget <= 0 {
 			card.HintBudget = 5
 		}
-		card.ConnectionInfo = strings.TrimSpace(card.ConnectionInfo)
+		card.ConnectionInfo = normalizeConnectionInfo(card.ConnectionInfo)
 	}
 
 	checkpoints := req.Checkpoints
@@ -1798,13 +1798,17 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	reURL    = regexp.MustCompile(`https?://[^\s'"]+`)
-	reIPPort = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
-	reDomain = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
+	reURL         = regexp.MustCompile(`https?://[^\s'"]+`)
+	reNC          = regexp.MustCompile(`(?i)^\s*nc\s+(\S+)\s+(\d{1,5})\s*$`)
+	reNCLead      = regexp.MustCompile(`(?i)^\s*nc\s`)
+	reBracketIPv6 = regexp.MustCompile(`^\s*\[([0-9a-fA-F:]+)\](?::(\d{1,5}))?\s*$`)
+	reIPPort      = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
+	reDomain      = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
 )
 
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
-// full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
+// nc host port, bracket IPv6[:port], full URLs, IP[:port] and domain[:port].
+// ok=false when nothing parseable.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
 	text = strings.TrimSpace(text)
 	if m := reURL.FindString(text); m != "" {
@@ -1814,6 +1818,27 @@ func parseTarget(text string) (scheme, host string, port int, ok bool) {
 			port = portOr(u.Port(), defaultPort(scheme))
 			return scheme, host, port, true
 		}
+	}
+	if m := reNC.FindStringSubmatch(text); m != nil {
+		host = strings.Trim(strings.ToLower(m[1]), "[]")
+		port = portOr(m[2], 0)
+		if host == "" || port <= 0 {
+			return "", "", 0, false
+		}
+		return schemeForPort(port), host, port, true
+	}
+	if reNCLead.MatchString(text) {
+		// 半截的 nc 形式（缺端口、端口非数字）不能退化成 IP[:port]：端口未知
+		// 不是 80，宁可返回解析失败。
+		return "", "", 0, false
+	}
+	if m := reBracketIPv6.FindStringSubmatch(text); m != nil {
+		host = strings.ToLower(m[1])
+		if m[2] == "" {
+			return "https", host, 443, true
+		}
+		port = portOr(m[2], 443)
+		return schemeForPort(port), host, port, true
 	}
 	if m := reIPPort.FindStringSubmatch(text); m != nil {
 		host = m[1]

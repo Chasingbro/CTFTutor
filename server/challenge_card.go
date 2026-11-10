@@ -146,6 +146,28 @@ func autoFlagCheckpoint(cps []db.Checkpoint, flagHash string) ([]db.Checkpoint, 
 	}), nil
 }
 
+// normalizeConnectionInfo 把连接信息收敛成写库的统一形态：`nc host port` →
+// `host:port`（IPv6 补方括号）；URL / 已是 host:port / 纯 host 只去首尾空白。
+func normalizeConnectionInfo(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	m := reNC.FindStringSubmatch(raw)
+	if m == nil {
+		return raw
+	}
+	host := strings.Trim(strings.ToLower(m[1]), "[]")
+	port := portOr(m[2], 0)
+	if host == "" || port <= 0 {
+		return raw
+	}
+	if strings.Contains(host, ":") {
+		return fmt.Sprintf("[%s]:%d", host, port)
+	}
+	return fmt.Sprintf("%s:%d", host, port)
+}
+
 // connectionTarget 只从连接信息里提取主机；空连接信息不算错误。
 // loopback 用 probe.AllowedTarget 判定，保证「本机免声明」与探针侧同源。
 func connectionTarget(conn string) (host string, loopback bool, err error) {

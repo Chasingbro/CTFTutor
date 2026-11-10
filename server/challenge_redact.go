@@ -7,10 +7,21 @@ import (
 	"github.com/Autumn-27/artex/probe"
 )
 
-// redactChallengeCard 去掉只应留在服务端的字段。flag 明文校验值永不回显；
-// flag 哈希对学员没有意义，也不该成为「猜答案」的旁路信息。
-func redactChallengeCard(card db.ChallengeCard) db.ChallengeCard {
+// redactChallengeCard 返回对外可见的卡片：flag_hash 永不返回（只给 has_flag）；
+// verified_flag / flag_regex / notes 仅管理者可见（spec §5.3）。
+func redactChallengeCard(card db.ChallengeCard, manager bool) db.ChallengeCard {
 	card.FlagHash = ""
+	if !manager {
+		card.VerifiedFlag = ""
+		card.FlagRegex = ""
+		card.Notes = ""
+	}
+	return card
+}
+
+// redactChallengeCardAfterWrite 用于写接口响应：spec §5.6 要求连 verified_flag 也不返回。
+func redactChallengeCardAfterWrite(card db.ChallengeCard) db.ChallengeCard {
+	card = redactChallengeCard(card, true)
 	card.VerifiedFlag = ""
 	return card
 }
