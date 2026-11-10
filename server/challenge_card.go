@@ -240,9 +240,13 @@ func (s *Server) hintHistory(task *Task) []hintHistoryItem {
 		if payload.Level <= 0 {
 			payload.Level = 1
 		}
+		unlocks := payload.Unlocks
+		if unlocks == nil {
+			unlocks = []string{}
+		}
 		out = append(out, hintHistoryItem{
 			ID: n.ID, Level: payload.Level, Text: payload.Text,
-			Unlocks: payload.Unlocks, CreatedAt: n.CreatedAt,
+			Unlocks: unlocks, CreatedAt: n.CreatedAt,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

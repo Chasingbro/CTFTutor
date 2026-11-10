@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -133,3 +134,39 @@ func TestChallengeCardFlagHashJSON(t *testing.T) {
 }
 
 func probeParse(raw json.RawMessage) (probe.Probe, error) { return probe.Parse(raw) }
+
+// TestHintHistoryUnlocksNotNull 覆盖历史提示节点缺 unlocks 字段的情况：
+// 接口必须输出 []，否则前端 h.unlocks.join(...) 会因 null 崩溃。
+func TestHintHistoryUnlocksNotNull(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	task, err := s.m.CreateTask("hint history", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteTask(id) })
+	exp := s.m.pg.Exploration(task.ExpID)
+	if exp == nil {
+		t.Fatal("exploration store unavailable")
+	}
+	if _, err := exp.AddNode(db.KindHint, map[string]any{"text": "旧提示", "level": 1}, 0, "consumed", "coach_agent", nil); err != nil {
+		t.Fatal(err)
+	}
+	items := s.hintHistory(task)
+	if len(items) != 1 {
+		t.Fatalf("hint history len = %d, want 1", len(items))
+	}
+	if items[0].Unlocks == nil {
+		t.Fatalf("unlocks must not be nil: %+v", items[0])
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"unlocks":null`) {
+		t.Fatalf("api output must not contain null unlocks: %s", b)
+	}
+}
