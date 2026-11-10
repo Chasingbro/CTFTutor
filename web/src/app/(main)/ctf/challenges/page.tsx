@@ -11,6 +11,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { api } from "@/lib/api";
 import type { CtfImportPreview, Task } from "@/lib/types";
 
+import { NewChallengeDialog } from "./new-challenge-dialog";
+
 /**
  * 题库页（计划书 A7 / E1）。
  *
@@ -87,9 +89,12 @@ export default function CtfChallengesPage() {
             只显示 CTF 题目（mode = solve / coach）。渗透测试任务仍在「任务」页。
           </p>
         </div>
-        <Button variant="outline" onClick={() => void load()} disabled={loading}>
-          {loading ? <Loader2 className="size-4 animate-spin" /> : null} 刷新
-        </Button>
+        <div className="flex items-center gap-2">
+          <NewChallengeDialog onCreated={() => void load()} />
+          <Button variant="outline" onClick={() => void load()} disabled={loading}>
+            {loading ? <Loader2 className="size-4 animate-spin" /> : null} 刷新
+          </Button>
+        </div>
       </header>
 
       {error ? (
@@ -192,9 +197,18 @@ function ChallengeList({ loading, tasks }: { loading: boolean; tasks: Task[] }) 
               </Link>
               <span className="font-normal text-muted-foreground text-xs">
                 {t.mode} · {t.challenge_category || t.category_name || "未分类"}
+                {t.challenge_hint_mode ? ` · ${t.challenge_hint_mode}` : ""} · {t.status}
               </span>
             </CardTitle>
-            <CardDescription className="line-clamp-2">{t.goal}</CardDescription>
+            <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="line-clamp-2">{t.goal}</span>
+              {t.challenge_connection ? <span className="font-mono text-xs">{t.challenge_connection}</span> : null}
+              {t.challenge_dispatched_at ? (
+                <span className="text-xs">已派发 {t.challenge_dispatched_at}</span>
+              ) : (
+                <span className="text-amber-600 text-xs">未派发</span>
+              )}
+            </CardDescription>
           </CardHeader>
         </Card>
       ))}
