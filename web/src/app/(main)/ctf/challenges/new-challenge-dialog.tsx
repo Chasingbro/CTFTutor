@@ -52,6 +52,7 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
   const [file, setFile] = React.useState<File | null>(null);
   const [authorized, setAuthorized] = React.useState(false);
   const [startEngine, setStartEngine] = React.useState(false);
+  const [createdId, setCreatedId] = React.useState("");
 
   const reset = () => {
     setName("");
@@ -62,6 +63,16 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
     setAuthorized(false);
     setStartEngine(false);
     setError("");
+    setCreatedId("");
+  };
+
+  // 关闭弹窗时清掉「一次性授权」与明文 flag：靶机 A 的授权不能带到靶机 B。
+  const resetForClose = () => {
+    setAuthorized(false);
+    setStartEngine(false);
+    setFlag("");
+    setError("");
+    setCreatedId("");
   };
 
   const create = async (dispatch: boolean) => {
@@ -71,42 +82,52 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
     }
     setBusy(dispatch ? "dispatch" : "save");
     setError("");
+    // 上一轮已经建好题（附件或派发失败后重试）时只重试后续步骤，避免重复建题。
+    let taskId = createdId;
     try {
-      const task = await api.createTask({
-        name: name.trim(),
-        description,
-        goal: goal.trim() || "拿到 flag",
-        mode,
-        deferStart: true,
-        flag: flag.trim() || undefined,
-        challengeCard: {
-          category,
-          difficulty,
-          hint_budget: hintBudget,
-          connection_info: connection.trim() || undefined,
-          hint_mode: mode === "coach" ? hintMode : undefined,
-        },
-      });
-      if (file && file.size > 0) {
-        try {
-          await api.uploadChallengeFile(task.id, file);
-        } catch (e) {
-          // 任务已落库：把列表刷新出来，并在弹窗里留下可读提示，不静默丢失附件。
-          setError(`题目已建（#${task.id}），但附件上传失败：${errorText(e)}；请到题目详情页重新上传`);
-          onCreated();
-          return;
+      if (!taskId) {
+        const task = await api.createTask({
+          name: name.trim(),
+          description,
+          goal: goal.trim() || "拿到 flag",
+          mode,
+          deferStart: true,
+          flag: flag.trim() || undefined,
+          challengeCard: {
+            category,
+            difficulty,
+            hint_budget: hintBudget,
+            connection_info: connection.trim() || undefined,
+            hint_mode: mode === "coach" ? hintMode : undefined,
+          },
+        });
+        taskId = task.id;
+        setCreatedId(task.id);
+        // 任务已落库就先刷新列表：后续任一步失败，这道题也不会「消失」。
+        onCreated();
+        if (file && file.size > 0) {
+          try {
+            await api.uploadChallengeFile(task.id, file);
+          } catch (e) {
+            setError(`题目已建（#${task.id}），但附件上传失败：${errorText(e)}；请到题目详情页重新上传`);
+            return;
+          }
         }
       }
       if (dispatch) {
-        const res = await api.startTask(task.id, {
-          // solve 一律启动引擎；coach 由勾选框决定。
-          start_engine: mode === "solve" ? true : startEngine,
-          target_authorized: authorized,
-        });
-        // coach 不启动引擎是预期行为；solve 请求了引擎却没启动才是异常。
-        if (mode === "solve" && !res.engine_started) {
-          setError(`已建题 #${task.id}，但引擎未启动，请到题目详情页重试派发`);
-          onCreated();
+        try {
+          const res = await api.startTask(taskId, {
+            // solve 一律启动引擎；coach 由勾选框决定。
+            start_engine: mode === "solve" ? true : startEngine,
+            target_authorized: authorized,
+          });
+          // coach 不启动引擎是预期行为；solve 请求了引擎却没启动才是异常。
+          if (mode === "solve" && !res.engine_started) {
+            setError(`已建题 #${taskId}，但引擎未启动，请到题目详情页重试派发`);
+            return;
+          }
+        } catch (e) {
+          setError(`已建题 #${taskId}，派发失败：${errorText(e)}；可到题目详情页重试派发`);
           return;
         }
       }
@@ -125,7 +146,7 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
       open={open}
       onOpenChange={(v) => {
         setOpen(v);
-        if (!v) setError("");
+        if (!v) resetForClose();
       }}
     >
       <DialogTrigger asChild>
