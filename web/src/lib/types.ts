@@ -1621,17 +1621,21 @@ export interface InterceptExecution {
 
 // ---- CTF 教学（计划书 §7） ----
 
-/** 题目的一个可判定进度（前端展示用）。 */
-export interface CtfCheckpoint {
+/** checkpoint 的纯定义形状：建题、导入提交与写入响应使用，不含判定状态。 */
+export interface CtfCheckpointDef {
   id: string;
   title: string;
   weight: number;
   concept?: string;
   order?: number;
+  probe?: unknown;
+}
+
+/** 题目的一个可判定进度（前端展示用）。 */
+export interface CtfCheckpoint extends CtfCheckpointDef {
   /** 最近一次探针是否通过；evaluated=false 表示从未跑过探针。 */
   pass: boolean;
   evaluated: boolean;
-  probe?: unknown;
   /** 探针类型；学员能看到类型，看不到 probe 原文。 */
   probe_type?: CtfProbeType | "";
 }
@@ -1767,7 +1771,7 @@ export interface CtfImportPreview {
   value?: number;
   files?: string[];
   hint_budget: number;
-  checkpoints?: CtfCheckpoint[];
+  checkpoints?: CtfCheckpointDef[];
   warnings?: string[];
   source: "ctfd" | "challenge_card";
 }

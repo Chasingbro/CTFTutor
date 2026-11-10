@@ -32,6 +32,7 @@ import type {
   CtfChallengeCard,
   CtfChallengeFile,
   CtfCheckpoint,
+  CtfCheckpointDef,
   CtfDiagnosis,
   CtfDueReview,
   CtfHint,
@@ -279,8 +280,11 @@ export const api = {
     coverageEnabled?: boolean;
     interceptRules?: AssetInterceptRuleInput[];
     mode?: "solve" | "coach";
-    challengeCard?: Omit<CtfChallengeCard, "dispatched_at" | "dispatched_by" | "checkpoint_total">;
-    checkpoints?: CtfCheckpoint[];
+    challengeCard?: Omit<
+      CtfChallengeCard,
+      "dispatched_at" | "dispatched_by" | "checkpoint_total" | "origin" | "shortest_path_source" | "verified_flag"
+    >;
+    checkpoints?: CtfCheckpointDef[];
     flag?: string;
     targetAuthorized?: boolean;
     deferStart?: boolean;
@@ -1336,7 +1340,8 @@ export const api = {
   // 题目 checkpoint 定义与最近一次探针状态。
   taskCheckpoints: (taskId: string) =>
     get<{ checkpoints: CtfCheckpoint[] }>(`/tasks/${taskId}/checkpoints`).then((r) => r.checkpoints ?? []),
-  replaceTaskCheckpoints: (taskId: string, checkpoints: CtfCheckpoint[]) =>
+  // 写入侧只接收纯定义；GET 视图混有 pass/evaluated，回传会丢字段。
+  replaceTaskCheckpoints: (taskId: string, checkpoints: CtfCheckpointDef[]) =>
     post<{ ok: boolean; count: number }>(`/tasks/${taskId}/checkpoints`, { checkpoints }),
   // 执行一条探针并落历史。
   runProbe: (taskId: string, probeId: string, value?: string) =>
@@ -1361,8 +1366,8 @@ export const api = {
   // 题目详情聚合读取（包含脱敏后的 card、checkpoint、scope、提示历史）。
   taskChallengeCard: (taskId: string) => get<CtfChallengeAggregate>(`/tasks/${taskId}/challenge-card`),
   // 合并更新题目；flag 只传明文，后端负责哈希。
-  // checkpoint 不从编辑表单提交：CtfCheckpoint 是「定义 + 判定状态」的混合视图，
-  // 回传会把 pass/evaluated 与 probe 原文一起塞回去，后端只接受纯定义。
+  // checkpoint 不从编辑表单提交：GET 视图混有 pass/evaluated，学员视图还没有
+  // probe 原文，整块回传会让后端静默丢掉探针定义；改 checkpoint 走 replaceTaskCheckpoints。
   updateChallengeCard: (
     taskId: string,
     body: {
@@ -1371,7 +1376,7 @@ export const api = {
       flag?: string;
     },
   ) =>
-    post<{ challenge_card: CtfChallengeCard; mode: string; checkpoints?: CtfCheckpoint[] | null }>(
+    post<{ challenge_card: CtfChallengeCard; mode: string; checkpoints?: CtfCheckpointDef[] | null }>(
       `/tasks/${taskId}/challenge-card`,
       body,
     ),
