@@ -170,7 +170,9 @@ func (s *Server) getHintGate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "读取提示状态失败: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, gate.summary())
+	out := gate.summary()
+	out["hints"] = s.hintHistory(task)
+	writeJSON(w, 200, out)
 }
 
 // POST /api/tasks/{id}/hint-gate/request — 选手请求下一级提示。
@@ -180,6 +182,8 @@ func (s *Server) requestHint(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	unlock := s.hintLocks.lock(mustParseInt64(task.ID))
+	defer unlock()
 	var req HintRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "请求格式错误")

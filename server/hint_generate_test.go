@@ -1,0 +1,97 @@
+package server
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Autumn-27/artex/db"
+)
+
+func TestPickHintCheckpoint(t *testing.T) {
+	cps := []db.Checkpoint{{ID: "c1"}, {ID: "c2"}, {ID: "c3"}}
+	latest := map[string]bool{"c1": true}
+	cp, err := pickHintCheckpoint(cps, latest, "")
+	if err != nil || cp.ID != "c2" {
+		t.Fatalf("first pending: %v %+v", err, cp)
+	}
+	cp, err = pickHintCheckpoint(cps, latest, "c3")
+	if err != nil || cp.ID != "c3" {
+		t.Fatalf("requested: %v %+v", err, cp)
+	}
+	if _, err := pickHintCheckpoint(cps, latest, "missing"); err == nil {
+		t.Fatal("unknown checkpoint must fail")
+	}
+	allDone := map[string]bool{"c1": true, "c2": true, "c3": true}
+	cp, err = pickHintCheckpoint(cps, allDone, "")
+	if err != nil || cp.ID != "c1" {
+		t.Fatalf("all passed fallback: %v %+v", err, cp)
+	}
+	if _, err := pickHintCheckpoint(nil, nil, ""); err == nil {
+		t.Fatal("no checkpoints must fail")
+	}
+}
+
+func TestCleanHintText(t *testing.T) {
+	card := db.ChallengeCard{FlagRegex: `flag\{[^}]+\}`}
+	got, err := cleanHintText("```\n先观察 URL 参数\n```", card)
+	if err != nil || got != "先观察 URL 参数" {
+		t.Fatalf("fence strip: %q %v", got, err)
+	}
+	if _, err := cleanHintText("答案就是 flag{abc}", card); err == nil {
+		t.Fatal("flag-like output must be rejected")
+	}
+	if _, err := cleanHintText("   ", card); err == nil {
+		t.Fatal("blank output must be rejected")
+	}
+	long := strings.Repeat("啊", 1300)
+	got, err = cleanHintText(long, card)
+	if err != nil || len([]rune(got)) != 1200 {
+		t.Fatalf("length cap: %d %v", len([]rune(got)), err)
+	}
+}
+
+func TestHintMentionsFlag(t *testing.T) {
+	if !hintMentionsFlag("试试 flag{abc}", db.ChallengeCard{}) {
+		t.Fatal("generic flag pattern must match")
+	}
+	if !hintMentionsFlag("答案是 CTF{x}", db.ChallengeCard{}) {
+		t.Fatal("ctf pattern must match")
+	}
+	if !hintMentionsFlag("提交 flag{real}", db.ChallengeCard{VerifiedFlag: "flag{real}"}) {
+		t.Fatal("verified flag must match")
+	}
+	if !hintMentionsFlag("形如 flag{...}", db.ChallengeCard{FlagRegex: `flag\{[^}]+\}`}) {
+		t.Fatal("flag_regex must match")
+	}
+	if hintMentionsFlag("先看响应头", db.ChallengeCard{}) {
+		t.Fatal("clean text must pass")
+	}
+}
+
+// 学员就是提示请求者（与 requestHint 权限一致）：能访问任务即可请求；
+// 未派发时应在调用 LLM 之前被 409 拦下，而不是按角色 403。
+func TestGenerateHintRequiresDispatch(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedChallenge(t, s, seedOpts{
+		Mode:        "coach",
+		Card:        db.ChallengeCard{Category: "web", HintBudget: 3},
+		Checkpoints: []db.Checkpoint{{ID: "c1", Title: "找到入口", Weight: 1}},
+	})
+	code, out := doAs(t, s, traineeToken(t, s), "POST", "/api/tasks/"+taskID+"/hints/generate", map[string]any{"level": 1})
+	if code != 409 {
+		t.Fatalf("undispatched generate should be 409 (not 403), got %d %v", code, out)
+	}
+}
+
+func TestGenerateHintRejectsNonCoach(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	taskID := seedChallenge(t, s, seedOpts{
+		Mode:        "solve",
+		Card:        db.ChallengeCard{Category: "web", HintBudget: 3, DispatchedAt: "2026-11-10T00:00:00Z"},
+		Checkpoints: []db.Checkpoint{{ID: "c1", Title: "找到入口", Weight: 1}},
+	})
+	code, out := do("POST", "/api/tasks/"+taskID+"/hints/generate", map[string]any{"level": 1})
+	if code != 409 {
+		t.Fatalf("solve generate should be 409, got %d %v", code, out)
+	}
+}

@@ -445,6 +445,7 @@ func (s *Server) registerCTFRoutes(mux *http.ServeMux) {
 	// hint ladder 闸门（计划书 §6.2）。
 	mux.HandleFunc("GET /api/tasks/{id}/hint-gate", s.getHintGate)
 	mux.HandleFunc("POST /api/tasks/{id}/hint-gate/request", s.requestHint)
+	mux.HandleFunc("POST /api/tasks/{id}/hints/generate", s.generateHint)
 
 	// 评分与诊断（计划书 §7.4 / §7.5）。
 	mux.HandleFunc("GET /api/tasks/{id}/score", s.taskScore)
