@@ -1,6 +1,8 @@
 package server
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -57,10 +59,10 @@ func TestHintMentionsFlag(t *testing.T) {
 	if !hintMentionsFlag("答案是 CTF{x}", db.ChallengeCard{}) {
 		t.Fatal("ctf pattern must match")
 	}
-	if !hintMentionsFlag("提交 flag{real}", db.ChallengeCard{VerifiedFlag: "flag{real}"}) {
+	if !hintMentionsFlag("提交 HTB{real_flag_123}", db.ChallengeCard{VerifiedFlag: "HTB{real_flag_123}"}) {
 		t.Fatal("verified flag must match")
 	}
-	if !hintMentionsFlag("形如 flag{...}", db.ChallengeCard{FlagRegex: `flag\{[^}]+\}`}) {
+	if !hintMentionsFlag("形如 HTB{...}", db.ChallengeCard{FlagRegex: `HTB\{[^}]+\}`}) {
 		t.Fatal("flag_regex must match")
 	}
 	if hintMentionsFlag("先看响应头", db.ChallengeCard{}) {
@@ -93,5 +95,31 @@ func TestGenerateHintRejectsNonCoach(t *testing.T) {
 	code, out := do("POST", "/api/tasks/"+taskID+"/hints/generate", map[string]any{"level": 1})
 	if code != 409 {
 		t.Fatalf("solve generate should be 409, got %d %v", code, out)
+	}
+}
+
+func TestCleanHintTextRejectsFlagAtTruncationBoundary(t *testing.T) {
+	// flag 跨过 1200 rune 的截断线：截断后只剩 `flag{abc`，通用正则要求闭合会漏判。
+	text := strings.Repeat("啊", hintMaxRunes-5) + "flag{abc}"
+	if _, err := cleanHintText(text, db.ChallengeCard{}); err == nil {
+		t.Fatal("flag straddling the truncation boundary must be rejected")
+	}
+}
+
+func TestCleanHintTextRejectIsRetryable(t *testing.T) {
+	if _, err := cleanHintText("答案就是 flag{x}", db.ChallengeCard{}); !errors.Is(err, errHintRejected) {
+		t.Fatalf("flag output must be a retryable rejection: %v", err)
+	}
+	if _, err := cleanHintText("   ", db.ChallengeCard{}); !errors.Is(err, errHintRejected) {
+		t.Fatalf("blank output must be a retryable rejection: %v", err)
+	}
+}
+
+func TestShouldRetryHint(t *testing.T) {
+	if shouldRetryHint(errors.New("provider down")) {
+		t.Fatal("provider failure must not retry")
+	}
+	if !shouldRetryHint(fmt.Errorf("wrap: %w", errHintRejected)) {
+		t.Fatal("wrapped rejection should retry")
 	}
 }

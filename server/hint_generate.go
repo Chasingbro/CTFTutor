@@ -23,6 +23,10 @@ const (
 	hintCallTimeout = 30 * time.Second
 )
 
+// errHintRejected 标记「模型输出不可用」。只有这一类错误值得重试一次；
+// provider / 网络故障重试只会让请求耗时翻倍，还会附上一句误导性的纠正语。
+var errHintRejected = errors.New("hint rejected")
+
 // hintOutputRules 是每次生成都追加的硬约束；教练人格与三档语义来自 coach 提示词本身。
 const hintOutputRules = `
 ━━ 本次输出约束 ━━
@@ -132,13 +136,15 @@ func cleanHintText(raw string, card db.ChallengeCard) (string, error) {
 	}
 	text = strings.TrimSpace(strings.Trim(text, "`"))
 	if text == "" {
-		return "", errors.New("模型返回了空提示")
+		return "", fmt.Errorf("%w: 模型返回了空提示", errHintRejected)
+	}
+	// 必须先查完整文本：截断可能把 flag 切成 `flag{abc`，此时通用正则（要求闭合）
+	// 与全串包含都失配，半截 flag 会漏进提示。
+	if hintMentionsFlag(text, card) {
+		return "", fmt.Errorf("%w: 模型输出包含 flag，已拒绝", errHintRejected)
 	}
 	if len([]rune(text)) > hintMaxRunes {
 		text = string([]rune(text)[:hintMaxRunes])
-	}
-	if hintMentionsFlag(text, card) {
-		return "", errors.New("模型输出包含 flag，已拒绝")
 	}
 	return text, nil
 }
@@ -201,6 +207,10 @@ func hintLLMStatus(err error) int {
 		return http.StatusServiceUnavailable
 	}
 	return http.StatusBadGateway
+}
+
+func shouldRetryHint(err error) bool {
+	return err != nil && errors.Is(err, errHintRejected)
 }
 
 type generateHintReq struct {
@@ -300,7 +310,7 @@ func (s *Server) generateHint(w http.ResponseWriter, r *http.Request) {
 	text, err := call(sysPrompt)
 	if err != nil {
 		// 只在「输出不合法」时重试一次；provider 故障直接报错，避免双倍耗时。
-		if ctx.Err() == nil && !isTaskLLMRuntimeError(err) {
+		if ctx.Err() == nil && shouldRetryHint(err) {
 			text, err = call(sysPrompt + "\n上一次输出包含 flag 或不可用内容。这次绝对不要输出任何 flag 字符串。")
 		}
 	}
