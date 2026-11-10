@@ -19,18 +19,21 @@ import (
 
 // challengeImportPreview 是一条待确认的导入结果。
 type challengeImportPreview struct {
-	Name           string              `json:"name"`
-	Category       string              `json:"category"`
-	CategoryRaw    string              `json:"category_raw,omitempty"`
-	Description    string              `json:"description"`
-	ConnectionInfo string              `json:"connection_info,omitempty"`
-	Value          int                 `json:"value,omitempty"`
-	Files          []string            `json:"files,omitempty"`
-	HintBudget     int                 `json:"hint_budget"`
-	Checkpoints    []db.Checkpoint     `json:"checkpoints,omitempty"`
-	ShortestPath   int                 `json:"shortest_path,omitempty"`
-	Goal           string              `json:"goal,omitempty"`
-	Warnings       []string            `json:"warnings,omitempty"`
+	Name           string          `json:"name"`
+	Category       string          `json:"category"`
+	CategoryRaw    string          `json:"category_raw,omitempty"`
+	Description    string          `json:"description"`
+	ConnectionInfo string          `json:"connection_info,omitempty"`
+	Value          int             `json:"value,omitempty"`
+	Files          []string        `json:"files,omitempty"`
+	HintBudget     int             `json:"hint_budget"`
+	Checkpoints    []db.Checkpoint `json:"checkpoints,omitempty"`
+	ShortestPath   int             `json:"shortest_path,omitempty"`
+	Difficulty     string          `json:"difficulty,omitempty"`
+	FlagHash       string          `json:"flag_hash,omitempty"`
+	HintMode       string          `json:"hint_mode,omitempty"`
+	Goal           string          `json:"goal,omitempty"`
+	Warnings       []string        `json:"warnings,omitempty"`
 	// Source 记录这条预览来自哪种 schema：ctfd / challenge_card。
 	Source string `json:"source"`
 }
@@ -47,14 +50,17 @@ type ctfdChallenge struct {
 
 // nativeChallenge 是原生 ChallengeCard schema（含 checkpoint / hints）。
 type nativeChallenge struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Category    string         `json:"category"`
-	Description string         `json:"description"`
-	HintBudget  int            `json:"hint_budget"`
-	ShortestPath int           `json:"shortest_path"`
-	Checkpoints []db.Checkpoint `json:"checkpoints"`
-	ConnectionInfo string      `json:"connection_info"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Category       string          `json:"category"`
+	Description    string          `json:"description"`
+	HintBudget     int             `json:"hint_budget"`
+	ShortestPath   int             `json:"shortest_path"`
+	Difficulty     string          `json:"difficulty"`
+	FlagHash       string          `json:"flag_hash"`
+	HintMode       string          `json:"hint_mode"`
+	Checkpoints    []db.Checkpoint `json:"checkpoints"`
+	ConnectionInfo string          `json:"connection_info"`
 }
 
 // canonicalCategory 把自由文本赛道名映射到六个标准值。计划书 §12.3 明确
@@ -139,6 +145,15 @@ func parseOneChallenge(body []byte) (challengeImportPreview, error) {
 		}
 		if p.HintBudget <= 0 {
 			p.HintBudget = 5
+		}
+		p.Difficulty, p.FlagHash, p.HintMode = n.Difficulty, n.FlagHash, n.HintMode
+		if p.FlagHash != "" && !validFlagHash(p.FlagHash) {
+			p.Warnings = append(p.Warnings, "flag_hash 不是 64 位小写十六进制，已忽略")
+			p.FlagHash = ""
+		}
+		if p.HintMode != "" && !validHintMode(p.HintMode) {
+			p.Warnings = append(p.Warnings, "hint_mode 无效，已忽略")
+			p.HintMode = ""
 		}
 		for _, cp := range p.Checkpoints {
 			if strings.TrimSpace(cp.ID) == "" {
@@ -241,19 +256,58 @@ func (s *Server) commitChallengeImport(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "题目名称不能为空")
 			return
 		}
+		hintMode := strings.TrimSpace(ch.HintMode)
+		if hintMode != "" && !validHintMode(hintMode) {
+			rollback()
+			writeErr(w, 400, "hint_mode 只能是 teaching / hints-only / competition")
+			return
+		}
+		if mode != challengeModeCoach {
+			if hintMode != "" && hintMode != hintModeTeaching {
+				rollback()
+				writeErr(w, 400, "hint_mode 仅 coach 模式可设置")
+				return
+			}
+			hintMode = ""
+		} else if hintMode == "" {
+			hintMode = hintModeTeaching
+		}
+		flagHash := strings.TrimSpace(ch.FlagHash)
+		if flagHash != "" && !validFlagHash(flagHash) {
+			rollback()
+			writeErr(w, 400, "flag_hash 必须是 64 位小写十六进制")
+			return
+		}
 		card := db.ChallengeCard{
-			Category: ch.Category, HintBudget: ch.HintBudget,
-			Origin: ch.Source, ConnectionInfo: ch.ConnectionInfo,
+			Category: ch.Category, Difficulty: ch.Difficulty, HintBudget: ch.HintBudget,
+			Origin: ch.Source, ConnectionInfo: strings.TrimSpace(ch.ConnectionInfo),
 			ShortestPath: ch.ShortestPath, ShortestPathSource: "manual",
+			FlagHash: flagHash, HintMode: hintMode,
+		}
+		if card.HintBudget <= 0 {
+			card.HintBudget = 5
 		}
 		// 名称走 TaskCreateOptions.Name，description 用题面正文——两者不能混。
 		desc := strings.TrimSpace(ch.Description)
 		if desc == "" {
 			desc = ch.Name
 		}
+		desc = injectTargetBlock(desc, card.ConnectionInfo)
 		goal := strings.TrimSpace(ch.Goal)
 		if goal == "" {
 			goal = "拿到 flag"
+		}
+		checkpoints := ch.Checkpoints
+		if err := validateCheckpoints(checkpoints); err != nil {
+			rollback()
+			writeErr(w, 400, err.Error())
+			return
+		}
+		checkpoints, err := autoFlagCheckpoint(checkpoints, flagHash)
+		if err != nil {
+			rollback()
+			writeErr(w, 400, err.Error())
+			return
 		}
 		task, err := s.m.CreateTaskWithOptions(desc, goal, db.TaskCreateOptions{Name: ch.Name})
 		if err != nil {
@@ -262,7 +316,7 @@ func (s *Server) commitChallengeImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		taskID := mustParseInt64(task.ID)
-		card.CheckpointTotal = len(ch.Checkpoints)
+		card.CheckpointTotal = len(checkpoints)
 		if err := s.m.pg.SetTaskChallengeMeta(taskID, &card, &mode, &v.ID); err != nil {
 			if _, derr := s.m.DeleteTask(task.ID, DeleteTaskOptions{}); derr != nil {
 				log.Printf("[import] 清理 %d 失败: %v", taskID, derr)
@@ -271,8 +325,8 @@ func (s *Server) commitChallengeImport(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, "写题目元数据失败: "+err.Error())
 			return
 		}
-		if len(ch.Checkpoints) > 0 {
-			if err := s.m.pg.ReplaceCheckpoints(taskID, ch.Checkpoints); err != nil {
+		if len(checkpoints) > 0 {
+			if err := s.m.pg.ReplaceCheckpoints(taskID, checkpoints); err != nil {
 				if _, derr := s.m.DeleteTask(task.ID, DeleteTaskOptions{}); derr != nil {
 					log.Printf("[import] 清理 %d 失败: %v", taskID, derr)
 				}
