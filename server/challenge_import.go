@@ -286,50 +286,6 @@ func (s *Server) commitChallengeImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]any{"created": created, "count": len(created)})
 }
 
-// POST /api/tasks/{id}/challenge-card — 手工填写 / 修改题目元数据（手填主路径）。
-func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
-	task, ok := s.taskForRequest(w, r)
-	if !ok {
-		return
-	}
-	v, _ := viewerFrom(r)
-	if !v.isOwner() && !s.canAccessTask(r, mustParseInt64(task.ID)) {
-		writeErr(w, 403, "无权修改该题目")
-		return
-	}
-	var req struct {
-		Card  db.ChallengeCard `json:"challenge_card"`
-		Mode  string           `json:"mode,omitempty"`
-		Checkpoints []db.Checkpoint `json:"checkpoints,omitempty"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "请求格式错误")
-		return
-	}
-	taskID := mustParseInt64(task.ID)
-	var modePtr *string
-	if req.Mode != "" {
-		if req.Mode != "pentest" && req.Mode != "solve" && req.Mode != "coach" {
-			writeErr(w, 400, "mode 只能是 pentest / solve / coach")
-			return
-		}
-		modePtr = &req.Mode
-	}
-	req.Card.CheckpointTotal = len(req.Checkpoints)
-	if err := s.m.pg.SetTaskChallengeMeta(taskID, &req.Card, modePtr, nil); err != nil {
-		writeErr(w, 500, "保存失败: "+err.Error())
-		return
-	}
-	if req.Checkpoints != nil {
-		if err := s.m.pg.ReplaceCheckpoints(taskID, req.Checkpoints); err != nil {
-			writeErr(w, 500, "保存 checkpoint 失败: "+err.Error())
-			return
-		}
-	}
-	card, mode, _, _ := s.m.pg.TaskChallengeMeta(taskID)
-	writeJSON(w, 200, map[string]any{"challenge_card": card, "mode": mode})
-}
-
 // readLimitedBody 读取请求体并限制大小，避免超大导入打爆内存。
 func readLimitedBody(r *http.Request, limit int64) ([]byte, error) {
 	if r.Body == nil {

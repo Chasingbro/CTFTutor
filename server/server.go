@@ -1087,6 +1087,9 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
 			card, m, _, _ := s.m.PG().TaskChallengeMeta(tid)
 			dto.Mode, dto.ChallengeCategory = m, card.Category
+			dto.ChallengeConnection = card.ConnectionInfo
+			dto.ChallengeHintMode = card.HintMode
+			dto.ChallengeDispatchedAt = card.DispatchedAt
 		}
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		metric := metrics[t.ExpID]
@@ -1937,6 +1940,9 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
 		card, m, _, _ := s.m.PG().TaskChallengeMeta(tid)
 		dto.Mode, dto.ChallengeCategory = m, card.Category
+		dto.ChallengeConnection = card.ConnectionInfo
+		dto.ChallengeHintMode = card.HintMode
+		dto.ChallengeDispatchedAt = card.DispatchedAt
 	}
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
 	applyTaskArchiveBlocker(&dto, archiveBlockers)

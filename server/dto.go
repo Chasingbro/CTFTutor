@@ -67,6 +67,10 @@ type TaskDTO struct {
 	// 否归入某个 task_categories 分类无关。
 	Mode              string `json:"mode,omitempty"`
 	ChallengeCategory string `json:"challenge_category,omitempty"`
+	// 题库列表展示用；由列表/详情 handler 从 challenge_card 填入。
+	ChallengeConnection   string `json:"challenge_connection,omitempty"`
+	ChallengeHintMode     string `json:"challenge_hint_mode,omitempty"`
+	ChallengeDispatchedAt string `json:"challenge_dispatched_at,omitempty"`
 }
 
 // FindingSeverityDTO 是任务列表里按严重度分档的漏洞计数（严重/高/中/低）。

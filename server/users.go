@@ -458,6 +458,7 @@ func (s *Server) registerCTFRoutes(mux *http.ServeMux) {
 	// 题库导入与手工填表（计划书 §12.3 / E1）。
 	mux.HandleFunc("POST /api/challenges/import/preview", s.previewChallengeImport)
 	mux.HandleFunc("POST /api/challenges/import/commit", s.commitChallengeImport)
+	mux.HandleFunc("GET /api/tasks/{id}/challenge-card", s.getChallengeCard)
 	mux.HandleFunc("POST /api/tasks/{id}/challenge-card", s.setChallengeCard)
 
 	// 知识节点与复习调度（计划书 §7.6）。
