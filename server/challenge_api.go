@@ -63,15 +63,11 @@ func (s *Server) listCheckpoints(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "读取探针状态失败: "+err.Error())
 		return
 	}
+	manager := s.isChallengeManager(r, taskID)
 	out := make([]map[string]any, 0, len(cps))
 	for _, cp := range cps {
 		pass, seen := latest[cp.ID]
-		out = append(out, map[string]any{
-			"id": cp.ID, "title": cp.Title, "weight": cp.Weight,
-			"concept": cp.Concept, "order": cp.Order,
-			"pass": pass, "evaluated": seen,
-			"probe": cp.Probe,
-		})
+		out = append(out, checkpointView(cp, pass, seen, manager))
 	}
 	writeJSON(w, 200, map[string]any{"checkpoints": out})
 }
@@ -202,8 +198,11 @@ func (s *Server) runProbe(w http.ResponseWriter, r *http.Request) {
 	if row != nil {
 		out["result_id"] = row.ID
 	}
-	// 指导模式下探针结果不回显给学生（计划书 §3.1）。
-	if _, mode, _, _ := s.m.pg.TaskChallengeMeta(taskID); mode == "coach" {
+	// 探针细节只对 owner / 教练回显：solve 模式学员同样不能看到 observed/error。
+	if !s.isChallengeManager(r, taskID) {
+		out["observed"] = "（探针细节仅 owner / 教练可见）"
+		out["error"] = ""
+	} else if _, mode, _, _ := s.m.pg.TaskChallengeMeta(taskID); mode == challengeModeCoach {
 		out["observed"] = "（指导模式不回显探针细节）"
 	}
 	writeJSON(w, 200, out)
@@ -282,7 +281,8 @@ func (s *Server) listProbeResults(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "读取探针历史失败: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"results": rows})
+	manager := s.isChallengeManager(r, mustParseInt64(task.ID))
+	writeJSON(w, 200, map[string]any{"results": probeResultViews(rows, manager)})
 }
 
 // ---------- 附件管理（计划书 §7.2） ----------
@@ -291,6 +291,9 @@ func (s *Server) listProbeResults(w http.ResponseWriter, r *http.Request) {
 func (s *Server) uploadChallengeFile(w http.ResponseWriter, r *http.Request) {
 	task, ok := s.taskForRequest(w, r)
 	if !ok {
+		return
+	}
+	if !s.ensureManager(w, r, mustParseInt64(task.ID), "仅 owner / 教练可上传题目附件") {
 		return
 	}
 	taskID := mustParseInt64(task.ID)
@@ -427,6 +430,9 @@ func (s *Server) deleteChallengeFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.ensureManager(w, r, mustParseInt64(task.ID), "仅 owner / 教练可删除题目附件") {
+		return
+	}
 	fid, ok := pathInt(r, "fid")
 	if !ok {
 		writeErr(w, 400, "附件 id 无效")
@@ -549,7 +555,7 @@ func (s *Server) taskScore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"score": bd, "checkpoints": in.Checkpoints, "card": in.Card})
+	writeJSON(w, 200, map[string]any{"score": bd, "checkpoints": in.Checkpoints, "card": redactChallengeCard(in.Card)})
 }
 
 // ---------- 诊断（计划书 §7.5） ----------

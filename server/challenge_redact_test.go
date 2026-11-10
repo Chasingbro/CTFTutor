@@ -1,0 +1,170 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"mime/multipart"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Autumn-27/artex/db"
+)
+
+// traineeToken 复用 owner 的 user 行（id=1）但声明 trainee 角色：
+// 这样 canAccessTask 通过（归属匹配），而管理类接口应拒绝。
+func traineeToken(t *testing.T, s *Server) string {
+	t.Helper()
+	tok, err := signJWTFor(s.jwtKey, &db.User{ID: 1, Role: db.RoleTrainee})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func TestTraineeCheckpointsHideProbe(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	hash := flagSHA256("flag{hidden}")
+	taskID := seedChallenge(t, s, seedOpts{
+		Mode: "solve",
+		Card: db.ChallengeCard{Category: "web", FlagHash: hash},
+		Checkpoints: []db.Checkpoint{{
+			ID: "flag", Title: "提交 flag", Weight: 1,
+			Probe: probeJSON(map[string]any{"id": "flag", "type": "flag_match",
+				"spec": map[string]any{"expected_sha256": hash}}),
+		}},
+	})
+	tok := traineeToken(t, s)
+	code, out := doAs(t, s, tok, "GET", "/api/tasks/"+taskID+"/checkpoints", nil)
+	if code != 200 {
+		t.Fatalf("checkpoints: %d %v", code, out)
+	}
+	cps, _ := out["checkpoints"].([]any)
+	if len(cps) != 1 {
+		t.Fatalf("want 1 checkpoint: %v", out)
+	}
+	cp := cps[0].(map[string]any)
+	if _, leaked := cp["probe"]; leaked {
+		t.Fatalf("trainee must not see raw probe: %v", cp)
+	}
+	if cp["probe_type"] != "flag_match" {
+		t.Fatalf("probe_type = %v", cp["probe_type"])
+	}
+}
+
+func TestTraineeScoreRedactsFlagHash(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	// 评分要求至少一条 checkpoint（否则 409），这里补一条只为让接口回 200，
+	// 断言仍然是「评分响应里的 card 不得出现 flag_hash」。
+	taskID := seedChallenge(t, s, seedOpts{
+		Mode: "solve",
+		Card: db.ChallengeCard{Category: "misc", FlagHash: flagSHA256("flag{score}"), ShortestPath: 1},
+		Checkpoints: []db.Checkpoint{{
+			ID: "flag", Title: "提交 flag", Weight: 1,
+		}},
+	})
+	tok := traineeToken(t, s)
+	code, out := doAs(t, s, tok, "GET", "/api/tasks/"+taskID+"/score", nil)
+	if code != 200 {
+		t.Fatalf("score: %d %v", code, out)
+	}
+	card, _ := out["card"].(map[string]any)
+	if _, leaked := card["flag_hash"]; leaked {
+		t.Fatalf("trainee must not see flag_hash: %v", card)
+	}
+}
+
+func TestTraineeRunProbeHidesObserved(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedChallenge(t, s, seedOpts{
+		Mode: "solve",
+		Card: db.ChallengeCard{Category: "web"},
+		Checkpoints: []db.Checkpoint{{
+			ID: "c1", Title: "t", Weight: 1,
+			Probe: probeJSON(map[string]any{"id": "c1", "type": "file_exists",
+				"spec": map[string]any{"path": "no-such-file"}}),
+		}},
+	})
+	tok := traineeToken(t, s)
+	code, out := doAs(t, s, tok, "POST", "/api/tasks/"+taskID+"/probes/c1/run", map[string]any{})
+	if code != 200 {
+		t.Fatalf("run probe: %d %v", code, out)
+	}
+	if out["observed"] != "（探针细节仅 owner / 教练可见）" {
+		t.Fatalf("observed leaked to trainee: %v", out["observed"])
+	}
+	if errText, _ := out["error"].(string); errText != "" {
+		t.Fatalf("error leaked to trainee: %q", errText)
+	}
+}
+
+func TestTraineeCannotMutateFiles(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedChallenge(t, s, seedOpts{Mode: "solve", Card: db.ChallengeCard{Category: "web"}})
+	tok := traineeToken(t, s)
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("file", "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("hello"))
+	_ = mw.Close()
+	r := httptest.NewRequest("POST", "/api/tasks/"+taskID+"/files", &buf)
+	r.Header.Set("Authorization", "Bearer "+tok)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, r)
+	if rec.Code != 403 {
+		t.Fatalf("trainee upload should be 403, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTraineeCannotAddScope(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedChallenge(t, s, seedOpts{Mode: "solve", Card: db.ChallengeCard{Category: "web"}})
+	tok := traineeToken(t, s)
+	code, out := doAs(t, s, tok, "POST", "/api/tasks/"+taskID+"/scope", map[string]any{
+		"kind": "ip", "value": "10.0.0.1", "reason": "test",
+	})
+	if code != 403 {
+		t.Fatalf("trainee scope add should be 403, got %d %v", code, out)
+	}
+	code, _ = doAs(t, s, tok, "GET", "/api/tasks/"+taskID+"/scope", nil)
+	if code != 200 {
+		t.Fatalf("trainee scope list should stay readable, got %d", code)
+	}
+}
+
+func TestOwnerCheckpointsKeepProbe(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	taskID := seedChallenge(t, s, seedOpts{
+		Mode: "solve",
+		Card: db.ChallengeCard{Category: "web"},
+		Checkpoints: []db.Checkpoint{{
+			ID: "c1", Title: "t", Weight: 1,
+			Probe: probeJSON(map[string]any{"id": "c1", "type": "file_exists",
+				"spec": map[string]any{"path": "x"}}),
+		}},
+	})
+	code, out := do("GET", "/api/tasks/"+taskID+"/checkpoints", nil)
+	if code != 200 {
+		t.Fatalf("checkpoints: %d %v", code, out)
+	}
+	cp := out["checkpoints"].([]any)[0].(map[string]any)
+	if _, ok := cp["probe"]; !ok {
+		t.Fatalf("owner must keep raw probe: %v", cp)
+	}
+}
+
+// 保证 redact 后的 JSON 里不出现哈希字面量。
+func TestRedactedCardJSONHasNoFlagHash(t *testing.T) {
+	card := redactChallengeCard(db.ChallengeCard{
+		Category: "web", FlagHash: flagSHA256("flag{x}"), VerifiedFlag: "flag{x}",
+	})
+	b, _ := json.Marshal(card)
+	if strings.Contains(string(b), "flag_hash") || strings.Contains(string(b), "verified_flag") {
+		t.Fatalf("redacted card leaks secret fields: %s", b)
+	}
+}

@@ -2029,9 +2029,8 @@ func (s *Server) taskAssetRefs(w http.ResponseWriter, r *http.Request) {
 
 // taskScopeList returns a task's scope rows (coverage denominator sources).
 func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
 		return
 	}
 	as := s.m.Assets()
@@ -2039,7 +2038,7 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "asset store 未启用")
 		return
 	}
-	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	taskID := mustParseInt64(t.ID)
 	rows, err := as.ListTaskScopeWithSources(taskID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -2049,9 +2048,11 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
+		return
+	}
+	if !s.ensureManager(w, r, mustParseInt64(t.ID), "仅 owner / 教练可修改任务范围") {
 		return
 	}
 	as := s.m.Assets()
@@ -2068,7 +2069,7 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
-	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	taskID := mustParseInt64(t.ID)
 	ts, err := as.AddAgentScope(taskID, body.Kind, body.Value, body.Reason, "manual")
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -2078,9 +2079,11 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
+		return
+	}
+	if !s.ensureManager(w, r, mustParseInt64(t.ID), "仅 owner / 教练可修改任务范围") {
 		return
 	}
 	as := s.m.Assets()
@@ -2088,7 +2091,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "asset store 未启用")
 		return
 	}
-	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	taskID := mustParseInt64(t.ID)
 	scopeID, err := strconv.ParseInt(r.PathValue("sid"), 10, 64)
 	if err != nil {
 		writeErr(w, 400, "invalid scope id")
