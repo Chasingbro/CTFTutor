@@ -1,0 +1,669 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/probe"
+	"github.com/Autumn-27/artex/score"
+)
+
+// taskForRequest 取路径里的 task 并做 A6 归属校验；越权与不存在同样 404。
+func (s *Server) taskForRequest(w http.ResponseWriter, r *http.Request) (*Task, bool) {
+	task, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "任务不存在")
+		return nil, false
+	}
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil || !s.canAccessTask(r, id) {
+		writeErr(w, 404, "任务不存在")
+		return nil, false
+	}
+	return task, true
+}
+
+func mustParseInt64(raw string) int64 {
+	n, _ := strconv.ParseInt(raw, 10, 64)
+	return n
+}
+
+// taskWorkDir 返回探针的文件根目录。题目附件落在 data/files/<task_id>/，
+// 探针只允许在这个目录内活动。
+func (s *Server) taskWorkDir(taskID int64) string {
+	return filepath.Join(s.m.dir, "files", strconv.FormatInt(taskID, 10))
+}
+
+// GET /api/tasks/{id}/checkpoints — checkpoint 定义 + 最近一次探针状态。
+func (s *Server) listCheckpoints(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	taskID := mustParseInt64(task.ID)
+	cps, err := s.m.pg.ListCheckpoints(taskID)
+	if err != nil {
+		writeErr(w, 500, "读取 checkpoint 失败: "+err.Error())
+		return
+	}
+	latest, err := s.m.pg.LatestProbePass(taskID)
+	if err != nil {
+		writeErr(w, 500, "读取探针状态失败: "+err.Error())
+		return
+	}
+	out := make([]map[string]any, 0, len(cps))
+	for _, cp := range cps {
+		pass, seen := latest[cp.ID]
+		out = append(out, map[string]any{
+			"id": cp.ID, "title": cp.Title, "weight": cp.Weight,
+			"concept": cp.Concept, "order": cp.Order,
+			"pass": pass, "evaluated": seen,
+			"probe": cp.Probe,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"checkpoints": out})
+}
+
+// POST /api/tasks/{id}/checkpoints — 整体替换 checkpoint 定义（owner/教练）。
+func (s *Server) replaceCheckpoints(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	if v, _ := viewerFrom(r); !v.isOwner() {
+		writeErr(w, 403, "仅 owner 可修改 checkpoint")
+		return
+	}
+	var req struct {
+		Checkpoints []db.Checkpoint `json:"checkpoints"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	for _, cp := range req.Checkpoints {
+		if strings.TrimSpace(cp.ID) == "" {
+			writeErr(w, 400, "checkpoint 缺少 id")
+			return
+		}
+		if len(cp.Probe) > 0 {
+			if _, err := probe.Parse(cp.Probe); err != nil {
+				writeErr(w, 400, fmt.Sprintf("checkpoint %s 的探针无效: %v", cp.ID, err))
+				return
+			}
+		}
+	}
+	taskID := mustParseInt64(task.ID)
+	if err := s.m.pg.ReplaceCheckpoints(taskID, req.Checkpoints); err != nil {
+		writeErr(w, 500, "保存失败: "+err.Error())
+		return
+	}
+	if card, mode, ownerID, err := s.m.pg.TaskChallengeMeta(taskID); err == nil {
+		card.CheckpointTotal = len(req.Checkpoints)
+		_ = s.m.pg.SetTaskChallengeMeta(taskID, &card, nil, ownerID)
+		_ = mode
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "count": len(req.Checkpoints)})
+}
+
+// POST /api/tasks/{id}/probes/{probe}/run — 执行单条探针并落历史。
+func (s *Server) runProbe(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	probeID := strings.TrimSpace(r.PathValue("probe"))
+	taskID := mustParseInt64(task.ID)
+	cps, err := s.m.pg.ListCheckpoints(taskID)
+	if err != nil {
+		writeErr(w, 500, "读取 checkpoint 失败: "+err.Error())
+		return
+	}
+	var target *db.Checkpoint
+	for i := range cps {
+		if cps[i].ID == probeID {
+			target = &cps[i]
+			break
+		}
+	}
+	if target == nil {
+		writeErr(w, 404, "checkpoint 不存在")
+		return
+	}
+	// flag_match 允许用请求体覆盖候选值（选手提交 flag）。
+	var override struct {
+		Value string `json:"value"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&override)
+
+	p, err := probe.Parse(target.Probe)
+	if err != nil {
+		writeErr(w, 400, "探针定义无效: "+err.Error())
+		return
+	}
+	// 范围白名单注入：port_open 的目标必须命中本任务 task_scope。
+	if p.Type == probe.TypePortOpen {
+		scope, err := s.m.Assets().ListTaskScope(taskID)
+		if err == nil {
+			allowed := make([]any, 0, len(scope))
+			for _, row := range scope {
+				switch row.Kind {
+				case "cidr":
+					allowed = append(allowed, row.Net)
+				case "root_domain", "subdomain":
+					allowed = append(allowed, row.Domain)
+				case "ip":
+					allowed = append(allowed, row.Value)
+				}
+			}
+			p.Spec["scope"] = allowed
+		}
+	}
+	if override.Value != "" {
+		p.Spec["value"] = override.Value
+	}
+
+	res, err := probe.Run(r.Context(), p, s.taskWorkDir(taskID))
+	if err != nil && res.Error == "" {
+		res.Error = err.Error()
+	}
+	row, rerr := s.m.pg.RecordProbeResult(db.ProbeResult{
+		TaskID: taskID, ProbeID: probeID, Pass: res.Pass, Observed: res.Observed,
+		ElapsedMs: res.ElapsedMs, Error: res.Error,
+	})
+	if rerr != nil {
+		log.Printf("[probe] 写历史失败: %v", rerr)
+	}
+	// 探针变绿时把 checkpoint 作为 fact 落进探索图（计划书 §5.3 / B4）。
+	if res.Pass {
+		s.recordCheckpointFact(task, target)
+		// flag_match 通过后记录已验证 flag，供 writeup 输出（§7.7）。只在此处
+		// 写入：未经探针裁决的候选值一律不落库。
+		if p.Type == probe.TypeFlagMatch {
+			s.recordVerifiedFlag(taskID, override.Value, p)
+		}
+	}
+	out := map[string]any{
+		"probe_id": probeID, "pass": res.Pass, "observed": res.Observed,
+		"elapsed_ms": res.ElapsedMs, "error": res.Error,
+	}
+	if row != nil {
+		out["result_id"] = row.ID
+	}
+	// 指导模式下探针结果不回显给学生（计划书 §3.1）。
+	if _, mode, _, _ := s.m.pg.TaskChallengeMeta(taskID); mode == "coach" {
+		out["observed"] = "（指导模式不回显探针细节）"
+	}
+	writeJSON(w, 200, out)
+}
+
+// recordCheckpointFact 把命中的 checkpoint 写成 fact 节点，payload 带
+// checkpoint_id / probe_pass / probe_at / weight / concept（§5.3）。
+func (s *Server) recordCheckpointFact(task *Task, cp *db.Checkpoint) {
+	exp := s.m.pg.Exploration(task.ExpID)
+	if exp == nil {
+		return
+	}
+	// 已有同 checkpoint 的 fact 则不重复写，避免刷屏。
+	exists, err := s.hasCheckpointFact(exp, cp.ID)
+	if err == nil && exists {
+		return
+	}
+	payload := map[string]any{
+		"text":          cp.Title,
+		"checkpoint_id": cp.ID,
+		"probe_pass":    true,
+		"probe_at":      time.Now().UTC().Format(time.RFC3339),
+		"weight":        cp.Weight,
+	}
+	if cp.Concept != "" {
+		payload["concept"] = cp.Concept
+	}
+	if _, err := exp.AddNode(db.KindFact, payload, 0, "confirmed", "probe", nil); err != nil {
+		log.Printf("[probe] 写 checkpoint fact 失败: %v", err)
+	}
+}
+
+func (s *Server) hasCheckpointFact(exp *db.ExplorationStore, checkpointID string) (bool, error) {
+	facts, err := exp.ListByKind(db.KindFact, 1000)
+	if err != nil {
+		return false, err
+	}
+	for _, f := range facts {
+		var payload struct {
+			CheckpointID string `json:"checkpoint_id"`
+		}
+		if json.Unmarshal(f.Payload, &payload) == nil && payload.CheckpointID == checkpointID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// recordVerifiedFlag 把已判定通过的 flag 明文记入 challenge_card.VerifiedFlag。
+// 仅当探针真的通过时调用，因此不会存下错误猜测。
+func (s *Server) recordVerifiedFlag(taskID int64, overrideValue string, p probe.Probe) {
+	value := overrideValue
+	if value == "" {
+		value, _ = p.Spec["value"].(string)
+	}
+	if value == "" {
+		return
+	}
+	card, mode, ownerID, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		return
+	}
+	card.VerifiedFlag = value
+	_ = s.m.pg.SetTaskChallengeMeta(taskID, &card, &mode, ownerID)
+}
+
+// GET /api/tasks/{id}/probes — 探针历史。
+func (s *Server) listProbeResults(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	rows, err := s.m.pg.ListProbeResults(mustParseInt64(task.ID), r.URL.Query().Get("probe"), limit)
+	if err != nil {
+		writeErr(w, 500, "读取探针历史失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"results": rows})
+}
+
+// ---------- 附件管理（计划书 §7.2） ----------
+
+// POST /api/tasks/{id}/files — 上传附件。multipart，字段名 file，可选 role。
+func (s *Server) uploadChallengeFile(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	taskID := mustParseInt64(task.ID)
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		writeErr(w, 400, "解析上传失败: "+err.Error())
+		return
+	}
+	role := strings.TrimSpace(r.FormValue("role"))
+	if role == "" {
+		role = "material"
+	}
+	if !db.ValidFileRole(role) {
+		writeErr(w, 400, "role 只能是 material / answer / solve_script")
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, 400, "缺少 file 字段")
+		return
+	}
+	defer file.Close()
+
+	// 文件名只保留 basename，防止 ../ 或盘符注入。
+	name := filepath.Base(header.Filename)
+	if name == "." || name == string(os.PathSeparator) || name == "" {
+		writeErr(w, 400, "文件名无效")
+		return
+	}
+	dir := s.taskWorkDir(taskID)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		writeErr(w, 500, "创建目录失败: "+err.Error())
+		return
+	}
+	// 先写临时文件并算摘要，再按 (task, sha256) 幂等登记。
+	tmp, err := os.CreateTemp(dir, ".upload-*")
+	if err != nil {
+		writeErr(w, 500, "创建临时文件失败: "+err.Error())
+		return
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	h := sha256.New()
+	size, err := io.Copy(io.MultiWriter(tmp, h), file)
+	if err != nil {
+		tmp.Close()
+		writeErr(w, 500, "写入失败: "+err.Error())
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		writeErr(w, 500, "写入失败: "+err.Error())
+		return
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	stored := filepath.Join(strconv.FormatInt(taskID, 10), sum[:16]+"-"+name)
+	finalPath := filepath.Join(s.m.dir, "files", stored)
+	if err := os.MkdirAll(filepath.Dir(finalPath), 0o750); err != nil {
+		writeErr(w, 500, "创建目录失败: "+err.Error())
+		return
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		writeErr(w, 500, "保存失败: "+err.Error())
+		return
+	}
+	rec, err := s.m.pg.AddChallengeFile(db.ChallengeFile{
+		TaskID: taskID, Filename: name, SHA256: sum, SizeBytes: size,
+		Mime: header.Header.Get("Content-Type"), Role: role, StoredPath: stored,
+	})
+	if err != nil {
+		writeErr(w, 500, "登记失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 201, map[string]any{"file": rec})
+}
+
+// GET /api/tasks/{id}/files — 列出附件。answer 类只对 owner/coach 可见。
+func (s *Server) listChallengeFiles(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	taskID := mustParseInt64(task.ID)
+	files, err := s.m.pg.ListChallengeFiles(taskID, "")
+	if err != nil {
+		writeErr(w, 500, "读取附件失败: "+err.Error())
+		return
+	}
+	v, _ := viewerFrom(r)
+	isCoachOrOwner := v.isOwner() || v.Role == db.RoleCoach
+	out := make([]map[string]any, 0, len(files))
+	for _, f := range files {
+		// role=answer / solve_script 属于教练侧材料，学员看不到。
+		if f.Role != "material" && !isCoachOrOwner {
+			continue
+		}
+		out = append(out, map[string]any{
+			"id": f.ID, "filename": f.Filename, "sha256": f.SHA256,
+			"size_bytes": f.SizeBytes, "mime": f.Mime, "role": f.Role,
+			"created_at": f.CreatedAt,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"files": out})
+}
+
+// GET /api/tasks/{id}/files/{fid}/download — 下载 material 附件。
+// answer / solve_script 永不通过此接口下发（计划书 §7.2 硬约束）。
+func (s *Server) downloadChallengeFile(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	fid, ok := pathInt(r, "fid")
+	if !ok {
+		writeErr(w, 400, "附件 id 无效")
+		return
+	}
+	rec, err := s.m.pg.GetChallengeFile(fid)
+	if err != nil || rec == nil || rec.TaskID != mustParseInt64(task.ID) {
+		writeErr(w, 404, "附件不存在")
+		return
+	}
+	v, _ := viewerFrom(r)
+	if rec.Role != "material" && !(v.isOwner() || v.Role == db.RoleCoach) {
+		writeErr(w, 404, "附件不存在")
+		return
+	}
+	full := filepath.Join(s.m.dir, "files", rec.StoredPath)
+	w.Header().Set("Content-Disposition", "attachment; filename="+strconv.Quote(rec.Filename))
+	http.ServeFile(w, r, full)
+}
+
+// DELETE /api/tasks/{id}/files/{fid}
+func (s *Server) deleteChallengeFile(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	fid, ok := pathInt(r, "fid")
+	if !ok {
+		writeErr(w, 400, "附件 id 无效")
+		return
+	}
+	rec, err := s.m.pg.GetChallengeFile(fid)
+	if err != nil || rec == nil || rec.TaskID != mustParseInt64(task.ID) {
+		writeErr(w, 404, "附件不存在")
+		return
+	}
+	if err := s.m.pg.DeleteChallengeFile(fid); err != nil {
+		writeErr(w, 500, "删除失败: "+err.Error())
+		return
+	}
+	_ = os.Remove(filepath.Join(s.m.dir, "files", rec.StoredPath))
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// ---------- 评分（计划书 §7.4） ----------
+
+// computeScoreInput 从数据库组装 CCI 输入，保证评分不依赖任何外部状态。
+func (s *Server) computeScoreInput(task *Task, taskID int64) (scoreInputResult, error) {
+	var out scoreInputResult
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		return out, err
+	}
+	out.Card = card
+	cps, err := s.m.pg.ListCheckpoints(taskID)
+	if err != nil {
+		return out, err
+	}
+	latest, err := s.m.pg.LatestProbePass(taskID)
+	if err != nil {
+		return out, err
+	}
+	for _, cp := range cps {
+		out.Checkpoints = append(out.Checkpoints, score.Checkpoint{
+			ID: cp.ID, Weight: cp.Weight, Hit: latest[cp.ID],
+		})
+	}
+	steps, err := s.m.pg.CountToolUses(task.ExpID)
+	if err != nil {
+		return out, err
+	}
+	out.Steps = steps
+	out.Hints, out.SawL4 = s.hintUsage(task)
+	return out, nil
+}
+
+type scoreInputResult struct {
+	Card        db.ChallengeCard
+	Checkpoints []score.Checkpoint
+	Steps       int
+	Hints       int
+	SawL4       bool
+}
+
+// hintUsage 统计已释放（consumed）的 hint 数量与是否看过 L4。
+func (s *Server) hintUsage(task *Task) (int, bool) {
+	exp := s.m.pg.Exploration(task.ExpID)
+	if exp == nil {
+		return 0, false
+	}
+	hints, err := exp.ListByKind(db.KindHint, 1000)
+	if err != nil {
+		return 0, false
+	}
+	used := 0
+	sawL4 := false
+	for _, h := range hints {
+		if h.State != "consumed" {
+			continue
+		}
+		used++
+		var payload struct {
+			Level int `json:"level"`
+		}
+		if json.Unmarshal(h.Payload, &payload) == nil && payload.Level == 4 {
+			sawL4 = true
+		}
+	}
+	return used, sawL4
+}
+
+// GET /api/tasks/{id}/score — 计算并返回 CCI。
+func (s *Server) taskScore(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	taskID := mustParseInt64(task.ID)
+	in, err := s.computeScoreInput(task, taskID)
+	if err != nil {
+		writeErr(w, 500, "组装评分数据失败: "+err.Error())
+		return
+	}
+	cps := in.Checkpoints
+	budget := in.Card.HintBudget
+	if budget <= 0 {
+		budget = 5
+	}
+	weights := score.WeightsDefault
+	if wRaw, ok, err := s.m.pg.GetSetting("score_weights"); err == nil && ok {
+		var parsed score.Weights
+		if json.Unmarshal([]byte(wRaw), &parsed) == nil && parsed.C > 0 {
+			weights = parsed
+		}
+	}
+	bd, err := score.Compute(score.Input{
+		Checkpoints: cps, Steps: in.Steps, ShortestPath: in.Card.ShortestPath,
+		HintsUsed: in.Hints, HintBudget: budget, Weights: weights,
+		HintCapped: in.SawL4 || in.Hints >= budget,
+	})
+	if errors.Is(err, score.ErrNoCheckpoints) {
+		writeErr(w, 409, "题目未定义 checkpoint，无法评分")
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"score": bd, "checkpoints": in.Checkpoints, "card": in.Card})
+}
+
+// ---------- 诊断（计划书 §7.5） ----------
+
+// GET /api/tasks/{id}/diagnosis — 卡点四分类 + 依据行号。
+func (s *Server) taskDiagnosis(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, 200, map[string]any{"diagnosis": s.diagnoseTask(task)})
+}
+
+// checkpointHitOrder 从 fact 节点还原 checkpoint 命中顺序（按节点 id 升序）。
+func (s *Server) checkpointHitOrder(task *Task) []string {
+	exp := s.m.pg.Exploration(task.ExpID)
+	if exp == nil {
+		return nil
+	}
+	facts, err := exp.ListByKind(db.KindFact, 1000)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, f := range facts {
+		var payload struct {
+			CheckpointID string `json:"checkpoint_id"`
+			ProbePass    bool   `json:"probe_pass"`
+		}
+		if json.Unmarshal(f.Payload, &payload) != nil {
+			continue
+		}
+		if payload.CheckpointID != "" && payload.ProbePass {
+			out = append(out, payload.CheckpointID)
+		}
+	}
+	return out
+}
+
+// taskIsCoachMode 报告任务是否处于指导模式（dry-run 判定用）。读失败按
+// 「非指导模式」处理：宁可真实执行也不要在渗透任务上误开模拟。
+func (s *Server) taskIsCoachMode(taskID int64) bool {
+	if s.m == nil || s.m.pg == nil {
+		return false
+	}
+	_, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		return false
+	}
+	return mode == "coach"
+}
+
+// taskIsCTFMode 报告任务是否属于 CTF 模式（solve / coach）。用于 B5 的
+// 「flag 类 finding 必须过探针」；渗透模式不受影响。
+func (s *Server) taskIsCTFMode(taskID int64) bool {
+	if s.m == nil || s.m.pg == nil {
+		return false
+	}
+	_, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		return false
+	}
+	return mode == "solve" || mode == "coach"
+}
+
+// installTrafficScopeGuard 把出站白名单接到 traffic 录制代理（计划书 §9.2）。
+// 语义与探针层一致：只放行回环 + 任一 CTF 任务 task_scope 里登记的主机/CIDR。
+// 渗透模式任务不受影响——它们沿用原有边界（仅本地隔离环境）。
+func (s *Server) installTrafficScopeGuard() {
+	tr := s.m.Traffic()
+	if tr == nil {
+		return
+	}
+	tr.SetScopeGuard(func(host string) bool {
+		return s.hostAllowedForCTF(host)
+	})
+}
+
+// hostAllowedForCTF 汇总所有 CTF 任务（mode != pentest）的 task_scope，
+// 命中任一即放行。没有 CTF 任务时保持原行为（返回 true 由 scopeAddon 的
+// nil 判定处理，这里只在有 CTF 任务时才收紧）。
+func (s *Server) hostAllowedForCTF(host string) bool {
+	if s.m == nil || s.m.pg == nil || s.m.Assets() == nil {
+		return true
+	}
+	tasks, err := s.m.pg.ListTasks()
+	if err != nil {
+		return true
+	}
+	allow := []string{}
+	hasCTF := false
+	for _, task := range tasks {
+		_, mode, _, err := s.m.pg.TaskChallengeMeta(task.ID)
+		if err != nil || mode == "" || mode == "pentest" {
+			continue
+		}
+		hasCTF = true
+		rows, err := s.m.Assets().ListTaskScope(task.ID)
+		if err != nil {
+			continue
+		}
+		for _, row := range rows {
+			switch row.Kind {
+			case "cidr":
+				allow = append(allow, row.Net)
+			case "root_domain", "subdomain":
+				allow = append(allow, row.Domain)
+			case "ip":
+				allow = append(allow, row.Value)
+			}
+		}
+	}
+	if !hasCTF {
+		return true
+	}
+	return probe.AllowedTarget(host, allow)
+}

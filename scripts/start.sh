@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+#
+# CTFTutor 一键启动脚本（Windows Git Bash / Linux / macOS 通用）
+#
+# 本机没有 Go 工具链，所以默认把「构建 + 运行」全部放进容器：
+#   golang:1.26        编译内嵌前端的单二进制
+#   node:22-bookworm   构建 Next.js 静态资源
+#   postgres:16-alpine 数据库
+# 运行容器直接复用 golang:1.26 作底座（已含 CA 证书与 shell），不必另建镜像。
+#
+# 用法：
+#   ./scripts/start.sh                 构建并前台启动（Ctrl-C 停止）
+#   ./scripts/start.sh -d              后台启动
+#   ./scripts/start.sh -d --port 9000  换 HTTP 端口
+#   ./scripts/start.sh build-only      只构建二进制，不启动
+#   ./scripts/start.sh status          查看容器与访问地址
+#   ./scripts/start.sh logs            跟随服务日志
+#   ./scripts/start.sh stop            停止（保留数据）
+#   ./scripts/start.sh clean           停止并删除数据卷（销毁题库与账号）
+#
+# 环境变量：
+#   CTF_HTTP_PORT     HTTP 端口，默认 8787
+#   CTF_PG_PORT       PG 映射到宿主机的端口，默认 5433
+#   CTF_DATA_DIR      数据目录，默认 <仓库>/data
+#   CTF_PG_PASSWORD   数据库密码，默认 ctftutor（仅本地开发用）
+#   CTF_NETWORK       docker 网络名，默认 ctftutor-net
+#   CTF_PULL=1        启动前拉取基础镜像
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+APP=ctftutor
+PG=ctftutor-postgres
+NET="${CTF_NETWORK:-ctftutor-net}"
+HTTP_PORT="${CTF_HTTP_PORT:-8787}"
+PG_PORT="${CTF_PG_PORT:-5433}"
+DATA_DIR="${CTF_DATA_DIR:-$ROOT/data}"
+GO_IMAGE="${CTF_GO_IMAGE:-golang:1.26}"
+NODE_IMAGE="${CTF_NODE_IMAGE:-node:22-bookworm}"
+PG_IMAGE="${CTF_PG_IMAGE:-postgres:16-alpine}"
+PG_USER=artex
+PG_PASS="${CTF_PG_PASSWORD:-ctftutor}"
+PG_DB=artex
+
+# Git Bash(MSYS) 会把 /src、-w /app 这类参数当 Windows 路径改写，docker 于是收到
+# C:/Users/.../git/src。整份脚本内禁用该转换。
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL='*'
+
+c_info() { printf '\033[36m[*]\033[0m %s\n' "$*"; }
+c_ok()   { printf '\033[32m[+]\033[0m %s\n' "$*"; }
+c_warn() { printf '\033[33m[!]\033[0m %s\n' "$*" >&2; }
+c_die()  { printf '\033[31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+
+need_docker() {
+	command -v docker >/dev/null 2>&1 || c_die "未检测到 docker，请先安装 Docker Desktop。"
+	docker info >/dev/null 2>&1 || c_die "Docker 未运行，请先启动 Docker Desktop。"
+}
+
+# 端口占用检查：既要看容器映射（docker ps），也要看宿主机监听（netstat）。
+# 只查 docker 会漏掉「宿主上另一个程序占了这个端口」的情况。
+port_free() {
+	local p="$1"
+	docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "[:.]$p->" && return 1
+	if command -v netstat >/dev/null 2>&1; then
+		netstat -ano 2>/dev/null | grep -qE "[[:space:]:]$p[[:space:]].*LISTENING" && return 1
+	fi
+	return 0
+}
+
+ensure_network() {
+	docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
+}
+
+# 前端静态资源 + Go 单二进制。产物留在宿主机 dist/，运行容器直接挂载，
+# 所以改代码后重跑本脚本即可，不必重建镜像。
+build_binary() {
+	c_info "构建前端静态资源（Next.js 静态导出）"
+	docker run --rm \
+		-v "$ROOT:/src" -w /src/web \
+		-v "ctftutor-node-modules:/src/web/node_modules" \
+		"$NODE_IMAGE" \
+		sh -c 'if [ ! -d node_modules/next ]; then npm ci --no-audit --no-fund; fi && NEXT_EXPORT=1 npx next build'
+	[ -d web/out ] || c_die "前端构建失败：web/out 不存在"
+
+	c_info "同步前端到 server/webui/dist（go:embed 的入口；_next/ 依赖 go:embed all:）"
+	rm -rf server/webui/dist
+	cp -R web/out server/webui/dist
+
+	c_info "编译单二进制（-tags embedui）"
+	mkdir -p dist
+	docker run --rm \
+		-v "$ROOT:/src" -w /src \
+		-v "ctftutor-gomod:/go/pkg/mod" \
+		-v "ctftutor-gocache:/root/.cache/go-build" \
+		-e CGO_ENABLED=0 \
+		"$GO_IMAGE" \
+		go build -tags embedui -trimpath -ldflags "-s -w" -o dist/artex ./cmd/artex
+	[ -f dist/artex ] || c_die "构建失败：dist/artex 不存在"
+	c_ok "构建完成：dist/artex（$(du -h dist/artex | cut -f1)）"
+}
+
+start_pg() {
+	if docker ps -a --format '{{.Names}}' | grep -qx "$PG"; then
+		if [ "$(docker inspect -f '{{.State.Running}}' "$PG")" != "true" ]; then
+			c_info "启动已有数据库容器 $PG"
+			docker start "$PG" >/dev/null
+		fi
+	else
+		port_free "$PG_PORT" || c_die "端口 $PG_PORT 已被占用，请用 CTF_PG_PORT=其它端口 重试。"
+		c_info "创建数据库容器 $PG（宿主端口 $PG_PORT）"
+		docker run -d --name "$PG" --network "$NET" \
+			-e POSTGRES_USER="$PG_USER" -e POSTGRES_PASSWORD="$PG_PASS" -e POSTGRES_DB="$PG_DB" \
+			-p "127.0.0.1:$PG_PORT:5432" \
+			-v "ctftutor-pgdata:/var/lib/postgresql/data" \
+			"$PG_IMAGE" >/dev/null
+	fi
+
+	c_info "等待数据库接受连接…"
+	for _ in $(seq 1 60); do
+		if docker exec "$PG" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; then
+			c_ok "数据库就绪"
+			return 0
+		fi
+		sleep 1
+	done
+	c_die "数据库 60 秒内未就绪，查看：docker logs $PG"
+}
+
+# 用仓库自带的 start.sh 作入口：它会在 artex 以退出码 75 退出时重启进程，
+# 页面「一键更新 / 回滚」正是依赖这个语义。直接跑二进制会让更新后起不来。
+start_app() {
+	mkdir -p "$DATA_DIR"
+	# 已有容器就重启它：重复执行本脚本应等价于「重启」，而不是丢容器重造。
+	# 换了端口/二进制时才需要重建，那种情况走 clean 或手动 docker rm。
+	if docker ps -a --format '{{.Names}}' | grep -qx "$APP"; then
+		c_info "重启已有服务容器 $APP"
+		docker start "$APP" >/dev/null
+	else
+		port_free "$HTTP_PORT" || c_die "端口 $HTTP_PORT 已被占用（可能是另一个 ARTEX 部署），请用 --port 换端口。"
+
+		c_info "启动服务容器 $APP（宿主端口 $HTTP_PORT）"
+		# -proxy 传空串：容器内不额外监听流量录制代理端口。需要录制 web 题流量时，
+		# 改成 -proxy 0.0.0.0:8788 并额外 -p 127.0.0.1:8788:8788。
+		docker run -d --name "$APP" --network "$NET" \
+			-p "$HTTP_PORT:8787" \
+			-v "$ROOT/dist/artex:/app/artex:ro" \
+			-v "$ROOT/start.sh:/app/start.sh:ro" \
+			-v "$DATA_DIR:/app/data" \
+			-v "$ROOT/skills:/app/skills:ro" \
+			-w /app \
+			-e ARTEX_PG_DSN="postgres://$PG_USER:$PG_PASS@$PG:5432/$PG_DB?sslmode=disable" \
+			--entrypoint sh "$GO_IMAGE" \
+			-c 'chmod +x /app/start.sh 2>/dev/null; cd /app && exec ./start.sh -addr :8787 -data /app/data -proxy ""' >/dev/null
+	fi
+
+	c_info "等待服务就绪…"
+	for _ in $(seq 1 90); do
+		# 从宿主机探活：容器底座不一定带 curl，宿主机 curl 一定在。
+		if command -v curl >/dev/null 2>&1; then
+			curl -fsS --noproxy '*' "http://127.0.0.1:$HTTP_PORT/api/health" 2>/dev/null | grep -q '"ok":true' && { c_ok "服务已就绪"; return 0; }
+		else
+			docker exec "$APP" sh -c "wget -qO- http://127.0.0.1:8787/api/health 2>/dev/null || true" | grep -q '"ok":true' && { c_ok "服务已就绪"; return 0; }
+		fi
+		sleep 1
+	done
+	c_warn "健康检查未通过，请查看：docker logs $APP"
+}
+
+usage() {
+	cat <<'EOF'
+CTFTutor 启动脚本
+
+  ./scripts/start.sh                 构建并前台启动
+  ./scripts/start.sh -d              后台启动
+  ./scripts/start.sh -d --port 9000  指定 HTTP 端口
+  ./scripts/start.sh build-only      只构建，不启动
+  ./scripts/start.sh status          查看容器与访问地址
+  ./scripts/start.sh logs            跟随服务日志
+  ./scripts/start.sh stop            停止（保留数据）
+  ./scripts/start.sh clean           停止并删除数据卷（销毁题库与账号）
+
+环境变量：
+  CTF_HTTP_PORT   默认 8787
+  CTF_PG_PORT     默认 5433
+  CTF_DATA_DIR    默认 ./data
+  CTF_PULL=1      启动前拉取基础镜像
+EOF
+}
+
+DETACH=0
+CMD=start
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-d|--detach) DETACH=1; shift ;;
+		--port)    [ $# -ge 2 ] || c_die "--port 需要参数";    HTTP_PORT="$2"; shift 2 ;;
+		--pg-port) [ $# -ge 2 ] || c_die "--pg-port 需要参数"; PG_PORT="$2";   shift 2 ;;
+		build-only|status|logs|stop|clean) CMD="$1"; shift ;;
+		-h|--help) usage; exit 0 ;;
+		*) c_die "未知参数：$1（--help 查看用法）" ;;
+	esac
+done
+
+need_docker
+
+case "$CMD" in
+	stop)
+		# 只停不删：保留容器以便 docker start 快速恢复，也让 status/logs 仍能看到它。
+		# 要真正销毁用 clean。
+		docker stop "$APP" >/dev/null 2>&1 || true
+		docker stop "$PG"  >/dev/null 2>&1 || true
+		c_ok "已停止；数据保留在卷 ctftutor-pgdata 与 $DATA_DIR（恢复：./scripts/start.sh -d 或 docker start）"
+		;;
+	clean)
+		docker rm -f "$APP" >/dev/null 2>&1 || true
+		docker rm -f "$PG"  >/dev/null 2>&1 || true
+		docker volume rm ctftutor-pgdata >/dev/null 2>&1 || true
+		rm -rf "$DATA_DIR"
+		c_ok "已清空：容器、数据库卷、$DATA_DIR 全部删除"
+		;;
+	logs)
+		docker logs -f "$APP"
+		;;
+	status)
+		docker ps -a --filter "name=ctftutor" --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+		# 端口以容器实际映射为准：后台启动后再执行 status，脚本变量早已回落默认值。
+		real="$(docker port "$APP" 8787/tcp 2>/dev/null | head -1 | sed 's/.*://')"
+		[ -n "$real" ] || real="$HTTP_PORT"
+		printf '\n访问：http://127.0.0.1:%s\n' "$real"
+		;;
+	*)
+		if [ "${CTF_PULL:-0}" = "1" ]; then
+			c_info "拉取基础镜像"
+			docker pull "$GO_IMAGE"; docker pull "$NODE_IMAGE"; docker pull "$PG_IMAGE"
+		fi
+		ensure_network
+		build_binary
+		if [ "$CMD" = "build-only" ]; then
+			c_ok "仅构建完成：dist/artex"
+			exit 0
+		fi
+		start_pg
+		start_app
+		if [ "$DETACH" = "1" ]; then
+			c_ok "已在后台启动：http://127.0.0.1:$HTTP_PORT"
+			echo "    首次访问请在 /setup 设置管理员密码"
+			echo "    停止：./scripts/start.sh stop    日志：./scripts/start.sh logs"
+		else
+			c_ok "前台运行中：http://127.0.0.1:$HTTP_PORT  （Ctrl-C 停止）"
+			trap 'docker rm -f "$APP" >/dev/null 2>&1 || true; docker stop "$PG" >/dev/null 2>&1 || true; echo; c_ok "已停止"' INT TERM
+			docker logs -f "$APP"
+		fi
+		;;
+esac

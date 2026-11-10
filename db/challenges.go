@@ -1,0 +1,395 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"time"
+)
+
+// ChallengeCard 是 tasks.challenge_card 的结构化视图（计划书 §7.1）。
+// 出题时填写；L0 摄取、L3 评分、L4 诊断都从这里取参数。
+type ChallengeCard struct {
+	Category       string  `json:"category,omitempty"`       // web/pwn/rev/crypto/misc/forensics
+	Difficulty     string  `json:"difficulty,omitempty"`     // easy/medium/hard
+	HintBudget     int     `json:"hint_budget,omitempty"`    // 默认 5
+	ShortestPath   int     `json:"shortest_path,omitempty"`  // 参考解步数；0=未标注
+	CheckpointTotal int    `json:"checkpoint_total,omitempty"`
+	Origin         string  `json:"origin,omitempty"`      // manual/ctfd/challenge_card
+	FlagRegex      string  `json:"flag_regex,omitempty"`  // 如 flag\{[^}]+\}
+	FlagHash       string  `json:"flag_hash"`             // 预期 flag 的 sha256（hex）；永不回显明文
+	Attachments    []string `json:"attachments,omitempty"`
+	ConnectionInfo string  `json:"connection_info,omitempty"`
+	Notes          string  `json:"notes,omitempty"`
+	// ShortestPathSource 记录最短路径来源：manual / derived（D10 自动推导待确认）。
+	ShortestPathSource string `json:"shortest_path_source,omitempty"`
+	// VerifiedFlag 只在 flag_match 探针判定通过后写入，供 writeup 输出（计划书 §7.7）。
+	// 未验证的候选值永不落库；学员侧的接口也不回显它。
+	VerifiedFlag string `json:"verified_flag,omitempty"`
+}
+
+// Checkpoint 是题目的一步可判定进度（计划书 §5.3）。以 fact 节点 +
+// payload.checkpoint_id 落在探索图里，这里只存定义本身。
+type Checkpoint struct {
+	ID     string          `json:"id"`
+	Title  string          `json:"title"`
+	Weight float64         `json:"weight"`
+	Concept string         `json:"concept,omitempty"`
+	Probe  json.RawMessage `json:"probe"`
+	Order  int             `json:"order,omitempty"`
+}
+
+// ChallengeFile 是题目附件元数据（计划书 §7.2）。实体在磁盘上，DB 只存
+// 路径与摘要。Role=answer 的文件永不进入 agent 上下文。
+type ChallengeFile struct {
+	ID         int64     `json:"id"`
+	TaskID     int64     `json:"task_id"`
+	Filename   string    `json:"filename"`
+	SHA256     string    `json:"sha256"`
+	SizeBytes  int64     `json:"size_bytes"`
+	Mime       string    `json:"mime"`
+	Role       string    `json:"role"`
+	StoredPath string    `json:"stored_path"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// ValidFileRole 报告 role 是否可在 challenge_files 中使用。
+func ValidFileRole(role string) bool {
+	return role == "material" || role == "answer" || role == "solve_script"
+}
+
+// SetTaskChallengeMeta 写入 challenge_card / mode / owner_id 三列（计划书 §7.1）。
+// 任一参数为 nil 表示不改该列。ownerID 是 int64 指针，0 与 nil 同义。
+func (d *DB) SetTaskChallengeMeta(taskID int64, card *ChallengeCard, mode *string, ownerID *int64) error {
+	var cardJSON []byte
+	if card != nil {
+		b, err := json.Marshal(card)
+		if err != nil {
+			return err
+		}
+		cardJSON = b
+	}
+	_, err := d.Exec(`
+UPDATE tasks SET
+    challenge_card = COALESCE($2::jsonb, challenge_card),
+    mode           = COALESCE($3, mode),
+    owner_id       = COALESCE($4, owner_id)
+WHERE id=$1`, taskID, nullJSON(cardJSON), mode, ownerID)
+	return err
+}
+
+// nullJSON 返回 nil 而不是 []byte(nil)，让 COALESCE 能正确落到「不改」分支。
+func nullJSON(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return string(b)
+}
+
+// TaskChallengeMeta 读取 CTF 三列，供服务层做权限与模式判断。
+func (d *DB) TaskChallengeMeta(taskID int64) (card ChallengeCard, mode string, ownerID *int64, err error) {
+	var raw []byte
+	err = d.QueryRow(`SELECT challenge_card, COALESCE(mode,'pentest'), owner_id FROM tasks WHERE id=$1`, taskID).
+		Scan(&raw, &mode, &ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChallengeCard{}, "", nil, nil
+	}
+	if err != nil {
+		return ChallengeCard{}, "", nil, err
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &card)
+	}
+	return card, mode, ownerID, nil
+}
+
+// SetTaskOwner 单独设归属，供迁移与建题使用。
+func (d *DB) SetTaskOwner(taskID, ownerID int64) error {
+	_, err := d.Exec(`UPDATE tasks SET owner_id=$2 WHERE id=$1`, taskID, ownerID)
+	return err
+}
+
+// ListTasksByOwners 返回这批 owner 的存活任务；ownerIDs 为空返回空列表而不是全部，
+// 避免调用方把「空切片」误当成「不过滤」。owner 视角查全部应显式走 ListTasks。
+func (d *DB) ListTasksByOwners(ownerIDs []int64) ([]*Task, error) {
+	if len(ownerIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := d.Query(`SELECT `+taskCols+` FROM tasks
+WHERE deleted_at IS NULL AND owner_id = ANY($1)
+ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, id DESC`, ownerIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := d.hydrateTasksContext(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ---------- challenge_files ----------
+
+const challengeFileCols = `id, task_id, filename, sha256, size_bytes, COALESCE(mime,''),
+COALESCE(role,'material'), stored_path, created_at`
+
+func scanChallengeFile(sc interface{ Scan(...any) error }) (*ChallengeFile, error) {
+	var f ChallengeFile
+	if err := sc.Scan(&f.ID, &f.TaskID, &f.Filename, &f.SHA256, &f.SizeBytes, &f.Mime,
+		&f.Role, &f.StoredPath, &f.CreatedAt); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// AddChallengeFile 登记一个附件；同 (task, sha256) 重复插入返回既有行。
+func (d *DB) AddChallengeFile(f ChallengeFile) (*ChallengeFile, error) {
+	row := d.QueryRow(`
+INSERT INTO challenge_files(task_id, filename, sha256, size_bytes, mime, role, stored_path)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
+ON CONFLICT (task_id, sha256) DO UPDATE SET filename = EXCLUDED.filename
+RETURNING `+challengeFileCols,
+		f.TaskID, f.Filename, f.SHA256, f.SizeBytes, f.Mime, f.Role, f.StoredPath)
+	return scanChallengeFile(row)
+}
+
+// ListChallengeFiles 按 task 列出附件；roleFilter 为空表示全部。
+func (d *DB) ListChallengeFiles(taskID int64, roleFilter string) ([]*ChallengeFile, error) {
+	q := `SELECT ` + challengeFileCols + ` FROM challenge_files WHERE task_id=$1`
+	args := []any{taskID}
+	if roleFilter != "" {
+		q += ` AND role=$2`
+		args = append(args, roleFilter)
+	}
+	q += ` ORDER BY id`
+	rows, err := d.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*ChallengeFile
+	for rows.Next() {
+		f, err := scanChallengeFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// GetChallengeFile 按 id 取附件；不存在返回 (nil, nil)。
+func (d *DB) GetChallengeFile(id int64) (*ChallengeFile, error) {
+	f, err := scanChallengeFile(d.QueryRow(`SELECT `+challengeFileCols+` FROM challenge_files WHERE id=$1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return f, err
+}
+
+// DeleteChallengeFile 删除元数据行（磁盘文件由调用方清理）。
+func (d *DB) DeleteChallengeFile(id int64) error {
+	_, err := d.Exec(`DELETE FROM challenge_files WHERE id=$1`, id)
+	return err
+}
+
+// ---------- task_checkpoints ----------
+
+const checkpointCols = `checkpoint_id, title, weight, COALESCE(concept,''), probe, ord`
+
+// ReplaceCheckpoints 用给定列表整体替换某题的 checkpoint 定义。
+func (d *DB) ReplaceCheckpoints(taskID int64, cps []Checkpoint) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.Exec(`DELETE FROM task_checkpoints WHERE task_id=$1`, taskID); err != nil {
+		return err
+	}
+	for i, cp := range cps {
+		probe := cp.Probe
+		if len(probe) == 0 {
+			probe = json.RawMessage(`{}`)
+		}
+		ord := cp.Order
+		if ord == 0 {
+			ord = i
+		}
+		weight := cp.Weight
+		if weight <= 0 {
+			weight = 1
+		}
+		if _, err := tx.Exec(`
+INSERT INTO task_checkpoints(task_id, checkpoint_id, title, weight, concept, probe, ord)
+VALUES ($1,$2,$3,$4,$5,$6,$7)`, taskID, cp.ID, cp.Title, weight, cp.Concept, string(probe), ord); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ListCheckpoints 按 ord 返回某题的 checkpoint 定义。
+func (d *DB) ListCheckpoints(taskID int64) ([]Checkpoint, error) {
+	rows, err := d.Query(`SELECT `+checkpointCols+` FROM task_checkpoints WHERE task_id=$1 ORDER BY ord, checkpoint_id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Checkpoint
+	for rows.Next() {
+		var cp Checkpoint
+		var probe []byte
+		if err := rows.Scan(&cp.ID, &cp.Title, &cp.Weight, &cp.Concept, &probe, &cp.Order); err != nil {
+			return nil, err
+		}
+		cp.Probe = json.RawMessage(probe)
+		out = append(out, cp)
+	}
+	return out, rows.Err()
+}
+
+// ---------- probe_results ----------
+
+// ProbeResult 是一次探针执行的历史记录（计划书 §7.3）。
+type ProbeResult struct {
+	ID        int64     `json:"id"`
+	TaskID    int64     `json:"task_id"`
+	ProbeID   string    `json:"probe_id"`
+	Pass      bool      `json:"pass"`
+	Observed  string    `json:"observed"`
+	ElapsedMs int       `json:"elapsed_ms"`
+	Error     string    `json:"error"`
+	RanAt     time.Time `json:"ran_at"`
+}
+
+// RecordProbeResult 追加一条探针历史。
+func (d *DB) RecordProbeResult(r ProbeResult) (*ProbeResult, error) {
+	row := d.QueryRow(`
+INSERT INTO probe_results(task_id, probe_id, pass, observed, elapsed_ms, error)
+VALUES ($1,$2,$3,$4,$5,$6)
+RETURNING id, task_id, probe_id, pass, observed, elapsed_ms, error, ran_at`,
+		r.TaskID, r.ProbeID, r.Pass, r.Observed, r.ElapsedMs, r.Error)
+	var out ProbeResult
+	if err := row.Scan(&out.ID, &out.TaskID, &out.ProbeID, &out.Pass, &out.Observed,
+		&out.ElapsedMs, &out.Error, &out.RanAt); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListProbeResults 返回某题探针历史，probeID 为空表示全部，新记录在前。
+func (d *DB) ListProbeResults(taskID int64, probeID string, limit int) ([]ProbeResult, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	q := `SELECT id, task_id, probe_id, pass, observed, elapsed_ms, error, ran_at
+FROM probe_results WHERE task_id=$1`
+	args := []any{taskID}
+	if probeID != "" {
+		q += ` AND probe_id=$2`
+		args = append(args, probeID)
+	}
+	q += ` ORDER BY ran_at DESC, id DESC LIMIT ` + strconv.Itoa(limit)
+	rows, err := d.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProbeResult
+	for rows.Next() {
+		var r ProbeResult
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.ProbeID, &r.Pass, &r.Observed,
+			&r.ElapsedMs, &r.Error, &r.RanAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// LatestProbePass 返回某题每个探针的最近一次结果，键为 probe_id。
+// 评分与 checkpoint 展示都用它，避免每条探针再单独查一次。
+func (d *DB) LatestProbePass(taskID int64) (map[string]bool, error) {
+	rows, err := d.Query(`
+SELECT DISTINCT ON (probe_id) probe_id, pass
+FROM probe_results WHERE task_id=$1
+ORDER BY probe_id, ran_at DESC, id DESC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		var pass bool
+		if err := rows.Scan(&id, &pass); err != nil {
+			return nil, err
+		}
+		out[id] = pass
+	}
+	return out, rows.Err()
+}
+
+// TaskActivity 返回某任务轨迹的最小投影，供评分（steps）与卡点诊断使用。
+// Detail 可能很大，这里只取前 4000 字符：诊断看的是特征不是全文。
+func (d *DB) TaskActivity(expID int64, limit int) ([]TaskActivityRow, error) {
+	if limit <= 0 || limit > 5000 {
+		limit = 1000
+	}
+	rows, err := d.Query(`
+SELECT id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), is_error,
+       COALESCE(summary,''), COALESCE(left(detail, 4000), ''),
+       COALESCE(metadata->>'input', '')
+FROM activity WHERE exploration_id=$1
+ORDER BY id LIMIT `+strconv.Itoa(limit), expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskActivityRow
+	for rows.Next() {
+		var r TaskActivityRow
+		if err := rows.Scan(&r.ID, &r.Worker, &r.Kind, &r.Tool, &r.IsError,
+			&r.Summary, &r.Detail, &r.Input); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// TaskActivityRow 是 TaskActivity 的结果行。
+type TaskActivityRow struct {
+	ID      int64  `json:"id"`
+	Worker  string `json:"worker"`
+	Kind    string `json:"kind"`
+	Tool    string `json:"tool"`
+	IsError bool   `json:"is_error"`
+	Summary string `json:"summary"`
+	Detail  string `json:"detail"`
+	Input   string `json:"input"`
+}
+
+// CountToolUses 返回某探索中 kind='tool_use' 的去重计数（CCI 的 steps 来源）。
+// 用 tool_use_id 去重：同一次工具调用会写多行（use + result）。
+func (d *DB) CountToolUses(expID int64) (int, error) {
+	var n int
+	err := d.QueryRow(`
+SELECT count(DISTINCT COALESCE(NULLIF(tool_use_id,''), 'id:'||id))
+FROM activity WHERE exploration_id=$1 AND kind IN ('tool_use','tool_result')`, expID).Scan(&n)
+	return n, err
+}

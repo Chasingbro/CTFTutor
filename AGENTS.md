@@ -6,14 +6,22 @@
 
 ## 合规边界（硬规则）
 
-**状态：待随实现同步变更。** 当前两套口径并存，实现到对应阶段时必须一起改：
+**状态：ScopeGuard 已落地（计划书 §9.2）。** 三级划界，全部由代码强制：
 
-| 口径 | 适用 | 内容 |
+| 层级 | 允许的目标 | 代码保障 |
 |---|---|---|
-| 继承自 ARTEX | `upstream/artex/` 及其行为 | 仅限本地隔离环境；禁止对任何线上系统发起扫描、探测或攻击 |
-| CTF 模式（计划中） | 本仓库新增的 `mode='solve' / 'coach'` | 按 `task_scope` 白名单放行靶机，见计划书 §9.2 |
+| **local** | `127.0.0.1` / `localhost` | 无需声明，`probe.AllowedTarget` 默认放行 |
+| **sandbox** | 本地 docker 网段内的靶机 | 需在 `task_scope` 登记 CIDR，由 `port_open` 探针校验 |
+| **declared** | 显式登记的远程靶机 | 必须在 `task_scope` 中且经人工确认勾选 |
+| **pentest 模式** | 沿用原有边界：仅限本地隔离环境 | `tasks.mode='pentest'` 时不做任何放行 |
+| **其他外部目标** | —— | **仍严格禁止** |
 
-竞态说明：在 §9.2 的 `ScopeGuard` 落地之前，**本仓库一律按继承口径执行**，不得连接任何真实外部目标（含比赛靶机）。
+技术实现：`probe.AllowedTarget()`（[probe/probe.go](probe/probe.go)）是纯函数内核，
+`server.runProbe` 在执行 `port_open` 前把本任务 `task_scope` 注入 `spec.scope`，
+越界目标直接拒绝并写日志。**空白名单只放行回环地址**，不会退化成「不限制」。
+
+反模式警告：不要在探针或 traffic 出站路径上绕过 `AllowedTarget`；不要为某个题方便而
+把整个网段加进 `task_scope`。
 
 ## 文档地图
 
@@ -29,23 +37,37 @@
 
 ## 目录结构
 
-```
-CTFTutor/
-├── AGENTS.md                      # 本文件：契约与导航
-├── CTF-Tutor-计划书.md            # 改造计划书 v1.1（设计定稿）
-├── CTF教学闭环落地路线图.html      # 上游方法论
-├── upstream/artex/                # ARTEX 源码快照（只读，勿在此目录开发）
-└── （实现代码将建于本层或独立子目录，见计划书 §10）
-```
+仓库根即实现目录（与 `upstream/artex/` 同构）：`db/` `server/` `agent/` `probe/` `score/`
+`coach/` `report/` `web/` `skills/`。`upstream/artex/` 仅作 diff 参照。
 
 **关键约定**：`upstream/artex/` 是**只读参考**，不要在其中直接开发。改造代码放在仓库根或新建子目录，通过对比上游理解差异。理由：保留一份干净的上游快照，才能随时 diff 出「我们改了什么」。
 
 ## 常用命令
 
-以下命令需在真实实现目录（从 `upstream/artex/` 复制后）执行，**不能直接在 `upstream/artex/` 里跑构建**：
+实现代码在仓库根（`upstream/artex/` 只读）。**日常开发走本机 Go + Next dev（热更新）**，
+数据库用 `ctftutor-postgres` 容器（`127.0.0.1:5433`）；应用容器 `ctftutor` 已封存。
+Docker 版一键脚本保留用于验收/演示，它把 Node 构建、Go 编译、PG 启动、健康检查都封装在容器里：
+
+```bash
+./scripts/start.sh                 # 构建 + 前台启动，默认 http://127.0.0.1:8787
+./scripts/start.sh -d              # 后台启动
+./scripts/start.sh -d --port 9000  # 换 HTTP 端口（8787 被占用时）
+./scripts/start.sh status          # 看容器状态与实际访问地址
+./scripts/start.sh logs            # 跟随日志
+./scripts/start.sh stop            # 停止，数据保留（再 start 即恢复）
+./scripts/start.sh clean           # 销毁容器 + 数据库卷 + data/（会丢账号与题库）
+./scripts/start.sh build-only      # 只产出 dist/artex，不启动
+```
+
+首次启动后访问 `/setup` 设置管理员用户名与密码；之后 `/login` 用该账号登录。
+PG 默认映射到宿主机 `127.0.0.1:5433`（避开常被占用的 5432），数据在 docker 卷
+`ctftutor-pgdata` 与 `./data`。
+
+日常开发（本机 Go 1.26.3，位于 `C:\Tools\go\bin`）：
 
 ```bash
 # 本地开发：后端 :8787 + 流量代理 :8788 + 前端 next dev :5173
+# 后端由 air 热重载（保存 .go 自动重编译重启，配置 .air.toml）；前端保存即 HMR
 ./dev.sh
 
 # 测试（Go）
@@ -103,4 +125,27 @@ docker compose up -d
 - 未配置 LLM 时后端 `engine idle`：能登录、看界面，但任务不会真正执行。
 - 单二进制内的 Playwright 浏览器、nmap 等工具链随镜像固定；页面「一键更新」只换二进制，不换工具链。CTF 需要的额外工具用 `customtool` 的 `shell` kind 补，或整体升级镜像。
 - 上游快照不含 `node_modules`，前端需先 `npm ci`。
-- 本仓库当前为纯设计 + 上游快照阶段，尚无实现代码。
+
+## 实现进度与关键落点
+
+设计依据仍是计划书；这里只放「改了什么、在哪」的导航。
+
+| 能力 | 落点 | 说明 |
+|---|---|---|
+| 多用户 + 三角色 | `db/users.go`、`server/auth.go`、`server/users.go` | JWT subject=userID + role claim；旧单管理员自动迁移为 id=1 的 owner |
+| 数据归属过滤 | `server/users.go` 的 `scopeOwnerIDs` / `canAccessTask` | 越权一律 404，避免探测任务是否存在 |
+| 确定性探针 | `probe/`（五类探针 + `AllowedTarget`） | 唯一裁决入口；`flag_match` 比哈希不比明文 |
+| 评分 CCI | `score/` | 纯函数，同输入必然同输出 |
+| 卡点诊断 + SM-2 | `coach/` | 规则先行；LLM 只复核措辞且必须引用 `activity.id` |
+| hint ladder 闸门 | `server/hint_gate.go` | 跳级 / 预算耗尽 / L4 未确认均回 409 |
+| dry-run | `agent/dryrun.go` + `agent/worker.go` | `mode='coach'` 时执行类工具转模拟，读类与写图类照常 |
+| 教练 agent | `db/db.go` 种子 + `agent/promptcatalog.go` | role=`coach`，只绑 `add_hint` / `graph_overview` |
+| 知识节点与复习 | `db/kb.go`、`db/kb_seed.go`、`server/review_api.go` | 40 个内置节点、17 条前置边 |
+| writeup / 复盘 | `report/ctf.go` | 复盘严格一页四格 |
+| 两段式导入 | `server/challenge_import.go` | preview 只解析，commit 才写库 |
+| 赛道 playbook | `skills/ctf-*/SKILL.md` | 六个赛道，绑定 worker/planner/coach |
+| 前端入口 | `web/src/app/(main)/ctf/` | 题库 / 题目详情 / 复习 / 选手 |
+
+**验证命令**：`go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`。数据库相关
+测试需要 `ARTEX_PG_DSN`；不可达时自动 skip。测试库被多次跑污染后个别用例会失败，
+用全新库重跑即可确认。

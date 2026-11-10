@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "966a3b8e-2c61-4c98-87ea-121dd178dfa3",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "D:\\_Project\\CTFTutor\\.archify\\architecture-ctftutor-20261110-144246\\candidate.json",
+  "output": "D:\\_Project\\CTFTutor\\docs\\playbooks\\ctftutor-architecture.html",
+  "specification": {
+    "sha256": "f0a2839dad78ed288bc7f478dd6fc7025566281c263ace4e2e06396c9131cd5c",
+    "bytes": 8739
+  },
+  "artifact": {
+    "sha256": "1ec994b94b1cc8a53f7fa9ecd9855982e64fffbf34f94ff61ee97de3d33cd000",
+    "bytes": 863879
+  }
+}
