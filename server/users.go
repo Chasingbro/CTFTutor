@@ -466,6 +466,19 @@ func (s *Server) registerCTFRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/kb/nodes", s.listKBNodes)
 	mux.HandleFunc("POST /api/kb/nodes", s.upsertKBNode)
 	mux.HandleFunc("POST /api/kb/prereq", s.setKBPrereq)
+
+	// 知识包提取、审阅与学习端读取（教学模式计划 §11）。
+	mux.HandleFunc("POST /api/kb/packs/generate", s.generateKBPack)
+	mux.HandleFunc("GET /api/kb/packs", s.listKBPacks)
+	mux.HandleFunc("GET /api/kb/packs/{pack}", s.getKBPack)
+	mux.HandleFunc("POST /api/kb/packs/{pack}/review", s.reviewKBPack)
+	mux.HandleFunc("PATCH /api/kb/packs/{pack}", s.patchKBPack)
+	mux.HandleFunc("GET /api/kb/graph", s.kbGraph)
+	mux.HandleFunc("GET /api/kb/nodes/{id}", s.kbNodeDetail)
+	mux.HandleFunc("GET /api/kb/search", s.kbSearch)
+	mux.HandleFunc("POST /api/kb/export", s.exportKBPacks)
+	mux.HandleFunc("GET /api/kb/export/zip", s.downloadKBExportZip)
+
 	mux.HandleFunc("GET /api/review/due", s.listDueReviews)
 	mux.HandleFunc("POST /api/review/{node}/result", s.submitReviewResult)
 	mux.HandleFunc("GET /api/review/weakness", s.weaknessTop)

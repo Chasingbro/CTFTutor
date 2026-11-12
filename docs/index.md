@@ -7,6 +7,7 @@
 | [deploy.md](deploy.md) | 手册 | 本机 Docker 部署：源码构建、启动、运维、排障 |
 | [playbooks/](playbooks/README.md) | 手册集 | 上手、概念、日常操作三本手册 |
 | [ctftutor-architecture.html](playbooks/ctftutor-architecture.html) | 架构图 | 当前架构的可视化总览（HTML） |
+| [plans/2026-11-12-ctf-teaching-mode.md](plans/2026-11-12-ctf-teaching-mode.md) | 计划 | CTF 教学模式：解题轨迹 → 知识提取 → 学习 UI → Obsidian 导出 |
 
 ## playbooks/
 

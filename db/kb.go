@@ -14,6 +14,85 @@ type KBNode struct {
 	Name     string          `json:"name"`
 	Category string          `json:"category"`
 	Material json.RawMessage `json:"material"`
+	// Kind 取 concept / technique / tool / heuristic；Status 取
+	// draft / review / published / archived。旧接口不传时分别落到
+	// concept / published，保持既有行为。
+	Kind      string          `json:"kind"`
+	Status    string          `json:"status"`
+	Aliases   []string        `json:"aliases"`
+	Teaching  json.RawMessage `json:"teaching"`
+	Source    string          `json:"source"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+const (
+	KBKindConcept   = "concept"
+	KBKindTechnique = "technique"
+	KBKindTool      = "tool"
+	KBKindHeuristic = "heuristic"
+
+	KBStatusDraft     = "draft"
+	KBStatusReview    = "review"
+	KBStatusPublished = "published"
+	KBStatusArchived  = "archived"
+)
+
+// ValidKBKind 报告 kind 是否是四类节点之一。
+func ValidKBKind(kind string) bool {
+	switch kind {
+	case KBKindConcept, KBKindTechnique, KBKindTool, KBKindHeuristic:
+		return true
+	}
+	return false
+}
+
+// ValidKBStatus 报告节点状态是否合法。
+func ValidKBStatus(status string) bool {
+	switch status {
+	case KBStatusDraft, KBStatusReview, KBStatusPublished, KBStatusArchived:
+		return true
+	}
+	return false
+}
+
+func normalizeKBNode(n KBNode) KBNode {
+	if n.Kind == "" {
+		n.Kind = KBKindConcept
+	}
+	if n.Status == "" {
+		n.Status = KBStatusPublished
+	}
+	if n.Source == "" {
+		n.Source = "seed"
+	}
+	if n.Aliases == nil {
+		n.Aliases = []string{}
+	}
+	if len(n.Teaching) == 0 {
+		n.Teaching = json.RawMessage(`{}`)
+	}
+	if len(n.Material) == 0 {
+		n.Material = json.RawMessage(`[]`)
+	}
+	return n
+}
+
+const kbNodeCols = `id, name, category, material, kind, status, to_jsonb(aliases), teaching, source, updated_at`
+
+func scanKBNode(scan func(...any) error) (KBNode, error) {
+	var n KBNode
+	var material, aliases, teaching []byte
+	if err := scan(&n.ID, &n.Name, &n.Category, &material, &n.Kind, &n.Status,
+		&aliases, &teaching, &n.Source, &n.UpdatedAt); err != nil {
+		return n, err
+	}
+	n.Material = json.RawMessage(material)
+	n.Teaching = json.RawMessage(teaching)
+	_ = json.Unmarshal(aliases, &n.Aliases)
+	if n.Aliases == nil {
+		n.Aliases = []string{}
+	}
+	return n, nil
 }
 
 // KBMaterial 是 kb_nodes.material 数组的一项。
@@ -36,19 +115,21 @@ type ReviewStateRow struct {
 
 // UpsertKBNode 写入或更新知识节点。
 func (d *DB) UpsertKBNode(n KBNode) error {
-	material := n.Material
-	if len(material) == 0 {
-		material = json.RawMessage(`[]`)
-	}
+	n = normalizeKBNode(n)
 	_, err := d.Exec(`
-INSERT INTO kb_nodes(id, name, category, material) VALUES ($1,$2,$3,$4)
-ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, category=EXCLUDED.category`, n.ID, n.Name, n.Category, string(material))
+INSERT INTO kb_nodes(id, name, category, material, kind, status, aliases, teaching, source)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, category=EXCLUDED.category,
+    kind=EXCLUDED.kind, status=EXCLUDED.status, aliases=EXCLUDED.aliases,
+    teaching=EXCLUDED.teaching, source=EXCLUDED.source, updated_at=now()`,
+		n.ID, n.Name, n.Category, string(n.Material), n.Kind, n.Status,
+		n.Aliases, string(n.Teaching), n.Source)
 	return err
 }
 
 // ListKBNodes 列出知识节点；category 为空表示全部。
 func (d *DB) ListKBNodes(category string) ([]KBNode, error) {
-	q := `SELECT id, name, category, material FROM kb_nodes`
+	q := `SELECT ` + kbNodeCols + ` FROM kb_nodes`
 	args := []any{}
 	if category != "" {
 		q += ` WHERE category=$1`
@@ -62,12 +143,35 @@ func (d *DB) ListKBNodes(category string) ([]KBNode, error) {
 	defer rows.Close()
 	var out []KBNode
 	for rows.Next() {
-		var n KBNode
-		var material []byte
-		if err := rows.Scan(&n.ID, &n.Name, &n.Category, &material); err != nil {
+		n, err := scanKBNode(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
-		n.Material = json.RawMessage(material)
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// ListPublishedKBNodes 只返回已发布节点，供学生端与提取词表使用。
+func (d *DB) ListPublishedKBNodes(category string) ([]KBNode, error) {
+	q := `SELECT ` + kbNodeCols + ` FROM kb_nodes WHERE status='published'`
+	args := []any{}
+	if category != "" {
+		q += ` AND category=$1`
+		args = append(args, category)
+	}
+	q += ` ORDER BY id`
+	rows, err := d.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []KBNode
+	for rows.Next() {
+		n, err := scanKBNode(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, n)
 	}
 	return out, rows.Err()
@@ -75,17 +179,14 @@ func (d *DB) ListKBNodes(category string) ([]KBNode, error) {
 
 // GetKBNode 按 id 取节点；不存在返回 (nil, nil)。
 func (d *DB) GetKBNode(id string) (*KBNode, error) {
-	var n KBNode
-	var material []byte
-	err := d.QueryRow(`SELECT id, name, category, material FROM kb_nodes WHERE id=$1`, id).
-		Scan(&n.ID, &n.Name, &n.Category, &material)
+	row := d.QueryRow(`SELECT `+kbNodeCols+` FROM kb_nodes WHERE id=$1`, id)
+	n, err := scanKBNode(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	n.Material = json.RawMessage(material)
 	return &n, nil
 }
 
@@ -103,15 +204,7 @@ func KBNodeMaterial(n KBNode) []KBMaterial {
 	return out
 }
 
-// SetKBPrereq 建立「node 依赖 prereq」的边；幂等。
-func (d *DB) SetKBPrereq(nodeID, prereqID string) error {
-	if nodeID == prereqID {
-		return errors.New("知识节点不能以自己为前置")
-	}
-	_, err := d.Exec(`INSERT INTO kb_prereq(node_id, prereq_id) VALUES ($1,$2)
-ON CONFLICT DO NOTHING`, nodeID, prereqID)
-	return err
-}
+// SetKBPrereq 实现在 kb_edges.go：双写 kb_prereq 与 kb_edges。
 
 // ListKBPrereqs 返回某节点的全部前置 id。
 func (d *DB) ListKBPrereqs(nodeID string) ([]string, error) {

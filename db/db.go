@@ -169,6 +169,12 @@ func Open(dsn string) (*DB, error) {
 		if err := d.SeedKB(); err != nil {
 			return fmt.Errorf("seed kb: %w", err)
 		}
+		if err := d.SyncKBSeedEdges(); err != nil {
+			return fmt.Errorf("sync kb seed edges: %w", err)
+		}
+		if err := d.MarkExtractingPacksFailed(); err != nil {
+			return fmt.Errorf("mark extracting kb packs failed: %w", err)
+		}
 		if err := d.SeedCTFTemplates(); err != nil {
 			return fmt.Errorf("seed ctf templates: %w", err)
 		}

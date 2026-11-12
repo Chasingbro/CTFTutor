@@ -1,0 +1,30 @@
+{
+  "challenge": "dvwa-file-inclusion",
+  "notes": "人工 gold 标注：文件包含题应覆盖的概念、关系与关键步骤。节点 id 与知识库节点一致，便于自动对账。",
+  "nodes": [
+    { "id": "local-file-inclusion", "kind": "concept", "name": "本地文件包含（LFI）" },
+    { "id": "path-normalization-bypass", "kind": "technique", "name": "路径规范化绕过" },
+    { "id": "path-traversal", "kind": "concept", "name": "路径穿越" },
+    { "id": "csrf-token-handling", "kind": "technique", "name": "CSRF Token 提取与回填" },
+    { "id": "powershell-webrequest-session", "kind": "tool", "name": "PowerShell WebRequestSession 会话" },
+    { "id": "ctf-artifact-persistence", "kind": "heuristic", "name": "CTF 产物落盘与核验" },
+    { "id": "dvwa-low-security-bypass", "kind": "heuristic", "name": "DVWA low 级别直通利用" }
+  ],
+  "edges": [
+    { "src": "local-file-inclusion", "dst": "path-normalization-bypass", "kind": "prereq" },
+    { "src": "path-traversal", "dst": "path-normalization-bypass", "kind": "part_of" },
+    { "src": "csrf-token-handling", "dst": "local-file-inclusion", "kind": "prereq" },
+    { "src": "csrf-token-handling", "dst": "powershell-webrequest-session", "kind": "uses" },
+    { "src": "local-file-inclusion", "dst": "powershell-webrequest-session", "kind": "uses" },
+    { "src": "local-file-inclusion", "dst": "ctf-artifact-persistence", "kind": "prereq" },
+    { "src": "path-normalization-bypass", "dst": "ctf-artifact-persistence", "kind": "prereq" }
+  ],
+  "steps": [
+    { "title": "登录 DVWA 获取会话", "concepts": ["csrf-token-handling"] },
+    { "title": "直接绝对路径包含尝试", "concepts": ["local-file-inclusion"] },
+    { "title": "批量探测多种路径形式", "concepts": ["local-file-inclusion", "dvwa-low-security-bypass"] },
+    { "title": "规范化与遍历变形命中 flag", "concepts": ["path-normalization-bypass", "path-traversal"] },
+    { "title": "重试落盘并核验产物", "concepts": ["ctf-artifact-persistence"] }
+  ],
+  "predictions_min": 2
+}

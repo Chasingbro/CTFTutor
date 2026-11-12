@@ -43,6 +43,10 @@ data/archives/
 !/docs/deploy.md
 !/docs/index.md
 !/docs/playbooks/
+!/docs/plans/
+
+# 知识导出物（含题目剧透，仅本机留存）
+/obsidian-note/
 
 # OS / 编辑器
 .DS_Store

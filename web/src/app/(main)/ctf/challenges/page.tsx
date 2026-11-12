@@ -4,30 +4,64 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { Flag, Loader2, Upload } from "lucide-react";
+import { Flag, Loader2, RefreshCw, Search, X } from "lucide-react";
+import { toast } from "sonner";
 
+import { DeleteTaskDialog } from "@/components/delete-task-dialog";
+import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SortableHead } from "@/components/ui/sortable-head";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
-import type { CtfImportPreview, Task } from "@/lib/types";
+import { useStoredSortPreference } from "@/lib/sort-preference";
+import type { DeleteTaskOptions, Task, TaskStatus } from "@/lib/types";
 
+import { ImportChallengesDialog } from "./import-challenges-dialog";
 import { NewChallengeDialog } from "./new-challenge-dialog";
 
 /**
  * 题库页（计划书 A7 / E1）。
  *
- * 上半部分是「CTF 教学」模式下的题目列表；下半部分提供两段式导入：
- * 粘贴 CTFd 导出 JSON 或原生 ChallengeCard JSON → 先预览映射结果 → 确认后才写库。
- * 预览这一步是硬要求：CTFd 的 category 是自由文本，直接入库会污染赛道统计。
+ * 只展示 CTF 题目（mode = solve / coach）；筛选与排序全部在前端完成，
+ * 题目量级不构成性能问题。批量导入走独立弹窗，避免常驻区块挤压列表。
  */
+const SORT_FIELDS = ["name", "category", "difficulty", "mode", "status", "dispatched", "created"] as const;
+type SortField = (typeof SORT_FIELDS)[number];
+const SORT_STORAGE_KEY = "ctf_challenge_list_sort";
+
+const ALL = "all";
+const NONE = "__none__";
+
+const DIFFICULTIES = ["easy", "medium", "hard"] as const;
+const DIFFICULTY_RANK: Record<string, number> = { easy: 0, medium: 1, hard: 2 };
+
+const MODE_LABELS: Record<string, string> = { solve: "AI 解题", coach: "指导" };
+
+const STATUS_OPTIONS: { value: TaskStatus; label: string }[] = [
+  { value: "created", label: "已创建" },
+  { value: "running", label: "运行中" },
+  { value: "paused", label: "已暂停" },
+  { value: "done", label: "已完成" },
+  { value: "failed", label: "失败" },
+  { value: "timeout", label: "已超时" },
+];
+const STATUS_RANK = new Map(STATUS_OPTIONS.map((option, index) => [option.value, index]));
+
 export default function CtfChallengesPage() {
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
-  const [raw, setRaw] = React.useState("");
-  const [previews, setPreviews] = React.useState<CtfImportPreview[]>([]);
-  const [busy, setBusy] = React.useState(false);
-  const [notice, setNotice] = React.useState("");
+
+  const [query, setQuery] = React.useState("");
+  const [categoryFilter, setCategoryFilter] = React.useState(ALL);
+  const [difficultyFilter, setDifficultyFilter] = React.useState(ALL);
+  const [modeFilter, setModeFilter] = React.useState(ALL);
+  const [statusFilter, setStatusFilter] = React.useState(ALL);
+
+  const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "created", "desc");
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -46,37 +80,72 @@ export default function CtfChallengesPage() {
     void load();
   }, [load]);
 
-  const onPreview = async () => {
-    setBusy(true);
-    setNotice("");
-    try {
-      const parsed = JSON.parse(raw);
-      const res = await api.previewChallengeImport(parsed);
-      setPreviews(res.previews);
-      setNotice(`解析出 ${res.count} 道题，确认后才会写库`);
-    } catch (e) {
-      setError(errorText(e));
-      setPreviews([]);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const deleteTask = React.useCallback(
+    async (id: string, options: DeleteTaskOptions) => {
+      try {
+        const result = await api.deleteTask(id, options);
+        if (result.cleanup_warning) {
+          toast.warning(`已删除题目 #${id}，但部分关联数据未清理：${result.cleanup_warning}`);
+        } else {
+          toast.success(`已删除题目 #${id}`);
+        }
+        await load();
+      } catch (e) {
+        toast.error(`删除失败：${errorText(e)}`);
+        throw e;
+      }
+    },
+    [load],
+  );
 
-  const onCommit = async () => {
-    if (previews.length === 0) return;
-    setBusy(true);
-    try {
-      const res = await api.commitChallengeImport(previews);
-      setNotice(`已导入 ${res.count} 道题`);
-      setPreviews([]);
-      setRaw("");
-      await load();
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
+  const categories = React.useMemo(() => {
+    const seen = new Set<string>();
+    for (const task of tasks) {
+      if (task.challenge_category) seen.add(task.challenge_category);
     }
-  };
+    return [...seen].sort((left, right) => left.localeCompare(right));
+  }, [tasks]);
+
+  const filtered = React.useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return tasks.filter((task) => {
+      if (needle) {
+        const haystack = [task.name, task.description, task.goal, task.challenge_connection]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(needle)) return false;
+      }
+      if (categoryFilter !== ALL && (task.challenge_category || NONE) !== categoryFilter) return false;
+      if (difficultyFilter !== ALL && (task.challenge_difficulty || NONE) !== difficultyFilter) return false;
+      if (modeFilter !== ALL && (task.mode ?? "solve") !== modeFilter) return false;
+      if (statusFilter !== ALL && task.status !== statusFilter) return false;
+      return true;
+    });
+  }, [tasks, query, categoryFilter, difficultyFilter, modeFilter, statusFilter]);
+
+  const sorted = React.useMemo(() => {
+    const list = [...filtered];
+    list.sort((left, right) => {
+      const result = compareTasks(left, right, sort.field);
+      return sort.direction === "asc" ? result : -result;
+    });
+    return list;
+  }, [filtered, sort]);
+
+  const toggleSort = (field: SortField) =>
+    setSort((prev) =>
+      prev.field === field
+        ? { field, direction: prev.direction === "asc" ? "desc" : "asc" }
+        : { field, direction: field === "created" || field === "dispatched" ? "desc" : "asc" },
+    );
+
+  const hasFilters =
+    query.trim() !== "" ||
+    categoryFilter !== ALL ||
+    difficultyFilter !== ALL ||
+    modeFilter !== ALL ||
+    statusFilter !== ALL;
 
   return (
     <div className="flex flex-col gap-6 p-6">
@@ -90,9 +159,10 @@ export default function CtfChallengesPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <ImportChallengesDialog onImported={() => void load()} />
           <NewChallengeDialog onCreated={() => void load()} />
-          <Button variant="outline" onClick={() => void load()} disabled={loading}>
-            {loading ? <Loader2 className="size-4 animate-spin" /> : null} 刷新
+          <Button variant="outline" size="icon" aria-label="刷新" onClick={() => void load()} disabled={loading}>
+            {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           </Button>
         </div>
       </header>
@@ -102,118 +172,279 @@ export default function CtfChallengesPage() {
           {error}
         </div>
       ) : null}
-      {notice ? (
-        <div className="rounded-md border border-emerald-400/40 bg-emerald-400/10 px-4 py-3 text-sm">{notice}</div>
-      ) : null}
 
-      <section className="grid gap-3">
-        <ChallengeList loading={loading} tasks={tasks} />
-      </section>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Upload className="size-4" /> 批量导入（两段式）
-          </CardTitle>
-          <CardDescription>
-            支持 CTFd 导出 JSON 与原生 ChallengeCard JSON（含 checkpoint）。 第一段只解析预览，第二段确认后才写库。
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          <textarea
-            className="min-h-40 w-full rounded-md border border-input bg-background p-3 font-mono text-xs"
-            placeholder='{"name":"web-ssrf-01","category":"Web","description":"..."}'
-            value={raw}
-            onChange={(e) => setRaw(e.target.value)}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-full sm:max-w-xs">
+          <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+          <Input
+            placeholder="搜索名称 / 描述 / 靶机地址"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="pl-8"
           />
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={() => void onPreview()} disabled={busy || raw.trim() === ""}>
-              解析预览
-            </Button>
-            <Button variant="default" onClick={() => void onCommit()} disabled={busy || previews.length === 0}>
-              确认导入 {previews.length > 0 ? `(${previews.length})` : ""}
-            </Button>
-          </div>
-
-          {previews.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="text-left text-muted-foreground">
-                  <tr>
-                    <th className="py-2 pr-4">名称</th>
-                    <th className="py-2 pr-4">赛道</th>
-                    <th className="py-2 pr-4">预算</th>
-                    <th className="py-2 pr-4">checkpoint</th>
-                    <th className="py-2 pr-4">来源</th>
-                    <th className="py-2">提示</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {previews.map((p) => (
-                    <tr key={`${p.source}:${p.name}`} className="border-t">
-                      <td className="py-2 pr-4">{p.name || "（未命名）"}</td>
-                      <td className="py-2 pr-4">
-                        {p.category || <span className="text-amber-600">待确认</span>}
-                        {p.category_raw ? <span className="text-muted-foreground"> ({p.category_raw})</span> : null}
-                      </td>
-                      <td className="py-2 pr-4">{p.hint_budget}</td>
-                      <td className="py-2 pr-4">{p.checkpoints?.length ?? 0}</td>
-                      <td className="py-2 pr-4">{p.source}</td>
-                      <td className="py-2 text-xs">
-                        {(p.warnings ?? []).map((w) => (
-                          <div key={w} className="text-amber-600">
-                            {w}
-                          </div>
-                        ))}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          {query ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="清除搜索"
+              className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2"
+            >
+              <X className="size-4" />
+            </button>
           ) : null}
-        </CardContent>
+        </div>
+        <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+          <SelectTrigger className="w-36">
+            <SelectValue placeholder="赛道" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>全部赛道</SelectItem>
+            {categories.map((category) => (
+              <SelectItem key={category} value={category}>
+                {category}
+              </SelectItem>
+            ))}
+            <SelectItem value={NONE}>未分类</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={difficultyFilter} onValueChange={setDifficultyFilter}>
+          <SelectTrigger className="w-32">
+            <SelectValue placeholder="难度" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>全部难度</SelectItem>
+            {DIFFICULTIES.map((difficulty) => (
+              <SelectItem key={difficulty} value={difficulty}>
+                {difficulty}
+              </SelectItem>
+            ))}
+            <SelectItem value={NONE}>未设置</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={modeFilter} onValueChange={setModeFilter}>
+          <SelectTrigger className="w-32">
+            <SelectValue placeholder="模式" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>全部模式</SelectItem>
+            <SelectItem value="solve">{MODE_LABELS.solve}</SelectItem>
+            <SelectItem value="coach">{MODE_LABELS.coach}</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <SelectTrigger className="w-32">
+            <SelectValue placeholder="状态" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>全部状态</SelectItem>
+            {STATUS_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <span className="text-muted-foreground text-xs tabular-nums">
+          {filtered.length}/{tasks.length} 条
+        </span>
+        {hasFilters ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setQuery("");
+              setCategoryFilter(ALL);
+              setDifficultyFilter(ALL);
+              setModeFilter(ALL);
+              setStatusFilter(ALL);
+            }}
+          >
+            清除筛选
+          </Button>
+        ) : null}
+      </div>
+
+      <Card className="overflow-hidden py-0">
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <SortableHead
+                  field="name"
+                  label="题目"
+                  activeField={sort.field}
+                  direction={sort.direction}
+                  onSort={toggleSort}
+                  className="min-w-64"
+                />
+                <SortableHead
+                  field="category"
+                  label="赛道"
+                  activeField={sort.field}
+                  direction={sort.direction}
+                  onSort={toggleSort}
+                  className="w-24"
+                />
+                <SortableHead
+                  field="difficulty"
+                  label="难度"
+                  activeField={sort.field}
+                  direction={sort.direction}
+                  onSort={toggleSort}
+                  className="w-20"
+                />
+                <SortableHead
+                  field="mode"
+                  label="模式"
+                  activeField={sort.field}
+                  direction={sort.direction}
+                  onSort={toggleSort}
+                  className="w-28"
+                />
+                <SortableHead
+                  field="status"
+                  label="状态"
+                  activeField={sort.field}
+                  direction={sort.direction}
+                  onSort={toggleSort}
+                  className="w-28"
+                />
+                <SortableHead
+                  field="dispatched"
+                  label="派发时间"
+                  activeField={sort.field}
+                  direction={sort.direction}
+                  onSort={toggleSort}
+                  className="w-36"
+                />
+                <SortableHead
+                  field="created"
+                  label="创建时间"
+                  activeField={sort.field}
+                  direction={sort.direction}
+                  onSort={toggleSort}
+                  className="w-36"
+                />
+                <TableHead className="w-16 text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {loading && tasks.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={8} className="py-10 text-center text-muted-foreground text-sm">
+                    加载中…
+                  </TableCell>
+                </TableRow>
+              ) : null}
+              {!loading && tasks.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={8} className="py-10 text-center text-muted-foreground text-sm">
+                    还没有 CTF 题目。点右上角「新建题目」或「批量导入」开始。
+                  </TableCell>
+                </TableRow>
+              ) : null}
+              {!loading && tasks.length > 0 && sorted.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={8} className="py-10 text-center text-muted-foreground text-sm">
+                    没有符合筛选条件的题目。
+                  </TableCell>
+                </TableRow>
+              ) : null}
+              {sorted.map((task) => (
+                <TableRow key={task.id}>
+                  <TableCell className="min-w-64">
+                    <Link
+                      className="font-medium hover:underline"
+                      href={`/ctf/challenges/detail?id=${encodeURIComponent(task.id)}`}
+                    >
+                      {taskLabel(task)}
+                    </Link>
+                    {task.challenge_connection ? (
+                      <div className="font-mono text-muted-foreground text-xs">{task.challenge_connection}</div>
+                    ) : null}
+                  </TableCell>
+                  <TableCell>{task.challenge_category || <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell>{task.challenge_difficulty || <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell>
+                    {MODE_LABELS[task.mode ?? "solve"] ?? task.mode}
+                    {task.mode === "coach" && task.challenge_hint_mode ? (
+                      <span className="text-muted-foreground text-xs"> · {task.challenge_hint_mode}</span>
+                    ) : null}
+                  </TableCell>
+                  <TableCell>
+                    <StatusBadge domain="task" value={task.status} dot />
+                  </TableCell>
+                  <TableCell>
+                    {task.challenge_dispatched_at ? (
+                      formatTime(task.challenge_dispatched_at)
+                    ) : (
+                      <span className="text-amber-600 text-xs">未派发</span>
+                    )}
+                  </TableCell>
+                  <TableCell>{formatTime(task.created_at)}</TableCell>
+                  <TableCell className="text-right">
+                    <DeleteTaskDialog task={task} onDelete={deleteTask} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       </Card>
     </div>
   );
 }
 
-/** ChallengeList 承载三态渲染，避免在 JSX 里堆嵌套三元。 */
-function ChallengeList({ loading, tasks }: { loading: boolean; tasks: Task[] }) {
-  if (loading) {
-    return <p className="text-muted-foreground text-sm">加载中…</p>;
+function taskLabel(task: Task): string {
+  if (task.name) return task.name;
+  if (task.description) return task.description;
+  return `题目 #${task.id}`;
+}
+
+function compareTasks(left: Task, right: Task, field: SortField): number {
+  let result = 0;
+  switch (field) {
+    case "name":
+      result = taskLabel(left).localeCompare(taskLabel(right), "zh-CN");
+      break;
+    case "category":
+      result = (left.challenge_category ?? NONE).localeCompare(right.challenge_category ?? NONE, "zh-CN");
+      break;
+    case "difficulty":
+      result = difficultyRank(left.challenge_difficulty) - difficultyRank(right.challenge_difficulty);
+      break;
+    case "mode":
+      result = (left.mode ?? "").localeCompare(right.mode ?? "");
+      break;
+    case "status":
+      result = (STATUS_RANK.get(left.status) ?? 99) - (STATUS_RANK.get(right.status) ?? 99);
+      break;
+    case "dispatched":
+      result = timestamp(left.challenge_dispatched_at) - timestamp(right.challenge_dispatched_at);
+      break;
+    case "created":
+      result = (left.created_unix ?? timestamp(left.created_at)) - (right.created_unix ?? timestamp(right.created_at));
+      break;
   }
-  if (tasks.length === 0) {
-    return <p className="text-muted-foreground text-sm">还没有 CTF 题目。用下面的导入或手工建题。</p>;
-  }
-  return (
-    <>
-      {tasks.map((t) => (
-        <Card key={t.id}>
-          <CardHeader>
-            <CardTitle className="flex items-center justify-between gap-3 text-base">
-              <Link className="hover:underline" href={`/ctf/challenges/detail?id=${encodeURIComponent(t.id)}`}>
-                {t.name || t.description}
-              </Link>
-              <span className="font-normal text-muted-foreground text-xs">
-                {t.mode} · {t.challenge_category || t.category_name || "未分类"}
-                {t.challenge_hint_mode ? ` · ${t.challenge_hint_mode}` : ""} · {t.status}
-              </span>
-            </CardTitle>
-            <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="line-clamp-2">{t.goal}</span>
-              {t.challenge_connection ? <span className="font-mono text-xs">{t.challenge_connection}</span> : null}
-              {t.challenge_dispatched_at ? (
-                <span className="text-xs">已派发 {t.challenge_dispatched_at}</span>
-              ) : (
-                <span className="text-amber-600 text-xs">未派发</span>
-              )}
-            </CardDescription>
-          </CardHeader>
-        </Card>
-      ))}
-    </>
-  );
+  if (result !== 0) return result;
+  return Number(left.id) - Number(right.id);
+}
+
+function difficultyRank(value?: string): number {
+  if (!value) return 99;
+  return DIFFICULTY_RANK[value] ?? 98;
+}
+
+function timestamp(raw?: string | null): number {
+  if (!raw) return 0;
+  const time = new Date(raw).getTime();
+  return Number.isNaN(time) ? 0 : time;
+}
+
+function formatTime(raw: string): string {
+  const time = new Date(raw);
+  if (Number.isNaN(time.getTime())) return raw;
+  return time.toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" });
 }
 
 function errorText(e: unknown): string {

@@ -39,6 +39,8 @@ export interface Task {
   mode?: "pentest" | "solve" | "coach";
   /** challenge_card.category（web/pwn/rev/crypto/misc/forensics）。 */
   challenge_category?: string;
+  /** challenge_card.difficulty（easy/medium/hard）。 */
+  challenge_difficulty?: string;
   /** 题库列表展示用；由列表/详情 handler 填入。 */
   challenge_connection?: string;
   challenge_hint_mode?: "teaching" | "hints-only" | "competition";
@@ -1685,6 +1687,8 @@ export interface CtfChallengeCard {
   verified_flag?: string;
   /** 仅 coach 模式有意义。 */
   hint_mode?: "teaching" | "hints-only" | "competition";
+  /** checkpoint 验证方式：manual=平台人工提交（默认），auto=worker 自动提交。 */
+  verify_mode?: "manual" | "auto";
   dispatched_at?: string;
   dispatched_by?: number;
 }
@@ -1776,11 +1780,128 @@ export interface CtfImportPreview {
   source: "ctfd" | "challenge_card";
 }
 
+/** 知识节点的教学正文（计划书 §6.3）。 */
+export interface CtfKBTeaching {
+  definition: string;
+  recognition: string[];
+  procedure: string[];
+  tools: string[];
+  pitfalls: string[];
+  examples?: { pack_id?: number; task_id?: number; step_no?: number; activity_ids?: number[] }[];
+  confidence?: number;
+}
+
+export type CtfKBKind = "concept" | "technique" | "tool" | "heuristic";
+
 export interface CtfKBNode {
   id: string;
   name: string;
   category: string;
   material?: unknown;
+  kind: CtfKBKind;
+  status: "draft" | "review" | "published" | "archived";
+  aliases: string[];
+  teaching?: CtfKBTeaching | null;
+  source?: string;
+  updated_at?: string;
+}
+
+export type CtfKBEdgeKind = "prereq" | "part_of" | "alternative" | "uses";
+
+export interface CtfKBEdge {
+  id?: number;
+  src_id: string;
+  dst_id: string;
+  kind: CtfKBEdgeKind;
+  source?: string;
+  status?: string;
+  evidence?: unknown;
+}
+
+export interface CtfKBPack {
+  id: number;
+  task_id: number;
+  exploration_id: number;
+  version: number;
+  status: "extracting" | "review" | "published" | "failed" | "archived";
+  title: string;
+  summary: string;
+  model?: string;
+  prompt_version?: string;
+  error?: string;
+  review_notes?: string;
+  reviewed_by?: number;
+  reviewed_at?: string;
+  created_at: string;
+  updated_at: string;
+  published_at?: string;
+}
+
+export interface CtfKBStep {
+  id: number;
+  pack_id: number;
+  step_no: number;
+  title: string;
+  observation: string;
+  hypothesis: string;
+  action: string;
+  result: string;
+  tool_node_id: string;
+  concept_ids: string[];
+  activity_ids: number[];
+  is_key_step: boolean;
+  prediction_prompt: string;
+  prediction_answer: string;
+  folded: boolean;
+}
+
+export interface CtfKBPackNode {
+  pack_id: number;
+  node_id: string;
+  role: "introduced" | "used";
+  step_nos: number[];
+  evidence: unknown;
+  position: number;
+}
+
+export interface CtfKBPackDetail {
+  pack: CtfKBPack;
+  steps: CtfKBStep[];
+  nodes: CtfKBNode[];
+  pack_nodes: CtfKBPackNode[];
+  edges: CtfKBEdge[];
+}
+
+export interface CtfKBGraphNode extends CtfKBNode {
+  role?: string;
+  step_nos?: number[];
+}
+
+export interface CtfKBGraph {
+  nodes: CtfKBGraphNode[];
+  edges: CtfKBEdge[];
+  truncated?: boolean;
+}
+
+export interface CtfKBNodeExample {
+  pack_id: number;
+  task_id: number;
+  pack_title: string;
+  task_name: string;
+  step_no: number;
+  step_title: string;
+  activity_ids: number[];
+}
+
+export interface CtfKBNodeDetail {
+  node: CtfKBNode;
+  examples: CtfKBNodeExample[];
+  edges: CtfKBEdge[];
+  related: string[];
+}
+
+export interface CtfKBSearchHit extends CtfKBNode {
+  reason: string;
 }
 
 export interface CtfDueReview {

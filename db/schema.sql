@@ -1540,3 +1540,93 @@ BEGIN
             CHECK (role IN ('goals','main','planner','worker','assistant','coach'));
     END IF;
 END $$;
+
+-- J9. CTF 教学模式知识库（docs/plans/2026-11-12-ctf-teaching-mode.md §7）。
+-- kb_nodes 只扩列，不改旧语义；kb_prereq / kb_review_state 保留做旧 API 兼容。
+ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'concept';
+ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'published';
+ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS aliases TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS teaching JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'seed';
+ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE kb_nodes DROP CONSTRAINT IF EXISTS kb_nodes_kind_check;
+ALTER TABLE kb_nodes ADD  CONSTRAINT kb_nodes_kind_check
+    CHECK (kind IN ('concept','technique','tool','heuristic'));
+ALTER TABLE kb_nodes DROP CONSTRAINT IF EXISTS kb_nodes_status_check;
+ALTER TABLE kb_nodes ADD  CONSTRAINT kb_nodes_status_check
+    CHECK (status IN ('draft','review','published','archived'));
+ALTER TABLE kb_nodes DROP CONSTRAINT IF EXISTS kb_nodes_source_check;
+ALTER TABLE kb_nodes ADD  CONSTRAINT kb_nodes_source_check
+    CHECK (source IN ('seed','agent','human'));
+CREATE INDEX IF NOT EXISTS idx_kb_nodes_status ON kb_nodes(status, category);
+
+-- 通用边。kb_prereq 继续存在，作为旧 API/旧数据的兼容视图来源。
+CREATE TABLE IF NOT EXISTS kb_edges (
+    id         BIGSERIAL PRIMARY KEY,
+    src_id     TEXT NOT NULL REFERENCES kb_nodes(id) ON DELETE CASCADE,
+    dst_id     TEXT NOT NULL REFERENCES kb_nodes(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK (kind IN ('prereq','part_of','alternative','uses')),
+    source     TEXT NOT NULL DEFAULT 'agent' CHECK (source IN ('seed','agent','human')),
+    status     TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','review','published','archived')),
+    evidence   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_kb_edges_noself CHECK (src_id <> dst_id),
+    UNIQUE (src_id, dst_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_edges_src ON kb_edges(src_id, kind);
+CREATE INDEX IF NOT EXISTS idx_kb_edges_dst ON kb_edges(dst_id, kind);
+
+-- 知识包：一道题一次提取，版本化。
+CREATE TABLE IF NOT EXISTS kb_packs (
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    exploration_id  BIGINT,
+    version         INT NOT NULL DEFAULT 1,
+    status          TEXT NOT NULL DEFAULT 'extracting'
+                     CHECK (status IN ('extracting','review','published','failed','archived')),
+    title           TEXT NOT NULL DEFAULT '',
+    summary         TEXT NOT NULL DEFAULT '',
+    model           TEXT NOT NULL DEFAULT '',
+    prompt_version  TEXT NOT NULL DEFAULT '',
+    error           TEXT NOT NULL DEFAULT '',
+    review_notes    TEXT NOT NULL DEFAULT '',
+    reviewed_by     BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at     TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    published_at    TIMESTAMPTZ,
+    UNIQUE (task_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_packs_task ON kb_packs(task_id, status);
+
+-- 题目子图成员：哪道题引入/使用了哪些节点。
+CREATE TABLE IF NOT EXISTS kb_pack_nodes (
+    pack_id   BIGINT NOT NULL REFERENCES kb_packs(id) ON DELETE CASCADE,
+    node_id   TEXT NOT NULL REFERENCES kb_nodes(id) ON DELETE CASCADE,
+    role      TEXT NOT NULL DEFAULT 'used' CHECK (role IN ('introduced','used')),
+    step_nos  INT[] NOT NULL DEFAULT '{}',
+    evidence  JSONB NOT NULL DEFAULT '{}'::jsonb,
+    position  INT NOT NULL DEFAULT 0,
+    PRIMARY KEY (pack_id, node_id)
+);
+
+-- 解题步骤：观察/假设/动作/结果 + 证据 + 预测。
+CREATE TABLE IF NOT EXISTS kb_steps (
+    id                 BIGSERIAL PRIMARY KEY,
+    pack_id            BIGINT NOT NULL REFERENCES kb_packs(id) ON DELETE CASCADE,
+    step_no            INT NOT NULL,
+    title              TEXT NOT NULL DEFAULT '',
+    observation        TEXT NOT NULL DEFAULT '',
+    hypothesis         TEXT NOT NULL DEFAULT '',
+    action             TEXT NOT NULL DEFAULT '',
+    result             TEXT NOT NULL DEFAULT '',
+    tool_node_id       TEXT REFERENCES kb_nodes(id) ON DELETE SET NULL,
+    concept_ids        TEXT[] NOT NULL DEFAULT '{}',
+    activity_ids       BIGINT[] NOT NULL DEFAULT '{}',
+    is_key_step        BOOLEAN NOT NULL DEFAULT false,
+    prediction_prompt  TEXT NOT NULL DEFAULT '',
+    prediction_answer  TEXT NOT NULL DEFAULT '',
+    folded             BOOLEAN NOT NULL DEFAULT false,
+    UNIQUE (pack_id, step_no)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_steps_pack ON kb_steps(pack_id, step_no);

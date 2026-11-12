@@ -25,6 +25,9 @@ const (
 	hintModeHintsOnly   = "hints-only"
 	hintModeCompetition = "competition"
 
+	verifyModeManual = "manual"
+	verifyModeAuto   = "auto"
+
 	targetBlockPrefix = "[靶机地址] "
 )
 
@@ -36,6 +39,22 @@ func validTaskMode(mode string) bool {
 
 func validHintMode(mode string) bool {
 	return mode == hintModeTeaching || mode == hintModeHintsOnly || mode == hintModeCompetition
+}
+
+// normalizeVerifyMode 把空值收敛为 manual，并拒绝非 solve 模式下显式要求 auto。
+// 返回空串 + error 表示请求非法；调用方把合法结果直接写回卡片。
+func normalizeVerifyMode(mode, vm string) (string, error) {
+	vm = strings.TrimSpace(vm)
+	if vm == "" {
+		return verifyModeManual, nil
+	}
+	if vm != verifyModeManual && vm != verifyModeAuto {
+		return "", errors.New("verify_mode 只能是 manual / auto")
+	}
+	if vm == verifyModeAuto && mode != challengeModeSolve {
+		return "", errors.New("自动验证仅 solve 模式可用")
+	}
+	return vm, nil
 }
 
 func flagSHA256(flag string) string {
@@ -63,6 +82,19 @@ func injectTargetBlock(description, conn string) string {
 		return description
 	}
 	return targetBlockPrefix + conn + "\n\n" + description
+}
+
+// resolveVerifyMode 处理「本次请求没有显式给 verify_mode」的两种情况：
+// 老卡按默认 manual；卡片里存着 auto 但模式已切走 solve 时随模式回落 manual。
+func resolveVerifyMode(mode, current, explicit string) (string, error) {
+	if explicit != "" {
+		return normalizeVerifyMode(mode, explicit)
+	}
+	vm, err := normalizeVerifyMode(mode, current)
+	if err != nil {
+		return verifyModeManual, nil
+	}
+	return vm, nil
 }
 
 func validateCheckpoints(cps []db.Checkpoint) error {

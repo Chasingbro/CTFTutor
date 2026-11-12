@@ -5,8 +5,25 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { Check, ChevronRight, Loader2, Lock, Play, Rocket, Upload, X } from "lucide-react";
+import {
+  BookOpen,
+  Check,
+  ChevronRight,
+  Download,
+  Loader2,
+  Lock,
+  Network,
+  Paperclip,
+  Play,
+  RefreshCw,
+  Rocket,
+  Upload,
+  X,
+} from "lucide-react";
 
+import { KnowledgeGraph } from "@/components/ctf/kb-graph";
+import { KnowledgeSteps } from "@/components/ctf/kb-steps";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,6 +31,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogT
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import type {
   CtfChallengeAggregate,
@@ -21,6 +39,8 @@ import type {
   CtfChallengeFile,
   CtfCheckpoint,
   CtfDiagnosis,
+  CtfKBPack,
+  CtfKBPackDetail,
   CtfScoreResponse,
 } from "@/lib/types";
 
@@ -55,21 +75,35 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
   const [authorized, setAuthorized] = React.useState(false);
   const [startEngine, setStartEngine] = React.useState(false);
   const [selectedCp, setSelectedCp] = React.useState("");
+  const [flagInput, setFlagInput] = React.useState("");
   const [confirmL4, setConfirmL4] = React.useState(false);
+  const [tab, setTab] = React.useState("overview");
+  const [packs, setPacks] = React.useState<CtfKBPack[]>([]);
+  const [packId, setPackId] = React.useState("");
+  const [packDetail, setPackDetail] = React.useState<CtfKBPackDetail | null>(null);
+  const [kbNotice, setKbNotice] = React.useState("");
 
   const load = React.useCallback(async () => {
     setError("");
     try {
-      const [a, fs, sc, dg] = await Promise.all([
+      const [a, fs, sc, dg, pk] = await Promise.all([
         api.taskChallengeCard(taskId),
         api.challengeFiles(taskId),
         api.taskScore(taskId).catch(() => null),
         api.taskDiagnosis(taskId).catch(() => null),
+        api.kbPacks(taskId).catch(() => [] as CtfKBPack[]),
       ]);
       setAgg(a);
       setFiles(fs);
       setScore(sc);
       setDiag(dg);
+      setPacks(pk);
+      // 学员只能看到已发布包；管理者优先选已发布，否则选待审阅/最新版本。
+      setPackId((prev) => {
+        if (prev && pk.some((p) => String(p.id) === prev)) return prev;
+        const pick = pk.find((p) => p.status === "published") ?? pk.find((p) => p.status === "review") ?? pk[0];
+        return pick ? String(pick.id) : "";
+      });
       // 用函数式更新，避免把 selectedCp 放进 load 的依赖导致每次切 checkpoint 都整页重拉。
       setSelectedCp((prev) => {
         if (prev) return prev;
@@ -83,6 +117,60 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  React.useEffect(() => {
+    if (!packId) {
+      setPackDetail(null);
+      return;
+    }
+    let alive = true;
+    void api
+      .kbPack(packId)
+      .then((d) => {
+        if (alive) setPackDetail(d);
+      })
+      .catch(() => {
+        if (alive) setPackDetail(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [packId]);
+
+  // 提取在后台跑（分钟级），用 3 秒的 interval 轮询；状态离开 extracting 自动停。
+  const extracting = packs.some((p) => p.status === "extracting");
+  React.useEffect(() => {
+    if (!extracting) return;
+    const timer = window.setInterval(() => {
+      void api
+        .kbPacks(taskId)
+        .then((pk) => {
+          setPacks(pk);
+          const active = pk.find((p) => p.status === "review" || p.status === "published" || p.status === "failed");
+          if (active) setPackId(String(active.id));
+        })
+        .catch(() => {
+          /* 下一轮再试 */
+        });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [extracting, taskId]);
+
+  const generatePack = async () => {
+    setBusy("kb");
+    setKbNotice("");
+    try {
+      const res = await api.generateKBPack(taskId);
+      setPackId(String(res.pack_id));
+      setKbNotice("已开始后台提取知识包，通常 1–3 分钟；完成后在这里审阅。");
+      setTab("demo");
+      await load();
+    } catch (e) {
+      setKbNotice(errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
 
   const dispatch = async () => {
     if (!agg) return;
@@ -154,6 +242,28 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
     }
   };
 
+  // 人工验证：把候选 flag 交给 flag_match 探针裁决。所有可访问本题的人都能用，
+  // 自动验证模式下也保留作为兜底。
+  const submitFlag = async (checkpointId: string) => {
+    const value = flagInput.trim();
+    if (!value) {
+      setNotice("请输入要验证的 flag");
+      return;
+    }
+    setBusy("submit-flag");
+    setNotice("");
+    try {
+      const res = await api.runProbe(taskId, checkpointId, value);
+      setNotice(res.pass ? "✓ flag 已通过" : `✗ flag 未通过：${res.error || "哈希不匹配"}`);
+      if (res.pass) setFlagInput("");
+      await load();
+    } catch (e) {
+      setNotice(errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
   if (error) {
     return (
       <div className="p-6">
@@ -172,12 +282,22 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
   }
 
   const { task, challenge, checkpoints, hint_gate: gate, hints } = agg;
+  const flagCheckpoint = checkpoints.find((c) => c.probe_type === "flag_match");
+  const verifyMode = challenge.verify_mode === "auto" ? "auto" : "manual";
   const hit = checkpoints.filter((c) => c.pass).length;
   const dispatched = Boolean(challenge.dispatched_at);
   // 派发并启动后 status 离开 created；「仅登记派发」仍停在 created，此时还能编辑。
   const started = task.status !== "created";
   const terminal = task.status === "done" || task.status === "failed" || task.status === "timeout";
   const ctfMode = agg.mode === "solve" || agg.mode === "coach";
+  const canGenerateKB =
+    agg.can_manage && ctfMode && checkpoints.length > 0 && checkpoints.every((c) => c.pass) && !extracting;
+  const graphNodes = packDetail
+    ? packDetail.nodes.map((n) => {
+        const pn = packDetail.pack_nodes.find((p) => p.node_id === n.id);
+        return { ...n, role: pn?.role, step_nos: pn?.step_nos };
+      })
+    : [];
 
   return (
     <div className="flex flex-col gap-6 p-6">
@@ -187,7 +307,8 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
           <p className="mt-1 text-muted-foreground text-sm">{task.goal}</p>
           <p className="mt-1 text-xs text-muted-foreground">
             {agg.mode} · {challenge.category || "未分类"}
-            {challenge.hint_mode ? ` · ${challenge.hint_mode}` : ""} · {task.status}
+            {challenge.hint_mode ? ` · ${challenge.hint_mode}` : ""} · 验证：
+            {verifyMode === "auto" ? "自动" : "人工"} · {task.status}
             {dispatched ? ` · 已派发于 ${challenge.dispatched_at}` : " · 未派发"}
           </p>
         </div>
@@ -199,241 +320,485 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
       {notice ? (
         <div className="rounded-md border border-sky-400/40 bg-sky-400/10 px-4 py-3 text-sm">{notice}</div>
       ) : null}
-
-      <section className="grid gap-4 md:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Rocket className="size-4" /> 目标与派发
-            </CardTitle>
-            <CardDescription>远程靶机必须在 task_scope 登记；已派发后地址与模式冻结。</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2 text-sm">
-            <p>
-              靶机： <span className="text-xs font-mono">{challenge.connection_info || "未填写"}</span>
-            </p>
-            <p>flag：{agg.has_flag ? "已设置（只存哈希）" : "未设置"}</p>
-            <div className="flex flex-wrap gap-2">
-              {agg.scope.length === 0 ? (
-                <span className="text-xs text-muted-foreground">范围：仅回环地址免登记</span>
-              ) : (
-                agg.scope.map((s) => (
-                  <span key={s.id} className="rounded border px-2 py-1 font-mono text-xs">
-                    {s.kind}:{s.domain || s.net || s.value}
-                  </span>
-                ))
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <Checkbox checked={authorized} onCheckedChange={(v) => setAuthorized(v === true)} id="dt-auth" />
-              <Label htmlFor="dt-auth" className="text-sm font-normal">
-                确认该远程靶机由 CTF 平台下发并授权测试
-              </Label>
-            </div>
-            {agg.mode === "coach" && !dispatched ? (
-              <div className="flex items-center gap-2">
-                <Checkbox checked={startEngine} onCheckedChange={(v) => setStartEngine(v === true)} id="dt-engine" />
-                <Label htmlFor="dt-engine" className="text-sm font-normal">
-                  派发时启动引擎（关闭则只登记派发）
-                </Label>
-              </div>
-            ) : null}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                disabled={busy === "dispatch" || started || !agg.can_manage || !ctfMode}
-                onClick={() => void dispatch()}
-              >
-                {busy === "dispatch" ? <Loader2 className="size-4 animate-spin" /> : <Rocket className="size-4" />}
-                {started ? "已启动" : dispatched ? "启动引擎" : "派发"}
-              </Button>
-              {/* spec §6.2：编辑入口只在引擎未启动前出现；仅登记派发时 status 仍是 created。 */}
-              {agg.can_manage && !started && ctfMode ? (
-                <EditChallengeDialog
-                  taskId={taskId}
-                  challenge={challenge}
-                  mode={agg.mode}
-                  onSaved={() => void load()}
-                />
-              ) : null}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">
-              checkpoint 进度 {hit}/{checkpoints.length}
-            </CardTitle>
-            <CardDescription>绿色 = 最近一次探针通过。判定只由确定性探针裁决。</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {checkpoints.length === 0 ? (
-              <p className="text-sm text-muted-foreground">本题还没有定义 checkpoint。</p>
-            ) : (
-              checkpoints.map((cp) => (
-                <div key={cp.id} className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
-                  <div className="flex items-center gap-2 text-sm">
-                    {cp.pass ? (
-                      <Check className="size-4 text-emerald-600" />
-                    ) : (
-                      <X className="size-4 text-muted-foreground" />
-                    )}
-                    <span className="font-mono text-xs">{cp.id}</span>
-                    <span>{cp.title}</span>
-                    {cp.probe_type ? <span className="text-xs text-muted-foreground">{cp.probe_type}</span> : null}
-                  </div>
-                  <Button size="sm" variant="outline" disabled={busy === cp.id} onClick={() => void runProbe(cp)}>
-                    {busy === cp.id ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
-                    跑探针
-                  </Button>
-                </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
-      </section>
-
-      {agg.mode === "coach" ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Lock className="size-4" /> 教练提示
-            </CardTitle>
-            <CardDescription>
-              逐级解锁；L4 需显式确认且 CCI 封顶 40。提示由教练 agent 生成，不允许包含 flag。
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Select value={selectedCp} onValueChange={setSelectedCp}>
-                <SelectTrigger className="w-56">
-                  <SelectValue placeholder="选择 checkpoint" />
-                </SelectTrigger>
-                <SelectContent>
-                  {checkpoints.map((cp) => (
-                    <SelectItem key={cp.id} value={cp.id}>
-                      {cp.id} · {cp.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <span className="text-sm">
-                当前最高 <span className="font-semibold">L{gate.max_level}</span> · 已用{" "}
-                <span className="font-semibold">
-                  {gate.used}/{gate.budget}
-                </span>
-                {gate.exhausted ? <span className="ml-2 text-amber-600">预算已用尽</span> : null}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Checkbox checked={confirmL4} onCheckedChange={(v) => setConfirmL4(v === true)} id="dt-l4" />
-              <Label htmlFor="dt-l4" className="text-sm font-normal">
-                我确认要看 L4（具体操作；CCI 封顶 40）
-              </Label>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {[1, 2, 3, 4].map((lv) => {
-                const next = lv === gate.max_level + 1;
-                const already = lv <= gate.max_level;
-                const disabled =
-                  !next ||
-                  busy === `hint-${lv}` ||
-                  terminal ||
-                  gate.exhausted ||
-                  (lv === 4 && !confirmL4) ||
-                  // 后端要求已派发且有 checkpoint 才生成提示。
-                  !dispatched ||
-                  checkpoints.length === 0;
-                return (
-                  <Button
-                    key={lv}
-                    size="sm"
-                    variant={next ? "default" : "outline"}
-                    disabled={disabled}
-                    onClick={() => void generate(lv)}
-                  >
-                    <HintLevelIcon busy={busy === `hint-${lv}`} unlocked={already} />L{lv}
-                  </Button>
-                );
-              })}
-            </div>
-            {!dispatched ? <p className="text-xs text-muted-foreground">先完成派发，提示才会解锁。</p> : null}
-            {diag ? (
-              <p className="text-xs text-muted-foreground">
-                卡点类型：{diag.type} · {diag.label}
-                {diag.evidence[0] ? `（依据轨迹第 ${diag.evidence[0].seq} 行）` : ""}
-              </p>
-            ) : null}
-            <div className="flex flex-col gap-2">
-              {hints.length === 0 ? (
-                <p className="text-sm text-muted-foreground">还没有生成过提示。</p>
-              ) : (
-                hints.map((h) => (
-                  <div key={h.id} className="rounded-md border px-3 py-2 text-sm">
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>
-                        L{h.level} · 绑定 {h.unlocks.join(", ")}
-                      </span>
-                      <span>{h.created_at}</span>
-                    </div>
-                    <p className="mt-1 whitespace-pre-wrap">{h.text}</p>
-                  </div>
-                ))
-              )}
-            </div>
-            {score ? (
-              <p className="text-xs text-muted-foreground">
-                CCI {score.score.cci} / 100 · H {score.score.hints_used}/{score.score.hint_budget}
-                {score.score.capped ? "（已封顶 40）" : ""}
-              </p>
-            ) : null}
-          </CardContent>
-        </Card>
+      {kbNotice ? (
+        <div className="rounded-md border border-sky-400/40 bg-sky-400/10 px-4 py-3 text-sm">{kbNotice}</div>
       ) : null}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">附件</CardTitle>
-          <CardDescription>
-            参考答案（answer / solve_script）只对 owner 与教练可见，且永不进入 agent 上下文。
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2">
-          {agg.can_manage ? (
-            <div className="flex items-center gap-2">
-              <Input
-                type="file"
-                disabled={busy === "upload"}
-                onChange={(e) => {
-                  void upload(e.target.files?.[0] ?? null);
-                  e.target.value = "";
-                }}
-              />
-              {busy === "upload" ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <Upload className="size-4 text-muted-foreground" />
-              )}
-            </div>
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList>
+          <TabsTrigger value="overview">概览</TabsTrigger>
+          <TabsTrigger value="demo">解题演示</TabsTrigger>
+          <TabsTrigger value="graph">知识图</TabsTrigger>
+          <TabsTrigger value="files">
+            <Paperclip className="mr-1 size-3.5" />
+            工具与附件
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="flex flex-col gap-4">
+          <section className="grid gap-4 md:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Rocket className="size-4" /> 目标与派发
+                </CardTitle>
+                <CardDescription>远程靶机必须在 task_scope 登记；已派发后地址与模式冻结。</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-2 text-sm">
+                <p>
+                  靶机： <span className="text-xs font-mono">{challenge.connection_info || "未填写"}</span>
+                </p>
+                <p>flag：{agg.has_flag ? "已设置（只存哈希）" : "未设置"}</p>
+                <div className="flex flex-wrap gap-2">
+                  {agg.scope.length === 0 ? (
+                    <span className="text-xs text-muted-foreground">范围：仅回环地址免登记</span>
+                  ) : (
+                    agg.scope.map((s) => (
+                      <span key={s.id} className="rounded border px-2 py-1 font-mono text-xs">
+                        {s.kind}:{s.domain || s.net || s.value}
+                      </span>
+                    ))
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Checkbox checked={authorized} onCheckedChange={(v) => setAuthorized(v === true)} id="dt-auth" />
+                  <Label htmlFor="dt-auth" className="text-sm font-normal">
+                    确认该远程靶机由 CTF 平台下发并授权测试
+                  </Label>
+                </div>
+                {agg.mode === "coach" && !dispatched ? (
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      checked={startEngine}
+                      onCheckedChange={(v) => setStartEngine(v === true)}
+                      id="dt-engine"
+                    />
+                    <Label htmlFor="dt-engine" className="text-sm font-normal">
+                      派发时启动引擎（关闭则只登记派发）
+                    </Label>
+                  </div>
+                ) : null}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    disabled={busy === "dispatch" || started || !agg.can_manage || !ctfMode}
+                    onClick={() => void dispatch()}
+                  >
+                    {busy === "dispatch" ? <Loader2 className="size-4 animate-spin" /> : <Rocket className="size-4" />}
+                    {started ? "已启动" : dispatched ? "启动引擎" : "派发"}
+                  </Button>
+                  {/* spec §6.2：编辑入口只在引擎未启动前出现；仅登记派发时 status 仍是 created。 */}
+                  {agg.can_manage && !started && ctfMode ? (
+                    <EditChallengeDialog
+                      taskId={taskId}
+                      challenge={challenge}
+                      mode={agg.mode}
+                      onSaved={() => void load()}
+                    />
+                  ) : null}
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">
+                  checkpoint 进度 {hit}/{checkpoints.length}
+                </CardTitle>
+                <CardDescription>绿色 = 最近一次探针通过。判定只由确定性探针裁决。</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-2">
+                {flagCheckpoint ? (
+                  <div className="rounded-md border border-dashed px-3 py-2">
+                    <Label htmlFor="dt-flag" className="text-sm">
+                      提交 flag（人工验证）
+                    </Label>
+                    <div className="mt-2 flex gap-2">
+                      <Input
+                        id="dt-flag"
+                        value={flagInput}
+                        onChange={(e) => setFlagInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void submitFlag(flagCheckpoint.id);
+                        }}
+                        placeholder="flag{...}"
+                        className="font-mono text-sm"
+                      />
+                      <Button
+                        size="sm"
+                        disabled={busy === "submit-flag" || !flagInput.trim()}
+                        onClick={() => void submitFlag(flagCheckpoint.id)}
+                      >
+                        {busy === "submit-flag" ? <Loader2 className="size-4 animate-spin" /> : null}
+                        验证
+                      </Button>
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      交给 flag_match 探针比对哈希；
+                      {verifyMode === "auto" ? "worker 也会自动提交一次。" : "本模式的 checkpoint 由人工提交。"}
+                    </p>
+                  </div>
+                ) : null}
+                {checkpoints.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">本题还没有定义 checkpoint。</p>
+                ) : (
+                  checkpoints.map((cp) => (
+                    <div key={cp.id} className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
+                      <div className="flex items-center gap-2 text-sm">
+                        {cp.pass ? (
+                          <Check className="size-4 text-emerald-600" />
+                        ) : (
+                          <X className="size-4 text-muted-foreground" />
+                        )}
+                        <span className="font-mono text-xs">{cp.id}</span>
+                        <span>{cp.title}</span>
+                        {cp.probe_type ? <span className="text-xs text-muted-foreground">{cp.probe_type}</span> : null}
+                      </div>
+                      {/* flag_match 需要候选值，走上方的人工提交框，避免空跑必然失败。 */}
+                      {cp.probe_type === "flag_match" ? null : (
+                        <Button size="sm" variant="outline" disabled={busy === cp.id} onClick={() => void runProbe(cp)}>
+                          {busy === cp.id ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
+                          跑探针
+                        </Button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+          </section>
+
+          {agg.mode === "coach" ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Lock className="size-4" /> 教练提示
+                </CardTitle>
+                <CardDescription>
+                  逐级解锁；L4 需显式确认且 CCI 封顶 40。提示由教练 agent 生成，不允许包含 flag。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select value={selectedCp} onValueChange={setSelectedCp}>
+                    <SelectTrigger className="w-56">
+                      <SelectValue placeholder="选择 checkpoint" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {checkpoints.map((cp) => (
+                        <SelectItem key={cp.id} value={cp.id}>
+                          {cp.id} · {cp.title}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <span className="text-sm">
+                    当前最高 <span className="font-semibold">L{gate.max_level}</span> · 已用{" "}
+                    <span className="font-semibold">
+                      {gate.used}/{gate.budget}
+                    </span>
+                    {gate.exhausted ? <span className="ml-2 text-amber-600">预算已用尽</span> : null}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Checkbox checked={confirmL4} onCheckedChange={(v) => setConfirmL4(v === true)} id="dt-l4" />
+                  <Label htmlFor="dt-l4" className="text-sm font-normal">
+                    我确认要看 L4（具体操作；CCI 封顶 40）
+                  </Label>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {[1, 2, 3, 4].map((lv) => {
+                    const next = lv === gate.max_level + 1;
+                    const already = lv <= gate.max_level;
+                    const disabled =
+                      !next ||
+                      busy === `hint-${lv}` ||
+                      terminal ||
+                      gate.exhausted ||
+                      (lv === 4 && !confirmL4) ||
+                      // 后端要求已派发且有 checkpoint 才生成提示。
+                      !dispatched ||
+                      checkpoints.length === 0;
+                    return (
+                      <Button
+                        key={lv}
+                        size="sm"
+                        variant={next ? "default" : "outline"}
+                        disabled={disabled}
+                        onClick={() => void generate(lv)}
+                      >
+                        <HintLevelIcon busy={busy === `hint-${lv}`} unlocked={already} />L{lv}
+                      </Button>
+                    );
+                  })}
+                </div>
+                {!dispatched ? <p className="text-xs text-muted-foreground">先完成派发，提示才会解锁。</p> : null}
+                {diag ? (
+                  <p className="text-xs text-muted-foreground">
+                    卡点类型：{diag.type} · {diag.label}
+                    {diag.evidence[0] ? `（依据轨迹第 ${diag.evidence[0].seq} 行）` : ""}
+                  </p>
+                ) : null}
+                <div className="flex flex-col gap-2">
+                  {hints.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">还没有生成过提示。</p>
+                  ) : (
+                    hints.map((h) => (
+                      <div key={h.id} className="rounded-md border px-3 py-2 text-sm">
+                        <div className="flex items-center justify-between text-xs text-muted-foreground">
+                          <span>
+                            L{h.level} · 绑定 {h.unlocks.join(", ")}
+                          </span>
+                          <span>{h.created_at}</span>
+                        </div>
+                        <p className="mt-1 whitespace-pre-wrap">{h.text}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+                {score ? (
+                  <p className="text-xs text-muted-foreground">
+                    CCI {score.score.cci} / 100 · H {score.score.hints_used}/{score.score.hint_budget}
+                    {score.score.capped ? "（已封顶 40）" : ""}
+                  </p>
+                ) : null}
+              </CardContent>
+            </Card>
           ) : null}
-          {files.length === 0 ? (
-            <p className="text-sm text-muted-foreground">暂无附件。</p>
+        </TabsContent>
+
+        <TabsContent value="demo" className="flex flex-col gap-4">
+          <PackToolbar
+            packs={packs}
+            packId={packId}
+            onSelect={setPackId}
+            canManage={agg.can_manage}
+            canGenerate={canGenerateKB}
+            generating={busy === "kb"}
+            onGenerate={() => void generatePack()}
+            onRefresh={() => void load()}
+            blockReason={
+              checkpoints.length === 0
+                ? "本题还没有 checkpoint，无法提取知识包。"
+                : !checkpoints.every((c) => c.pass)
+                  ? "所有 checkpoint 通过后才能提取知识包。"
+                  : ""
+            }
+          />
+          {packDetail && (packDetail.pack.status === "published" || agg.can_manage) ? (
+            <KnowledgeSteps detail={packDetail} />
           ) : (
-            files.map((f) => (
-              <div key={f.id} className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm">
-                <span className="font-mono text-xs">
-                  <span className="text-muted-foreground">[{f.role}]</span> {f.filename}{" "}
-                  <span className="text-muted-foreground">({formatBytes(f.size_bytes)})</span>
-                </span>
-                <a className="text-primary hover:underline" href={api.challengeFileUrl(taskId, f.id)}>
-                  下载
-                </a>
-              </div>
-            ))
+            <Card>
+              <CardContent className="flex flex-col gap-2 p-4 text-sm">
+                {extracting ? (
+                  <span className="flex items-center gap-2 text-muted-foreground">
+                    <Loader2 className="size-4 animate-spin" /> 知识包正在后台提取（两遍 LLM +
+                    确定性校验），完成后自动出现。
+                  </span>
+                ) : packDetail?.pack.status === "failed" ? (
+                  <span className="text-destructive">提取失败：{packDetail.pack.error || "未知原因"}</span>
+                ) : (
+                  <span className="text-muted-foreground">
+                    还没有已发布的知识包。管理者在 checkpoint 全部通过后可生成，审阅通过后学员可见。
+                  </span>
+                )}
+              </CardContent>
+            </Card>
           )}
-        </CardContent>
-      </Card>
+        </TabsContent>
+
+        <TabsContent value="graph" className="flex flex-col gap-4">
+          <PackToolbar
+            packs={packs}
+            packId={packId}
+            onSelect={setPackId}
+            canManage={agg.can_manage}
+            canGenerate={canGenerateKB}
+            generating={busy === "kb"}
+            onGenerate={() => void generatePack()}
+            onRefresh={() => void load()}
+            blockReason=""
+          />
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Network className="size-4" /> 本题知识子图
+              </CardTitle>
+              <CardDescription>
+                {packDetail ? `${graphNodes.length} 个节点 · ${packDetail.edges.length} 条关系` : "没有可展示的知识包"}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <KnowledgeGraph
+                nodes={graphNodes}
+                edges={packDetail?.edges ?? []}
+                emptyHint="知识包发布后，这里会显示本题的概念、技法与工具关系。"
+                className="h-[560px]"
+              />
+            </CardContent>
+          </Card>
+          {packs.length > 0 ? (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base">版本历史</CardTitle>
+                <CardDescription>同一题可以多次提取，旧版本保留用于对比。</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-2">
+                {packs.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Badge variant={p.status === "published" ? "default" : "outline"}>{p.status}</Badge>
+                      <span className="font-mono text-xs">
+                        v{p.version} · #{p.id}
+                      </span>
+                      <span className="text-muted-foreground text-xs">{p.title || "（无标题）"}</span>
+                    </div>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="ghost" onClick={() => setPackId(String(p.id))}>
+                        查看
+                      </Button>
+                      {agg.can_manage ? (
+                        <Button size="sm" variant="outline" asChild>
+                          <Link href={`/ctf/knowledge/review?pack=${p.id}`}>审阅</Link>
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          ) : null}
+        </TabsContent>
+
+        <TabsContent value="files" className="flex flex-col gap-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">附件</CardTitle>
+              <CardDescription>
+                参考答案（answer / solve_script）只对 owner 与教练可见，且永不进入 agent 上下文。
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-2">
+              {agg.can_manage ? (
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="file"
+                    disabled={busy === "upload"}
+                    onChange={(e) => {
+                      void upload(e.target.files?.[0] ?? null);
+                      e.target.value = "";
+                    }}
+                  />
+                  {busy === "upload" ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <Upload className="size-4 text-muted-foreground" />
+                  )}
+                </div>
+              ) : null}
+              {files.length === 0 ? (
+                <p className="text-sm text-muted-foreground">暂无附件。</p>
+              ) : (
+                files.map((f) => (
+                  <div
+                    key={f.id}
+                    className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
+                  >
+                    <span className="font-mono text-xs">
+                      <span className="text-muted-foreground">[{f.role}]</span> {f.filename}{" "}
+                      <span className="text-muted-foreground">({formatBytes(f.size_bytes)})</span>
+                    </span>
+                    <a className="text-primary hover:underline" href={api.challengeFileUrl(taskId, f.id)}>
+                      下载
+                    </a>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
     </div>
+  );
+}
+
+function PackToolbar({
+  packs,
+  packId,
+  onSelect,
+  canManage,
+  canGenerate,
+  generating,
+  onGenerate,
+  onRefresh,
+  blockReason,
+}: {
+  packs: CtfKBPack[];
+  packId: string;
+  onSelect: (id: string) => void;
+  canManage: boolean;
+  canGenerate: boolean;
+  generating: boolean;
+  onGenerate: () => void;
+  onRefresh: () => void;
+  blockReason: string;
+}) {
+  const selected = packs.find((p) => String(p.id) === packId);
+  const [exporting, setExporting] = React.useState(false);
+  const [exportErr, setExportErr] = React.useState("");
+  const exportPack = async () => {
+    setExporting(true);
+    setExportErr("");
+    try {
+      await api.downloadKBExportZip(packId);
+    } catch (e) {
+      setExportErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
+  return (
+    <Card>
+      <CardContent className="flex flex-wrap items-center gap-2 p-4 text-sm">
+        <BookOpen className="size-4 text-muted-foreground" />
+        <Select value={packId} onValueChange={onSelect} disabled={packs.length === 0}>
+          <SelectTrigger className="w-72">
+            <SelectValue placeholder="还没有知识包" />
+          </SelectTrigger>
+          <SelectContent>
+            {packs.map((p) => (
+              <SelectItem key={p.id} value={String(p.id)}>
+                v{p.version} · {p.status} · {p.title || `#${p.id}`}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button size="sm" variant="outline" onClick={onRefresh}>
+          <RefreshCw className="size-4" /> 刷新
+        </Button>
+        {canManage && selected?.status === "published" ? (
+          <Button size="sm" variant="outline" disabled={exporting} onClick={() => void exportPack()}>
+            {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+            导出此包
+          </Button>
+        ) : null}
+        {canManage && packId ? (
+          <Button size="sm" variant="outline" asChild>
+            <Link href={`/ctf/knowledge/review?pack=${packId}`}>审阅 / 发布</Link>
+          </Button>
+        ) : null}
+        {canManage ? (
+          <Button size="sm" disabled={!canGenerate || generating} onClick={onGenerate}>
+            {generating ? <Loader2 className="size-4 animate-spin" /> : <BookOpen className="size-4" />}
+            生成知识包
+          </Button>
+        ) : null}
+        {blockReason && canManage ? <span className="text-muted-foreground text-xs">{blockReason}</span> : null}
+        {exportErr ? <span className="text-destructive text-xs">{exportErr}</span> : null}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -456,7 +821,10 @@ function EditChallengeDialog({
   const [difficulty, setDifficulty] = React.useState(challenge.difficulty?.trim() ? challenge.difficulty : "easy");
   const [hintBudget, setHintBudget] = React.useState(challenge.hint_budget ?? 5);
   const [notes, setNotes] = React.useState(challenge.notes ?? "");
+  const [verifyMode, setVerifyMode] = React.useState<"manual" | "auto">(challenge.verify_mode ?? "manual");
   const [flag, setFlag] = React.useState("");
+  // 派发后验证方式冻结，后端会回 409；这里提前禁用避免无效提交。
+  const verifyFrozen = Boolean(challenge.dispatched_at);
 
   const save = async () => {
     setBusy(true);
@@ -469,6 +837,7 @@ function EditChallengeDialog({
           difficulty,
           hint_budget: hintBudget,
           notes,
+          verify_mode: mode === "solve" ? verifyMode : undefined,
         },
         flag: flag.trim() || undefined,
       });
@@ -543,6 +912,24 @@ function EditChallengeDialog({
               onChange={(e) => setHintBudget(Number(e.target.value) || 5)}
             />
           </div>
+          {mode === "solve" ? (
+            <div className="grid gap-1.5">
+              <Label>验证方式{verifyFrozen ? "（已派发，冻结）" : ""}</Label>
+              <Select
+                value={verifyMode}
+                onValueChange={(v) => setVerifyMode(v as "manual" | "auto")}
+                disabled={verifyFrozen}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="manual">人工提交（平台手动验证）</SelectItem>
+                  <SelectItem value="auto">自动提交（worker 用 submit_flag）</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
           <div className="grid gap-1.5">
             <Label>备注</Label>
             <Input value={notes} onChange={(e) => setNotes(e.target.value)} />
@@ -552,8 +939,10 @@ function EditChallengeDialog({
             <Input value={flag} onChange={(e) => setFlag(e.target.value)} placeholder="flag{...}" />
           </div>
           <p className="text-xs text-muted-foreground">
-            靶机地址建题后不可修改，派发后模式冻结；
-            {mode === "coach" ? "教练子档请在新建时确定。" : "solve 模式不生成教练提示。"}
+            靶机地址建题后不可修改，派发后模式与验证方式冻结；
+            {mode === "coach"
+              ? "教练子档请在新建时确定。"
+              : "solve 模式切换自动验证后，worker 会拿到 submit_flag 工具。"}
           </p>
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
         </div>

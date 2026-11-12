@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -40,10 +41,16 @@ func mustParseInt64(raw string) int64 {
 	return n
 }
 
-// taskWorkDir 返回探针的文件根目录。题目附件落在 data/files/<task_id>/，
-// 探针只允许在这个目录内活动。
+// taskWorkDir 返回题目附件的根目录。上传的附件落在 data/files/<task_id>/，
+// 下载与删除也只允许在这个目录内活动。
 func (s *Server) taskWorkDir(taskID int64) string {
 	return filepath.Join(s.m.dir, "files", strconv.FormatInt(taskID, 10))
+}
+
+// taskProbeDir 返回 agent 的任务工作目录（其 CWD）。解题产物按 artifactSpec
+// 写在这里，因此探针先查此目录，再回落到附件目录。
+func (s *Server) taskProbeDir(taskID int64) string {
+	return filepath.Join(s.m.dir, "tasks", strconv.FormatInt(taskID, 10))
 }
 
 // GET /api/tasks/{id}/checkpoints — checkpoint 定义 + 最近一次探针状态。
@@ -118,6 +125,83 @@ func (s *Server) replaceCheckpoints(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "count": len(req.Checkpoints)})
 }
 
+// checkpointRunResult 是一次探针执行的可复用结果。Observed/Error 含探针细节，
+// 只允许回给管理者；给 worker 的 submit_flag 工具只暴露 Pass。
+type checkpointRunResult struct {
+	CheckpointID string
+	ProbeType    string
+	Pass         bool
+	Observed     string
+	Error        string
+	ElapsedMs    int
+	ResultID     int64
+}
+
+// runCheckpoint 执行一条 checkpoint 的探针并落历史 / fact / verified flag。
+// candidate 是候选 flag（选手手动提交或 worker 调用 submit_flag 传入）；
+// 空串表示沿用探针定义里的 value / path。
+func (s *Server) runCheckpoint(ctx context.Context, task *Task, cp *db.Checkpoint, candidate string) (checkpointRunResult, error) {
+	out := checkpointRunResult{CheckpointID: cp.ID}
+	p, err := probe.Parse(cp.Probe)
+	if err != nil {
+		return out, fmt.Errorf("探针定义无效: %w", err)
+	}
+	out.ProbeType = p.Type
+	if p.Spec == nil {
+		p.Spec = map[string]any{}
+	}
+	taskID := mustParseInt64(task.ID)
+	// 范围白名单注入：port_open 的目标必须命中本任务 task_scope。
+	if p.Type == probe.TypePortOpen {
+		if as := s.m.Assets(); as != nil {
+			scope, serr := as.ListTaskScope(taskID)
+			if serr == nil {
+				allowed := make([]any, 0, len(scope))
+				for _, row := range scope {
+					switch row.Kind {
+					case "cidr":
+						allowed = append(allowed, row.Net)
+					case "root_domain", "subdomain":
+						allowed = append(allowed, row.Domain)
+					case "ip":
+						allowed = append(allowed, row.Value)
+					}
+				}
+				p.Spec["scope"] = allowed
+			}
+		}
+	}
+	if candidate != "" {
+		p.Spec["value"] = candidate
+	}
+
+	res, err := probe.Run(ctx, p, s.taskProbeDir(taskID), s.taskWorkDir(taskID))
+	if err != nil && res.Error == "" {
+		res.Error = err.Error()
+	}
+	out.Pass, out.Observed, out.Error, out.ElapsedMs = res.Pass, res.Observed, res.Error, res.ElapsedMs
+	row, rerr := s.m.pg.RecordProbeResult(db.ProbeResult{
+		TaskID: taskID, ProbeID: cp.ID, Pass: res.Pass, Observed: res.Observed,
+		ElapsedMs: res.ElapsedMs, Error: res.Error,
+	})
+	if rerr != nil {
+		log.Printf("[probe] 写历史失败: %v", rerr)
+	}
+	if row != nil {
+		out.ResultID = row.ID
+	}
+	// 探针变绿时把 checkpoint 作为 fact 落进探索图（计划书 §5.3 / B4）。
+	if res.Pass {
+		s.recordCheckpointFact(task, cp)
+		// flag_match 通过后记录已验证 flag，供 writeup 输出（§7.7）。只在此处
+		// 写入：未经探针裁决的候选值一律不落库。
+		if p.Type == probe.TypeFlagMatch {
+			s.recordVerifiedFlag(taskID, candidate, p)
+		}
+	}
+	return out, nil
+}
+
 // POST /api/tasks/{id}/probes/{probe}/run — 执行单条探针并落历史。
 func (s *Server) runProbe(w http.ResponseWriter, r *http.Request) {
 	task, ok := s.taskForRequest(w, r)
@@ -148,59 +232,17 @@ func (s *Server) runProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&override)
 
-	p, err := probe.Parse(target.Probe)
+	run, err := s.runCheckpoint(r.Context(), task, target, override.Value)
 	if err != nil {
-		writeErr(w, 400, "探针定义无效: "+err.Error())
+		writeErr(w, 400, err.Error())
 		return
 	}
-	// 范围白名单注入：port_open 的目标必须命中本任务 task_scope。
-	if p.Type == probe.TypePortOpen {
-		scope, err := s.m.Assets().ListTaskScope(taskID)
-		if err == nil {
-			allowed := make([]any, 0, len(scope))
-			for _, row := range scope {
-				switch row.Kind {
-				case "cidr":
-					allowed = append(allowed, row.Net)
-				case "root_domain", "subdomain":
-					allowed = append(allowed, row.Domain)
-				case "ip":
-					allowed = append(allowed, row.Value)
-				}
-			}
-			p.Spec["scope"] = allowed
-		}
-	}
-	if override.Value != "" {
-		p.Spec["value"] = override.Value
-	}
-
-	res, err := probe.Run(r.Context(), p, s.taskWorkDir(taskID))
-	if err != nil && res.Error == "" {
-		res.Error = err.Error()
-	}
-	row, rerr := s.m.pg.RecordProbeResult(db.ProbeResult{
-		TaskID: taskID, ProbeID: probeID, Pass: res.Pass, Observed: res.Observed,
-		ElapsedMs: res.ElapsedMs, Error: res.Error,
-	})
-	if rerr != nil {
-		log.Printf("[probe] 写历史失败: %v", rerr)
-	}
-	// 探针变绿时把 checkpoint 作为 fact 落进探索图（计划书 §5.3 / B4）。
-	if res.Pass {
-		s.recordCheckpointFact(task, target)
-		// flag_match 通过后记录已验证 flag，供 writeup 输出（§7.7）。只在此处
-		// 写入：未经探针裁决的候选值一律不落库。
-		if p.Type == probe.TypeFlagMatch {
-			s.recordVerifiedFlag(taskID, override.Value, p)
-		}
-	}
 	out := map[string]any{
-		"probe_id": probeID, "pass": res.Pass, "observed": res.Observed,
-		"elapsed_ms": res.ElapsedMs, "error": res.Error,
+		"probe_id": probeID, "pass": run.Pass, "observed": run.Observed,
+		"elapsed_ms": run.ElapsedMs, "error": run.Error,
 	}
-	if row != nil {
-		out["result_id"] = row.ID
+	if run.ResultID != 0 {
+		out["result_id"] = run.ResultID
 	}
 	// 探针细节只对 owner / 教练回显：solve 模式学员同样不能看到 observed/error。
 	if !s.isChallengeManager(r, taskID) {

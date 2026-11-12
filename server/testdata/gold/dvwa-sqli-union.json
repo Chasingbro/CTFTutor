@@ -1,0 +1,32 @@
+{
+  "challenge": "dvwa-sqli-union",
+  "notes": "人工 gold 标注：按真实解题轨迹应覆盖的概念、关系与关键步骤。节点 id 与知识库 seed/agent 节点一致，便于自动对账。",
+  "nodes": [
+    { "id": "sqli-basic", "kind": "concept", "name": "SQL 注入基础" },
+    { "id": "union-based-extraction", "kind": "technique", "name": "UNION 联合查询提取" },
+    { "id": "information-schema-enumeration", "kind": "technique", "name": "information_schema 元数据枚举" },
+    { "id": "http-parsing", "kind": "concept", "name": "HTTP 报文解析" },
+    { "id": "csrf-token-handling", "kind": "technique", "name": "CSRF Token 提取与回填" },
+    { "id": "python-requests", "kind": "tool", "name": "Python requests 会话脚本" },
+    { "id": "ctf-artifact-persistence", "kind": "heuristic", "name": "CTF 产物落盘与核验" }
+  ],
+  "edges": [
+    { "src": "sqli-basic", "dst": "union-based-extraction", "kind": "prereq" },
+    { "src": "union-based-extraction", "dst": "information-schema-enumeration", "kind": "prereq" },
+    { "src": "information-schema-enumeration", "dst": "union-based-extraction", "kind": "part_of" },
+    { "src": "http-parsing", "dst": "csrf-token-handling", "kind": "prereq" },
+    { "src": "csrf-token-handling", "dst": "union-based-extraction", "kind": "prereq" },
+    { "src": "union-based-extraction", "dst": "python-requests", "kind": "uses" },
+    { "src": "csrf-token-handling", "dst": "python-requests", "kind": "uses" },
+    { "src": "union-based-extraction", "dst": "ctf-artifact-persistence", "kind": "prereq" }
+  ],
+  "steps": [
+    { "title": "建立 DVWA 登录态并进入注入页", "concepts": ["http-parsing", "csrf-token-handling"] },
+    { "title": "ORDER BY 判定结果集列数", "concepts": ["sqli-basic", "union-based-extraction"] },
+    { "title": "UNION 定位回显位", "concepts": ["union-based-extraction"] },
+    { "title": "information_schema 枚举库表列", "concepts": ["information-schema-enumeration"] },
+    { "title": "UNION 读出 ctf_secret.flag", "concepts": ["union-based-extraction"] },
+    { "title": "产物落盘并核验", "concepts": ["ctf-artifact-persistence"] }
+  ],
+  "predictions_min": 2
+}

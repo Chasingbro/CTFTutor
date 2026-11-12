@@ -2,7 +2,6 @@ import {
   Activity,
   Ban,
   BellRing,
-  BookOpenCheck,
   Bot,
   Brain,
   Bug,
@@ -22,7 +21,6 @@ import {
   Sparkles,
   Target,
   Terminal,
-  Users,
   Wrench,
 } from "lucide-react";
 
@@ -86,8 +84,7 @@ export const sidebarItems: NavGroup[] = [
     label: "CTF 教学",
     items: [
       { id: "ctf-questions", title: "题库", url: "/ctf/challenges", icon: Flag },
-      { id: "ctf-review", title: "复习", url: "/ctf/review", icon: BookOpenCheck },
-      { id: "ctf-students", title: "选手", url: "/ctf/students", icon: Users },
+      { id: "ctf-knowledge", title: "知识库", url: "/ctf/knowledge", icon: Network },
     ],
   },
   {

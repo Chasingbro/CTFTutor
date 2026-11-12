@@ -16,18 +16,17 @@ func TestChatUnavailableReasonDistinguishesStates(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
-	defer m.Close()
+	// t.Cleanup runs LIFO, so registering the pool close first lets the profile
+	// cleanup below run while the connection is still open.
+	t.Cleanup(func() { m.Close() })
 	td := t.TempDir()
 	s := New(context.Background(), m, td, td, td)
 
-	// Start from a clean profile table; other tests in the shared DB may have left rows.
-	existing, _ := m.pg.ListProfiles()
-	for _, p := range existing {
-		if p.IsDefault {
-			// The active profile cannot be deleted directly; clear the flag first.
-			_, _ = m.pg.Exec(`UPDATE llm_profiles SET is_default=false WHERE id=$1`, p.ID)
-		}
-		_ = m.pg.DeleteProfile(p.ID)
+	// This case needs an empty profile table. Deleting whatever is there would wipe
+	// the operator's real LLM config whenever tests run against the dev database
+	// (config.json is the fallback when ARTEX_PG_DSN is unset), so skip instead.
+	if existing, _ := m.pg.ListProfiles(); len(existing) > 0 {
+		t.Skip("llm_profiles is not empty; use an isolated ARTEX_PG_DSN to run this case")
 	}
 
 	if reason := s.chatUnavailableReason(); !strings.Contains(reason, "尚未配置") {
@@ -66,7 +65,7 @@ func TestResolveChatAgentHonoursConversationProfile(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { m.Close() })
 	td := t.TempDir()
 	s := New(context.Background(), m, td, td, td)
 

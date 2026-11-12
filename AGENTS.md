@@ -29,11 +29,12 @@
 |---|---|---|
 | 契约 | `AGENTS.md`（本文件） | 规则、命令、导航 |
 | **改造计划书** | [CTF-Tutor-计划书.md](CTF-Tutor-计划书.md) | **唯一设计依据**：术语对照、结构对齐、双模式、七项新增、分阶段落地 |
+| **CTF 教学模式计划** | [docs/plans/ctf-teaching-mode](docs/plans/2026-11-12-ctf-teaching-mode.md) | 解题轨迹 → 知识提取 → 学习页 → 导出；含 DDL、API、P0–P5 与任务清单 |
 | 闭环方法论 | [CTF教学闭环落地路线图.html](CTF教学闭环落地路线图.html) | 上游方法论（五层架构 L0–L4 / P0–P5 / hint ladder / CCI） |
 | 上游源码 | [upstream/artex/](upstream/artex/) | ARTEX 快照，只读参考 |
 | 上游契约 | [upstream/artex/AGENTS.md](upstream/artex/AGENTS.md) | ARTEX 原始工程规则与事实锚点 |
 | 上游架构 | [upstream/artex/README.md](upstream/artex/README.md) | 双图架构、意图生命周期、部署方式 |
-| 热状态 | `.context/PROJECT_STATE.md` | 当前阶段与阻塞（建立时再写） |
+| 热状态 | `.context/PROJECT_STATE.md` | 当前阶段与阻塞 |
 
 ## 目录结构
 
@@ -72,6 +73,9 @@ PG 默认映射到宿主机 `127.0.0.1:5433`（避开常被占用的 5432），�
 
 # 测试（Go）
 go test ./...
+
+# 知识包质量对账（pack JSON vs gold；阈值见计划书 §14.2）
+node scripts/kb_metrics.mjs --pack <pack.json> --gold <gold.json>
 
 # 前端类型检查与 lint
 cd web && npm run check
@@ -141,13 +145,15 @@ docker compose up -d
 | dry-run | `agent/dryrun.go` + `agent/worker.go` | `mode='coach'` 时执行类工具转模拟，读类与写图类照常 |
 | 教练 agent | `db/db.go` 种子 + `agent/promptcatalog.go` | role=`coach`，只绑 `add_hint` / `graph_overview` |
 | 知识节点与复习 | `db/kb.go`、`db/kb_seed.go`、`server/review_api.go` | 40 个内置节点、17 条前置边 |
+| 知识包管线 | `server/kb_extract.go`、`server/kb_api.go`、`server/kb_export.go`、`scripts/kb_metrics.mjs` | 轨迹→提取→审阅发布→Obsidian/HTML 导出；pack 5–7 已发布，指标门槛见计划书 §14.2 |
 | writeup / 复盘 | `report/ctf.go` | 复盘严格一页四格 |
 | 两段式导入 | `server/challenge_import.go` | preview 只解析，commit 才写库 |
 | 赛道 playbook | `skills/ctf-*/SKILL.md` | 六个赛道，绑定 worker/planner/coach |
-| 前端入口 | `web/src/app/(main)/ctf/` | 题库 / 题目详情 / 复习 / 选手 |
+| 前端入口 | `web/src/app/(main)/ctf/` | 题库（表格/筛选/排序/删除/导入弹窗）/ 题目详情；复习与选手页已移除，后端 API 保留 |
 | 题目录入与派发 | `server/challenge_card_api.go`、`server/challenge_dispatch.go` | `defer_start` + `POST /tasks/{id}/start`；远程靶机必须 `target_authorized` 并登记精确 host |
 | 教练提示生成 | `server/hint_generate.go` | 教练 agent 生成 + hint gate 闸门；输出含 flag 直接拒绝 |
 | CTF 权限脱敏 | `server/challenge_redact.go` | 学员看不到 probe 原文 / flag 哈希 / 探针 observed；scope 与附件写操作仅管理者 |
+| checkpoint 验证方式 | `server/challenge_card_api.go`、`server/submit_flag.go` | `verify_mode=manual/auto`（仅 solve 允许 auto）；派发或首跑后冻结；auto 给 worker 注入 `submit_flag`，人工提交走 `POST /probes/{id}/run {value}` |
 
 **验证命令**：`go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`。数据库相关
 测试需要 `ARTEX_PG_DSN`；不可达时自动 skip。测试库被多次跑污染后个别用例会失败，

@@ -24,6 +24,7 @@ import type { CtfChallengeCard } from "@/lib/types";
 
 type TaskMode = "solve" | "coach";
 type HintMode = NonNullable<CtfChallengeCard["hint_mode"]>;
+type VerifyMode = NonNullable<CtfChallengeCard["verify_mode"]>;
 
 const CATEGORIES = ["web", "pwn", "rev", "crypto", "forensics", "misc"];
 const DIFFICULTIES = ["easy", "medium", "hard"];
@@ -47,6 +48,7 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
   const [connection, setConnection] = React.useState("");
   const [mode, setMode] = React.useState<TaskMode>("solve");
   const [hintMode, setHintMode] = React.useState<HintMode>("teaching");
+  const [verifyMode, setVerifyMode] = React.useState<VerifyMode>("manual");
   const [hintBudget, setHintBudget] = React.useState(5);
   const [flag, setFlag] = React.useState("");
   const [file, setFile] = React.useState<File | null>(null);
@@ -64,6 +66,7 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
     setStartEngine(false);
     setError("");
     setCreatedId("");
+    setVerifyMode("manual");
   };
 
   // 关闭弹窗时清掉「一次性授权」与明文 flag：靶机 A 的授权不能带到靶机 B。
@@ -100,6 +103,7 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
             hint_budget: hintBudget,
             connection_info: connection.trim() || undefined,
             hint_mode: mode === "coach" ? hintMode : undefined,
+            verify_mode: mode === "solve" ? verifyMode : undefined,
           },
         });
         taskId = task.id;
@@ -231,7 +235,15 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-1.5">
               <Label>任务模式</Label>
-              <Select value={mode} onValueChange={(v) => setMode(v as TaskMode)}>
+              <Select
+                value={mode}
+                onValueChange={(v) => {
+                  const next = v as TaskMode;
+                  setMode(next);
+                  // 自动验证只属于 solve；切到 coach 时回到人工提交。
+                  if (next === "coach") setVerifyMode("manual");
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -252,6 +264,24 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
               />
             </div>
           </div>
+
+          {mode === "solve" ? (
+            <div className="grid gap-1.5">
+              <Label>checkpoint 验证方式</Label>
+              <Select value={verifyMode} onValueChange={(v) => setVerifyMode(v as VerifyMode)}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="manual">人工提交（平台手动验证 flag）</SelectItem>
+                  <SelectItem value="auto">自动提交（worker 用 submit_flag 验证）</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                自动验证会额外运行除 flag 外的全部 checkpoint；派发后验证方式冻结。
+              </p>
+            </div>
+          ) : null}
 
           {mode === "coach" ? (
             <div className="grid gap-1.5">

@@ -1087,6 +1087,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
 			card, m, _, _ := s.m.PG().TaskChallengeMeta(tid)
 			dto.Mode, dto.ChallengeCategory = m, card.Category
+			dto.ChallengeDifficulty = card.Difficulty
 			dto.ChallengeConnection = card.ConnectionInfo
 			dto.ChallengeHintMode = card.HintMode
 			dto.ChallengeDispatchedAt = card.DispatchedAt
@@ -1603,6 +1604,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		} else if card.HintMode == "" {
 			card.HintMode = hintModeTeaching
 		}
+		verifyMode, verr := normalizeVerifyMode(mode, card.VerifyMode)
+		if verr != nil {
+			writeErr(w, 400, verr.Error())
+			return
+		}
+		card.VerifyMode = verifyMode
 		flagHash = strings.TrimSpace(card.FlagHash)
 		if plain := strings.TrimSpace(req.Flag); plain != "" {
 			flagHash = flagSHA256(plain)

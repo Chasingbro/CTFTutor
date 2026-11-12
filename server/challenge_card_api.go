@@ -55,6 +55,9 @@ func (s *Server) getChallengeCard(w http.ResponseWriter, r *http.Request) {
 	}
 	// flag 哈希对所有人隐藏：has_flag 已足以提示「本题是否已设 flag」。
 	// 解法备注与 flag 过滤器只给管理者，checkpoint 的 probe 原文与 scope 行同理。
+	if card.VerifyMode == "" {
+		card.VerifyMode = verifyModeManual
+	}
 	viewCard := redactChallengeCard(card, manager)
 	out := map[string]any{
 		"task":        taskDTO(task, s.resolvedTaskStatus(task)),
@@ -195,6 +198,23 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 验证方式与模式同生命周期：派发前可改，派发或首次运行后冻结。
+	// 老卡默认 manual；切离 solve 时若旧值是 auto 则随模式回落。
+	verifyModeIn := ""
+	if req.ChallengeCard != nil {
+		verifyModeIn = req.ChallengeCard.VerifyMode
+	}
+	verifyMode, err := resolveVerifyMode(newMode, old.VerifyMode, verifyModeIn)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	oldVerifyMode, _ := normalizeVerifyMode(oldMode, old.VerifyMode)
+	if verifyMode != oldVerifyMode && (dispatched || task.FirstRunAt != 0) {
+		writeErr(w, 409, "已派发或已运行的任务不能切换验证方式")
+		return
+	}
+	merged.VerifyMode = verifyMode
 	flagHash := merged.FlagHash
 	if plain := strings.TrimSpace(req.Flag); plain != "" {
 		flagHash = flagSHA256(plain)
@@ -256,6 +276,11 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 	if err := s.m.pg.SetTaskChallengeMeta(taskID, &merged, modePtr, oldOwner); err != nil {
 		writeErr(w, 500, "保存失败: "+err.Error())
 		return
+	}
+	// 模式或验证方式变化会改变 worker 的工具集（submit_flag 只在 solve+auto
+	// 注入），旧 bundle 必须失效。
+	if newMode != oldMode || verifyMode != oldVerifyMode {
+		s.invalidateTaskAgents()
 	}
 	card, mode, _, _ := s.m.pg.TaskChallengeMeta(taskID)
 	respCps := []db.Checkpoint{}

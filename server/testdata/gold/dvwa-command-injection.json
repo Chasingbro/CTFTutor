@@ -1,0 +1,27 @@
+{
+  "challenge": "dvwa-command-injection",
+  "notes": "人工 gold 标注：命令注入题应覆盖的概念、关系与关键步骤。节点 id 与知识库节点一致，便于自动对账。2026-11-12 复审补入 csrf-token-handling→powershell-webrequest-session uses（步骤 1/3 实证），保留 ctf-artifact-persistence→command-injection prereq 为已知误报。",
+  "nodes": [
+    { "id": "http-parsing", "kind": "concept", "name": "HTTP 报文解析" },
+    { "id": "csrf-token-handling", "kind": "technique", "name": "CSRF Token 提取与回填" },
+    { "id": "command-injection", "kind": "concept", "name": "命令注入" },
+    { "id": "dvwa-low-security-bypass", "kind": "heuristic", "name": "DVWA low 级别直通利用" },
+    { "id": "ctf-artifact-persistence", "kind": "heuristic", "name": "CTF 产物落盘与核验" },
+    { "id": "powershell-webrequest-session", "kind": "tool", "name": "PowerShell WebRequestSession 会话" }
+  ],
+  "edges": [
+    { "src": "http-parsing", "dst": "csrf-token-handling", "kind": "prereq" },
+    { "src": "csrf-token-handling", "dst": "command-injection", "kind": "prereq" },
+    { "src": "command-injection", "dst": "dvwa-low-security-bypass", "kind": "prereq" },
+    { "src": "http-parsing", "dst": "powershell-webrequest-session", "kind": "uses" },
+    { "src": "command-injection", "dst": "powershell-webrequest-session", "kind": "uses" },
+    { "src": "csrf-token-handling", "dst": "powershell-webrequest-session", "kind": "uses" }
+  ],
+  "steps": [
+    { "title": "建立会话并登录 DVWA", "concepts": ["http-parsing", "csrf-token-handling"] },
+    { "title": "定位 exec 注入点并解析表单", "concepts": ["http-parsing", "csrf-token-handling"] },
+    { "title": "分号拼接命令注入读取 flag", "concepts": ["command-injection", "dvwa-low-security-bypass"] },
+    { "title": "落盘 flag 与完整响应并核验", "concepts": ["ctf-artifact-persistence"] }
+  ],
+  "predictions_min": 2
+}

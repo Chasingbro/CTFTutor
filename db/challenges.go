@@ -30,6 +30,9 @@ type ChallengeCard struct {
 	// HintMode 只在 coach 模式有意义：teaching / hints-only / competition。
 	// solve / pentest 一律留空，避免同一字段出现两套语义。
 	HintMode string `json:"hint_mode,omitempty"`
+	// VerifyMode 是 checkpoint 的验证方式：manual（平台人工提交，默认）/
+	// auto（worker 用 submit_flag 工具自动跑）。仅 solve 模式允许 auto。
+	VerifyMode string `json:"verify_mode,omitempty"`
 	// DispatchedAt / DispatchedBy 记录首次派发（含 coach 只派发不启动引擎）。
 	DispatchedAt string `json:"dispatched_at,omitempty"`
 	DispatchedBy int64  `json:"dispatched_by,omitempty"`

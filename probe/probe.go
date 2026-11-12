@@ -82,9 +82,13 @@ func (p Probe) Validate() error {
 }
 
 // Run 是唯一裁决入口。幂等、无副作用、可重复调用。
-// workdir 是任务的工作目录；所有文件类探针都被限制在其中，防止题目定义
-// 借探针读到宿主机的任意文件。
-func Run(ctx context.Context, p Probe, workdir string) (Result, error) {
+// workdirs 是任务可用的工作目录，按优先级排列：agent 的任务工作目录在前，
+// 附件目录在后。文件类探针依次在每个目录中查找相对路径，防止题目定义借
+// 探针读到宿主机的任意文件。
+func Run(ctx context.Context, p Probe, workdirs ...string) (Result, error) {
+	if len(workdirs) == 0 {
+		return Result{ProbeID: p.ID, Type: p.Type, Error: "探针缺少工作目录"}, errors.New("探针缺少工作目录")
+	}
 	if err := p.Validate(); err != nil {
 		return Result{ProbeID: p.ID, Type: p.Type, Error: err.Error()}, err
 	}
@@ -100,13 +104,13 @@ func Run(ctx context.Context, p Probe, workdir string) (Result, error) {
 	var err error
 	switch p.Type {
 	case TypeFileExists:
-		res = runFileExists(cctx, p, workdir)
+		res = runFileExists(cctx, p, workdirs)
 	case TypeOutputMatches:
-		res = runOutputMatches(cctx, p, workdir)
+		res = runOutputMatches(cctx, p, workdirs)
 	case TypePredicate:
-		res, err = runPredicate(cctx, p, workdir)
+		res, err = runPredicate(cctx, p, workdirs[0])
 	case TypeFlagMatch:
-		res = runFlagMatch(cctx, p, workdir)
+		res = runFlagMatch(cctx, p, workdirs)
 	case TypePortOpen:
 		res, err = runPortOpen(cctx, p)
 	}
@@ -128,7 +132,10 @@ func resolveInWorkdir(workdir, rel string) (string, error) {
 	if strings.TrimSpace(rel) == "" {
 		return "", errors.New("探针缺少路径")
 	}
-	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "..") {
+	// Windows 上 filepath.IsAbs("/etc/passwd") 为 false，必须同时拒绝以分隔符
+	// 开头的路径与带盘符的路径，否则题目定义可以借正斜杠逃出工作目录。
+	if filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" ||
+		strings.HasPrefix(rel, "..") || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) {
 		return "", fmt.Errorf("探针路径必须相对于工作目录: %q", rel)
 	}
 	base, err := filepath.Abs(workdir)
@@ -144,6 +151,25 @@ func resolveInWorkdir(workdir, rel string) (string, error) {
 		return "", fmt.Errorf("探针路径越出工作目录: %q", rel)
 	}
 	return abs, nil
+}
+
+// resolveFirst 依次在各工作目录中解析同一个相对路径，返回第一个存在的文件；
+// 都不存在时返回首个目录的解析结果，让探针如实报告「文件不存在」。
+func resolveFirst(workdirs []string, rel string) (string, error) {
+	var first string
+	for i, dir := range workdirs {
+		path, err := resolveInWorkdir(dir, rel)
+		if err != nil {
+			return "", err
+		}
+		if i == 0 {
+			first = path
+		}
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		}
+	}
+	return first, nil
 }
 
 func specString(p Probe, key string) string {
@@ -171,9 +197,9 @@ func specInt(p Probe, key string) (int64, bool) {
 
 // runFileExists 判定文件存在且不小于 min_bytes。min_bytes 默认 1：这是
 // 防「touch 一个空文件就算解压成功」的最小代价。
-func runFileExists(ctx context.Context, p Probe, workdir string) Result {
+func runFileExists(ctx context.Context, p Probe, workdirs []string) Result {
 	res := Result{ProbeID: p.ID, Type: p.Type}
-	path, err := resolveInWorkdir(workdir, specString(p, "path"))
+	path, err := resolveFirst(workdirs, specString(p, "path"))
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -205,9 +231,9 @@ func runFileExists(ctx context.Context, p Probe, workdir string) Result {
 
 // runOutputMatches 判定文件内容匹配锚定正则。正则必须能匹配到非空子串，
 // 这与计划书「正则必须锚定，禁止匹配空串」的要求对应。
-func runOutputMatches(ctx context.Context, p Probe, workdir string) Result {
+func runOutputMatches(ctx context.Context, p Probe, workdirs []string) Result {
 	res := Result{ProbeID: p.ID, Type: p.Type}
-	path, err := resolveInWorkdir(workdir, specString(p, "path"))
+	path, err := resolveFirst(workdirs, specString(p, "path"))
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -288,7 +314,7 @@ func runPredicate(ctx context.Context, p Probe, workdir string) (Result, error) 
 // runFlagMatch 判定 flag 字面量与预期哈希双条件同时成立（计划书 §7.3）。
 // 只比哈希不比明文：challenge_card.flag_hash 存的是 sha256(flag)，这样
 // 即使 DB 泄漏也拿不到真 flag，也满足「answer 不进入上下文」的原则。
-func runFlagMatch(ctx context.Context, p Probe, workdir string) Result {
+func runFlagMatch(ctx context.Context, p Probe, workdirs []string) Result {
 	res := Result{ProbeID: p.ID, Type: p.Type}
 	expected := strings.ToLower(strings.TrimSpace(specString(p, "expected_sha256")))
 	pattern := specString(p, "pattern")
@@ -296,7 +322,7 @@ func runFlagMatch(ctx context.Context, p Probe, workdir string) Result {
 
 	// value 是选手/agent 提交的候选 flag；path 是候选落在文件里的场景。
 	if value == "" && specString(p, "path") != "" {
-		path, err := resolveInWorkdir(workdir, specString(p, "path"))
+		path, err := resolveFirst(workdirs, specString(p, "path"))
 		if err != nil {
 			res.Error = err.Error()
 			return res

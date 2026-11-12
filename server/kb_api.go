@@ -1,0 +1,591 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/Autumn-27/artex/db"
+)
+
+// ── 请求/响应 DTO ──────────────────────────────────────────────
+
+type kbGenerateReq struct {
+	TaskID int64 `json:"task_id"`
+}
+
+type kbReviewReq struct {
+	Action string `json:"action"`
+	Notes  string `json:"notes"`
+}
+
+type kbStepPatch struct {
+	StepNo           int      `json:"step_no"`
+	Title            string   `json:"title"`
+	Observation      string   `json:"observation"`
+	Hypothesis       string   `json:"hypothesis"`
+	Action           string   `json:"action"`
+	Result           string   `json:"result"`
+	ToolNodeID       string   `json:"tool_node_id"`
+	ConceptIDs       []string `json:"concept_ids"`
+	ActivityIDs      []int64  `json:"activity_ids"`
+	IsKeyStep        bool     `json:"is_key_step"`
+	PredictionPrompt string   `json:"prediction_prompt"`
+	PredictionAnswer string   `json:"prediction_answer"`
+	Folded           bool     `json:"folded"`
+}
+
+type kbNodePatch struct {
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Aliases  []string        `json:"aliases"`
+	Teaching json.RawMessage `json:"teaching"`
+}
+
+type kbPatchReq struct {
+	Title   string        `json:"title"`
+	Summary string        `json:"summary"`
+	Steps   []kbStepPatch `json:"steps"`
+	Node    *kbNodePatch  `json:"node"`
+}
+
+type kbGraphNode struct {
+	db.KBNode
+	Role    string `json:"role,omitempty"`
+	StepNos []int  `json:"step_nos,omitempty"`
+}
+
+type kbGraphResp struct {
+	Nodes     []kbGraphNode `json:"nodes"`
+	Edges     []db.KBEdge   `json:"edges"`
+	Truncated bool          `json:"truncated,omitempty"`
+}
+
+// ── 权限 ──────────────────────────────────────────────────────
+
+// kbCanReadTask：登录用户可读自己有权限的任务。
+func (s *Server) kbCanReadTask(r *http.Request, taskID int64) bool {
+	return s.canAccessTask(r, taskID)
+}
+
+// kbPackForManager 取 pack 并校验管理者身份；越权/不存在统一 404。
+func (s *Server) kbPackForManager(w http.ResponseWriter, r *http.Request) (*db.KBPack, bool) {
+	packID, err := strconv.ParseInt(r.PathValue("pack"), 10, 64)
+	if err != nil || packID <= 0 {
+		writeErr(w, 404, "知识包不存在")
+		return nil, false
+	}
+	pack, err := s.m.pg.GetKBPack(packID)
+	if err != nil {
+		writeErr(w, 500, "读取知识包失败: "+err.Error())
+		return nil, false
+	}
+	if pack == nil || !s.isChallengeManager(r, pack.TaskID) {
+		writeErr(w, 404, "知识包不存在")
+		return nil, false
+	}
+	return pack, true
+}
+
+// ── 生成 ──────────────────────────────────────────────────────
+
+// POST /api/kb/packs/generate — 为任务生成知识包草稿（异步）。
+func (s *Server) generateKBPack(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFrom(r)
+	if !ok {
+		writeErr(w, 401, "未授权")
+		return
+	}
+	var req kbGenerateReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.TaskID <= 0 {
+		writeErr(w, 400, "task_id 必填")
+		return
+	}
+	taskIDStr := strconv.FormatInt(req.TaskID, 10)
+	task, ok := s.m.Task(taskIDStr)
+	if !ok || !s.canAccessTask(r, req.TaskID) {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
+	if v.Role == db.RoleTrainee {
+		writeErr(w, 403, "学员不能生成知识包")
+		return
+	}
+	card, mode, _, err := s.m.pg.TaskChallengeMeta(req.TaskID)
+	if err != nil {
+		writeErr(w, 500, "读取题目元数据失败: "+err.Error())
+		return
+	}
+	if mode != "solve" && mode != "coach" {
+		writeErr(w, 409, "只有 solve/coach 模式的任务可以生成知识包")
+		return
+	}
+	cps, err := s.m.pg.ListCheckpoints(req.TaskID)
+	if err != nil {
+		writeErr(w, 500, "读取 checkpoint 失败: "+err.Error())
+		return
+	}
+	if len(cps) == 0 {
+		writeErr(w, 409, "本题没有 checkpoint，无法确认确定性成功")
+		return
+	}
+	latest, err := s.m.pg.LatestProbePass(req.TaskID)
+	if err != nil {
+		writeErr(w, 500, "读取探针状态失败: "+err.Error())
+		return
+	}
+	missing := make([]string, 0)
+	for _, cp := range cps {
+		if !latest[cp.ID] {
+			missing = append(missing, cp.ID)
+		}
+	}
+	if len(missing) > 0 {
+		writeJSON(w, 409, map[string]any{"error": "checkpoint 未全部通过，不能提取知识包", "missing": missing})
+		return
+	}
+	actN, err := s.m.pg.CountActivities(task.ExpID)
+	if err != nil {
+		writeErr(w, 500, "读取轨迹失败: "+err.Error())
+		return
+	}
+	if actN == 0 {
+		writeErr(w, 409, "没有可提取的解题轨迹")
+		return
+	}
+	packs, err := s.m.pg.ListKBPacksByTask(req.TaskID)
+	if err != nil {
+		writeErr(w, 500, "读取知识包失败: "+err.Error())
+		return
+	}
+	for _, p := range packs {
+		if p.Status == db.KBPackExtracting {
+			writeErr(w, 409, "该任务已有提取任务在进行")
+			return
+		}
+	}
+	pack, err := s.startKBExtraction(task, card)
+	if err != nil {
+		writeErr(w, 500, "创建知识包失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 202, map[string]any{"pack_id": pack.ID, "status": pack.Status, "version": pack.Version})
+}
+
+// ── 列表 / 详情 / 审阅 / 编辑 ──────────────────────────────────
+
+// GET /api/kb/packs?task_id= — 管理者看全部版本；学员只看已发布。
+func (s *Server) listKBPacks(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFrom(r)
+	if !ok {
+		writeErr(w, 401, "未授权")
+		return
+	}
+	taskID, err := strconv.ParseInt(r.URL.Query().Get("task_id"), 10, 64)
+	if err != nil || taskID <= 0 {
+		writeErr(w, 400, "task_id 必填")
+		return
+	}
+	if !s.kbCanReadTask(r, taskID) {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
+	packs, err := s.m.pg.ListKBPacksByTask(taskID)
+	if err != nil {
+		writeErr(w, 500, "读取知识包失败: "+err.Error())
+		return
+	}
+	manager := s.isChallengeManager(r, taskID)
+	out := make([]db.KBPack, 0, len(packs))
+	for _, p := range packs {
+		if !manager && p.Status != db.KBPackPublished {
+			continue
+		}
+		out = append(out, p)
+	}
+	_ = v
+	writeJSON(w, 200, map[string]any{"packs": out})
+}
+
+// GET /api/kb/packs/{pack} — 管理者看任意状态；学员只看已发布。
+func (s *Server) getKBPack(w http.ResponseWriter, r *http.Request) {
+	if _, ok := viewerFrom(r); !ok {
+		writeErr(w, 401, "未授权")
+		return
+	}
+	packID, err := strconv.ParseInt(r.PathValue("pack"), 10, 64)
+	if err != nil || packID <= 0 {
+		writeErr(w, 404, "知识包不存在")
+		return
+	}
+	pack, err := s.m.pg.GetKBPack(packID)
+	if err != nil {
+		writeErr(w, 500, "读取知识包失败: "+err.Error())
+		return
+	}
+	if pack == nil || !s.kbCanReadTask(r, pack.TaskID) {
+		writeErr(w, 404, "知识包不存在")
+		return
+	}
+	if pack.Status != db.KBPackPublished && !s.isChallengeManager(r, pack.TaskID) {
+		writeErr(w, 404, "知识包不存在")
+		return
+	}
+	detail, err := s.m.pg.GetKBPackDetail(packID)
+	if err != nil {
+		writeErr(w, 500, "读取知识包内容失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, detail)
+}
+
+// POST /api/kb/packs/{pack}/review — 通过/驳回。发布前重跑确定性校验。
+func (s *Server) reviewKBPack(w http.ResponseWriter, r *http.Request) {
+	pack, ok := s.kbPackForManager(w, r)
+	if !ok {
+		return
+	}
+	v, _ := viewerFrom(r)
+	var req kbReviewReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if req.Action != "publish" && req.Action != "reject" {
+		writeErr(w, 400, "action 只能是 publish 或 reject")
+		return
+	}
+	if pack.Status != db.KBPackReview {
+		writeErr(w, 409, "当前状态不可审阅")
+		return
+	}
+	if req.Action == "publish" {
+		detail, err := s.m.pg.GetKBPackDetail(pack.ID)
+		if err != nil {
+			writeErr(w, 500, "读取知识包失败: "+err.Error())
+			return
+		}
+		valid, err := s.m.pg.ActivityIDsForTask(pack.ExplorationID)
+		if err != nil {
+			writeErr(w, 500, "读取轨迹编号失败: "+err.Error())
+			return
+		}
+		card, _, _, err := s.m.pg.TaskChallengeMeta(pack.TaskID)
+		if err != nil {
+			writeErr(w, 500, "读取题目元数据失败: "+err.Error())
+			return
+		}
+		if issues := kbPublishIssues(detail, newKBRedactor(card), valid); len(issues) > 0 {
+			writeJSON(w, 422, map[string]any{"error": "发布前校验未通过", "issues": issues})
+			return
+		}
+	}
+	if err := s.m.pg.ReviewKBPack(pack.ID, req.Action, strings.TrimSpace(req.Notes), v.ID); err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	status := db.KBPackPublished
+	if req.Action == "reject" {
+		status = db.KBPackArchived
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "status": status})
+}
+
+// kbPublishIssues 是发布前的硬校验：证据覆盖、teaching 完整、脱敏复查。
+func kbPublishIssues(detail *db.KBPackDetail, red *kbRedactor, validActs map[int64]bool) []string {
+	var issues []string
+	if detail == nil {
+		return []string{"知识包内容为空"}
+	}
+	if len(detail.Steps) == 0 {
+		issues = append(issues, "没有步骤")
+	}
+	member := map[string]bool{}
+	for _, n := range detail.Nodes {
+		member[n.ID] = true
+	}
+	for _, st := range detail.Steps {
+		valid := 0
+		for _, id := range st.ActivityIDs {
+			if validActs[id] {
+				valid++
+			}
+		}
+		if valid == 0 {
+			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 缺少有效 activity 证据")
+		}
+		if st.ToolNodeID != "" && !member[st.ToolNodeID] {
+			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的工具节点不在子图中")
+		}
+		for _, c := range st.ConceptIDs {
+			if !member[c] {
+				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 引用了子图外的概念 "+c)
+			}
+		}
+		if hits := red.Scan(st.Title + " " + st.Observation + " " + st.Hypothesis + " " + st.Action + " " + st.Result + " " + st.PredictionPrompt + " " + st.PredictionAnswer); len(hits) > 0 {
+			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 未脱敏："+strings.Join(hits, "、"))
+		}
+	}
+	role := map[string]string{}
+	evidence := map[string]json.RawMessage{}
+	for _, pn := range detail.PackNodes {
+		role[pn.NodeID] = pn.Role
+		evidence[pn.NodeID] = pn.Evidence
+	}
+	for _, n := range detail.Nodes {
+		if role[n.ID] == "introduced" {
+			if len(db.ValidateKBTeaching(n.Kind, db.ParseKBTeaching(n.Teaching))) > 0 {
+				issues = append(issues, "节点 "+n.ID+" 的 teaching 不完整")
+			}
+			if k := strings.TrimSpace(string(evidence[n.ID])); k == "" || k == "{}" {
+				issues = append(issues, "节点 "+n.ID+" 缺少证据")
+			}
+		}
+		if hits := red.Scan(n.Name + " " + string(n.Teaching)); len(hits) > 0 {
+			issues = append(issues, "节点 "+n.ID+" 未脱敏："+strings.Join(hits, "、"))
+		}
+	}
+	for _, e := range detail.Edges {
+		if e.Kind == "uses" && len(strings.TrimSpace(string(e.Evidence))) <= 2 {
+			issues = append(issues, "uses 边 "+e.SrcID+"→"+e.DstID+" 缺少证据")
+		}
+	}
+	return issues
+}
+
+// PATCH /api/kb/packs/{pack} — 审阅页编辑摘要、步骤与 draft 节点。
+func (s *Server) patchKBPack(w http.ResponseWriter, r *http.Request) {
+	pack, ok := s.kbPackForManager(w, r)
+	if !ok {
+		return
+	}
+	var req kbPatchReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	var steps []db.KBStepInput
+	if req.Steps != nil {
+		steps = make([]db.KBStepInput, 0, len(req.Steps))
+		for _, st := range req.Steps {
+			steps = append(steps, db.KBStepInput{
+				StepNo: st.StepNo, Title: st.Title, Observation: st.Observation,
+				Hypothesis: st.Hypothesis, Action: st.Action, Result: st.Result,
+				ToolNodeID: st.ToolNodeID, ConceptIDs: st.ConceptIDs, ActivityIDs: st.ActivityIDs,
+				IsKeyStep: st.IsKeyStep, PredictionPrompt: st.PredictionPrompt,
+				PredictionAnswer: st.PredictionAnswer, Folded: st.Folded,
+			})
+		}
+	}
+	if err := s.m.pg.UpdateKBPackContent(pack.ID, req.Title, req.Summary, steps); err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	if req.Node != nil {
+		if req.Node.ID == "" {
+			writeErr(w, 400, "node.id 必填")
+			return
+		}
+		if len(req.Node.Teaching) == 0 {
+			req.Node.Teaching = json.RawMessage(`{}`)
+		}
+		if err := s.m.pg.UpdateDraftKBNode(req.Node.ID, req.Node.Name, req.Node.Aliases, req.Node.Teaching); err != nil {
+			writeErr(w, 409, err.Error())
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// ── 学生端读取 ────────────────────────────────────────────────
+
+// GET /api/kb/graph?pack_id= | ?scope=global&category=
+func (s *Server) kbGraph(w http.ResponseWriter, r *http.Request) {
+	if _, ok := viewerFrom(r); !ok {
+		writeErr(w, 401, "未授权")
+		return
+	}
+	q := r.URL.Query()
+	if raw := q.Get("pack_id"); raw != "" {
+		packID, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || packID <= 0 {
+			writeErr(w, 400, "pack_id 无效")
+			return
+		}
+		pack, err := s.m.pg.GetKBPack(packID)
+		if err != nil {
+			writeErr(w, 500, "读取知识包失败: "+err.Error())
+			return
+		}
+		if pack == nil || !s.kbCanReadTask(r, pack.TaskID) {
+			writeErr(w, 404, "知识包不存在")
+			return
+		}
+		if pack.Status != db.KBPackPublished && !s.isChallengeManager(r, pack.TaskID) {
+			writeErr(w, 404, "知识包不存在")
+			return
+		}
+		detail, err := s.m.pg.GetKBPackDetail(packID)
+		if err != nil {
+			writeErr(w, 500, "读取子图失败: "+err.Error())
+			return
+		}
+		members := map[string]bool{}
+		nodes := make([]kbGraphNode, 0, len(detail.Nodes))
+		for _, n := range detail.Nodes {
+			members[n.ID] = true
+			nodes = append(nodes, kbGraphNode{KBNode: n})
+		}
+		for _, pn := range detail.PackNodes {
+			for i := range nodes {
+				if nodes[i].ID == pn.NodeID {
+					nodes[i].Role = pn.Role
+					nodes[i].StepNos = pn.StepNos
+				}
+			}
+		}
+		edges := make([]db.KBEdge, 0, len(detail.Edges))
+		for _, e := range detail.Edges {
+			if members[e.SrcID] && members[e.DstID] {
+				edges = append(edges, e)
+			}
+		}
+		writeJSON(w, 200, kbGraphResp{Nodes: nodes, Edges: edges})
+		return
+	}
+
+	category := strings.TrimSpace(q.Get("category"))
+	nodes, err := s.m.pg.ListPublishedKBNodes(category)
+	if err != nil {
+		writeErr(w, 500, "读取知识图谱失败: "+err.Error())
+		return
+	}
+	truncated := false
+	if len(nodes) > 150 {
+		nodes = nodes[:150]
+		truncated = true
+	}
+	members := map[string]bool{}
+	out := make([]kbGraphNode, 0, len(nodes))
+	for _, n := range nodes {
+		members[n.ID] = true
+		out = append(out, kbGraphNode{KBNode: n})
+	}
+	allEdges, err := s.m.pg.ListKBEdges(true)
+	if err != nil {
+		writeErr(w, 500, "读取知识图谱失败: "+err.Error())
+		return
+	}
+	edges := make([]db.KBEdge, 0, len(allEdges))
+	for _, e := range allEdges {
+		if members[e.SrcID] && members[e.DstID] {
+			edges = append(edges, e)
+		}
+	}
+	writeJSON(w, 200, kbGraphResp{Nodes: out, Edges: edges, Truncated: truncated})
+}
+
+// GET /api/kb/nodes/{id} — 节点详情 + 本题例子 + 相关边。
+func (s *Server) kbNodeDetail(w http.ResponseWriter, r *http.Request) {
+	if _, ok := viewerFrom(r); !ok {
+		writeErr(w, 401, "未授权")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeErr(w, 400, "节点 id 必填")
+		return
+	}
+	node, err := s.m.pg.GetKBNode(id)
+	if err != nil {
+		writeErr(w, 500, "读取节点失败: "+err.Error())
+		return
+	}
+	if node == nil || node.Status != db.KBStatusPublished {
+		writeErr(w, 404, "知识节点不存在")
+		return
+	}
+	examples, err := s.m.pg.ListKBNodeExamples(id, 10)
+	if err != nil {
+		writeErr(w, 500, "读取本题例子失败: "+err.Error())
+		return
+	}
+	edges, err := s.m.pg.ListKBEdgesForNodes([]string{id})
+	if err != nil {
+		writeErr(w, 500, "读取相关概念失败: "+err.Error())
+		return
+	}
+	related := make([]string, 0, len(edges))
+	published := make([]db.KBEdge, 0, len(edges))
+	for _, e := range edges {
+		if e.Status != db.KBStatusPublished {
+			continue
+		}
+		published = append(published, e)
+		other := e.SrcID
+		if other == id {
+			other = e.DstID
+		}
+		related = append(related, other)
+	}
+	sort.Strings(related)
+	writeJSON(w, 200, map[string]any{
+		"node": node, "examples": examples, "edges": published, "related": related,
+	})
+}
+
+// GET /api/kb/search?q= — 名称/别名/定义搜索（只含已发布节点）。
+func (s *Server) kbSearch(w http.ResponseWriter, r *http.Request) {
+	if _, ok := viewerFrom(r); !ok {
+		writeErr(w, 401, "未授权")
+		return
+	}
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	if q == "" {
+		writeErr(w, 400, "q 必填")
+		return
+	}
+	category := strings.TrimSpace(r.URL.Query().Get("category"))
+	nodes, err := s.m.pg.ListPublishedKBNodes(category)
+	if err != nil {
+		writeErr(w, 500, "搜索失败: "+err.Error())
+		return
+	}
+	type hit struct {
+		db.KBNode
+		Reason string `json:"reason"`
+	}
+	out := make([]hit, 0, 20)
+	for _, n := range nodes {
+		reason := ""
+		lowerName := strings.ToLower(n.Name)
+		switch {
+		case strings.Contains(strings.ToLower(n.ID), q):
+			reason = "id"
+		case strings.Contains(lowerName, q):
+			reason = "名称"
+		default:
+			for _, a := range n.Aliases {
+				if strings.Contains(strings.ToLower(a), q) {
+					reason = "别名"
+					break
+				}
+			}
+		}
+		if reason == "" {
+			if def := strings.ToLower(db.ParseKBTeaching(n.Teaching).Definition); def != "" && strings.Contains(def, q) {
+				reason = "定义"
+			}
+		}
+		if reason == "" {
+			continue
+		}
+		out = append(out, hit{KBNode: n, Reason: reason})
+		if len(out) >= 20 {
+			break
+		}
+	}
+	writeJSON(w, 200, map[string]any{"nodes": out})
+}
