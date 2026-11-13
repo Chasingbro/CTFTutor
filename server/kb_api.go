@@ -21,20 +21,28 @@ type kbReviewReq struct {
 	Notes  string `json:"notes"`
 }
 
+// kbStepPatch 的 writeup 字段用指针：老客户端不传这些字段时保持库里原值，
+// 传空字符串才表示显式清空。
 type kbStepPatch struct {
-	StepNo           int      `json:"step_no"`
-	Title            string   `json:"title"`
-	Observation      string   `json:"observation"`
-	Hypothesis       string   `json:"hypothesis"`
-	Action           string   `json:"action"`
-	Result           string   `json:"result"`
-	ToolNodeID       string   `json:"tool_node_id"`
-	ConceptIDs       []string `json:"concept_ids"`
-	ActivityIDs      []int64  `json:"activity_ids"`
-	IsKeyStep        bool     `json:"is_key_step"`
-	PredictionPrompt string   `json:"prediction_prompt"`
-	PredictionAnswer string   `json:"prediction_answer"`
-	Folded           bool     `json:"folded"`
+	StepNo           int                 `json:"step_no"`
+	Title            string              `json:"title"`
+	Observation      string              `json:"observation"`
+	Hypothesis       string              `json:"hypothesis"`
+	Action           string              `json:"action"`
+	Result           string              `json:"result"`
+	ToolNodeID       string              `json:"tool_node_id"`
+	ConceptIDs       []string            `json:"concept_ids"`
+	ActivityIDs      []int64             `json:"activity_ids"`
+	IsKeyStep        bool                `json:"is_key_step"`
+	PredictionPrompt string              `json:"prediction_prompt"`
+	PredictionAnswer string              `json:"prediction_answer"`
+	Folded           bool                `json:"folded"`
+	Goal             *string             `json:"goal"`
+	Command          *string             `json:"command"`
+	LogFull          *string             `json:"log_full"`
+	LogTruncated     *bool               `json:"log_truncated"`
+	LogFindings      *[]db.KBLogFinding `json:"log_findings"`
+	Decision         *string             `json:"decision"`
 }
 
 type kbNodePatch struct {
@@ -352,7 +360,99 @@ func kbPublishIssues(detail *db.KBPackDetail, red *kbRedactor, validActs map[int
 			issues = append(issues, "uses 边 "+e.SrcID+"→"+e.DstID+" 缺少证据")
 		}
 	}
+	issues = append(issues, kbWriteupPublishIssues(detail, red)...)
 	return issues
+}
+
+// kbWriteupPublishIssues 是 v2 知识包的 writeup 闸门：报告必填、日志必须带解读
+// 与判断、长度上限、报告与步骤文本脱敏复查。v1 包返回 nil，保持原发布行为。
+func kbWriteupPublishIssues(detail *db.KBPackDetail, red *kbRedactor) []string {
+	if detail == nil || detail.Pack.PromptVersion != kbPromptVersion {
+		return nil
+	}
+	var issues []string
+	report := db.ParseKBPackReport(detail.Pack.Report)
+	issues = append(issues, db.ValidateKBPackReport(report, len(detail.Steps))...)
+	if n := len([]rune(report.Goal)); n > 600 {
+		issues = append(issues, "report.goal 超过 600 字")
+	}
+	if n := len([]rune(report.Conclusion)); n > 600 {
+		issues = append(issues, "report.conclusion 超过 600 字")
+	}
+	for _, st := range detail.Steps {
+		if n := len([]rune(st.Goal)); n > 600 {
+			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的 goal 超过 600 字")
+		}
+		if n := len([]rune(st.Decision)); n > 800 {
+			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的 decision 超过 800 字")
+		}
+		for _, f := range st.LogFindings {
+			if len([]rune(f.Line)) > 300 || len([]rune(f.Meaning)) > 500 {
+				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的日志解读超过长度上限")
+				break
+			}
+		}
+		if st.LogFull != "" {
+			if len(st.LogFindings) == 0 {
+				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 有日志但缺少日志解读")
+			}
+			if strings.TrimSpace(st.Decision) == "" {
+				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 有日志但缺少判断与下一步")
+			}
+		}
+		if hits := red.Scan(st.Goal + " " + st.Command + " " + st.LogFull + " " + st.Decision); len(hits) > 0 {
+			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 未脱敏："+strings.Join(hits, "、"))
+		}
+		for _, f := range st.LogFindings {
+			if hits := red.Scan(f.Line + " " + f.Meaning); len(hits) > 0 {
+				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的日志解读未脱敏："+strings.Join(hits, "、"))
+			}
+		}
+	}
+	raw, _ := json.Marshal(report)
+	if hits := red.Scan(string(raw)); len(hits) > 0 {
+		issues = append(issues, "报告未脱敏："+strings.Join(hits, "、"))
+	}
+	return issues
+}
+
+// kbStepInputFromPatch 把 PATCH 的步骤合并进旧步骤：writeup 字段指针为 nil 时
+// 沿用 old，非 nil 时以客户端显式值为准。
+func kbStepInputFromPatch(st kbStepPatch, old *db.KBStep) db.KBStepInput {
+	out := db.KBStepInput{
+		StepNo: st.StepNo, Title: st.Title, Observation: st.Observation,
+		Hypothesis: st.Hypothesis, Action: st.Action, Result: st.Result,
+		ToolNodeID: st.ToolNodeID, ConceptIDs: st.ConceptIDs, ActivityIDs: st.ActivityIDs,
+		IsKeyStep: st.IsKeyStep, PredictionPrompt: st.PredictionPrompt,
+		PredictionAnswer: st.PredictionAnswer, Folded: st.Folded,
+	}
+	if old != nil {
+		out.Goal = old.Goal
+		out.Command = old.Command
+		out.LogFull = old.LogFull
+		out.LogTruncated = old.LogTruncated
+		out.LogFindings = old.LogFindings
+		out.Decision = old.Decision
+	}
+	if st.Goal != nil {
+		out.Goal = *st.Goal
+	}
+	if st.Command != nil {
+		out.Command = *st.Command
+	}
+	if st.LogFull != nil {
+		out.LogFull = *st.LogFull
+	}
+	if st.LogTruncated != nil {
+		out.LogTruncated = *st.LogTruncated
+	}
+	if st.LogFindings != nil {
+		out.LogFindings = *st.LogFindings
+	}
+	if st.Decision != nil {
+		out.Decision = *st.Decision
+	}
+	return out
 }
 
 // PATCH /api/kb/packs/{pack} — 审阅页编辑摘要、步骤与 draft 节点。
@@ -368,15 +468,22 @@ func (s *Server) patchKBPack(w http.ResponseWriter, r *http.Request) {
 	}
 	var steps []db.KBStepInput
 	if req.Steps != nil {
+		detail, err := s.m.pg.GetKBPackDetail(pack.ID)
+		if err != nil {
+			writeErr(w, 500, "读取知识包失败: "+err.Error())
+			return
+		}
+		oldByNo := make(map[int]db.KBStep, len(detail.Steps))
+		for _, s := range detail.Steps {
+			oldByNo[s.StepNo] = s
+		}
 		steps = make([]db.KBStepInput, 0, len(req.Steps))
 		for _, st := range req.Steps {
-			steps = append(steps, db.KBStepInput{
-				StepNo: st.StepNo, Title: st.Title, Observation: st.Observation,
-				Hypothesis: st.Hypothesis, Action: st.Action, Result: st.Result,
-				ToolNodeID: st.ToolNodeID, ConceptIDs: st.ConceptIDs, ActivityIDs: st.ActivityIDs,
-				IsKeyStep: st.IsKeyStep, PredictionPrompt: st.PredictionPrompt,
-				PredictionAnswer: st.PredictionAnswer, Folded: st.Folded,
-			})
+			var old *db.KBStep
+			if v, ok := oldByNo[st.StepNo]; ok {
+				old = &v
+			}
+			steps = append(steps, kbStepInputFromPatch(st, old))
 		}
 	}
 	if err := s.m.pg.UpdateKBPackContent(pack.ID, req.Title, req.Summary, steps); err != nil {
