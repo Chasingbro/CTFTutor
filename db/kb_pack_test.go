@@ -2,6 +2,7 @@ package db
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -47,11 +48,22 @@ VALUES ($1,'kb test','kb test',$2,'solve') RETURNING id`, "kb-"+suffix, expID).S
 	err = d.SaveKBPackExtraction(p.ID, KBPackExtraction{
 		Title:   "测试知识包",
 		Summary: "一句话摘要",
+		Report: KBPackReport{
+			Goal:       "拿到测试 flag",
+			Plan:       []string{"侦察", "注入", "取数"},
+			Conclusion: "完成",
+		},
 		Steps: []KBStepInput{{
 			StepNo: 1, Title: "第一步", Observation: "观察到", Hypothesis: "假设",
 			Action: "执行", Result: "结果", ToolNodeID: toolID,
 			ConceptIDs: []string{conceptID}, ActivityIDs: []int64{101, 102},
 			IsKeyStep: true, PredictionPrompt: "下一步？", PredictionAnswer: "先确认回显位",
+			Goal:         "确认注入点",
+			Command:      "curl http://10.10.10.5:8080/?id=1",
+			LogFull:      "HTTP/1.1 200 OK\nSQL syntax error",
+			LogTruncated: false,
+			LogFindings:  []KBLogFinding{{Line: "SQL syntax error", Meaning: "输入进入 SQL"}},
+			Decision:     "确认注入点，下一步测列数",
 		}},
 		Nodes: []KBNodeInput{
 			{Node: KBNode{ID: conceptID, Name: "测试概念", Category: "web", Kind: KBKindTechnique,
@@ -82,6 +94,18 @@ VALUES ($1,'kb test','kb test',$2,'solve') RETURNING id`, "kb-"+suffix, expID).S
 	}
 	if detail.Nodes[0].Kind != KBKindTechnique && detail.Nodes[1].Kind != KBKindTechnique {
 		t.Fatalf("node kinds not round-tripped: %+v", detail.Nodes)
+	}
+
+	report := ParseKBPackReport(detail.Pack.Report)
+	if report.Goal != "拿到测试 flag" || len(report.Plan) != 3 {
+		t.Fatalf("report not round-tripped: %+v", report)
+	}
+	st := detail.Steps[0]
+	if st.Goal != "确认注入点" || !strings.Contains(st.LogFull, "SQL syntax error") {
+		t.Fatalf("step writeup fields not round-tripped: %+v", st)
+	}
+	if len(st.LogFindings) != 1 || st.LogFindings[0].Meaning != "输入进入 SQL" || st.Decision == "" {
+		t.Fatalf("log findings not round-tripped: %+v", st)
 	}
 
 	if err := d.ReviewKBPack(p.ID, "publish", "ok", 0); err != nil {

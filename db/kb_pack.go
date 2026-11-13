@@ -20,41 +20,48 @@ const (
 
 // KBPack 是 kb_packs 的一行。
 type KBPack struct {
-	ID             int64      `json:"id"`
-	TaskID         int64      `json:"task_id"`
-	ExplorationID  int64      `json:"exploration_id"`
-	Version        int        `json:"version"`
-	Status         string     `json:"status"`
-	Title          string     `json:"title"`
-	Summary        string     `json:"summary"`
-	Model          string     `json:"model"`
-	PromptVersion  string     `json:"prompt_version"`
-	Error          string     `json:"error"`
-	ReviewNotes    string     `json:"review_notes"`
-	ReviewedBy     *int64     `json:"reviewed_by,omitempty"`
-	ReviewedAt     *time.Time `json:"reviewed_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	PublishedAt    *time.Time `json:"published_at,omitempty"`
+	ID            int64           `json:"id"`
+	TaskID        int64           `json:"task_id"`
+	ExplorationID int64           `json:"exploration_id"`
+	Version       int             `json:"version"`
+	Status        string          `json:"status"`
+	Title         string          `json:"title"`
+	Summary       string          `json:"summary"`
+	Report        json.RawMessage `json:"report"`
+	Model         string          `json:"model"`
+	PromptVersion string          `json:"prompt_version"`
+	Error         string          `json:"error"`
+	ReviewNotes   string          `json:"review_notes"`
+	ReviewedBy    *int64          `json:"reviewed_by,omitempty"`
+	ReviewedAt    *time.Time      `json:"reviewed_at,omitempty"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+	PublishedAt   *time.Time      `json:"published_at,omitempty"`
 }
 
 // KBStep 是 kb_steps 的一行。
 type KBStep struct {
-	ID               int64   `json:"id"`
-	PackID           int64   `json:"pack_id"`
-	StepNo           int     `json:"step_no"`
-	Title            string  `json:"title"`
-	Observation      string  `json:"observation"`
-	Hypothesis       string  `json:"hypothesis"`
-	Action           string  `json:"action"`
-	Result           string  `json:"result"`
-	ToolNodeID       string  `json:"tool_node_id"`
-	ConceptIDs       []string `json:"concept_ids"`
-	ActivityIDs      []int64  `json:"activity_ids"`
-	IsKeyStep        bool    `json:"is_key_step"`
-	PredictionPrompt string  `json:"prediction_prompt"`
-	PredictionAnswer string  `json:"prediction_answer"`
-	Folded           bool    `json:"folded"`
+	ID               int64          `json:"id"`
+	PackID           int64          `json:"pack_id"`
+	StepNo           int            `json:"step_no"`
+	Title            string         `json:"title"`
+	Observation      string         `json:"observation"`
+	Hypothesis       string         `json:"hypothesis"`
+	Action           string         `json:"action"`
+	Result           string         `json:"result"`
+	Goal             string         `json:"goal"`
+	Command          string         `json:"command"`
+	LogFull          string         `json:"log_full"`
+	LogTruncated     bool           `json:"log_truncated"`
+	LogFindings      []KBLogFinding `json:"log_findings"`
+	Decision         string         `json:"decision"`
+	ToolNodeID       string         `json:"tool_node_id"`
+	ConceptIDs       []string       `json:"concept_ids"`
+	ActivityIDs      []int64        `json:"activity_ids"`
+	IsKeyStep        bool           `json:"is_key_step"`
+	PredictionPrompt string         `json:"prediction_prompt"`
+	PredictionAnswer string         `json:"prediction_answer"`
+	Folded           bool           `json:"folded"`
 }
 
 // KBPackNode 是题目子图成员。
@@ -84,6 +91,12 @@ type KBStepInput struct {
 	Hypothesis       string
 	Action           string
 	Result           string
+	Goal             string
+	Command          string
+	LogFull          string
+	LogTruncated     bool
+	LogFindings      []KBLogFinding
+	Decision         string
 	ToolNodeID       string
 	ConceptIDs       []string
 	ActivityIDs      []int64
@@ -113,6 +126,7 @@ type KBEdgeInput struct {
 type KBPackExtraction struct {
 	Title   string
 	Summary string
+	Report  KBPackReport
 	Steps   []KBStepInput
 	Nodes   []KBNodeInput
 	Edges   []KBEdgeInput
@@ -146,13 +160,18 @@ func pgInt64Array(items []int64) string {
 
 const kbPackCols = `id, task_id, COALESCE(exploration_id,0), version, status, title, summary,
 COALESCE(model,''), COALESCE(prompt_version,''), COALESCE(error,''), COALESCE(review_notes,''),
-reviewed_by, reviewed_at, created_at, updated_at, published_at`
+reviewed_by, reviewed_at, created_at, updated_at, published_at, COALESCE(report,'{}'::jsonb)`
 
 func scanKBPack(scan func(...any) error) (KBPack, error) {
 	var p KBPack
+	var report []byte
 	err := scan(&p.ID, &p.TaskID, &p.ExplorationID, &p.Version, &p.Status, &p.Title, &p.Summary,
 		&p.Model, &p.PromptVersion, &p.Error, &p.ReviewNotes, &p.ReviewedBy, &p.ReviewedAt,
-		&p.CreatedAt, &p.UpdatedAt, &p.PublishedAt)
+		&p.CreatedAt, &p.UpdatedAt, &p.PublishedAt, &report)
+	if len(report) == 0 {
+		report = []byte(`{}`)
+	}
+	p.Report = json.RawMessage(report)
 	return p, err
 }
 
@@ -205,8 +224,12 @@ func (d *DB) SaveKBPackExtraction(packID int64, ex KBPackExtraction) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if _, err := tx.Exec(`UPDATE kb_packs SET title=$2, summary=$3, status='review', error='', updated_at=now()
-WHERE id=$1 AND status='extracting'`, packID, ex.Title, ex.Summary); err != nil {
+	report, _ := json.Marshal(ex.Report)
+	if len(report) == 0 {
+		report = []byte(`{}`)
+	}
+	if _, err := tx.Exec(`UPDATE kb_packs SET title=$2, summary=$3, report=$4, status='review', error='', updated_at=now()
+WHERE id=$1 AND status='extracting'`, packID, ex.Title, ex.Summary, string(report)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kb_steps WHERE pack_id=$1`, packID); err != nil {
@@ -259,9 +282,11 @@ ON CONFLICT (pack_id, node_id) DO UPDATE SET role=EXCLUDED.role,
 	for _, s := range ex.Steps {
 		if _, err := tx.Exec(`
 INSERT INTO kb_steps(pack_id, step_no, title, observation, hypothesis, action, result,
+    goal, command, log_full, log_truncated, log_findings, decision,
     tool_node_id, concept_ids, activity_ids, is_key_step, prediction_prompt, prediction_answer, folded)
-VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9::text[],$10::bigint[],$11,$12,$13,$14)`,
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,NULLIF($14,''),$15::text[],$16::bigint[],$17,$18,$19,$20)`,
 			packID, s.StepNo, s.Title, s.Observation, s.Hypothesis, s.Action, s.Result,
+			s.Goal, s.Command, s.LogFull, s.LogTruncated, KBLogFindingsJSON(s.LogFindings), s.Decision,
 			s.ToolNodeID, pgTextArray(s.ConceptIDs), pgInt64Array(s.ActivityIDs),
 			s.IsKeyStep, s.PredictionPrompt, s.PredictionAnswer, s.Folded); err != nil {
 			return err
@@ -329,20 +354,23 @@ WHERE task_id=$1 AND status='published' ORDER BY version DESC LIMIT 1`, taskID)
 }
 
 const kbStepCols = `id, pack_id, step_no, title, observation, hypothesis, action, result,
+goal, command, log_full, log_truncated, to_jsonb(log_findings), decision,
 COALESCE(tool_node_id,''), to_jsonb(concept_ids), to_jsonb(activity_ids),
 is_key_step, prediction_prompt, prediction_answer, folded`
 
 func scanKBStep(scan func(...any) error) (KBStep, error) {
 	var s KBStep
-	var concepts, activities []byte
+	var concepts, activities, findings []byte
 	err := scan(&s.ID, &s.PackID, &s.StepNo, &s.Title, &s.Observation, &s.Hypothesis,
-		&s.Action, &s.Result, &s.ToolNodeID, &concepts, &activities,
+		&s.Action, &s.Result, &s.Goal, &s.Command, &s.LogFull, &s.LogTruncated,
+		&findings, &s.Decision, &s.ToolNodeID, &concepts, &activities,
 		&s.IsKeyStep, &s.PredictionPrompt, &s.PredictionAnswer, &s.Folded)
 	if err != nil {
 		return s, err
 	}
 	_ = json.Unmarshal(concepts, &s.ConceptIDs)
 	_ = json.Unmarshal(activities, &s.ActivityIDs)
+	s.LogFindings = ParseKBLogFindings(findings)
 	if s.ConceptIDs == nil {
 		s.ConceptIDs = []string{}
 	}
@@ -499,9 +527,11 @@ WHERE id=$1 AND status IN ('review','draft')`, packID, title, summary)
 		for _, s := range steps {
 			if _, err := tx.Exec(`
 INSERT INTO kb_steps(pack_id, step_no, title, observation, hypothesis, action, result,
+    goal, command, log_full, log_truncated, log_findings, decision,
     tool_node_id, concept_ids, activity_ids, is_key_step, prediction_prompt, prediction_answer, folded)
-VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9::text[],$10::bigint[],$11,$12,$13,$14)`,
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,NULLIF($14,''),$15::text[],$16::bigint[],$17,$18,$19,$20)`,
 				packID, s.StepNo, s.Title, s.Observation, s.Hypothesis, s.Action, s.Result,
+				s.Goal, s.Command, s.LogFull, s.LogTruncated, KBLogFindingsJSON(s.LogFindings), s.Decision,
 				s.ToolNodeID, pgTextArray(s.ConceptIDs), pgInt64Array(s.ActivityIDs),
 				s.IsKeyStep, s.PredictionPrompt, s.PredictionAnswer, s.Folded); err != nil {
 				return err
