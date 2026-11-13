@@ -308,6 +308,19 @@ func kbTestWriteupInput() kbBuildInput {
 	}
 }
 
+// kbTestStepsFromInput 把提取产物转成读库形态，用于直接跑发布闸门。
+func kbTestStepsFromInput(in []db.KBStepInput) []db.KBStep {
+	out := make([]db.KBStep, 0, len(in))
+	for _, s := range in {
+		out = append(out, db.KBStep{
+			StepNo: s.StepNo, Title: s.Title, Goal: s.Goal, Command: s.Command,
+			LogFull: s.LogFull, LogTruncated: s.LogTruncated, LogFindings: s.LogFindings,
+			Decision: s.Decision, ActivityIDs: s.ActivityIDs, Folded: s.Folded,
+		})
+	}
+	return out
+}
+
 func TestKBBuildAttachesLogAndVerifiesFindings(t *testing.T) {
 	ex, _, err := kbBuildPackExtraction(kbTestWriteupInput(), kbTestPassAWithLogs(), kbTestPassB())
 	if err != nil {
@@ -363,6 +376,116 @@ func TestKBBuildRedactsLogSnapshot(t *testing.T) {
 	}
 	if !strings.Contains(ex.Steps[0].LogFull, "[REDACTED_FLAG]") {
 		t.Fatalf("expected redaction marker: %s", ex.Steps[0].LogFull)
+	}
+}
+
+// TestKBLimitRunesShape 固定「截断后长度 ≤ n」与「前缀不加省略号」两条不变量。
+func TestKBLimitRunesShape(t *testing.T) {
+	exact := strings.Repeat("目", kbGoalMaxRunes)
+	if got := kbLimitRunes(exact, kbGoalMaxRunes); got != exact {
+		t.Fatalf("exact-cap value must be preserved, got %d runes", len([]rune(got)))
+	}
+	if got := kbLimitRunes(exact+"多", kbGoalMaxRunes); len([]rune(got)) != kbGoalMaxRunes || !strings.HasSuffix(got, "…") {
+		t.Fatalf("over-cap value must clamp to %d runes with ellipsis, got %d", kbGoalMaxRunes, len([]rune(got)))
+	}
+	if got := kbLimitRunes("短", kbGoalMaxRunes); got != "短" {
+		t.Fatalf("short value changed: %q", got)
+	}
+	long := strings.Repeat("日", 400)
+	if got := kbPrefixRunes(long, kbLogLineMaxRunes); len([]rune(got)) != kbLogLineMaxRunes || strings.HasSuffix(got, "…") {
+		t.Fatalf("prefix must be %d runes without ellipsis, got %d", kbLogLineMaxRunes, len([]rune(got)))
+	}
+	if got := kbPrefixRunes(long, kbLogLineMaxRunes); !strings.HasPrefix(long, got) {
+		t.Fatal("prefix is not a substring of the source")
+	}
+}
+
+// TestKBLimitRunesPublishesAtCap 证明提取端截断与发布闸门用同一组上限：
+// 正好到上限的字段原样保留，超限字段被夹到上限，闸门不再拒绝自己写下的值。
+func TestKBLimitRunesPublishesAtCap(t *testing.T) {
+	passA := kbTestPassAWithLogs()
+	passA.Report.Goal = strings.Repeat("目", kbReportGoalMaxRunes)
+	passA.Report.Conclusion = strings.Repeat("结", 900)
+	for i := range passA.Steps {
+		passA.Steps[i].Goal = strings.Repeat("步", kbGoalMaxRunes)
+		passA.Steps[i].Decision = strings.Repeat("判", 900)
+	}
+	ex, _, err := kbBuildPackExtraction(kbTestWriteupInput(), passA, kbTestPassB())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if n := len([]rune(ex.Report.Goal)); n != kbReportGoalMaxRunes {
+		t.Fatalf("exact-cap report goal changed: %d runes", n)
+	}
+	if n := len([]rune(ex.Report.Conclusion)); n != kbReportConclusionMaxRunes {
+		t.Fatalf("900-rune conclusion not clamped to %d: %d runes", kbReportConclusionMaxRunes, n)
+	}
+	for _, st := range ex.Steps {
+		if n := len([]rune(st.Goal)); n != kbGoalMaxRunes {
+			t.Fatalf("step %d goal = %d runes, want %d", st.StepNo, n, kbGoalMaxRunes)
+		}
+		if n := len([]rune(st.Decision)); n != kbDecisionMaxRunes {
+			t.Fatalf("step %d decision = %d runes, want %d", st.StepNo, n, kbDecisionMaxRunes)
+		}
+	}
+	rawReport, _ := json.Marshal(ex.Report)
+	issues := kbWriteupPublishIssues(&db.KBPackDetail{
+		Pack:  db.KBPack{PromptVersion: kbPromptVersion, Report: rawReport},
+		Steps: kbTestStepsFromInput(ex.Steps),
+	}, kbTestRedactor())
+	if len(issues) != 0 {
+		t.Fatalf("at-cap extraction must publish cleanly: %v", issues)
+	}
+}
+
+// TestKBBuildVerifiesLongLogLine 覆盖「先截断再核验」导致的丢行回归：
+// 350 字的长行必须先对完整行核验通过，再存 ≤300 字的前缀。
+func TestKBBuildVerifiesLongLogLine(t *testing.T) {
+	line := "HTTP/1.1 200 OK " + strings.Repeat("a", 334) // 350 runes
+	if n := len([]rune(line)); n != 350 {
+		t.Fatalf("fixture line = %d runes, want 350", n)
+	}
+	in := kbTestWriteupInput()
+	row := in.Activities[102]
+	row.Detail = line + "\nsecond line"
+	in.Activities[102] = row
+
+	passA := kbTestPassAWithLogs()
+	passA.Steps[0].LogFindings = []db.KBLogFinding{{Line: line, Meaning: "长行证明注入生效"}}
+	ex, warnings, err := kbBuildPackExtraction(in, passA, kbTestPassB())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	findings := ex.Steps[0].LogFindings
+	if len(findings) != 1 {
+		t.Fatalf("long log line should survive verification: findings=%+v warnings=%v", findings, warnings)
+	}
+	stored := findings[0].Line
+	if n := len([]rune(stored)); n > kbLogLineMaxRunes {
+		t.Fatalf("stored line = %d runes, want <= %d", n, kbLogLineMaxRunes)
+	}
+	if strings.HasSuffix(stored, "…") {
+		t.Fatalf("stored line must be a real prefix, got %q", stored)
+	}
+	if !strings.HasPrefix(line, stored) || !strings.Contains(ex.Steps[0].LogFull, stored) {
+		t.Fatalf("stored line is not a substring of the log: %q", stored)
+	}
+	if strings.Contains(strings.Join(warnings, " "), "不存在的行") {
+		t.Fatalf("valid long line was reported as dropped: %v", warnings)
+	}
+}
+
+// TestKBRedactedTraceKeepsDetailTail 固定 §6.2 的头 2/3 + 尾 1/3 裁剪：
+// 长输出末尾的报错行必须留在提示词里。
+func TestKBRedactedTraceKeepsDetailTail(t *testing.T) {
+	detail := strings.Repeat("A", 6900) + "\nTAIL_MARKER_ERROR\n"
+	rows := []db.TaskActivityFullRow{{ID: 1, Kind: "tool_result", Tool: "curl", Detail: detail}}
+	out := kbRedactedTrace(rows, kbTestRedactor())
+	if !strings.Contains(out, "TAIL_MARKER_ERROR") {
+		t.Fatalf("detail tail lost: %d runes", len([]rune(out)))
+	}
+	if !strings.Contains(out, "中间已省略") {
+		t.Fatal("long detail was not clipped with a middle marker")
 	}
 }
 

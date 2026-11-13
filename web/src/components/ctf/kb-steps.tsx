@@ -149,6 +149,7 @@ export function ReportOverview({ report }: { report: CtfKBPackReport }) {
 
 function WriteupStepBody({ step }: { step: CtfKBStep }) {
   const findings = step.log_findings ?? [];
+  const noTerminal = !step.command && findings.length === 0 && !step.log_full;
   return (
     <div className="mt-2 grid gap-2 text-xs leading-relaxed">
       {step.goal ? (
@@ -184,6 +185,7 @@ function WriteupStepBody({ step }: { step: CtfKBStep }) {
           </span>
         </p>
       ) : null}
+      {noTerminal ? <p className="text-muted-foreground">本步无终端操作</p> : null}
       {step.command ? (
         <div>
           <p className="text-muted-foreground mb-1">命令 / 请求</p>
@@ -322,6 +324,11 @@ function StepRow({
             {foldable ? (
               <Badge variant="outline" className="px-1.5 py-0 text-[10px] text-muted-foreground">
                 折叠项
+              </Badge>
+            ) : null}
+            {!writeup ? (
+              <Badge variant="outline" className="px-1.5 py-0 text-[10px] text-muted-foreground">
+                旧版模板
               </Badge>
             ) : null}
           </div>

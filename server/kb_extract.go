@@ -30,6 +30,16 @@ const (
 
 	kbCommandMaxRunes = 4000
 	kbLogMaxRunes     = 12000
+
+	// writeup 字段长度上限：提取截断与发布闸门共用同一组常量，
+	// 避免「写入按 n 截断、校验判 > n」的错位把整包卡死在超限一步上。
+	kbGoalMaxRunes             = 600
+	kbDecisionMaxRunes         = 800
+	kbLogLineMaxRunes          = 300
+	kbLogMeaningMaxRunes       = 500
+	kbReportGoalMaxRunes       = 600
+	kbReportConclusionMaxRunes = 600
+	kbReportItemMaxRunes       = 300
 )
 
 // errKBInvalidOutput 标记「模型输出不可用（JSON/校验失败）」。只有这一类错误
@@ -188,8 +198,10 @@ func kbRedactedTrace(rows []db.TaskActivityFullRow, red *kbRedactor) string {
 			b.WriteString("\n")
 		}
 		if s := strings.TrimSpace(row.Detail); s != "" {
+			// 头 2/3 + 尾 1/3：长输出的末尾常是关键报错或 flag 行，不能只留开头。
+			clipped, _ := kbClipRunes(red.Redact(s), 6000)
 			b.WriteString("output: ")
-			b.WriteString(red.Redact(truncateRunes(s, 6000)))
+			b.WriteString(clipped)
 			b.WriteString("\n")
 		}
 		b.WriteString("\n")
@@ -225,6 +237,42 @@ func kbClipRunes(s string, cap int) (string, bool) {
 	head := cap * 2 / 3
 	tail := cap - head
 	return string(r[:head]) + "\n…（中间已省略）…\n" + string(r[len(r)-tail:]), true
+}
+
+// kbLimitRunes 返回至多 n 个 rune。截断时保留 n-1 个 rune 加省略号，
+// 结果长度恒 ≤ n，发布闸门的「超过 n 字」判断因此永远不会命中自己写下的值。
+func kbLimitRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	if n == 1 {
+		return "…"
+	}
+	return string(r[:n-1]) + "…"
+}
+
+// kbPrefixRunes 返回前 n 个 rune，不加省略号；结果仍是原串的子串。
+func kbPrefixRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+func kbLimitStrings(items []string, n int) []string {
+	out := make([]string, len(items))
+	for i, s := range items {
+		out[i] = kbLimitRunes(s, n)
+	}
+	return out
 }
 
 func kbNormalizeLogLine(s string) string {
@@ -304,13 +352,17 @@ func kbAttachStepTrace(in kbBuildInput, st kbStepDraft, acts []int64, red *kbRed
 	dropped := 0
 	normalizedLog := kbNormalizeLogLine(logFull)
 	for _, f := range findings {
-		f.Line = truncateRunes(red.Redact(kbCleanTrace(f.Line)), 300)
-		f.Meaning = truncateRunes(red.Redact(kbCleanTrace(f.Meaning)), 500)
-		if f.Line == "" {
+		// 先用完整行做子串核验，核验通过后再按上限取前缀：
+		// 先截断会让 300–350 字的合法长行对不上 log_full 而被整条丢弃。
+		rawLine := red.Redact(kbCleanTrace(f.Line))
+		f.Meaning = kbLimitRunes(red.Redact(kbCleanTrace(f.Meaning)), kbLogMeaningMaxRunes)
+		if rawLine == "" {
+			f.Line = ""
 			out = append(out, f)
 			continue
 		}
-		if normalizedLog != "" && strings.Contains(normalizedLog, kbNormalizeLogLine(f.Line)) {
+		if normalizedLog != "" && strings.Contains(normalizedLog, kbNormalizeLogLine(rawLine)) {
+			f.Line = kbPrefixRunes(rawLine, kbLogLineMaxRunes)
 			out = append(out, f)
 			continue
 		}
@@ -500,7 +552,6 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 	for _, w := range db.KBPackReportWarnings(report, len(passA.Steps)) {
 		warnings = append(warnings, w)
 	}
-	out.Report = report
 
 	if len(passA.Steps) == 0 {
 		return out, warnings, fmt.Errorf("%w: 没有切分出任何步骤", errKBInvalidOutput)
@@ -677,12 +728,12 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 			Hypothesis:       red.Redact(truncateRunes(strings.TrimSpace(st.Hypothesis), 1200)),
 			Action:           red.Redact(truncateRunes(strings.TrimSpace(st.Action), 2000)),
 			Result:           red.Redact(truncateRunes(strings.TrimSpace(st.Result), 2000)),
-			Goal:             red.Redact(truncateRunes(strings.TrimSpace(st.Goal), 600)),
+			Goal:             red.Redact(kbLimitRunes(strings.TrimSpace(st.Goal), kbGoalMaxRunes)),
 			Command:          command,
 			LogFull:          logFull,
 			LogTruncated:     logTruncated,
 			LogFindings:      findings,
-			Decision:         red.Redact(truncateRunes(strings.TrimSpace(st.Decision), 800)),
+			Decision:         red.Redact(kbLimitRunes(strings.TrimSpace(st.Decision), kbDecisionMaxRunes)),
 			ToolNodeID:       toolID,
 			ConceptIDs:       concepts,
 			ActivityIDs:      acts,
@@ -788,24 +839,24 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 	return out, warnings, nil
 }
 
-// kbRedactReport 对整篇报告逐字段脱敏，并截断 goal/conclusion，最后归一空条目。
+// kbRedactReport 对整篇报告逐字段脱敏，并按发布闸门的同一组上限截断，最后归一空条目。
 func kbRedactReport(red *kbRedactor, r db.KBPackReport) db.KBPackReport {
-	r.Goal = truncateRunes(red.Redact(r.Goal), 600)
-	r.Environment = redStrings(red, r.Environment)
-	r.Prerequisites = redStrings(red, r.Prerequisites)
-	r.Plan = redStrings(red, r.Plan)
+	r.Goal = kbLimitRunes(red.Redact(r.Goal), kbReportGoalMaxRunes)
+	r.Environment = kbLimitStrings(redStrings(red, r.Environment), kbReportItemMaxRunes)
+	r.Prerequisites = kbLimitStrings(redStrings(red, r.Prerequisites), kbReportItemMaxRunes)
+	r.Plan = kbLimitStrings(redStrings(red, r.Plan), kbReportItemMaxRunes)
 	for i := range r.Decisions {
-		r.Decisions[i].Signal = red.Redact(r.Decisions[i].Signal)
-		r.Decisions[i].Judgement = red.Redact(r.Decisions[i].Judgement)
-		r.Decisions[i].Choice = red.Redact(r.Decisions[i].Choice)
+		r.Decisions[i].Signal = kbLimitRunes(red.Redact(r.Decisions[i].Signal), kbReportItemMaxRunes)
+		r.Decisions[i].Judgement = kbLimitRunes(red.Redact(r.Decisions[i].Judgement), kbReportItemMaxRunes)
+		r.Decisions[i].Choice = kbLimitRunes(red.Redact(r.Decisions[i].Choice), kbReportItemMaxRunes)
 	}
 	for i := range r.Pitfalls {
-		r.Pitfalls[i].Symptom = red.Redact(r.Pitfalls[i].Symptom)
-		r.Pitfalls[i].Cause = red.Redact(r.Pitfalls[i].Cause)
-		r.Pitfalls[i].Fix = red.Redact(r.Pitfalls[i].Fix)
+		r.Pitfalls[i].Symptom = kbLimitRunes(red.Redact(r.Pitfalls[i].Symptom), kbReportItemMaxRunes)
+		r.Pitfalls[i].Cause = kbLimitRunes(red.Redact(r.Pitfalls[i].Cause), kbReportItemMaxRunes)
+		r.Pitfalls[i].Fix = kbLimitRunes(red.Redact(r.Pitfalls[i].Fix), kbReportItemMaxRunes)
 	}
-	r.Conclusion = truncateRunes(red.Redact(r.Conclusion), 600)
-	r.Reuse = redStrings(red, r.Reuse)
+	r.Conclusion = kbLimitRunes(red.Redact(r.Conclusion), kbReportConclusionMaxRunes)
+	r.Reuse = kbLimitStrings(redStrings(red, r.Reuse), kbReportItemMaxRunes)
 	return db.NormalizeKBPackReport(r)
 }
 

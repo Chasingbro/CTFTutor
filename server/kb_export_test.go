@@ -100,10 +100,11 @@ func TestKBRenderPackMarkdownV2(t *testing.T) {
 	detail := &db.KBPackDetail{Steps: []db.KBStep{{
 		StepNo: 1, Title: "确认注入点", Goal: "确认参数进入 SQL",
 		Observation: "页面报 SQL 错误", Hypothesis: "存在注入", Action: "发送 payload",
-		Command:  "curl 'http://x/?id=1'",
-		LogFull:  "HTTP/1.1 200 OK\nSQL syntax error",
-		LogFindings: []db.KBLogFinding{{Line: "SQL syntax error", Meaning: "输入被拼进 SQL"}},
-		Decision: "下一步测列数",
+		Command:      "curl 'http://x/?id=1'",
+		LogFull:      "HTTP/1.1 200 OK\nSQL syntax error",
+		LogTruncated: true,
+		LogFindings:  []db.KBLogFinding{{Line: "SQL syntax error", Meaning: "输入被拼进 SQL"}},
+		Decision:     "下一步测列数",
 	}}}
 	out, err := kbRenderPackMarkdown(red, "题目 A", p, detail, nil)
 	if err != nil {
@@ -116,6 +117,24 @@ func TestKBRenderPackMarkdownV2(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in v2 markdown", want)
 		}
+	}
+	// 围栏内容必须另起一行，否则首行会被 Obsidian 当成 info string。
+	if !strings.Contains(out, "**命令**\n\n```\ncurl") {
+		t.Fatalf("command fence shape wrong:\n%s", out)
+	}
+	if !strings.Contains(out, "<details><summary>完整日志（已截断）</summary>\n\n```\nHTTP") {
+		t.Fatalf("details/truncated shape wrong:\n%s", out)
+	}
+	prev := -1
+	for _, heading := range []string{"## 实验目标", "## 总体思路", "## 关键决策链", "## 分步执行", "## 结论与复用"} {
+		idx := strings.Index(out, heading)
+		if idx < 0 {
+			t.Fatalf("missing section %q", heading)
+		}
+		if idx <= prev {
+			t.Fatalf("section %q out of order", heading)
+		}
+		prev = idx
 	}
 }
 

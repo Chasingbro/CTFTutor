@@ -128,3 +128,80 @@ VALUES ($1,'kb test','kb test',$2,'solve') RETURNING id`, "kb-"+suffix, expID).S
 		t.Fatalf("node examples = %+v err=%v", examples, err)
 	}
 }
+
+// TestUpdateKBPackContentWriteupRoundTrip 固定审阅页保存后的 writeup 字段往返：
+// 六个 writeup 字段与 activity 编号经 UpdateKBPackContent 写回后必须原样读回。
+func TestUpdateKBPackContentWriteupRoundTrip(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+	suffix := uniqueSuffix()
+
+	var expID int64
+	if err := d.QueryRow(`INSERT INTO explorations(goal) VALUES ('kb update test') RETURNING id`).Scan(&expID); err != nil {
+		t.Fatal(err)
+	}
+	var taskID int64
+	if err := d.QueryRow(`INSERT INTO tasks(name, description, goal, exploration_id, mode)
+VALUES ($1,'kb update test','kb update test',$2,'solve') RETURNING id`, "kb-update-"+suffix, expID).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, taskID)
+		_, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	})
+
+	p, err := d.CreateKBPack(taskID, expID, "test-model", "kb-extract-v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveKBPackExtraction(p.ID, KBPackExtraction{
+		Title:   "测试知识包",
+		Summary: "一句话摘要",
+		Report:  KBPackReport{Goal: "拿到测试 flag", Plan: []string{"侦察", "注入", "取数"}, Conclusion: "完成"},
+		Steps: []KBStepInput{{
+			StepNo: 1, Title: "原始步骤", ActivityIDs: []int64{101},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	findings := []KBLogFinding{{Line: "SQL syntax error", Meaning: "输入进入 SQL"}}
+	step := KBStepInput{
+		StepNo:       1,
+		Title:        "确认注入点",
+		ActivityIDs:  []int64{101, 102},
+		Goal:         "确认参数进入 SQL",
+		Command:      "curl -s 'http://[TARGET]/?id=1'",
+		LogFull:      "HTTP/1.1 200 OK\nYou have an error in your SQL syntax",
+		LogTruncated: true,
+		LogFindings:  findings,
+		Decision:     "确认注入，下一步测列数",
+	}
+	if err := d.UpdateKBPackContent(p.ID, "更新后的标题", "更新后的摘要", []KBStepInput{step}); err != nil {
+		t.Fatal(err)
+	}
+
+	detail, err := d.GetKBPackDetail(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Pack.Title != "更新后的标题" || detail.Pack.Summary != "更新后的摘要" {
+		t.Fatalf("pack header not updated: %+v", detail.Pack)
+	}
+	if len(detail.Steps) != 1 {
+		t.Fatalf("step count = %d, want 1", len(detail.Steps))
+	}
+	got := detail.Steps[0]
+	if got.Goal != step.Goal || got.Command != step.Command || got.LogFull != step.LogFull {
+		t.Fatalf("goal/command/log_full not round-tripped: %+v", got)
+	}
+	if !got.LogTruncated || got.Decision != step.Decision {
+		t.Fatalf("log_truncated/decision not round-tripped: %+v", got)
+	}
+	if len(got.LogFindings) != 1 || got.LogFindings[0].Line != findings[0].Line || got.LogFindings[0].Meaning != findings[0].Meaning {
+		t.Fatalf("log_findings not round-tripped: %+v", got.LogFindings)
+	}
+	if len(got.ActivityIDs) != 2 || got.ActivityIDs[0] != 101 || got.ActivityIDs[1] != 102 {
+		t.Fatalf("activity ids not round-tripped: %+v", got.ActivityIDs)
+	}
+}

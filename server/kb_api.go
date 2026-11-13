@@ -373,31 +373,41 @@ func kbWriteupPublishIssues(detail *db.KBPackDetail, red *kbRedactor) []string {
 	var issues []string
 	report := db.ParseKBPackReport(detail.Pack.Report)
 	issues = append(issues, db.ValidateKBPackReport(report, len(detail.Steps))...)
-	if n := len([]rune(report.Goal)); n > 600 {
-		issues = append(issues, "report.goal 超过 600 字")
+	if n := len([]rune(report.Goal)); n > kbReportGoalMaxRunes {
+		issues = append(issues, "report.goal 超过 "+strconv.Itoa(kbReportGoalMaxRunes)+" 字")
 	}
-	if n := len([]rune(report.Conclusion)); n > 600 {
-		issues = append(issues, "report.conclusion 超过 600 字")
+	if n := len([]rune(report.Conclusion)); n > kbReportConclusionMaxRunes {
+		issues = append(issues, "report.conclusion 超过 "+strconv.Itoa(kbReportConclusionMaxRunes)+" 字")
 	}
 	for _, st := range detail.Steps {
-		if n := len([]rune(st.Goal)); n > 600 {
-			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的 goal 超过 600 字")
+		if n := len([]rune(st.Goal)); n > kbGoalMaxRunes {
+			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的 goal 超过 "+strconv.Itoa(kbGoalMaxRunes)+" 字")
 		}
-		if n := len([]rune(st.Decision)); n > 800 {
-			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的 decision 超过 800 字")
+		if n := len([]rune(st.Decision)); n > kbDecisionMaxRunes {
+			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的 decision 超过 "+strconv.Itoa(kbDecisionMaxRunes)+" 字")
 		}
 		for _, f := range st.LogFindings {
-			if len([]rune(f.Line)) > 300 || len([]rune(f.Meaning)) > 500 {
+			if len([]rune(f.Line)) > kbLogLineMaxRunes || len([]rune(f.Meaning)) > kbLogMeaningMaxRunes {
 				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的日志解读超过长度上限")
 				break
 			}
 		}
-		if st.LogFull != "" && !st.Folded {
-			if len(st.LogFindings) == 0 {
-				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 有日志但缺少日志解读")
+		if !st.Folded {
+			if st.LogFull != "" {
+				if len(st.LogFindings) == 0 {
+					issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 有日志但缺少日志解读")
+				}
+				if strings.TrimSpace(st.Decision) == "" {
+					issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 有日志但缺少判断与下一步")
+				}
 			}
-			if strings.TrimSpace(st.Decision) == "" {
-				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 有日志但缺少判断与下一步")
+			// 有 activity 证据的步骤必须留下可复现的终端快照；纯推理步骤
+			// 允许没有命令与日志，但目的与判断不能空。
+			if len(st.ActivityIDs) > 0 && strings.TrimSpace(st.Command) == "" && strings.TrimSpace(st.LogFull) == "" {
+				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 缺少命令或日志快照")
+			}
+			if len(st.ActivityIDs) == 0 && (strings.TrimSpace(st.Goal) == "" || strings.TrimSpace(st.Decision) == "") {
+				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 纯推理步骤缺少目的或判断")
 			}
 		}
 		if hits := red.Scan(st.Goal + " " + st.Command + " " + st.LogFull + " " + st.Decision); len(hits) > 0 {
