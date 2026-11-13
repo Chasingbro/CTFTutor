@@ -377,6 +377,11 @@ func kbNodeBullet(n db.KBNode) string {
 // kbRenderPackMarkdown 渲染单个知识包的 Obsidian 笔记。所有自然语言字段先脱敏，
 // 渲染后再扫一次；任何残留都视为导出失败，避免秘密落盘。
 func kbRenderPackMarkdown(red *kbRedactor, taskName string, p db.KBPack, d *db.KBPackDetail, nodeByID map[string]db.KBNode) (string, error) {
+	report := db.ParseKBPackReport(p.Report)
+	if strings.TrimSpace(report.Goal) != "" || len(report.Plan) > 0 {
+		return kbRenderPackMarkdownV2(red, taskName, p, d, nodeByID, report)
+	}
+
 	var b strings.Builder
 	title := strings.TrimSpace(red.Redact(p.Title))
 	if title == "" {
@@ -471,6 +476,179 @@ func kbRenderPackMarkdown(red *kbRedactor, taskName string, p db.KBPack, d *db.K
 			fmt.Fprintf(&b, "- %s -[%s]-> %s\n", kbNodeRef(e.SrcID, nodeByID), label, kbNodeRef(e.DstID, nodeByID))
 		}
 		b.WriteString("\n")
+	}
+	fmt.Fprintf(&b, "---\n\n节点总览：%s\n", "[[graph.html]]")
+	out := b.String()
+	if hits := red.Scan(out); len(hits) > 0 {
+		return "", fmt.Errorf("导出内容仍含敏感信息（%s）", strings.Join(hits, "、"))
+	}
+	return out, nil
+}
+
+// kbMarkdownFence 返回能安全包裹 content 的围栏：长度总比内容里最长的反引号串多 1，
+// 保证日志/命令里的 ``` 不会提前闭合代码块。
+func kbMarkdownFence(content string) string {
+	max, cur := 0, 0
+	for _, r := range content {
+		if r == '`' {
+			cur++
+			if cur > max {
+				max = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	n := max + 1
+	if n < 3 {
+		n = 3
+	}
+	return strings.Repeat("`", n)
+}
+
+// writeKBSubList 渲染 ### 级子列表，用于报告的「环境/前置/复用」分栏。
+func writeKBSubList(b *strings.Builder, label string, red *kbRedactor, items []string) {
+	if len(items) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "### %s\n\n", label)
+	for _, s := range items {
+		s = strings.TrimSpace(red.Redact(s))
+		if s == "" {
+			continue
+		}
+		fmt.Fprintf(b, "- %s\n", s)
+	}
+	b.WriteString("\n")
+}
+
+// kbEnsureBlankLine 保证块级元素（代码块、details、引用）前有空行；
+// 紧跟列表项时会被 Markdown 当成列表续行吞进去。
+func kbEnsureBlankLine(b *strings.Builder) {
+	s := b.String()
+	if len(s) == 0 || strings.HasSuffix(s, "\n\n") {
+		return
+	}
+	if strings.HasSuffix(s, "\n") {
+		b.WriteString("\n")
+		return
+	}
+	b.WriteString("\n\n")
+}
+
+// kbRenderPackMarkdownV2 渲染带结构化报告的知识包：先说整题（目标/环境/思路/
+// 决策链/坑位），再逐步骤展开命令、关键日志与下一步判断。只有 report.goal 或
+// report.plan 有内容时才走这里，保证旧包仍用 v1 模板。
+func kbRenderPackMarkdownV2(red *kbRedactor, taskName string, p db.KBPack, d *db.KBPackDetail, nodeByID map[string]db.KBNode, report db.KBPackReport) (string, error) {
+	var b strings.Builder
+	title := strings.TrimSpace(red.Redact(p.Title))
+	if title == "" {
+		title = fmt.Sprintf("知识包 #%d", p.ID)
+	}
+	fmt.Fprintf(&b, "---\ntitle: %s\naliases:\n  - %s\ntags:\n  - ctf\n  - knowledge-pack\n  - writeup\npack_id: %d\ntask_id: %d\nversion: %d\nprompt_version: %s\nmodel: %s\ngenerated: %s\n---\n\n",
+		yamlQuote(title), yamlQuote(title), p.ID, p.TaskID, p.Version,
+		yamlQuote(p.PromptVersion), yamlQuote(red.Redact(p.Model)), time.Now().Format("2006-01-02"))
+
+	fmt.Fprintf(&b, "# %s\n\n", title)
+	if s := strings.TrimSpace(red.Redact(p.Summary)); s != "" {
+		fmt.Fprintf(&b, "> %s\n\n", s)
+	}
+	fmt.Fprintf(&b, "- 题目：%s（任务 #%d）\n- 知识包：v%d · pack #%d\n- 提示词版本：%s\n\n",
+		taskName, p.TaskID, p.Version, p.ID, p.PromptVersion)
+
+	if report.Goal != "" {
+		fmt.Fprintf(&b, "## 实验目标\n\n%s\n\n", red.Redact(report.Goal))
+	}
+	if len(report.Environment) > 0 || len(report.Prerequisites) > 0 {
+		b.WriteString("## 环境与前置\n\n")
+		writeKBSubList(&b, "环境", red, report.Environment)
+		writeKBSubList(&b, "前置概念", red, report.Prerequisites)
+	}
+	writeKBList(&b, "总体思路", red, report.Plan)
+	if len(report.Decisions) > 0 {
+		b.WriteString("## 关键决策链\n\n| 步骤 | 看到什么 | 怎么判断 | 选择 |\n|---|---|---|---|\n")
+		for _, dec := range report.Decisions {
+			fmt.Fprintf(&b, "| #%d | %s | %s | %s |\n",
+				dec.StepNo, red.Redact(dec.Signal), red.Redact(dec.Judgement), red.Redact(dec.Choice))
+		}
+		b.WriteString("\n")
+	}
+	if len(report.Pitfalls) > 0 {
+		b.WriteString("## 踩坑与回退\n\n")
+		for _, pit := range report.Pitfalls {
+			fmt.Fprintf(&b, "- **现象**：%s；**原因**：%s；**处理**：%s\n",
+				red.Redact(pit.Symptom), red.Redact(pit.Cause), red.Redact(pit.Fix))
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 分步执行\n\n")
+	for _, s := range d.Steps {
+		marker := ""
+		if s.IsKeyStep {
+			marker = " ⭐ 关键"
+		}
+		fmt.Fprintf(&b, "### %d. %s%s\n\n", s.StepNo, strings.TrimSpace(red.Redact(s.Title)), marker)
+		writeKBField(&b, "目的", red, s.Goal)
+		writeKBField(&b, "观察", red, s.Observation)
+		writeKBField(&b, "假设", red, s.Hypothesis)
+		writeKBField(&b, "一句话操作", red, s.Action)
+		if s.Command != "" {
+			kbEnsureBlankLine(&b)
+			fence := kbMarkdownFence(s.Command)
+			fmt.Fprintf(&b, "**命令**\n\n%s\n%s\n%s\n\n", fence, red.Redact(s.Command), fence)
+		}
+		for _, f := range s.LogFindings {
+			kbEnsureBlankLine(&b)
+			if f.Line == "" {
+				fmt.Fprintf(&b, "> 解读：%s\n\n", red.Redact(f.Meaning))
+				continue
+			}
+			fence := kbMarkdownFence(f.Line)
+			fmt.Fprintf(&b, "**关键日志**\n\n%s\n%s\n%s\n\n> 解读：%s\n\n",
+				fence, red.Redact(f.Line), fence, red.Redact(f.Meaning))
+		}
+		if s.LogFull != "" {
+			suffix := ""
+			if s.LogTruncated {
+				suffix = "（已截断）"
+			}
+			kbEnsureBlankLine(&b)
+			fence := kbMarkdownFence(s.LogFull)
+			fmt.Fprintf(&b, "<details><summary>完整日志%s</summary>\n\n%s\n%s\n%s\n\n</details>\n\n",
+				suffix, fence, red.Redact(s.LogFull), fence)
+		}
+		writeKBField(&b, "判断与下一步", red, s.Decision)
+		if s.ToolNodeID != "" {
+			fmt.Fprintf(&b, "- **工具**：%s\n", kbNodeRef(s.ToolNodeID, nodeByID))
+		}
+		if len(s.ConceptIDs) > 0 {
+			refs := make([]string, 0, len(s.ConceptIDs))
+			for _, id := range s.ConceptIDs {
+				refs = append(refs, kbNodeRef(id, nodeByID))
+			}
+			fmt.Fprintf(&b, "- **概念**：%s\n", strings.Join(refs, "、"))
+		}
+		if len(s.ActivityIDs) > 0 {
+			ids := make([]string, 0, len(s.ActivityIDs))
+			for _, a := range s.ActivityIDs {
+				ids = append(ids, fmt.Sprintf("#%d", a))
+			}
+			fmt.Fprintf(&b, "- **轨迹**：%s\n", strings.Join(ids, " "))
+		}
+		if s.PredictionPrompt != "" || s.PredictionAnswer != "" {
+			writeKBField(&b, "预测题", red, s.PredictionPrompt)
+			writeKBField(&b, "参考答案", red, s.PredictionAnswer)
+		}
+		b.WriteString("\n")
+	}
+
+	if report.Conclusion != "" || len(report.Reuse) > 0 {
+		b.WriteString("## 结论与复用\n\n")
+		if report.Conclusion != "" {
+			fmt.Fprintf(&b, "%s\n\n", red.Redact(report.Conclusion))
+		}
+		writeKBSubList(&b, "复用清单", red, report.Reuse)
 	}
 	fmt.Fprintf(&b, "---\n\n节点总览：%s\n", "[[graph.html]]")
 	out := b.String()
