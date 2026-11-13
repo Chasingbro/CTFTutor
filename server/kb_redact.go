@@ -141,7 +141,7 @@ func kbHasUnredactedSecretAssign(s string) bool {
 }
 
 // kbScanPackTexts 扫描提取产物中的所有自然语言字段，返回去重后的命中类型。
-func kbScanPackTexts(r *kbRedactor, steps []db.KBStepInput, nodes []db.KBNodeInput, edges []db.KBEdgeInput, title, summary string) []string {
+func kbScanPackTexts(r *kbRedactor, steps []db.KBStepInput, nodes []db.KBNodeInput, edges []db.KBEdgeInput, report db.KBPackReport, title, summary string) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(s string) {
@@ -154,12 +154,44 @@ func kbScanPackTexts(r *kbRedactor, steps []db.KBStepInput, nodes []db.KBNodeInp
 	}
 	add(title)
 	add(summary)
+	add(report.Goal)
+	add(report.Conclusion)
+	for _, s := range report.Environment {
+		add(s)
+	}
+	for _, s := range report.Prerequisites {
+		add(s)
+	}
+	for _, s := range report.Plan {
+		add(s)
+	}
+	for _, d := range report.Decisions {
+		add(d.Signal)
+		add(d.Judgement)
+		add(d.Choice)
+	}
+	for _, p := range report.Pitfalls {
+		add(p.Symptom)
+		add(p.Cause)
+		add(p.Fix)
+	}
+	for _, s := range report.Reuse {
+		add(s)
+	}
 	for _, s := range steps {
 		add(s.Title)
 		add(s.Observation)
 		add(s.Hypothesis)
 		add(s.Action)
 		add(s.Result)
+		add(s.Goal)
+		add(s.Command)
+		add(s.LogFull)
+		add(s.Decision)
+		for _, f := range s.LogFindings {
+			add(f.Line)
+			add(f.Meaning)
+		}
 		add(s.PredictionPrompt)
 		add(s.PredictionAnswer)
 	}

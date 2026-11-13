@@ -246,6 +246,127 @@ func TestDecodeKBJSONToleratesFence(t *testing.T) {
 	}
 }
 
+func kbTestActivities() map[int64]db.TaskActivityFullRow {
+	return map[int64]db.TaskActivityFullRow{
+		101: {ID: 101, Kind: "tool_use", Tool: "curl", Input: "curl -s 'http://10.10.10.5:8080/?id=1'"},
+		102: {ID: 102, Kind: "tool_result", Tool: "curl", Detail: "HTTP/1.1 200 OK\nYou have an error in your SQL syntax"},
+		103: {ID: 103, Kind: "tool_use", Tool: "curl", Input: "curl -s 'http://10.10.10.5:8080/?id=1 ORDER BY 3'"},
+		104: {ID: 104, Kind: "tool_result", Tool: "curl", Detail: "HTTP/1.1 200 OK\nnormal page"},
+		105: {ID: 105, Kind: "tool_use", Tool: "curl", Input: "curl -s 'http://10.10.10.5:8080/?id=1 UNION SELECT 1,2,3'"},
+		106: {ID: 106, Kind: "tool_result", Tool: "curl", Detail: "HTTP/1.1 200 OK\n2 3"},
+	}
+}
+
+func kbTestPassAWithLogs() kbPassA {
+	return kbPassA{
+		Title: "测试知识包", Summary: "主线",
+		Report: db.KBPackReport{Goal: "拿到 flag", Plan: []string{"侦察", "注入", "取数"}, Conclusion: "完成"},
+		Steps: []kbStepDraft{
+			{
+				StepNo: 1, Title: "确认注入点", Goal: "确认参数是否进入 SQL",
+				Observation: "页面报 SQL 错误", Hypothesis: "存在注入",
+				Action: "发送单引号 payload", Result: "报错",
+				CommandActivityID: 101, LogActivityID: 102,
+				LogFindings: []db.KBLogFinding{{Line: "You have an error in your SQL syntax", Meaning: "输入被拼进 SQL"}},
+				Decision:    "确认注入，下一步测列数", Tool: "curl",
+				ActivityIDs: []int64{101, 102}, IsKeyStep: true,
+			},
+			{
+				StepNo: 2, Title: "测列数", Goal: "确定查询列数",
+				Observation: "ORDER BY 3 正常", Hypothesis: "列数为 3",
+				Action: "ORDER BY 4", Result: "报错",
+				CommandActivityID: 103, LogActivityID: 104,
+				LogFindings: []db.KBLogFinding{{Line: "normal page", Meaning: "第 4 列未触发错误"}},
+				Decision:    "列数需要再确认，下一步找回显位", Tool: "curl",
+				ActivityIDs: []int64{103, 104}, IsKeyStep: true,
+			},
+			{
+				StepNo: 3, Title: "取数据", Goal: "读取目标数据",
+				Observation: "回显位在 2", Hypothesis: "可 UNION 取数",
+				Action: "UNION SELECT", Result: "拿到数据",
+				CommandActivityID: 105, LogActivityID: 106,
+				LogFindings: []db.KBLogFinding{{Line: "2 3", Meaning: "回显位出现"}},
+				Decision:    "完成取数", Tool: "curl",
+				ActivityIDs: []int64{105, 106}, IsKeyStep: true,
+			},
+		},
+	}
+}
+
+func kbTestWriteupInput() kbBuildInput {
+	return kbBuildInput{
+		TaskName: "测试题", Category: "web",
+		Existing:    map[string]db.KBNode{"http-parsing": {ID: "http-parsing", Name: "HTTP 解析", Kind: db.KBKindConcept}},
+		ActivityIDs: map[int64]bool{101: true, 102: true, 103: true, 104: true, 105: true, 106: true},
+		Activities:  kbTestActivities(),
+		Redactor:    kbTestRedactor(),
+	}
+}
+
+func TestKBBuildAttachesLogAndVerifiesFindings(t *testing.T) {
+	ex, _, err := kbBuildPackExtraction(kbTestWriteupInput(), kbTestPassAWithLogs(), kbTestPassB())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	st := ex.Steps[0]
+	if !strings.Contains(st.Command, "curl") || !strings.Contains(st.LogFull, "SQL syntax") {
+		t.Fatalf("log snapshot missing: %+v", st)
+	}
+	if len(st.LogFindings) != 1 || st.LogFindings[0].Meaning == "" {
+		t.Fatalf("verified finding missing: %+v", st.LogFindings)
+	}
+	if st.Goal == "" || st.Decision == "" {
+		t.Fatalf("writeup text missing: %+v", st)
+	}
+}
+
+func TestKBBuildDropsParaphrasedLogLine(t *testing.T) {
+	passA := kbTestPassAWithLogs()
+	passA.Steps[0].LogFindings = []db.KBLogFinding{{Line: "SQL 语法错误", Meaning: "输入进入 SQL"}}
+	ex, warnings, err := kbBuildPackExtraction(kbTestWriteupInput(), passA, kbTestPassB())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(ex.Steps[0].LogFindings) != 0 {
+		t.Fatalf("paraphrased line should be dropped: %+v", ex.Steps[0].LogFindings)
+	}
+	if !strings.Contains(strings.Join(warnings, " "), "不存在的行") {
+		t.Fatalf("missing drop warning: %v", warnings)
+	}
+}
+
+func TestKBBuildRedactsLogSnapshot(t *testing.T) {
+	passA := kbTestPassAWithLogs()
+	passA.Steps[0].LogFindings = []db.KBLogFinding{{Line: "flag{secret}", Meaning: "目标值"}}
+	in := kbTestWriteupInput()
+	row := in.Activities[102]
+	row.Detail = "HTTP/1.1 200 OK\nflag{secret}"
+	in.Activities[102] = row
+	ex, _, err := kbBuildPackExtraction(in, passA, kbTestPassB())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(ex.Steps[0].LogFindings) != 1 {
+		t.Fatalf("expected one verified finding: %+v", ex.Steps[0].LogFindings)
+	}
+	if strings.Contains(ex.Steps[0].LogFull, "flag{secret}") || strings.Contains(ex.Steps[0].LogFindings[0].Line, "flag{secret}") {
+		t.Fatalf("flag leaked in log snapshot: %+v", ex.Steps[0])
+	}
+	if !strings.Contains(ex.Steps[0].LogFull, "[REDACTED_FLAG]") {
+		t.Fatalf("expected redaction marker: %s", ex.Steps[0].LogFull)
+	}
+}
+
+func TestKBScanPackTextsIncludesReportAndLog(t *testing.T) {
+	hits := kbScanPackTexts(kbTestRedactor(),
+		[]db.KBStepInput{{Goal: "flag{secret}", LogFull: "flag{secret}"}},
+		nil, nil,
+		db.KBPackReport{Conclusion: "flag{secret}"}, "", "")
+	if len(hits) == 0 {
+		t.Fatal("expected report/log fields to be scanned")
+	}
+}
+
 func TestKBRedactorReplacesSensitive(t *testing.T) {
 	red := kbTestRedactor()
 	in := "curl http://10.10.10.5:8080/flag?token=abc123 Authorization: Bearer abcdefghijklmnop flag{secret}"

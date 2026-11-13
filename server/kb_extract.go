@@ -27,6 +27,9 @@ const (
 	kbMaxNodes       = 12
 	kbMaxPredictions = 3
 	kbMaxStepConcept = 6
+
+	kbCommandMaxRunes = 4000
+	kbLogMaxRunes     = 12000
 )
 
 // errKBInvalidOutput 标记「模型输出不可用（JSON/校验失败）」。只有这一类错误
@@ -205,6 +208,91 @@ func kbClipTrace(trace string, cap int) string {
 	return string(r[:head]) + "\n…（中间轨迹省略）…\n" + string(r[len(r)-tail:])
 }
 
+var kbANSIPattern = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
+
+func kbCleanTrace(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = kbANSIPattern.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
+
+func kbClipRunes(s string, cap int) (string, bool) {
+	r := []rune(s)
+	if cap <= 0 || len(r) <= cap {
+		return s, false
+	}
+	head := cap * 2 / 3
+	tail := cap - head
+	return string(r[:head]) + "\n…（中间已省略）…\n" + string(r[len(r)-tail:]), true
+}
+
+func kbNormalizeLogLine(s string) string {
+	return strings.Join(strings.Fields(kbCleanTrace(s)), " ")
+}
+
+func kbPickActivity(in kbBuildInput, acts []int64, kind string, preferred int64) (db.TaskActivityFullRow, bool) {
+	if preferred > 0 {
+		if row, ok := in.Activities[preferred]; ok && row.Kind == kind {
+			for _, id := range acts {
+				if id == preferred {
+					return row, true
+				}
+			}
+		}
+	}
+	for _, id := range acts {
+		if row, ok := in.Activities[id]; ok && row.Kind == kind {
+			return row, true
+		}
+	}
+	return db.TaskActivityFullRow{}, false
+}
+
+func kbAttachStepTrace(in kbBuildInput, st kbStepDraft, acts []int64, red *kbRedactor) (string, string, bool, []db.KBLogFinding, int) {
+	if len(in.Activities) == 0 {
+		return "", "", false, nil, 0
+	}
+
+	command := ""
+	if row, ok := kbPickActivity(in, acts, "tool_use", st.CommandActivityID); ok {
+		raw := row.Input
+		if strings.TrimSpace(raw) == "" {
+			raw = row.Summary
+		}
+		command, _ = kbClipRunes(red.Redact(kbCleanTrace(raw)), kbCommandMaxRunes)
+	}
+
+	logFull := ""
+	truncated := false
+	if row, ok := kbPickActivity(in, acts, "tool_result", st.LogActivityID); ok {
+		raw := row.Detail
+		if strings.TrimSpace(raw) == "" {
+			raw = row.Summary
+		}
+		logFull, truncated = kbClipRunes(red.Redact(kbCleanTrace(raw)), kbLogMaxRunes)
+	}
+
+	findings := db.NormalizeKBLogFindings(st.LogFindings)
+	out := make([]db.KBLogFinding, 0, len(findings))
+	dropped := 0
+	normalizedLog := kbNormalizeLogLine(logFull)
+	for _, f := range findings {
+		f.Line = truncateRunes(red.Redact(kbCleanTrace(f.Line)), 300)
+		f.Meaning = truncateRunes(red.Redact(kbCleanTrace(f.Meaning)), 500)
+		if f.Line == "" {
+			out = append(out, f)
+			continue
+		}
+		if normalizedLog != "" && strings.Contains(normalizedLog, kbNormalizeLogLine(f.Line)) {
+			out = append(out, f)
+			continue
+		}
+		dropped++
+	}
+	return command, logFull, truncated, out, dropped
+}
+
 func kbFormatExistingNodes(nodes []db.KBNode, max int) string {
 	if max <= 0 {
 		max = 160
@@ -338,6 +426,7 @@ type kbBuildInput struct {
 	Category    string
 	Existing    map[string]db.KBNode
 	ActivityIDs map[int64]bool
+	Activities  map[int64]db.TaskActivityFullRow
 	Redactor    *kbRedactor
 }
 
@@ -507,6 +596,13 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 		if len(acts) == 0 {
 			return out, warnings, fmt.Errorf("%w: 步骤 %d（%s）没有有效的 activity 证据", errKBInvalidOutput, st.StepNo, title)
 		}
+		command, logFull, logTruncated, findings, dropped := kbAttachStepTrace(in, st, acts, red)
+		if dropped > 0 {
+			warnings = append(warnings, fmt.Sprintf("步骤 %d 有 %d 条日志解读引用了不存在的行，已丢弃", st.StepNo, dropped))
+		}
+		if logFull != "" && len(findings) == 0 {
+			warnings = append(warnings, fmt.Sprintf("步骤 %d 缺少可核验的日志解读", st.StepNo))
+		}
 		meta := metaByStep[st.StepNo]
 		concepts := make([]string, 0, len(meta.ConceptIDs))
 		for _, c := range kbDedupStrings(meta.ConceptIDs, kbMaxStepConcept) {
@@ -555,6 +651,12 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 			Hypothesis:       red.Redact(truncateRunes(strings.TrimSpace(st.Hypothesis), 1200)),
 			Action:           red.Redact(truncateRunes(strings.TrimSpace(st.Action), 2000)),
 			Result:           red.Redact(truncateRunes(strings.TrimSpace(st.Result), 2000)),
+			Goal:             red.Redact(truncateRunes(strings.TrimSpace(st.Goal), 600)),
+			Command:          command,
+			LogFull:          logFull,
+			LogTruncated:     logTruncated,
+			LogFindings:      findings,
+			Decision:         red.Redact(truncateRunes(strings.TrimSpace(st.Decision), 800)),
 			ToolNodeID:       toolID,
 			ConceptIDs:       concepts,
 			ActivityIDs:      acts,
@@ -654,7 +756,7 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 	report.Decisions = mapped
 	out.Report = report
 
-	if hits := kbScanPackTexts(red, out.Steps, out.Nodes, out.Edges, out.Title, out.Summary); len(hits) > 0 {
+	if hits := kbScanPackTexts(red, out.Steps, out.Nodes, out.Edges, out.Report, out.Title, out.Summary); len(hits) > 0 {
 		return out, warnings, fmt.Errorf("%w: 脱敏复查未通过（%s）", errKBInvalidOutput, strings.Join(hits, "、"))
 	}
 	return out, warnings, nil
@@ -751,6 +853,10 @@ func (s *Server) runKBExtraction(task *Task, packID int64) {
 		_ = s.m.pg.FinishKBPackFailed(packID, "没有可提取的解题轨迹")
 		return
 	}
+	activityRows := make(map[int64]db.TaskActivityFullRow, len(rows))
+	for _, row := range rows {
+		activityRows[row.ID] = row
+	}
 	activityIDs, err := s.m.pg.ActivityIDsForTask(task.ExpID)
 	if err != nil {
 		_ = s.m.pg.FinishKBPackFailed(packID, "读取轨迹编号失败")
@@ -805,7 +911,8 @@ func (s *Server) runKBExtraction(task *Task, packID int64) {
 		}
 		ex, warnings, err := kbBuildPackExtraction(kbBuildInput{
 			TaskName: task.Name, Category: card.Category,
-			Existing: existing, ActivityIDs: activityIDs, Redactor: red,
+			Existing: existing, ActivityIDs: activityIDs,
+			Activities: activityRows, Redactor: red,
 		}, passA, passB)
 		if err != nil {
 			lastErr = err
