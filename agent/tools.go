@@ -1245,7 +1245,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// 自证——探针裁决在服务层 runProbe 完成，finding 只是引用它的结论。
 		if t.requireProbeEvidence != nil && t.requireProbeEvidence() {
 			if strings.Contains(strings.ToLower(a.VulnClass+" "+a.Summary+" "+a.Evidence), "flag") {
-				return actool.Errorf("CTF 模式下 flag 类结论必须先用探针判定通过（POST /api/tasks/{id}/probes/{probe}/run），不能仅凭模型自述上报"), nil
+				return actool.Errorf("CTF 模式下 flag 类结论必须先用 run_probe 探针工具判定通过，不能仅凭模型自述上报"), nil
 			}
 		}
 		if t.ts == nil {

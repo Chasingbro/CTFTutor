@@ -386,10 +386,28 @@ func kbNodeScanTexts(n db.KBNode) []string {
 	return texts
 }
 
+// kbWriteupGateRequired reports whether a pack's format requires the v2+
+// writeup gate. v1 packs predate the writeup fields and stay ungated; every
+// later version is gated; an unknown non-empty version is gated (fail-closed)
+// so bumping kbPromptVersion can never silently disable the gate.
+func kbWriteupGateRequired(version string) bool {
+	v := strings.TrimSpace(version)
+	if v == "" || v == "kb-extract-v1" {
+		return false
+	}
+	const prefix = "kb-extract-v"
+	if strings.HasPrefix(v, prefix) {
+		if n, err := strconv.Atoi(strings.TrimPrefix(v, prefix)); err == nil {
+			return n >= 2
+		}
+	}
+	return true
+}
+
 // kbWriteupPublishIssues 是 v2 知识包的 writeup 闸门：报告必填、日志必须带解读
 // 与判断、长度上限、报告与步骤文本脱敏复查。v1 包返回 nil，保持原发布行为。
 func kbWriteupPublishIssues(detail *db.KBPackDetail, red *kbRedactor) []string {
-	if detail == nil || detail.Pack.PromptVersion != kbPromptVersion {
+	if detail == nil || !kbWriteupGateRequired(detail.Pack.PromptVersion) {
 		return nil
 	}
 	var issues []string

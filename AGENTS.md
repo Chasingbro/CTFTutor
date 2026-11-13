@@ -150,11 +150,17 @@ docker compose up -d
 | 两段式导入 | `server/challenge_import.go` | preview 只解析，commit 才写库 |
 | 赛道 playbook | `skills/ctf-*/SKILL.md` | 六个赛道，绑定 worker/planner/coach |
 | 前端入口 | `web/src/app/(main)/ctf/` | 题库（表格/筛选/排序/删除/导入弹窗）/ 题目详情；复习与选手页已移除，后端 API 保留 |
+| 题目设置页 | `web/.../ctf/challenges/detail/page.tsx` | 详情页「题目设置」tab（仅管理者）：元数据、重设 flag（自动同步 `flag_match`）、checkpoint 列表与删除、验证方式；任意任务状态可用 |
 | 题目录入与派发 | `server/challenge_card_api.go`、`server/challenge_dispatch.go` | `defer_start` + `POST /tasks/{id}/start`；远程靶机必须 `target_authorized` 并登记精确 host |
 | 教练提示生成 | `server/hint_generate.go` | 教练 agent 生成 + hint gate 闸门；输出含 flag 直接拒绝 |
 | CTF 权限脱敏 | `server/challenge_redact.go` | 学员看不到 probe 原文 / flag 哈希 / 探针 observed；scope 与附件写操作仅管理者 |
 | checkpoint 验证方式 | `server/challenge_card_api.go`、`server/submit_flag.go` | `verify_mode=manual/auto`（仅 solve 允许 auto）；派发或首跑后冻结；auto 给 worker 注入 `submit_flag`，人工提交走 `POST /probes/{id}/run {value}` |
+| checkpoint 单条删除 | `server/challenge_api.go` 的 `deleteCheckpoint`、`db/challenges.go` | `DELETE /api/tasks/{id}/checkpoints/{cp}`；同时清该探针历史并回写 `checkpoint_total` |
+| 进程内探针工具 | `server/run_probe.go`、`server/task_llm.go` | CTF 任务的 worker 直接调用 `run_probe`（复用 `runCheckpoint`）；指导模式不回显 observed；solver 不再需要读 `jwt.key` |
+| LLM 复核通道 | `server/diagnosis_review.go`、`server/users.go` | `POST /api/tasks/{id}/diagnosis/review`；仅 `unknown` 可调用，citation 必须命中轨迹活动 id，输出不落库、不进 CCI |
 
 **验证命令**：`go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`。数据库相关
-测试需要 `ARTEX_PG_DSN`；不可达时自动 skip。测试库被多次跑污染后个别用例会失败，
-用全新库重跑即可确认。
+测试需要 `ARTEX_PG_DSN`；不可达时自动 skip。**测试必须指向独立库**（本机用容器内的
+`artex_test`）：测试 Manager 会认领真实任务，跑在开发库上会接管用户正在跑的题。
+测试入口统一走 `db.TestDSN()`，库名不含 `test`/`e2e` 时整体跳过（`ARTEX_ALLOW_DEV_DB_TESTS=1`
+可强制放行）。测试库被多次跑污染后个别用例会失败，用全新库重跑即可确认。

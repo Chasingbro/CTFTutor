@@ -431,6 +431,7 @@ func (s *Server) registerCTFRoutes(mux *http.ServeMux) {
 	// 题目元数据与 checkpoint（计划书 §7.1 / §5.3）。
 	mux.HandleFunc("GET /api/tasks/{id}/checkpoints", s.listCheckpoints)
 	mux.HandleFunc("POST /api/tasks/{id}/checkpoints", s.replaceCheckpoints)
+	mux.HandleFunc("DELETE /api/tasks/{id}/checkpoints/{cp}", s.deleteCheckpoint)
 
 	// 探针执行与历史（计划书 §7.3）。
 	mux.HandleFunc("POST /api/tasks/{id}/probes/{probe}/run", s.runProbe)
@@ -450,6 +451,7 @@ func (s *Server) registerCTFRoutes(mux *http.ServeMux) {
 	// 评分与诊断（计划书 §7.4 / §7.5）。
 	mux.HandleFunc("GET /api/tasks/{id}/score", s.taskScore)
 	mux.HandleFunc("GET /api/tasks/{id}/diagnosis", s.taskDiagnosis)
+	mux.HandleFunc("POST /api/tasks/{id}/diagnosis/review", s.taskDiagnosisReview)
 
 	// writeup / 复盘报告 / 最短路径推导（计划书 §7.7 / D10）。
 	mux.HandleFunc("GET /api/tasks/{id}/writeup", s.taskWriteup)

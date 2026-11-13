@@ -181,10 +181,8 @@ func (s *Server) taskReviewReport(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// diagnoseTask 把轨迹整理成 coach 的输入并分类，供复盘与诊断接口共用。
-func (s *Server) diagnoseTask(task *Task) coach.Diagnosis {
-	taskID := mustParseInt64(task.ID)
-	cps, _ := s.m.pg.ListCheckpoints(taskID)
+// coachTrace 把活动轨迹整理成 coach 需要的行；复盘、诊断与 LLM 复核共用。
+func (s *Server) coachTrace(task *Task) []coach.Activity {
 	rows, _ := s.m.pg.TaskActivity(task.ExpID, 1000)
 	trace := make([]coach.Activity, 0, len(rows))
 	for _, row := range rows {
@@ -196,6 +194,13 @@ func (s *Server) diagnoseTask(task *Task) coach.Diagnosis {
 			Summary: row.Summary, Detail: row.Detail, Input: row.Input,
 		})
 	}
+	return trace
+}
+
+// coachCard 组装规则分类需要的题面信号。
+func (s *Server) coachCard(task *Task, trace []coach.Activity) coach.Card {
+	taskID := mustParseInt64(task.ID)
+	cps, _ := s.m.pg.ListCheckpoints(taskID)
 	files, _ := s.m.pg.ListChallengeFiles(taskID, "")
 	materialPaths := make([]string, 0, len(files))
 	for _, f := range files {
@@ -211,7 +216,13 @@ func (s *Server) diagnoseTask(task *Task) coach.Diagnosis {
 	if meta, _, _, err := s.m.pg.TaskChallengeMeta(taskID); err == nil {
 		card.Category = meta.Category
 	}
-	return coach.Classify(trace, card)
+	return card
+}
+
+// diagnoseTask 把轨迹整理成 coach 的输入并分类，供复盘与诊断接口共用。
+func (s *Server) diagnoseTask(task *Task) coach.Diagnosis {
+	trace := s.coachTrace(task)
+	return coach.Classify(trace, s.coachCard(task, trace))
 }
 
 // POST /api/tasks/{id}/shortest-path/derive — D10：有参考解则自动推导最短路径，

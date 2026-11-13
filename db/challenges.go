@@ -251,6 +251,22 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)`, taskID, cp.ID, cp.Title, weight, cp.Concept, str
 	return tx.Commit()
 }
 
+// DeleteCheckpoint 删除单条定义；返回是否命中，供接口区分 404。
+func (d *DB) DeleteCheckpoint(taskID int64, checkpointID string) (bool, error) {
+	res, err := d.Exec(`DELETE FROM task_checkpoints WHERE task_id=$1 AND checkpoint_id=$2`, taskID, checkpointID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// DeleteProbeResults 清掉单条探针历史。定义删除后旧结果不应再被当作当前状态。
+func (d *DB) DeleteProbeResults(taskID int64, probeID string) error {
+	_, err := d.Exec(`DELETE FROM probe_results WHERE task_id=$1 AND probe_id=$2`, taskID, probeID)
+	return err
+}
+
 // ListCheckpoints 按 ord 返回某题的 checkpoint 定义。
 func (d *DB) ListCheckpoints(taskID int64) ([]Checkpoint, error) {
 	rows, err := d.Query(`SELECT `+checkpointCols+` FROM task_checkpoints WHERE task_id=$1 ORDER BY ord, checkpoint_id`, taskID)

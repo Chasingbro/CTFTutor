@@ -1356,12 +1356,20 @@ export const api = {
   // 写入侧只接收纯定义；GET 视图混有 pass/evaluated，回传会丢字段。
   replaceTaskCheckpoints: (taskId: string, checkpoints: CtfCheckpointDef[]) =>
     post<{ ok: boolean; count: number }>(`/tasks/${taskId}/checkpoints`, { checkpoints }),
+  // 删除单条 checkpoint 定义；后端同时清掉该探针历史。
+  deleteTaskCheckpoint: (taskId: string, checkpointId: string) =>
+    del<{ ok: boolean; remaining: number }>(`/tasks/${taskId}/checkpoints/${encodeURIComponent(checkpointId)}`),
   // 执行一条探针并落历史。
   runProbe: (taskId: string, probeId: string, value?: string) =>
     post<CtfProbeResult>(`/tasks/${taskId}/probes/${encodeURIComponent(probeId)}/run`, value ? { value } : {}),
   taskScore: (taskId: string) => get<CtfScoreResponse>(`/tasks/${taskId}/score`),
   taskDiagnosis: (taskId: string) =>
     get<{ diagnosis: CtfDiagnosis }>(`/tasks/${taskId}/diagnosis`).then((r) => r.diagnosis),
+  // 仅对规则无法归类的卡点做一次 LLM 复核；输出不落库、不进 CCI。
+  reviewDiagnosis: (taskId: string) =>
+    post<{ reviewed: boolean; diagnosis: CtfDiagnosis; base: CtfDiagnosis }>(
+      `/tasks/${taskId}/diagnosis/review`,
+    ).then((r) => r.diagnosis),
   taskReviewReport: (taskId: string) =>
     get<{ markdown: string; score: CtfScoreBreakdown }>(`/tasks/${taskId}/review-report`),
   taskWriteup: (taskId: string) => get<{ markdown: string; mode: string }>(`/tasks/${taskId}/writeup`),

@@ -11,13 +11,14 @@ import (
 // Initialize an explicitly configured fresh database before taking the same
 // suite lock as db, agent and server. Hold it on one pinned connection.
 func TestMain(m *testing.M) {
-	if os.Getenv("ARTEX_PG_DSN") == "" {
+	dsn, err := db.TestDSN()
+	if err != nil {
 		os.Exit(m.Run())
 	}
-	os.Exit(runEvidenceSuite(m))
+	os.Exit(runEvidenceSuite(m, dsn))
 }
-func runEvidenceSuite(m *testing.M) int {
-	pg, err := db.Open(os.Getenv("ARTEX_PG_DSN"))
+func runEvidenceSuite(m *testing.M, dsn string) int {
+	pg, err := db.Open(dsn)
 	if err != nil {
 		panic(err)
 	}

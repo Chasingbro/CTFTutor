@@ -11,6 +11,12 @@
 
 **2026-11-12 checkpoint 验证方式**：新增 `verify_mode`（manual 默认 / auto 仅 solve）。人工提交在题目详情页输入 flag 走探针接口；自动模式给 worker 注入 `submit_flag`，先验证 flag 再确定性跑其余 checkpoint。派发或首跑后冻结，前端建题/编辑与详情页均已实测。
 
+**2026-11-12 题目设置页**：详情页新增「题目设置」tab（仅管理者，任意任务状态可见）：元数据、
+重设 flag（自动新增/同步 `flag_match`）、checkpoint 列表与单条删除、验证方式（派发后冻结）。
+删除走 `DELETE /api/tasks/{id}/checkpoints/{cp}`，同时清理该探针历史并回写 `checkpoint_total`。
+原「仅派发前可用的编辑弹窗」已由该页取代。2739 验收：设置页补 flag → 人工提交 `flag_match`
+通过（1/1）→ 知识包 #10 提取为 `review`（9 步），**待用户决定是否发布**。
+
 **2026-11-12 CTF 教学模式**：P0–P4 已实现并验收（[计划书](../docs/plans/2026-11-12-ctf-teaching-mode.md)）。
 数据层（`kb_nodes`/`kb_edges`/`kb_packs`/`kb_steps`/`kb_pack_nodes`）、轨迹提取与审阅 API、
 题目详情 4 tab、知识库图与节点详情、Obsidian 导出（`obsidian-note/`，gitignored）与离线
@@ -25,6 +31,22 @@ goal/command/log_full/log_truncated/log_findings/decision 已落地；Pass A 升
 E2E（隔离库 `artex_e2e`）：DVWA #2384 生成 v4（12 步）并发布；导出 70 文件，真实 flag 与
 拆分 flag 扫描 0 命中，v1 旧格式保留；`db` 全量（全新库 `artex_test_t9`）与目标 `server`
 测试、`tsc --noEmit` 通过。后续可复验：v2 bundle 的移动端布局、v3 prompt 版本升级时的闸门 key。
+
+**2026-11-13 周改进执行**（plans 001–004）：
+
+- 测试库隔离：新增 `db.TestDSN()`，所有测试入口改走它；库名不含 `test`/`e2e` 时整体跳过
+  （`ARTEX_ALLOW_DEV_DB_TESTS=1` 可强制放行）。`db` 全量在全新临时库通过（跑完即删）。
+- 发布闸门版本键：`kbWriteupGateRequired()` 让 v2+ 都受 writeup 闸门约束，未知版本 fail-closed；
+  v3 与自定义版本新增回归测试。
+- 进程内探针：`server/run_probe.go` 注入 CTF worker，复用 `runCheckpoint`；指导模式不回显
+  observed；6 个定向用例通过（含 flag 哈希不泄漏）。solver 不再需要 `jwt.key` 换 token。
+- LLM 复核通道：`POST /api/tasks/{id}/diagnosis/review` 仅处理 `unknown`，citation 必须命中
+  轨迹活动 id，输出不落库、不进 CCI；详情页 `unknown` 时显示复核按钮。
+- 验证：`go test ./db/`（全新库）通过；`go test ./agent/` 仅剩上游遗留失败
+  `TestGraphOverviewExpandsAssociatedCompanyScope`；`go test ./server/` 定向用例全绿，
+  全量仍有 6 个 Windows 环境相关失败（`TestSkillRelPath` 路径分隔符、evidence 临时目录
+  `Access denied` 等），与四个改动无关；`tsc --noEmit` 通过；biome 仅剩仓库既有的 CRLF
+  格式基线与既有 lint 警告。
 
 ## 本地开发环境（2026-11-10）
 
@@ -53,6 +75,7 @@ E2E（隔离库 `artex_e2e`）：DVWA #2384 生成 v4（12 步）并发布；导
 | CTF 教学 P0–P3 | `db/kb*.go` 数据层；`server/kb_api.go` 审阅/发布；`server/kb_export.go` 导出与 zip；`web/.../ctf/knowledge` 图与详情、详情页解题演示/知识图 tab | `go test ./server/` 导出用例绿、`go vet` 干净；真实库 2 published pack/49 节点/19 边；导出 55 文件 0 秘密残留；五页 headless Edge 渲染通过 |
 | CTF 教学 P4 | 3 道 DVWA 题（#2382–2384）、gold 标注、`scripts/kb_metrics.mjs`、导出交互补强 | 9/9 探针 `pass=true`；pack 5–7 已发布，节点 P/R 1.0、边 P 0.857–0.889、证据 100%；导出 69 Markdown + 1 HTML、0 断链/0 硬秘密；浏览器实测点击展开/kind 过滤、无 console error |
 | checkpoint 验证方式 | `db.ChallengeCard.VerifyMode` + `server/submit_flag.go`；建题/编辑选择器与详情页人工提交框；新增 8 个 Go 测试 | `go test ./server/ -run 'VerifyMode\|SubmitFlag\|ManualFlag'` 绿（人工请求体场景先 RED 后 GREEN）；`tsc --noEmit` 通过；浏览器实测 manual 默认、coach 隐藏、auto 注入提示、编辑弹窗回显与人工提交框渲染 |
+| 题目设置页 | `web/.../detail/page.tsx` 的 `ChallengeSettingsPanel`；`server/challenge_api.go` 的 `deleteCheckpoint` + `db.DeleteCheckpoint/DeleteProbeResults`；`TestDeleteCheckpointHTTP` | `go test ./server/ -run 'TestDeleteCheckpointHTTP'` 先 RED 后 GREEN（独立库）；`tsc --noEmit`、biome 0 错误；浏览器实测 2739 设置页保存 flag、`flag_match` 提交通过、删除入口渲染 |
 
 ## 验证基线
 
@@ -79,24 +102,28 @@ E2E（隔离库 `artex_e2e`）：DVWA #2384 生成 v4（12 步）并发布；导
 
 - 2026-11-12 事故：用开发库跑完整 `./server/` 套件时，`chat_llm_resolve_test` 的旧逻辑会
   清空 `llm_profiles`（OpenCode 配置被删）。已改为「表非空则跳过」，并修正 `m.Close()`
-  早于 `t.Cleanup` 导致测试 profile 残留；DB 测试仍应指向独立库。
+  早于 `t.Cleanup` 导致测试 profile 残留。
+- 测试库隔离：测试入口已统一走 `db.TestDSN()`，库名不含 `test`/`e2e` 时整体跳过；仍需把
+  `ARTEX_PG_DSN` 指向独立库（如 `artex_test`）。开发库仍残留测试 companies / pack 2/3 待清理。
 - `shortest_path` 自动推导目前按「checkpoint 数」给下界，不是真正的最短路径求解；
   人工确认流程已留字段 `shortest_path_source=derived`。
-- 卡点诊断的 LLM 复核通道未接（规则四分类已完整）；按计划书，LLM 输出不进 CCI。
 - 全量 `go test ./...` 仍有一个上游遗留失败（`agent.TestGraphOverviewExpandsAssociatedCompanyScope`，
   在 pristine 上游同样失败）与一个跨包 `TempDir` 清理竞态（`./server/` 单包运行 exit=0）。
+- Windows 本机全量 `./server/` 另有 6 个环境相关失败：`TestSkillRelPath`（路径分隔符期望 `/`）
+  与 evidence 临时目录 `Access denied`（文件复制被占用/权限），与周改进改动无关。
 - G1/G2 通用三题（web/crypto/rev）的端到端仍未造；P4 的三道 Web 题已用 DVWA 包装完成。
 - 开发库残留测试 pack 2/3 与测试节点，会被导出到 `obsidian-note/`；应隔离测试库或清理。
 - pack 6 有 1 条已知误报边（`ctf-artifact-persistence→command-injection prereq`）；边 P 仍达标。
-- 安全发现：solver 为调用探针 API 读取了仓库 `jwt.key`（宿主文件系统可达）；后续应限制
-  agent 读取凭证文件，改用带内探针执行。
+- 安全边界：solver 已可用进程内 `run_probe`，不必再读 `jwt.key`；但 SDK `Read`/`Bash` 仍能
+  访问 `data/`、`config.json`、`.env`，凭证文件读取限制仍待做。
 
 ## 下一步建议
 
-1. 隔离测试数据：清理开发库中的测试 pack/节点，或让测试固定使用独立库，避免污染导出。
-2. 收紧 solver 权限：禁止读取 `jwt.key`/`.env` 等仓库凭证，探针执行改走进程内工具。
-3. 前端交互细节复验：复盘导出下载、详情页编辑与派发。
-4. LLM 复核通道接在 `coach.Classify` 的 `TypeUnknown` 分支，强制引用 `activity.id`。
+1. 清理开发库残留的测试 pack/节点与测试 companies，避免污染导出。
+2. 收紧 solver 凭证边界：禁止 worker 的 `Read`/`Bash` 访问 `jwt.key`/`.env`/`config.json`；
+   探针已走进程内 `run_probe`，具备收紧前提。
+3. 前端交互细节复验：复盘导出下载、题目设置页删除 checkpoint（真实点击一次）；
+   以及 `unknown` 卡点的 LLM 复核按钮真实点击。
 
 ## 实跑验收记录（2026-11-09，真实二进制 + 真实 PG）
 

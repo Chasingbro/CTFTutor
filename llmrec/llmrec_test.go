@@ -3,7 +3,6 @@ package llmrec
 import (
 	"context"
 	"iter"
-	"os"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -83,9 +82,9 @@ func (meteredStreamProvider) Stream(context.Context, llm.CompletionRequest) iter
 }
 
 func TestSideUsageRecordedOnceOnConsumerCancellation(t *testing.T) {
-	dsn := os.Getenv("ARTEX_PG_DSN")
-	if dsn == "" {
-		t.Skip("requires isolated ARTEX_PG_DSN")
+	dsn, err := db.TestDSN()
+	if err != nil {
+		t.Skipf("requires isolated test database (%v)", err)
 	}
 	pg, err := db.Open(dsn)
 	if err != nil {

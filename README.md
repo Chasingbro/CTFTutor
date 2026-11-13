@@ -79,7 +79,7 @@ go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/
 cd web && npm run check
 ```
 
-数据库相关测试需要 `ARTEX_PG_DSN`，不可达时自动跳过。共享测试库被多次运行污染后个别用例会失败；需要可信结果时一次跑一个包，或换一个全新库。
+数据库相关测试需要 `ARTEX_PG_DSN`，不可达时自动跳过。测试只连库名含 `test` 或 `e2e` 的独立库（如 `artex_test`）；指向其他库时测试会整体跳过，除非显式设置 `ARTEX_ALLOW_DEV_DB_TESTS=1`。共享测试库被多次运行污染后个别用例会失败；需要可信结果时一次跑一个包，或换一个全新库。
 
 ## 合规边界
 
@@ -108,12 +108,12 @@ CTFTutor 的探针与流量出站都经过 `probe.AllowedTarget`，按 `task_sco
 
 ## 当前状态
 
-阶段 A–E 已实现，数据库相关测试、前端类型检查和静态导出均已跑过。仍有两项待办：
+阶段 A–E 已实现，数据库相关测试、前端类型检查和静态导出均已跑过。仍有一项待办：
 
-- `shortest_path` 目前按 checkpoint 数给出下界，不是最短路径求解；
-- 卡点诊断的 LLM 复核通道尚未接入，规则四分类已可用。
+- `shortest_path` 目前按 checkpoint 数给出下界，不是最短路径求解。
 
-真实题目的端到端验收记录和更多已知边界见 [.context/PROJECT_STATE.md](.context/PROJECT_STATE.md)。全量 `go test ./...` 还有一个上游遗留失败和一个跨包 `TempDir` 清理竞态；按包运行可避开后者。
+测试入口已统一走 `db.TestDSN()`：库名不含 `test`/`e2e` 时测试整体跳过，避免误用开发库。
+真实题目的端到端验收记录和更多已知边界见 [.context/PROJECT_STATE.md](.context/PROJECT_STATE.md)。全量 `go test ./...` 还有上游遗留失败、跨包 `TempDir` 竞态，以及 Windows 本机的路径/临时目录相关失败；按包运行并用独立库可避开。
 
 ## 上游与许可
 

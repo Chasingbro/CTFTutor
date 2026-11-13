@@ -112,7 +112,7 @@ func TestKBPublishIssuesV2RequiresReasoningGoalAndDecision(t *testing.T) {
 
 func TestKBPublishIssuesV1Unchanged(t *testing.T) {
 	detail := &db.KBPackDetail{
-		Pack: db.KBPack{PromptVersion: "kb-extract-v1"},
+		Pack:  db.KBPack{PromptVersion: "kb-extract-v1"},
 		Steps: []db.KBStep{{
 			StepNo: 1, ActivityIDs: []int64{1}, LogFull: "HTTP/1.1 200 OK",
 		}},
@@ -121,6 +121,37 @@ func TestKBPublishIssuesV1Unchanged(t *testing.T) {
 	if len(issues) != 0 {
 		t.Fatalf("v1 should not get v2 issues: %v", issues)
 	}
+}
+
+func TestKBPublishIssuesV3StillGated(t *testing.T) {
+	detail := &db.KBPackDetail{
+		Pack:  db.KBPack{PromptVersion: "kb-extract-v3"},
+		Steps: []db.KBStep{{StepNo: 1, ActivityIDs: []int64{1}, LogFull: "HTTP/1.1 200 OK"}},
+	}
+	issues := kbPublishIssues(detail, kbTestRedactor(), map[int64]bool{1: true})
+	if !hasIssueMentioning(issues, "report") {
+		t.Fatalf("v3 pack with empty report must be gated: %v", issues)
+	}
+}
+
+func TestKBPublishIssuesUnknownVersionFailsClosed(t *testing.T) {
+	detail := &db.KBPackDetail{
+		Pack:  db.KBPack{PromptVersion: "custom-format"},
+		Steps: []db.KBStep{{StepNo: 1, ActivityIDs: []int64{1}, LogFull: "HTTP/1.1 200 OK"}},
+	}
+	issues := kbPublishIssues(detail, kbTestRedactor(), map[int64]bool{1: true})
+	if !hasIssueMentioning(issues, "report") {
+		t.Fatalf("unknown non-empty version must be gated: %v", issues)
+	}
+}
+
+func hasIssueMentioning(issues []string, substr string) bool {
+	for _, issue := range issues {
+		if strings.Contains(issue, substr) {
+			return true
+		}
+	}
+	return false
 }
 
 // 日志解读的 line 以 "token=" 结尾、meaning 以中文开头，拼接后会被误判成凭据赋值；

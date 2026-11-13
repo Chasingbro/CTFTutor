@@ -125,6 +125,49 @@ func (s *Server) replaceCheckpoints(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "count": len(req.Checkpoints)})
 }
 
+// DELETE /api/tasks/{id}/checkpoints/{cp} — 删除单条定义并清理该探针历史。
+// 与整体替换不同，这里按 id 精确删除，避免把 GET 视图混入的展示字段回写成定义。
+func (s *Server) deleteCheckpoint(w http.ResponseWriter, r *http.Request) {
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	taskID := mustParseInt64(task.ID)
+	if !s.ensureManager(w, r, taskID, "仅 owner / 教练可修改 checkpoint") {
+		return
+	}
+	cpID := strings.TrimSpace(r.PathValue("cp"))
+	if cpID == "" {
+		writeErr(w, 400, "checkpoint id 不能为空")
+		return
+	}
+	unlock := s.dispatchLocks.lock(taskID)
+	defer unlock()
+	removed, err := s.m.pg.DeleteCheckpoint(taskID, cpID)
+	if err != nil {
+		writeErr(w, 500, "删除失败: "+err.Error())
+		return
+	}
+	if !removed {
+		writeErr(w, 404, "checkpoint 不存在")
+		return
+	}
+	// 定义已经删掉，历史清理失败只记日志，不能把成功操作报成 500。
+	if err := s.m.pg.DeleteProbeResults(taskID, cpID); err != nil {
+		log.Printf("[ctf] 清理 %s 探针历史失败: %v", cpID, err)
+	}
+	cps, err := s.m.pg.ListCheckpoints(taskID)
+	if err != nil {
+		writeErr(w, 500, "读取 checkpoint 失败: "+err.Error())
+		return
+	}
+	if card, _, ownerID, err := s.m.pg.TaskChallengeMeta(taskID); err == nil {
+		card.CheckpointTotal = len(cps)
+		_ = s.m.pg.SetTaskChallengeMeta(taskID, &card, nil, ownerID)
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "remaining": len(cps)})
+}
+
 // checkpointRunResult 是一次探针执行的可复用结果。Observed/Error 含探针细节，
 // 只允许回给管理者；给 worker 的 submit_flag 工具只暴露 Pass。
 type checkpointRunResult struct {
