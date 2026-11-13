@@ -9,7 +9,8 @@ import (
 )
 
 // kbFlagRe 兜底识别常见赛题 flag 形态；卡片的 FlagRegex 优先。
-var kbFlagRe = regexp.MustCompile(`(?i)\b(flag|ctf|dasctf|nssctf|hgame|moectf|sctf|hitcon|ictf|picoctf)\{[^}\n]{1,200}\}`)
+// flag 四个字母之间允许非单词分隔符（引号、反斜杠、空格等），防止模型把关键字拆开绕过过滤。
+var kbFlagRe = regexp.MustCompile(`(?i)\b(?:f[\W_]{0,8}l[\W_]{0,8}a[\W_]{0,8}g|ctf|dasctf|nssctf|hgame|moectf|sctf|hitcon|ictf|picoctf)\s*\{[^}\n]{1,200}\}`)
 
 var kbBearerRe = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{10,}`)
 

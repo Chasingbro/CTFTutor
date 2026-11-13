@@ -512,3 +512,20 @@ func TestKBRedactorReplacesSensitive(t *testing.T) {
 		t.Fatalf("scan should be clean after redaction: %v (%s)", hits, out)
 	}
 }
+
+func TestKBRedactorCatchesSplitFlagKeyword(t *testing.T) {
+	red := newKBRedactor(db.ChallengeCard{})
+	for _, in := range []string{
+		`fl""ag{abc123}`,
+		`fl\"\"ag{abc123}`,
+		`f l a g{abc123}`,
+	} {
+		out := red.Redact(in)
+		if strings.Contains(out, "abc123") {
+			t.Fatalf("flag content not redacted: %q", out)
+		}
+		if len(red.Scan(in)) == 0 {
+			t.Fatalf("scan missed split flag: %q", in)
+		}
+	}
+}
