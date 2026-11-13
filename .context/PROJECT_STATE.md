@@ -18,6 +18,14 @@
 pack（5–7）；节点 P/R 1.0、边 P 0.857–0.889、证据 100%。导出 69 Markdown + 1 HTML，
 0 断链/0 硬秘密；离线图节点点击展开与 kind 过滤已浏览器实测。
 
+**2026-11-13 知识包 v2 writeup 模板**：`kb_packs.report` 与 `kb_steps` 的
+goal/command/log_full/log_truncated/log_findings/decision 已落地；Pass A 升级为
+`kb-extract-v2`，命令与日志由 `activity` 原文快照，findings 行做确定性校验，发布闸门
+逐字段扫描；前端实验报告概览 + 步骤 writeup 卡、Obsidian v2 导出与 v1 旧包回退均已实现。
+E2E（隔离库 `artex_e2e`）：DVWA #2384 生成 v4（12 步）并发布；导出 70 文件，真实 flag 与
+拆分 flag 扫描 0 命中，v1 旧格式保留；`db` 全量（全新库 `artex_test_t9`）与目标 `server`
+测试、`tsc --noEmit` 通过。后续可复验：v2 bundle 的移动端布局、v3 prompt 版本升级时的闸门 key。
+
 ## 本地开发环境（2026-11-10）
 
 - Go 1.26.3 安装在 `C:\Tools\go`，用户 PATH 已加入 `C:\Tools\go\bin`；`go env GOPROXY=https://goproxy.cn,direct`。

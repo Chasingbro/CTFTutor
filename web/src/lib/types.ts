@@ -1818,6 +1818,35 @@ export interface CtfKBEdge {
   evidence?: unknown;
 }
 
+export interface CtfKBLogFinding {
+  line: string;
+  meaning: string;
+}
+
+export interface CtfKBPackDecision {
+  step_no: number;
+  signal: string;
+  judgement: string;
+  choice: string;
+}
+
+export interface CtfKBPackPitfall {
+  symptom: string;
+  cause: string;
+  fix: string;
+}
+
+export interface CtfKBPackReport {
+  goal: string;
+  environment: string[];
+  prerequisites: string[];
+  plan: string[];
+  decisions: CtfKBPackDecision[];
+  pitfalls: CtfKBPackPitfall[];
+  conclusion: string;
+  reuse: string[];
+}
+
 export interface CtfKBPack {
   id: number;
   task_id: number;
@@ -1826,6 +1855,7 @@ export interface CtfKBPack {
   status: "extracting" | "review" | "published" | "failed" | "archived";
   title: string;
   summary: string;
+  report?: CtfKBPackReport;
   model?: string;
   prompt_version?: string;
   error?: string;
@@ -1846,6 +1876,12 @@ export interface CtfKBStep {
   hypothesis: string;
   action: string;
   result: string;
+  goal?: string;
+  command?: string;
+  log_full?: string;
+  log_truncated?: boolean;
+  log_findings?: CtfKBLogFinding[] | null;
+  decision?: string;
   tool_node_id: string;
   concept_ids: string[];
   activity_ids: number[];

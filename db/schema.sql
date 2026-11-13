@@ -1597,6 +1597,7 @@ CREATE TABLE IF NOT EXISTS kb_packs (
     published_at    TIMESTAMPTZ,
     UNIQUE (task_id, version)
 );
+ALTER TABLE kb_packs ADD COLUMN IF NOT EXISTS report JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_kb_packs_task ON kb_packs(task_id, status);
 
 -- 题目子图成员：哪道题引入/使用了哪些节点。
@@ -1629,4 +1630,10 @@ CREATE TABLE IF NOT EXISTS kb_steps (
     folded             BOOLEAN NOT NULL DEFAULT false,
     UNIQUE (pack_id, step_no)
 );
+ALTER TABLE kb_steps ADD COLUMN IF NOT EXISTS goal TEXT NOT NULL DEFAULT '';
+ALTER TABLE kb_steps ADD COLUMN IF NOT EXISTS command TEXT NOT NULL DEFAULT '';
+ALTER TABLE kb_steps ADD COLUMN IF NOT EXISTS log_full TEXT NOT NULL DEFAULT '';
+ALTER TABLE kb_steps ADD COLUMN IF NOT EXISTS log_truncated BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE kb_steps ADD COLUMN IF NOT EXISTS log_findings JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE kb_steps ADD COLUMN IF NOT EXISTS decision TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_kb_steps_pack ON kb_steps(pack_id, step_no);

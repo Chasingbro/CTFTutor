@@ -16,9 +16,9 @@ import (
 )
 
 const (
-	kbPromptVersion = "kb-extract-v1"
+	kbPromptVersion  = "kb-extract-v2"
 	kbExtractTimeout = 5 * time.Minute
-	kbPassAMaxTokens = 6000
+	kbPassAMaxTokens = 10000
 	kbPassBMaxTokens = 8000
 	kbTraceCapPassA  = 90_000
 	kbTraceCapPassB  = 45_000
@@ -27,6 +27,19 @@ const (
 	kbMaxNodes       = 12
 	kbMaxPredictions = 3
 	kbMaxStepConcept = 6
+
+	kbCommandMaxRunes = 4000
+	kbLogMaxRunes     = 12000
+
+	// writeup 字段长度上限：提取截断与发布闸门共用同一组常量，
+	// 避免「写入按 n 截断、校验判 > n」的错位把整包卡死在超限一步上。
+	kbGoalMaxRunes             = 600
+	kbDecisionMaxRunes         = 800
+	kbLogLineMaxRunes          = 300
+	kbLogMeaningMaxRunes       = 500
+	kbReportGoalMaxRunes       = 600
+	kbReportConclusionMaxRunes = 600
+	kbReportItemMaxRunes       = 300
 )
 
 // errKBInvalidOutput 标记「模型输出不可用（JSON/校验失败）」。只有这一类错误
@@ -36,22 +49,28 @@ var errKBInvalidOutput = errors.New("kb extraction output invalid")
 // ── 模型输出结构 ────────────────────────────────────────────────
 
 type kbStepDraft struct {
-	StepNo      int     `json:"step_no"`
-	Title       string  `json:"title"`
-	Observation string  `json:"observation"`
-	Hypothesis  string  `json:"hypothesis"`
-	Action      string  `json:"action"`
-	Result      string  `json:"result"`
-	Tool        string  `json:"tool"`
-	ActivityIDs []int64 `json:"activity_ids"`
-	IsKeyStep   bool    `json:"is_key_step"`
-	Folded      bool    `json:"folded"`
+	StepNo            int               `json:"step_no"`
+	Title             string            `json:"title"`
+	Goal              string            `json:"goal"`
+	Observation       string            `json:"observation"`
+	Hypothesis        string            `json:"hypothesis"`
+	Action            string            `json:"action"`
+	Result            string            `json:"result"`
+	CommandActivityID int64             `json:"command_activity_id"`
+	LogActivityID     int64             `json:"log_activity_id"`
+	LogFindings       []db.KBLogFinding `json:"log_findings"`
+	Decision          string            `json:"decision"`
+	Tool              string            `json:"tool"`
+	ActivityIDs       []int64           `json:"activity_ids"`
+	IsKeyStep         bool              `json:"is_key_step"`
+	Folded            bool              `json:"folded"`
 }
 
 type kbPassA struct {
-	Title   string        `json:"title"`
-	Summary string        `json:"summary"`
-	Steps   []kbStepDraft `json:"steps"`
+	Title   string          `json:"title"`
+	Summary string          `json:"summary"`
+	Report  db.KBPackReport `json:"report"`
+	Steps   []kbStepDraft   `json:"steps"`
 }
 
 type kbNodeDraft struct {
@@ -92,19 +111,28 @@ type kbPassB struct {
 
 // ── 提示词 ─────────────────────────────────────────────────────
 
-const kbPassASystem = `你是 CTF 解题教学分析器。输入是一段已经通过确定性探针的解题轨迹（工具调用与输出，已脱敏）。
-把轨迹切分成若干「关键步骤」，供学生阅读复盘。
+const kbPassASystem = `你是 CTF 解题教学的 writeup 分析器。输入是一段已经通过确定性探针的解题轨迹（工具调用与输出，已脱敏）。
+你的输出会直接给学生阅读；读者懂 HTTP/SQL/Linux 基本名词，但没有独立打过 CTF。
 
 硬性规则：
 1. 只输出一个 JSON 对象，不要 Markdown、不要解释、不要代码围栏。
-2. activity_ids 只能引用轨迹中出现过的编号；每个步骤至少 1 个，最多 8 个。
-3. 失败或回退的尝试 folded=true，不计入关键步骤数；关键步骤 6–12 个，总数不超过 20。
-4. observation 写当时看到的现象；hypothesis 写由此形成的判断；action 写实际执行的操作；result 写结果。
-5. 不输出 flag、flag 哈希、凭据、真实靶场地址；命令保留结构，敏感值已用 [REDACTED_FLAG] / [TARGET] 占位。
-6. 按真实执行顺序编号 step_no，从 1 开始连续。
+2. report 必填：goal、plan（3–6 条）、conclusion；environment、prerequisites、decisions、pitfalls、reuse 尽量补齐。
+3. 每个步骤先写 goal（这一步要解决什么问题），再写 observation/hypothesis/action/result 四句摘要。
+4. command_activity_id 必须指向本步的 tool_use；log_activity_id 必须指向本步的 tool_result；没有就填 0。
+5. log_findings 每个条目：
+   - line：只能从轨迹原文复制的单行（≤300 字），不得改写、拼接或翻译；没有可引用行时留空。
+   - meaning：说明这行证明了什么（≤500 字），不能只复述。
+6. decision 必须写「结果支持/否定假设 → 下一步做什么 → 为什么」。
+7. 术语第一次出现时用一句话解释；不要假设读者知道工具默认行为。
+8. activity_ids 只能引用轨迹中出现过的编号；每个步骤至少 1 个，最多 8 个。
+9. 失败或回退的尝试 folded=true，不计入关键步骤数；关键步骤 6–12 个，总数不超过 20。
+10. 不输出 flag、flag 哈希、凭据、真实靶场地址；命令保留结构，敏感值已用 [REDACTED_FLAG] / [TARGET] 占位。
+11. 按真实执行顺序编号 step_no，从 1 开始连续。
 
 输出结构：
-{"title":"题目知识包标题","summary":"两三句话概括解题主线","steps":[{"step_no":1,"title":"短标题","observation":"…","hypothesis":"…","action":"…","result":"…","tool":"curl","activity_ids":[12,13],"is_key_step":true,"folded":false}]}`
+{"title":"题目知识包标题","summary":"两三句话概括解题主线",
+ "report":{"goal":"…","environment":["…"],"prerequisites":["…"],"plan":["…"],"decisions":[{"step_no":1,"signal":"…","judgement":"…","choice":"…"}],"pitfalls":[{"symptom":"…","cause":"…","fix":"…"}],"conclusion":"…","reuse":["…"]},
+ "steps":[{"step_no":1,"title":"短标题","goal":"…","observation":"…","hypothesis":"…","action":"…","result":"…","command_activity_id":101,"log_activity_id":102,"log_findings":[{"line":"…","meaning":"…"}],"decision":"…","tool":"curl","activity_ids":[101,102],"is_key_step":true,"folded":false}]}`
 
 const kbPassBSystem = `你是 CTF 知识图谱构建器。输入是已切分的解题步骤、脱敏后的轨迹摘要与现有知识库节点表。
 提取本题的元概念、工具与关系，并补全每个步骤的预测追问。
@@ -170,8 +198,10 @@ func kbRedactedTrace(rows []db.TaskActivityFullRow, red *kbRedactor) string {
 			b.WriteString("\n")
 		}
 		if s := strings.TrimSpace(row.Detail); s != "" {
+			// 头 2/3 + 尾 1/3：长输出的末尾常是关键报错或 flag 行，不能只留开头。
+			clipped, _ := kbClipRunes(red.Redact(s), 6000)
 			b.WriteString("output: ")
-			b.WriteString(red.Redact(truncateRunes(s, 6000)))
+			b.WriteString(clipped)
 			b.WriteString("\n")
 		}
 		b.WriteString("\n")
@@ -188,6 +218,157 @@ func kbClipTrace(trace string, cap int) string {
 	head := cap * 2 / 3
 	tail := cap - head
 	return string(r[:head]) + "\n…（中间轨迹省略）…\n" + string(r[len(r)-tail:])
+}
+
+var kbANSIPattern = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
+
+func kbCleanTrace(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = kbANSIPattern.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
+
+func kbClipRunes(s string, cap int) (string, bool) {
+	r := []rune(s)
+	if cap <= 0 || len(r) <= cap {
+		return s, false
+	}
+	head := cap * 2 / 3
+	tail := cap - head
+	return string(r[:head]) + "\n…（中间已省略）…\n" + string(r[len(r)-tail:]), true
+}
+
+// kbLimitRunes 返回至多 n 个 rune。截断时保留 n-1 个 rune 加省略号，
+// 结果长度恒 ≤ n，发布闸门的「超过 n 字」判断因此永远不会命中自己写下的值。
+func kbLimitRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	if n == 1 {
+		return "…"
+	}
+	return string(r[:n-1]) + "…"
+}
+
+// kbPrefixRunes 返回前 n 个 rune，不加省略号；结果仍是原串的子串。
+func kbPrefixRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+func kbLimitStrings(items []string, n int) []string {
+	out := make([]string, len(items))
+	for i, s := range items {
+		out[i] = kbLimitRunes(s, n)
+	}
+	return out
+}
+
+func kbNormalizeLogLine(s string) string {
+	return strings.Join(strings.Fields(kbCleanTrace(s)), " ")
+}
+
+func kbPickActivity(in kbBuildInput, acts []int64, kind string, preferred int64) (db.TaskActivityFullRow, bool) {
+	if preferred > 0 {
+		if row, ok := in.Activities[preferred]; ok && row.Kind == kind {
+			for _, id := range acts {
+				if id == preferred {
+					return row, true
+				}
+			}
+		}
+	}
+	for _, id := range acts {
+		if row, ok := in.Activities[id]; ok && row.Kind == kind {
+			return row, true
+		}
+	}
+	return db.TaskActivityFullRow{}, false
+}
+
+// kbCommandFromJSON 从 tool_use 的完整入参里取可执行命令。真实轨迹把工具入参
+// 存在 activity.detail（如 {"command":"curl ..."}），metadata->>'input' 通常为空，
+// summary 只是约 200 字的预览，因此不能直接当命令用。非 JSON 或无匹配字段时返回空。
+func kbCommandFromJSON(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "{") {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(s), &obj); err != nil {
+		return ""
+	}
+	for _, key := range []string{"command", "cmd", "url"} {
+		if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func kbAttachStepTrace(in kbBuildInput, st kbStepDraft, acts []int64, red *kbRedactor) (string, string, bool, []db.KBLogFinding, int) {
+	if len(in.Activities) == 0 {
+		return "", "", false, nil, 0
+	}
+
+	command := ""
+	if row, ok := kbPickActivity(in, acts, "tool_use", st.CommandActivityID); ok {
+		raw := row.Input
+		if strings.TrimSpace(raw) == "" {
+			raw = row.Detail
+		}
+		if strings.TrimSpace(raw) == "" {
+			raw = row.Summary
+		}
+		if cmd := kbCommandFromJSON(raw); cmd != "" {
+			raw = cmd
+		}
+		command, _ = kbClipRunes(red.Redact(kbCleanTrace(raw)), kbCommandMaxRunes)
+	}
+
+	logFull := ""
+	truncated := false
+	if row, ok := kbPickActivity(in, acts, "tool_result", st.LogActivityID); ok {
+		raw := row.Detail
+		if strings.TrimSpace(raw) == "" {
+			raw = row.Summary
+		}
+		logFull, truncated = kbClipRunes(red.Redact(kbCleanTrace(raw)), kbLogMaxRunes)
+	}
+
+	findings := db.NormalizeKBLogFindings(st.LogFindings)
+	out := make([]db.KBLogFinding, 0, len(findings))
+	dropped := 0
+	normalizedLog := kbNormalizeLogLine(logFull)
+	for _, f := range findings {
+		// 先用完整行做子串核验，核验通过后再按上限取前缀：
+		// 先截断会让 300–350 字的合法长行对不上 log_full 而被整条丢弃。
+		rawLine := red.Redact(kbCleanTrace(f.Line))
+		f.Meaning = kbLimitRunes(red.Redact(kbCleanTrace(f.Meaning)), kbLogMeaningMaxRunes)
+		if rawLine == "" {
+			f.Line = ""
+			out = append(out, f)
+			continue
+		}
+		if normalizedLog != "" && strings.Contains(normalizedLog, kbNormalizeLogLine(rawLine)) {
+			f.Line = kbPrefixRunes(rawLine, kbLogLineMaxRunes)
+			out = append(out, f)
+			continue
+		}
+		dropped++
+	}
+	return command, logFull, truncated, out, dropped
 }
 
 func kbFormatExistingNodes(nodes []db.KBNode, max int) string {
@@ -323,6 +504,7 @@ type kbBuildInput struct {
 	Category    string
 	Existing    map[string]db.KBNode
 	ActivityIDs map[int64]bool
+	Activities  map[int64]db.TaskActivityFullRow
 	Redactor    *kbRedactor
 }
 
@@ -362,6 +544,14 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 	var out db.KBPackExtraction
 	var warnings []string
 	red := in.Redactor
+
+	report := kbRedactReport(red, passA.Report)
+	if errs := db.ValidateKBPackReport(report, len(passA.Steps)); len(errs) > 0 {
+		return out, warnings, fmt.Errorf("%w: report 不合格：%s", errKBInvalidOutput, strings.Join(errs, "；"))
+	}
+	for _, w := range db.KBPackReportWarnings(report, len(passA.Steps)) {
+		warnings = append(warnings, w)
+	}
 
 	if len(passA.Steps) == 0 {
 		return out, warnings, fmt.Errorf("%w: 没有切分出任何步骤", errKBInvalidOutput)
@@ -483,6 +673,13 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 		if len(acts) == 0 {
 			return out, warnings, fmt.Errorf("%w: 步骤 %d（%s）没有有效的 activity 证据", errKBInvalidOutput, st.StepNo, title)
 		}
+		command, logFull, logTruncated, findings, dropped := kbAttachStepTrace(in, st, acts, red)
+		if dropped > 0 {
+			warnings = append(warnings, fmt.Sprintf("步骤 %d 有 %d 条日志解读引用了不存在的行，已丢弃", st.StepNo, dropped))
+		}
+		if logFull != "" && len(findings) == 0 {
+			warnings = append(warnings, fmt.Sprintf("步骤 %d 缺少可核验的日志解读", st.StepNo))
+		}
 		meta := metaByStep[st.StepNo]
 		concepts := make([]string, 0, len(meta.ConceptIDs))
 		for _, c := range kbDedupStrings(meta.ConceptIDs, kbMaxStepConcept) {
@@ -531,6 +728,12 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 			Hypothesis:       red.Redact(truncateRunes(strings.TrimSpace(st.Hypothesis), 1200)),
 			Action:           red.Redact(truncateRunes(strings.TrimSpace(st.Action), 2000)),
 			Result:           red.Redact(truncateRunes(strings.TrimSpace(st.Result), 2000)),
+			Goal:             red.Redact(kbLimitRunes(strings.TrimSpace(st.Goal), kbGoalMaxRunes)),
+			Command:          command,
+			LogFull:          logFull,
+			LogTruncated:     logTruncated,
+			LogFindings:      findings,
+			Decision:         red.Redact(kbLimitRunes(strings.TrimSpace(st.Decision), kbDecisionMaxRunes)),
 			ToolNodeID:       toolID,
 			ConceptIDs:       concepts,
 			ActivityIDs:      acts,
@@ -616,10 +819,45 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 	out.Title = red.Redact(truncateRunes(title, 160))
 	out.Summary = red.Redact(truncateRunes(summary, 800))
 
-	if hits := kbScanPackTexts(red, out.Steps, out.Nodes, out.Edges, out.Title, out.Summary); len(hits) > 0 {
+	// 5) 报告决策链：模型引用的是原始 step_no，需映射为重编号后的步骤号。
+	mapped := make([]db.KBPackDecision, 0, len(report.Decisions))
+	for _, d := range report.Decisions {
+		no, ok := stepNoMap[d.StepNo]
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf("报告决策链引用了不存在的步骤 %d，已丢弃", d.StepNo))
+			continue
+		}
+		d.StepNo = no
+		mapped = append(mapped, d)
+	}
+	report.Decisions = mapped
+	out.Report = report
+
+	if hits := kbScanPackTexts(red, out.Steps, out.Nodes, out.Edges, out.Report, out.Title, out.Summary); len(hits) > 0 {
 		return out, warnings, fmt.Errorf("%w: 脱敏复查未通过（%s）", errKBInvalidOutput, strings.Join(hits, "、"))
 	}
 	return out, warnings, nil
+}
+
+// kbRedactReport 对整篇报告逐字段脱敏，并按发布闸门的同一组上限截断，最后归一空条目。
+func kbRedactReport(red *kbRedactor, r db.KBPackReport) db.KBPackReport {
+	r.Goal = kbLimitRunes(red.Redact(r.Goal), kbReportGoalMaxRunes)
+	r.Environment = kbLimitStrings(redStrings(red, r.Environment), kbReportItemMaxRunes)
+	r.Prerequisites = kbLimitStrings(redStrings(red, r.Prerequisites), kbReportItemMaxRunes)
+	r.Plan = kbLimitStrings(redStrings(red, r.Plan), kbReportItemMaxRunes)
+	for i := range r.Decisions {
+		r.Decisions[i].Signal = kbLimitRunes(red.Redact(r.Decisions[i].Signal), kbReportItemMaxRunes)
+		r.Decisions[i].Judgement = kbLimitRunes(red.Redact(r.Decisions[i].Judgement), kbReportItemMaxRunes)
+		r.Decisions[i].Choice = kbLimitRunes(red.Redact(r.Decisions[i].Choice), kbReportItemMaxRunes)
+	}
+	for i := range r.Pitfalls {
+		r.Pitfalls[i].Symptom = kbLimitRunes(red.Redact(r.Pitfalls[i].Symptom), kbReportItemMaxRunes)
+		r.Pitfalls[i].Cause = kbLimitRunes(red.Redact(r.Pitfalls[i].Cause), kbReportItemMaxRunes)
+		r.Pitfalls[i].Fix = kbLimitRunes(red.Redact(r.Pitfalls[i].Fix), kbReportItemMaxRunes)
+	}
+	r.Conclusion = kbLimitRunes(red.Redact(r.Conclusion), kbReportConclusionMaxRunes)
+	r.Reuse = kbLimitStrings(redStrings(red, r.Reuse), kbReportItemMaxRunes)
+	return db.NormalizeKBPackReport(r)
 }
 
 func redStrings(red *kbRedactor, items []string) []string {
@@ -692,6 +930,10 @@ func (s *Server) runKBExtraction(task *Task, packID int64) {
 		_ = s.m.pg.FinishKBPackFailed(packID, "没有可提取的解题轨迹")
 		return
 	}
+	activityRows := make(map[int64]db.TaskActivityFullRow, len(rows))
+	for _, row := range rows {
+		activityRows[row.ID] = row
+	}
 	activityIDs, err := s.m.pg.ActivityIDsForTask(task.ExpID)
 	if err != nil {
 		_ = s.m.pg.FinishKBPackFailed(packID, "读取轨迹编号失败")
@@ -746,7 +988,8 @@ func (s *Server) runKBExtraction(task *Task, packID int64) {
 		}
 		ex, warnings, err := kbBuildPackExtraction(kbBuildInput{
 			TaskName: task.Name, Category: card.Category,
-			Existing: existing, ActivityIDs: activityIDs, Redactor: red,
+			Existing: existing, ActivityIDs: activityIDs,
+			Activities: activityRows, Redactor: red,
 		}, passA, passB)
 		if err != nil {
 			lastErr = err

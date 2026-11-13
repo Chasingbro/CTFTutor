@@ -8,6 +8,7 @@ import { useSearchParams } from "next/navigation";
 import { ArrowLeft, CheckCircle2, Loader2, Save, XCircle } from "lucide-react";
 
 import { KnowledgeGraph, kbKindMeta } from "@/components/ctf/kb-graph";
+import { isWriteupV2, ReportOverview } from "@/components/ctf/kb-steps";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -79,6 +80,42 @@ function StepReviewItem({ step }: { step: CtfKBStep }) {
           <p>
             <span className="text-muted-foreground">结果：</span>
             {step.result}
+          </p>
+        ) : null}
+        {step.goal ? (
+          <p>
+            <span className="text-muted-foreground">目的：</span>
+            {step.goal}
+          </p>
+        ) : null}
+        {step.command ? (
+          <div>
+            <p className="text-muted-foreground">命令 / 请求：</p>
+            <pre className="overflow-x-auto rounded bg-muted/40 p-2 font-mono text-[11px]">{step.command}</pre>
+          </div>
+        ) : null}
+        {(step.log_findings ?? []).map((f, i) => (
+          <div key={i} className="rounded border px-2 py-1">
+            {f.line ? (
+              <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px]">{f.line}</pre>
+            ) : null}
+            <p className="text-muted-foreground">解读：{f.meaning}</p>
+          </div>
+        ))}
+        {step.log_full ? (
+          <details className="rounded border px-2 py-1">
+            <summary className="cursor-pointer text-muted-foreground">
+              完整日志{step.log_truncated ? "（已截断）" : ""}
+            </summary>
+            <pre className="mt-1 max-h-60 overflow-auto rounded bg-muted/40 p-2 font-mono text-[11px]">
+              {step.log_full}
+            </pre>
+          </details>
+        ) : null}
+        {step.decision ? (
+          <p>
+            <span className="text-muted-foreground">判断与下一步：</span>
+            {step.decision}
           </p>
         ) : null}
         {step.prediction_prompt ? (
@@ -189,6 +226,7 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
   }
 
   const { pack, steps, nodes, pack_nodes, edges } = detail;
+  const writeup = isWriteupV2(pack.report);
   const graphNodes = nodes.map((n) => {
     const pn = pack_nodes.find((p) => p.node_id === n.id);
     return { ...n, role: pn?.role, step_nos: pn?.step_nos };
@@ -239,6 +277,8 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
         {pack.error ? <p className="mt-1 text-destructive text-xs">失败原因：{pack.error}</p> : null}
         {pack.review_notes ? <p className="mt-1 text-xs">审阅备注：{pack.review_notes}</p> : null}
       </header>
+
+      {writeup && pack.report ? <ReportOverview report={pack.report} /> : null}
 
       <Card>
         <CardHeader className="pb-2">
