@@ -39,7 +39,15 @@ func kbTestPassA(n int) kbPassA {
 			ActivityIDs: []int64{int64(i)}, IsKeyStep: i <= 2,
 		})
 	}
-	return kbPassA{Title: "测试知识包", Summary: "主线", Steps: steps}
+	return kbPassA{
+		Title: "测试知识包", Summary: "主线",
+		Report: db.KBPackReport{
+			Goal:       "拿到测试 flag",
+			Plan:       []string{"侦察", "注入", "取数"},
+			Conclusion: "完成",
+		},
+		Steps: steps,
+	}
 }
 
 func kbTestPassB() kbPassB {
@@ -97,6 +105,33 @@ func TestKBBuildPackExtractionHappy(t *testing.T) {
 	}
 	if len(warnings) == 0 {
 		t.Fatalf("expected at least one granularity warning")
+	}
+}
+
+func TestKBBuildRejectsMissingReport(t *testing.T) {
+	passA := kbTestPassA(6)
+	passA.Report = db.KBPackReport{}
+	_, _, err := kbBuildPackExtraction(kbBuildInput{
+		TaskName: "测试题", Category: "web", Existing: map[string]db.KBNode{},
+		ActivityIDs: map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true},
+		Redactor:    kbTestRedactor(),
+	}, passA, kbTestPassB())
+	if err == nil || !strings.Contains(err.Error(), "report") {
+		t.Fatalf("expected report error, got %v", err)
+	}
+}
+
+func TestKBBuildKeepsReport(t *testing.T) {
+	ex, _, err := kbBuildPackExtraction(kbBuildInput{
+		TaskName: "测试题", Category: "web", Existing: map[string]db.KBNode{},
+		ActivityIDs: map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true},
+		Redactor:    kbTestRedactor(),
+	}, kbTestPassA(6), kbTestPassB())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ex.Report.Goal == "" || len(ex.Report.Plan) != 3 {
+		t.Fatalf("report lost: %+v", ex.Report)
 	}
 }
 
