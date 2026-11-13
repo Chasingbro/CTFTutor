@@ -188,6 +188,79 @@ func TestKBPublishIssuesV2StillFlagsBearerInStep(t *testing.T) {
 	}
 }
 
+// kbNodeScanTeaching 造一份 teaching 完整、可用于发布校验的节点内容。
+func kbNodeScanTeaching(def string, proc []string, recognition string) json.RawMessage {
+	raw, _ := json.Marshal(db.KBTeaching{
+		Definition:  def,
+		Recognition: []string{recognition},
+		Procedure:   proc,
+		Tools:       []string{"curl"},
+		Pitfalls:    []string{"编码不一致导致回显判断错位"},
+	})
+	return raw
+}
+
+// teaching 是 JSON：definition 里的 "flag{" 与 procedure 独立项 "}" 属于不同字段，
+// 逐字段扫描后不得拼成 flag 形态。
+func TestKBPublishIssuesV2DoesNotCrossJoinTeachingFields(t *testing.T) {
+	report, _ := json.Marshal(db.KBPackReport{
+		Goal:       "读取 robots.txt 后找到备份目录并拿到 flag",
+		Plan:       []string{"端口与目录枚举", "尝试失败路径并记录", "读取备份文件"},
+		Conclusion: "备份目录未做访问控制，直接读到 flag",
+	})
+	detail := &db.KBPackDetail{
+		Pack: db.KBPack{PromptVersion: kbPromptVersion, Report: report},
+		Steps: []db.KBStep{{
+			StepNo: 1, ActivityIDs: []int64{1}, Folded: true,
+			LogFull: "HTTP/1.1 404 Not Found",
+		}},
+		Nodes: []db.KBNode{{
+			ID: "concept-field-boundary", Name: "字段边界", Kind: db.KBKindConcept,
+			Teaching: kbNodeScanTeaching("命中 flag{ 作为判据", []string{"准备字典", "发送请求", "}"}, "响应体回显可控"),
+		}},
+		PackNodes: []db.KBPackNode{{
+			NodeID: "concept-field-boundary", Role: "introduced",
+			Evidence: json.RawMessage(`{"activity_ids":[1]}`),
+		}},
+	}
+	issues := kbPublishIssues(detail, kbTestRedactor(), map[int64]bool{1: true})
+	if joined := strings.Join(issues, " "); strings.Contains(joined, "未脱敏") {
+		t.Fatalf("teaching fields should be scanned separately: %v", issues)
+	}
+}
+
+// 逐字段扫描不能放过单字段内真实的 flag 形态。
+func TestKBPublishIssuesV2StillFlagsFlagInTeachingField(t *testing.T) {
+	report, _ := json.Marshal(db.KBPackReport{
+		Goal:       "读取 robots.txt 后找到备份目录并拿到 flag",
+		Plan:       []string{"端口与目录枚举", "尝试失败路径并记录", "读取备份文件"},
+		Conclusion: "备份目录未做访问控制，直接读到 flag",
+	})
+	detail := &db.KBPackDetail{
+		Pack: db.KBPack{PromptVersion: kbPromptVersion, Report: report},
+		Steps: []db.KBStep{{
+			StepNo: 1, ActivityIDs: []int64{1}, Folded: true,
+			LogFull: "HTTP/1.1 404 Not Found",
+		}},
+		Nodes: []db.KBNode{{
+			ID: "concept-real-flag", Name: "真实 flag", Kind: db.KBKindConcept,
+			Teaching: kbNodeScanTeaching("提交 flag{abc123} 通过", []string{"准备字典", "发送请求", "读取响应"}, "响应体含目标串"),
+		}},
+		PackNodes: []db.KBPackNode{{
+			NodeID: "concept-real-flag", Role: "introduced",
+			Evidence: json.RawMessage(`{"activity_ids":[1]}`),
+		}},
+	}
+	issues := kbPublishIssues(detail, kbTestRedactor(), map[int64]bool{1: true})
+	joined := strings.Join(issues, " ")
+	if !strings.Contains(joined, "节点 concept-real-flag 未脱敏") {
+		t.Fatalf("real flag in a teaching field should still be blocked: %v", issues)
+	}
+	if n := strings.Count(joined, "未脱敏"); n != 1 {
+		t.Fatalf("hit should be reported once, got %d: %v", n, issues)
+	}
+}
+
 func TestKBStepInputFromPatchPreservesWriteupFields(t *testing.T) {
 	old := &db.KBStep{
 		Goal: "old goal", Command: "old cmd", LogFull: "old log", LogTruncated: true,

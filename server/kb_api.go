@@ -355,8 +355,13 @@ func kbPublishIssues(detail *db.KBPackDetail, red *kbRedactor, validActs map[int
 				issues = append(issues, "节点 "+n.ID+" 缺少证据")
 			}
 		}
-		if hits := red.Scan(n.Name + " " + string(n.Teaching)); len(hits) > 0 {
-			issues = append(issues, "节点 "+n.ID+" 未脱敏："+strings.Join(hits, "、"))
+		// teaching 是 JSON，整段扫描会让前一字段末尾的 "flag{" 与后一字段的 "}"
+		// 拼成假命中；解析后逐字段扫描，命中只报一次。
+		for _, text := range kbNodeScanTexts(n) {
+			if hits := red.Scan(text); len(hits) > 0 {
+				issues = append(issues, "节点 "+n.ID+" 未脱敏："+strings.Join(hits, "、"))
+				break
+			}
 		}
 	}
 	for _, e := range detail.Edges {
@@ -366,6 +371,19 @@ func kbPublishIssues(detail *db.KBPackDetail, red *kbRedactor, validActs map[int
 	}
 	issues = append(issues, kbWriteupPublishIssues(detail, red)...)
 	return issues
+}
+
+// kbNodeScanTexts 取节点中参与脱敏复查的自然语言字段。teaching 先解析再取，
+// examples 只有编号与数字，不参与扫描。
+func kbNodeScanTexts(n db.KBNode) []string {
+	t := db.NormalizeKBTeaching(db.ParseKBTeaching(n.Teaching))
+	texts := make([]string, 0, 6+len(t.Recognition)+len(t.Procedure)+len(t.Tools)+len(t.Pitfalls))
+	texts = append(texts, n.Name, t.Definition)
+	texts = append(texts, t.Recognition...)
+	texts = append(texts, t.Procedure...)
+	texts = append(texts, t.Tools...)
+	texts = append(texts, t.Pitfalls...)
+	return texts
 }
 
 // kbWriteupPublishIssues 是 v2 知识包的 writeup 闸门：报告必填、日志必须带解读
