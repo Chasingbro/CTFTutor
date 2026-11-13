@@ -332,8 +332,12 @@ func kbPublishIssues(detail *db.KBPackDetail, red *kbRedactor, validActs map[int
 				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 引用了子图外的概念 "+c)
 			}
 		}
-		if hits := red.Scan(st.Title + " " + st.Observation + " " + st.Hypothesis + " " + st.Action + " " + st.Result + " " + st.PredictionPrompt + " " + st.PredictionAnswer); len(hits) > 0 {
-			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 未脱敏："+strings.Join(hits, "、"))
+		// 逐字段扫描：拼接相邻字段会在边界处造出假命中（如 "token=" + 中文解读）。
+		for _, text := range []string{st.Title, st.Observation, st.Hypothesis, st.Action, st.Result, st.PredictionPrompt, st.PredictionAnswer} {
+			if hits := red.Scan(text); len(hits) > 0 {
+				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 未脱敏："+strings.Join(hits, "、"))
+				break
+			}
 		}
 	}
 	role := map[string]string{}
@@ -410,17 +414,22 @@ func kbWriteupPublishIssues(detail *db.KBPackDetail, red *kbRedactor) []string {
 				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 纯推理步骤缺少目的或判断")
 			}
 		}
-		if hits := red.Scan(st.Goal + " " + st.Command + " " + st.LogFull + " " + st.Decision); len(hits) > 0 {
-			issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 未脱敏："+strings.Join(hits, "、"))
+		for _, text := range []string{st.Goal, st.Command, st.LogFull, st.Decision} {
+			if hits := red.Scan(text); len(hits) > 0 {
+				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 未脱敏："+strings.Join(hits, "、"))
+				break
+			}
 		}
 		for _, f := range st.LogFindings {
-			if hits := red.Scan(f.Line + " " + f.Meaning); len(hits) > 0 {
-				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的日志解读未脱敏："+strings.Join(hits, "、"))
+			for _, text := range []string{f.Line, f.Meaning} {
+				if hits := red.Scan(text); len(hits) > 0 {
+					issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 的日志解读未脱敏："+strings.Join(hits, "、"))
+					break
+				}
 			}
 		}
 	}
-	raw, _ := json.Marshal(report)
-	if hits := red.Scan(string(raw)); len(hits) > 0 {
+	if hits := kbScanPackTexts(red, nil, nil, nil, report, "", ""); len(hits) > 0 {
 		issues = append(issues, "报告未脱敏："+strings.Join(hits, "、"))
 	}
 	return issues

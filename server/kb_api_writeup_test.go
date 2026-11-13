@@ -123,6 +123,71 @@ func TestKBPublishIssuesV1Unchanged(t *testing.T) {
 	}
 }
 
+// 日志解读的 line 以 "token=" 结尾、meaning 以中文开头，拼接后会被误判成凭据赋值；
+// 逐字段扫描后不得再产生「凭据字段」类问题。
+func TestKBPublishIssuesV2DoesNotCrossJoinLogFindings(t *testing.T) {
+	report, _ := json.Marshal(db.KBPackReport{
+		Goal:       "读取 robots.txt 后找到备份目录并拿到 flag",
+		Plan:       []string{"端口与目录枚举", "尝试失败路径并记录", "读取备份文件"},
+		Conclusion: "备份目录未做访问控制，直接读到 flag",
+	})
+	detail := &db.KBPackDetail{
+		Pack: db.KBPack{PromptVersion: kbPromptVersion, Report: report},
+		Steps: []db.KBStep{{
+			StepNo: 1, ActivityIDs: []int64{1},
+			LogFull: "GET /api?token=",
+			LogFindings: []db.KBLogFinding{{
+				Line:    "token=",
+				Meaning: "正则没匹配到 user_token，需要看源码",
+			}},
+			Decision: "正则没匹配到 user_token，需要看源码",
+		}},
+	}
+	issues := kbPublishIssues(detail, kbTestRedactor(), map[int64]bool{1: true})
+	if joined := strings.Join(issues, " "); strings.Contains(joined, "凭据字段") {
+		t.Fatalf("field boundary should not be treated as a secret assignment: %v", issues)
+	}
+}
+
+// 报告 goal 里的 "flag{" 与另一字段里的 "}" 拼接后会被当成 flag 形态；
+// 逐字段扫描后不得再产生「包含 flag 形态」问题。
+func TestKBPublishIssuesV2DoesNotCrossJoinReportFields(t *testing.T) {
+	report, _ := json.Marshal(db.KBPackReport{
+		Goal:       "命中 flag{ 作为成功判据",
+		Plan:       []string{"端口与目录枚举", "尝试失败路径并记录", "读取备份文件"},
+		Conclusion: "备份目录未做访问控制，直接拿到目标文件}",
+	})
+	detail := &db.KBPackDetail{
+		Pack: db.KBPack{PromptVersion: kbPromptVersion, Report: report},
+	}
+	issues := kbWriteupPublishIssues(detail, kbTestRedactor())
+	if joined := strings.Join(issues, " "); strings.Contains(joined, "包含 flag 形态") {
+		t.Fatalf("report fields should be scanned separately: %v", issues)
+	}
+}
+
+// 真实的 Bearer 凭据仍必须在逐字段扫描下被拦住。
+func TestKBPublishIssuesV2StillFlagsBearerInStep(t *testing.T) {
+	report, _ := json.Marshal(db.KBPackReport{
+		Goal:       "读取 robots.txt 后找到备份目录并拿到 flag",
+		Plan:       []string{"端口与目录枚举", "尝试失败路径并记录", "读取备份文件"},
+		Conclusion: "备份目录未做访问控制，直接读到 flag",
+	})
+	detail := &db.KBPackDetail{
+		Pack: db.KBPack{PromptVersion: kbPromptVersion, Report: report},
+		Steps: []db.KBStep{{
+			StepNo: 1, ActivityIDs: []int64{1},
+			Command:  `curl -H "Authorization: Bearer abcdefghijklmnop" /api/me`,
+			LogFull:  "HTTP/1.1 200 OK",
+			Decision: "拿到当前用户信息，下一步换 id 试越权",
+		}},
+	}
+	issues := kbWriteupPublishIssues(detail, kbTestRedactor())
+	if joined := strings.Join(issues, " "); !strings.Contains(joined, "Bearer 凭据") {
+		t.Fatalf("real bearer credential should still be blocked: %v", issues)
+	}
+}
+
 func TestKBStepInputFromPatchPreservesWriteupFields(t *testing.T) {
 	old := &db.KBStep{
 		Goal: "old goal", Command: "old cmd", LogFull: "old log", LogTruncated: true,
