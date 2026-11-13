@@ -26,6 +26,47 @@ func TestKBPublishIssuesV2RequiresReportAndLogFinding(t *testing.T) {
 	}
 }
 
+func TestKBPublishIssuesV2ExemptsFoldedStepsFromLogGate(t *testing.T) {
+	report, _ := json.Marshal(db.KBPackReport{
+		Goal:       "读取 robots.txt 后找到备份目录并拿到 flag",
+		Plan:       []string{"端口与目录枚举", "尝试失败路径并记录", "读取备份文件"},
+		Conclusion: "备份目录未做访问控制，直接读到 flag",
+	})
+	detail := &db.KBPackDetail{
+		Pack: db.KBPack{PromptVersion: kbPromptVersion, Report: report},
+		Steps: []db.KBStep{{
+			StepNo: 1, ActivityIDs: []int64{1}, Folded: true,
+			LogFull: "HTTP/1.1 404 Not Found", LogFindings: nil, Decision: "",
+		}},
+	}
+	issues := kbPublishIssues(detail, kbTestRedactor(), map[int64]bool{1: true})
+	if len(issues) != 0 {
+		t.Fatalf("folded step should not trip the writeup gate: %v", issues)
+	}
+}
+
+func TestKBPublishIssuesV2StillBlocksUnfoldedLog(t *testing.T) {
+	report, _ := json.Marshal(db.KBPackReport{
+		Goal:       "读取 robots.txt 后找到备份目录并拿到 flag",
+		Plan:       []string{"端口与目录枚举", "尝试失败路径并记录", "读取备份文件"},
+		Conclusion: "备份目录未做访问控制，直接读到 flag",
+	})
+	detail := &db.KBPackDetail{
+		Pack: db.KBPack{PromptVersion: kbPromptVersion, Report: report},
+		Steps: []db.KBStep{{
+			StepNo: 1, ActivityIDs: []int64{1}, Folded: false,
+			LogFull: "HTTP/1.1 404 Not Found", LogFindings: nil, Decision: "",
+		}},
+	}
+	issues := kbPublishIssues(detail, kbTestRedactor(), map[int64]bool{1: true})
+	joined := strings.Join(issues, " ")
+	for _, want := range []string{"日志解读", "判断与下一步"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %v", want, issues)
+		}
+	}
+}
+
 func TestKBPublishIssuesV1Unchanged(t *testing.T) {
 	detail := &db.KBPackDetail{
 		Pack: db.KBPack{PromptVersion: "kb-extract-v1"},

@@ -392,7 +392,7 @@ func kbWriteupPublishIssues(detail *db.KBPackDetail, red *kbRedactor) []string {
 				break
 			}
 		}
-		if st.LogFull != "" {
+		if st.LogFull != "" && !st.Folded {
 			if len(st.LogFindings) == 0 {
 				issues = append(issues, "步骤 "+strconv.Itoa(st.StepNo)+" 有日志但缺少日志解读")
 			}
