@@ -138,6 +138,28 @@ func TestKBRenderPackMarkdownV2(t *testing.T) {
 	}
 }
 
+// 日志行以 token= 结尾时，整篇扫描会跨过换行把下一行拼成「键=值」，
+// 误判为凭据字段；逐行扫描不应跨行。
+func TestKBRenderPackMarkdownV2DoesNotCrossJoinLogLines(t *testing.T) {
+	red := newKBRedactor(db.ChallengeCard{})
+	report := db.KBPackReport{Goal: "拿到 flag", Plan: []string{"侦察"}}
+	rawReport, _ := json.Marshal(report)
+	p := db.KBPack{ID: 1, TaskID: 2, Version: 1, Title: "SQL 注入", Report: rawReport}
+	detail := &db.KBPackDetail{Steps: []db.KBStep{{
+		StepNo: 1, Title: "抓 token",
+		LogFindings: []db.KBLogFinding{{Line: "token=", Meaning: "正则没匹配到 user_token，需要看源码"}},
+	}}}
+	out, err := kbRenderPackMarkdown(red, "题目 A", p, detail, nil)
+	if err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	for _, want := range []string{"\ntoken=\n", "解读：正则没匹配到 user_token，需要看源码"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in output:\n%s", want, out)
+		}
+	}
+}
+
 func TestKBMarkdownFence(t *testing.T) {
 	if got := kbMarkdownFence("no backticks"); got != "```" {
 		t.Fatalf("fence = %q, want triple backticks", got)

@@ -374,6 +374,23 @@ func kbNodeBullet(n db.KBNode) string {
 	return fmt.Sprintf("- %s（%s）— %s", kbNodeRef(n.ID, nil), label, def)
 }
 
+// kbScanRendered 逐行扫描渲染结果。整篇扫描会把换行两侧拼成一个词，
+// 上一行以 token= 结尾、下一行以内容开头时会误判为凭据赋值。
+// 字段在写入前已各自脱敏，按行扫描不会放过残留。
+func kbScanRendered(red *kbRedactor, out string) []string {
+	seen := map[string]bool{}
+	var hits []string
+	for _, line := range strings.Split(out, "\n") {
+		for _, h := range red.Scan(line) {
+			if !seen[h] {
+				seen[h] = true
+				hits = append(hits, h)
+			}
+		}
+	}
+	return hits
+}
+
 // kbRenderPackMarkdown 渲染单个知识包的 Obsidian 笔记。所有自然语言字段先脱敏，
 // 渲染后再扫一次；任何残留都视为导出失败，避免秘密落盘。
 func kbRenderPackMarkdown(red *kbRedactor, taskName string, p db.KBPack, d *db.KBPackDetail, nodeByID map[string]db.KBNode) (string, error) {
@@ -479,7 +496,7 @@ func kbRenderPackMarkdown(red *kbRedactor, taskName string, p db.KBPack, d *db.K
 	}
 	fmt.Fprintf(&b, "---\n\n节点总览：%s\n", "[[graph.html]]")
 	out := b.String()
-	if hits := red.Scan(out); len(hits) > 0 {
+	if hits := kbScanRendered(red, out); len(hits) > 0 {
 		return "", fmt.Errorf("导出内容仍含敏感信息（%s）", strings.Join(hits, "、"))
 	}
 	return out, nil
@@ -652,7 +669,7 @@ func kbRenderPackMarkdownV2(red *kbRedactor, taskName string, p db.KBPack, d *db
 	}
 	fmt.Fprintf(&b, "---\n\n节点总览：%s\n", "[[graph.html]]")
 	out := b.String()
-	if hits := red.Scan(out); len(hits) > 0 {
+	if hits := kbScanRendered(red, out); len(hits) > 0 {
 		return "", fmt.Errorf("导出内容仍含敏感信息（%s）", strings.Join(hits, "、"))
 	}
 	return out, nil
@@ -732,7 +749,7 @@ func kbRenderNodeMarkdown(red *kbRedactor, n db.KBNode, examples []db.KBNodeExam
 		b.WriteString("\n")
 	}
 	out := b.String()
-	if hits := red.Scan(out); len(hits) > 0 {
+	if hits := kbScanRendered(red, out); len(hits) > 0 {
 		return "", fmt.Errorf("导出内容仍含敏感信息（%s）", strings.Join(hits, "、"))
 	}
 	return out, nil
