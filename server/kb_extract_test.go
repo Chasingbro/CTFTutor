@@ -247,12 +247,17 @@ func TestDecodeKBJSONToleratesFence(t *testing.T) {
 }
 
 func kbTestActivities() map[int64]db.TaskActivityFullRow {
+	// tool_use 行按生产形态构造：Input 为空，完整工具入参 JSON 放在 Detail，
+	// Summary 只是预览片段。
 	return map[int64]db.TaskActivityFullRow{
-		101: {ID: 101, Kind: "tool_use", Tool: "curl", Input: "curl -s 'http://10.10.10.5:8080/?id=1'"},
+		101: {ID: 101, Kind: "tool_use", Tool: "curl", Summary: `curl -s 'http://10.10.10.5…`,
+			Detail: `{"command":"curl -s 'http://10.10.10.5:8080/?id=1'"}`},
 		102: {ID: 102, Kind: "tool_result", Tool: "curl", Detail: "HTTP/1.1 200 OK\nYou have an error in your SQL syntax"},
-		103: {ID: 103, Kind: "tool_use", Tool: "curl", Input: "curl -s 'http://10.10.10.5:8080/?id=1 ORDER BY 3'"},
+		103: {ID: 103, Kind: "tool_use", Tool: "curl", Summary: `curl -s 'http://10.10.10.5…`,
+			Detail: `{"command":"curl -s 'http://10.10.10.5:8080/?id=1 ORDER BY 3'"}`},
 		104: {ID: 104, Kind: "tool_result", Tool: "curl", Detail: "HTTP/1.1 200 OK\nnormal page"},
-		105: {ID: 105, Kind: "tool_use", Tool: "curl", Input: "curl -s 'http://10.10.10.5:8080/?id=1 UNION SELECT 1,2,3'"},
+		105: {ID: 105, Kind: "tool_use", Tool: "curl", Summary: `curl -s 'http://10.10.10.5…`,
+			Detail: `{"command":"curl -s 'http://10.10.10.5:8080/?id=1 UNION SELECT 1,2,3'"}`},
 		106: {ID: 106, Kind: "tool_result", Tool: "curl", Detail: "HTTP/1.1 200 OK\n2 3"},
 	}
 }
@@ -311,6 +316,10 @@ func TestKBBuildAttachesLogAndVerifiesFindings(t *testing.T) {
 	st := ex.Steps[0]
 	if !strings.Contains(st.Command, "curl") || !strings.Contains(st.LogFull, "SQL syntax") {
 		t.Fatalf("log snapshot missing: %+v", st)
+	}
+	// 生产形态下命令来自 activity.detail 的完整工具入参，不能退化成 summary 预览。
+	if !strings.Contains(st.Command, "?id=1") {
+		t.Fatalf("command truncated to summary preview: %q", st.Command)
 	}
 	if len(st.LogFindings) != 1 || st.LogFindings[0].Meaning == "" {
 		t.Fatalf("verified finding missing: %+v", st.LogFindings)

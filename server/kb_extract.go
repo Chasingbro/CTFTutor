@@ -249,6 +249,26 @@ func kbPickActivity(in kbBuildInput, acts []int64, kind string, preferred int64)
 	return db.TaskActivityFullRow{}, false
 }
 
+// kbCommandFromJSON 从 tool_use 的完整入参里取可执行命令。真实轨迹把工具入参
+// 存在 activity.detail（如 {"command":"curl ..."}），metadata->>'input' 通常为空，
+// summary 只是约 200 字的预览，因此不能直接当命令用。非 JSON 或无匹配字段时返回空。
+func kbCommandFromJSON(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "{") {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(s), &obj); err != nil {
+		return ""
+	}
+	for _, key := range []string{"command", "cmd", "url"} {
+		if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func kbAttachStepTrace(in kbBuildInput, st kbStepDraft, acts []int64, red *kbRedactor) (string, string, bool, []db.KBLogFinding, int) {
 	if len(in.Activities) == 0 {
 		return "", "", false, nil, 0
@@ -258,7 +278,13 @@ func kbAttachStepTrace(in kbBuildInput, st kbStepDraft, acts []int64, red *kbRed
 	if row, ok := kbPickActivity(in, acts, "tool_use", st.CommandActivityID); ok {
 		raw := row.Input
 		if strings.TrimSpace(raw) == "" {
+			raw = row.Detail
+		}
+		if strings.TrimSpace(raw) == "" {
 			raw = row.Summary
+		}
+		if cmd := kbCommandFromJSON(raw); cmd != "" {
+			raw = cmd
 		}
 		command, _ = kbClipRunes(red.Redact(kbCleanTrace(raw)), kbCommandMaxRunes)
 	}
