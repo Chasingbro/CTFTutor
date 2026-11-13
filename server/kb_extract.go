@@ -640,20 +640,18 @@ func kbBuildPackExtraction(in kbBuildInput, passA kbPassA, passB kbPassB) (db.KB
 	out.Title = red.Redact(truncateRunes(title, 160))
 	out.Summary = red.Redact(truncateRunes(summary, 800))
 
-	// 5) 报告决策链：步骤已重新编号，越界的 step_no 无法对应任何步骤。
-	validSteps := make(map[int]bool, len(out.Steps))
-	for _, s := range out.Steps {
-		validSteps[s.StepNo] = true
-	}
-	kept := make([]db.KBPackDecision, 0, len(report.Decisions))
+	// 5) 报告决策链：模型引用的是原始 step_no，需映射为重编号后的步骤号。
+	mapped := make([]db.KBPackDecision, 0, len(report.Decisions))
 	for _, d := range report.Decisions {
-		if validSteps[d.StepNo] {
-			kept = append(kept, d)
+		no, ok := stepNoMap[d.StepNo]
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf("报告决策链引用了不存在的步骤 %d，已丢弃", d.StepNo))
 			continue
 		}
-		warnings = append(warnings, fmt.Sprintf("报告决策链引用了不存在的步骤 %d，已丢弃", d.StepNo))
+		d.StepNo = no
+		mapped = append(mapped, d)
 	}
-	report.Decisions = kept
+	report.Decisions = mapped
 	out.Report = report
 
 	if hits := kbScanPackTexts(red, out.Steps, out.Nodes, out.Edges, out.Title, out.Summary); len(hits) > 0 {

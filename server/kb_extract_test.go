@@ -135,6 +135,34 @@ func TestKBBuildKeepsReport(t *testing.T) {
 	}
 }
 
+func TestKBBuildRemapsReportDecisionStepNo(t *testing.T) {
+	passA := kbTestPassA(6)
+	passA.Steps[1].StepNo = 20
+	passA.Report.Decisions = []db.KBPackDecision{
+		{StepNo: 20, Signal: "回显", Judgement: "注入", Choice: "UNION"},
+	}
+	passB := kbTestPassB()
+	// 原步骤 2 已改为 20，B 侧引用同步改写，保持节点证据成立。
+	passB.Nodes[0].StepNos = []int{20, 3}
+	passB.Nodes[1].StepNos = []int{20}
+	passB.Steps[0].StepNo = 20
+	acts := map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
+	existing := map[string]db.KBNode{"http-parsing": {ID: "http-parsing", Name: "HTTP 解析", Kind: db.KBKindConcept}}
+	ex, _, err := kbBuildPackExtraction(kbBuildInput{
+		TaskName: "测试题", Category: "web", Existing: existing,
+		ActivityIDs: acts, Redactor: kbTestRedactor(),
+	}, passA, passB)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(ex.Report.Decisions) != 1 {
+		t.Fatalf("expected one decision, got %+v", ex.Report.Decisions)
+	}
+	if ex.Report.Decisions[0].StepNo != 2 {
+		t.Fatalf("decision step_no not remapped: %+v", ex.Report.Decisions[0])
+	}
+}
+
 func TestKBBuildRejectsStepWithoutEvidence(t *testing.T) {
 	passA := kbTestPassA(4)
 	passA.Steps[1].ActivityIDs = []int64{999}
