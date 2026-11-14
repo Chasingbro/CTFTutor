@@ -1637,3 +1637,143 @@ ALTER TABLE kb_steps ADD COLUMN IF NOT EXISTS log_truncated BOOLEAN NOT NULL DEF
 ALTER TABLE kb_steps ADD COLUMN IF NOT EXISTS log_findings JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE kb_steps ADD COLUMN IF NOT EXISTS decision TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_kb_steps_pack ON kb_steps(pack_id, step_no);
+-- =====================================================================
+-- CTF2 平台接入（D2 spec §5，2026-11-14）
+-- 7 张表：账号/账本/出站调用/提交/MCP grant/入站调用/审计。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS platform_accounts (
+    id             BIGSERIAL PRIMARY KEY,
+    platform       TEXT NOT NULL DEFAULT 'ctf2' CHECK (platform IN ('ctf2')),
+    label          TEXT NOT NULL,
+    identity_kind  TEXT NOT NULL CHECK (identity_kind IN ('agent','pat')),
+    credential_enc TEXT NOT NULL DEFAULT '',
+    credential_ref TEXT NOT NULL DEFAULT '',
+    key_version    INT NOT NULL DEFAULT 1,
+    scopes         TEXT[] NOT NULL DEFAULT '{}',
+    allowed_tools  TEXT[] NOT NULL DEFAULT '{}',
+    quota          JSONB NOT NULL DEFAULT '{}',
+    status         TEXT NOT NULL DEFAULT 'unverified' CHECK (status IN ('unverified','ok','error','disabled')),
+    last_error_code TEXT NOT NULL DEFAULT '',
+    last_check_at  TIMESTAMPTZ,
+    created_by     BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (platform, label),
+    CHECK (credential_enc <> '' OR credential_ref <> '')
+);
+DROP TRIGGER IF EXISTS trg_platform_accounts_upd ON platform_accounts;
+CREATE TRIGGER trg_platform_accounts_upd BEFORE UPDATE ON platform_accounts
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS platform_challenges (
+    id             BIGSERIAL PRIMARY KEY,
+    account_id     BIGINT NOT NULL REFERENCES platform_accounts(id) ON DELETE CASCADE,
+    platform       TEXT NOT NULL DEFAULT 'ctf2',
+    source_kind    TEXT NOT NULL DEFAULT 'practice' CHECK (source_kind IN ('practice')),
+    practice_ground_id TEXT NOT NULL,
+    challenge_id   TEXT NOT NULL,
+    remote_key     TEXT NOT NULL UNIQUE,
+    raw_payload    JSONB NOT NULL,
+    payload_sha256 TEXT NOT NULL,
+    local_task_id  BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    alignment_status TEXT NOT NULL DEFAULT 'pending' CHECK (alignment_status IN ('aligned','pending','conflict','degraded')),
+    alignment      JSONB NOT NULL DEFAULT '{}',
+    suite_mode     TEXT NOT NULL DEFAULT 'unknown' CHECK (suite_mode IN ('single','any','all','unknown')),
+    submission_type TEXT NOT NULL DEFAULT 'unknown' CHECK (submission_type IN ('flag','choice','unknown')),
+    environment_id TEXT NOT NULL DEFAULT '',
+    environment_status TEXT NOT NULL DEFAULT '',
+    environment_urls JSONB NOT NULL DEFAULT '[]'::jsonb,
+    environment_expires_at TIMESTAMPTZ,
+    first_seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_platform_challenges_account ON platform_challenges(account_id, alignment_status);
+CREATE INDEX IF NOT EXISTS idx_platform_challenges_task ON platform_challenges(local_task_id);
+DROP TRIGGER IF EXISTS trg_platform_challenges_upd ON platform_challenges;
+CREATE TRIGGER trg_platform_challenges_upd BEFORE UPDATE ON platform_challenges
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS platform_runs (
+    id             BIGSERIAL PRIMARY KEY,
+    account_id     BIGINT REFERENCES platform_accounts(id) ON DELETE SET NULL,
+    operation      TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL DEFAULT '',
+    http_status    INT NOT NULL DEFAULT 0,
+    error_code     TEXT NOT NULL DEFAULT '',
+    retryable      BOOLEAN NOT NULL DEFAULT false,
+    retry_after_ms INT NOT NULL DEFAULT 0,
+    elapsed_ms     INT NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_platform_runs_account ON platform_runs(account_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_platform_runs_error ON platform_runs(error_code);
+
+CREATE TABLE IF NOT EXISTS platform_submissions (
+    id             BIGSERIAL PRIMARY KEY,
+    task_id        BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    platform_challenge_id BIGINT NOT NULL REFERENCES platform_challenges(id) ON DELETE RESTRICT,
+    sub_flag_id    TEXT NOT NULL DEFAULT '',
+    flag_hmac      TEXT NOT NULL,
+    flag_enc       TEXT NOT NULL DEFAULT '',
+    state          TEXT NOT NULL CHECK (state IN ('intent','approved','submitting','submitted','rejected','unknown','canceled')),
+    source         TEXT NOT NULL DEFAULT 'human' CHECK (source IN ('worker','human')),
+    requested_by   BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    approved_by    BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    approved_at    TIMESTAMPTZ,
+    idempotency_key TEXT NOT NULL,
+    platform_submission_id TEXT NOT NULL DEFAULT '',
+    attempt        INT NOT NULL DEFAULT 0,
+    accepted       BOOLEAN NOT NULL DEFAULT false,
+    is_solved      BOOLEAN NOT NULL DEFAULT false,
+    last_error_code TEXT NOT NULL DEFAULT '',
+    fail_count     INT NOT NULL DEFAULT 0,
+    retry_after_ms INT NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_platform_submissions_idem_active
+    ON platform_submissions(idempotency_key)
+    WHERE state IN ('intent','approved','submitting','submitted','unknown');
+CREATE INDEX IF NOT EXISTS idx_platform_submissions_task ON platform_submissions(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_platform_submissions_challenge ON platform_submissions(platform_challenge_id, state);
+DROP TRIGGER IF EXISTS trg_platform_submissions_upd ON platform_submissions;
+CREATE TRIGGER trg_platform_submissions_upd BEFORE UPDATE ON platform_submissions
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS mcp_grants (
+    id             BIGSERIAL PRIMARY KEY,
+    name           TEXT NOT NULL,
+    token_sha256   TEXT NOT NULL UNIQUE,
+    owner_id       BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    scopes         TEXT[] NOT NULL DEFAULT '{}',
+    expires_at     TIMESTAMPTZ,
+    revoked_at     TIMESTAMPTZ,
+    last_used_at   TIMESTAMPTZ,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS mcp_grant_calls (
+    id             BIGSERIAL PRIMARY KEY,
+    grant_id       BIGINT NOT NULL REFERENCES mcp_grants(id) ON DELETE CASCADE,
+    tool           TEXT NOT NULL,
+    args_sha256    TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL CHECK (status IN ('ok','error')),
+    error_code     TEXT NOT NULL DEFAULT '',
+    elapsed_ms     INT NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_grant_calls_grant ON mcp_grant_calls(grant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS platform_audit (
+    id             BIGSERIAL PRIMARY KEY,
+    event          TEXT NOT NULL CHECK (event IN ('flag_revealed','submission_result','submission_retry','manual_mark_submitted','manual_mark_failed','grant_revoked','account_disabled','circuit_break')),
+    actor_user_id  BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    ref_type       TEXT NOT NULL CHECK (ref_type IN ('submission','account','grant','challenge')),
+    ref_id         BIGINT NOT NULL,
+    detail         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_platform_audit_ref ON platform_audit(ref_type, ref_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_platform_audit_event ON platform_audit(event, created_at DESC);
