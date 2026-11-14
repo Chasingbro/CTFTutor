@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform/align"
 	"github.com/Autumn-27/artex/platform/ctf2"
 	"github.com/Autumn-27/artex/platform/credential"
 	"github.com/Autumn-27/artex/platform/gateway"
@@ -380,12 +382,157 @@ func platformErrCode(err error) string {
 	return "transport_error"
 }
 
+// ---------- 拉题与对齐预览（spec §7.2） ----------
+
+func (s *Server) pgPlatformPracticeList(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) || !s.requireOwner(w, r) {
+		return
+	}
+	if !s.pullEnabled() {
+		writeErr(w, 503, "拉题功能未启用")
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "账号 id 无效")
+		return
+	}
+	client, _, err := s.platformClient(id)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	limit := atoiDefault(r.URL.Query().Get("limit"), 100)
+	if limit < 1 || limit > 100 {
+		limit = 100
+	}
+	var pl ctf2.PracticeList
+	if err := s.platformGateway().Do(r.Context(), id, "user_get_practice_list", func() error {
+		var e error
+		pl, e = client.PracticeList(r.Context(), limit, r.URL.Query().Get("search"))
+		return e
+	}); err != nil {
+		writeErr(w, 502, "拉取练习场失败: "+platformErrCode(err))
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": pl.Items, "total": pl.Total})
+}
+
+func (s *Server) pgPlatformChallengeList(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) || !s.requireOwner(w, r) {
+		return
+	}
+	if !s.pullEnabled() {
+		writeErr(w, 503, "拉题功能未启用")
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "账号 id 无效")
+		return
+	}
+	ground := r.PathValue("ground")
+	client, _, err := s.platformClient(id)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	limit := atoiDefault(q.Get("limit"), 100)
+	if limit < 1 || limit > 100 {
+		limit = 100
+	}
+	cq := ctf2.ChallengeQuery{
+		Page: atoiDefault(q.Get("page"), 1), Limit: limit,
+		UnsolvedOnly: q.Get("unsolved_only") == "true" || q.Get("unsolved_only") == "1",
+		Category:     q.Get("category"), Difficulty: q.Get("difficulty"),
+	}
+	var page ctf2.ChallengePage
+	if err := s.platformGateway().Do(r.Context(), id, "user_get_practice_challenges", func() error {
+		var e error
+		page, e = client.PracticeChallenges(r.Context(), ground, cq)
+		return e
+	}); err != nil {
+		writeErr(w, 502, "拉取题目列表失败: "+platformErrCode(err))
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"items": page.Items, "page": page.Page, "page_size": page.PageSize,
+		"total": page.Total, "total_page": page.TotalPage,
+	})
+}
+
+func (s *Server) pgPlatformPullPreview(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) || !s.requireOwner(w, r) {
+		return
+	}
+	if !s.pullEnabled() {
+		writeErr(w, 503, "拉题功能未启用")
+		return
+	}
+	var req struct {
+		AccountID    int64                          `json:"account_id"`
+		Ground       string                         `json:"ground"`
+		ChallengeIDs []string                       `json:"challenge_ids"`
+		Overrides    map[string]map[string]string   `json:"overrides"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if req.AccountID <= 0 || req.Ground == "" || len(req.ChallengeIDs) == 0 {
+		writeErr(w, 400, "account_id / ground / challenge_ids 不能为空")
+		return
+	}
+	client, _, err := s.platformClient(req.AccountID)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	items := []map[string]any{}
+	for _, cid := range req.ChallengeIDs {
+		var ch ctf2.Challenge
+		if err := s.platformGateway().Do(r.Context(), req.AccountID, "user_get_practice_challenge", func() error {
+			var e error
+			ch, e = client.ChallengeDetail(r.Context(), req.Ground, cid)
+			return e
+		}); err != nil {
+			writeErr(w, 502, "拉取题目失败: "+platformErrCode(err))
+			return
+		}
+		raw, err := json.Marshal(ch)
+		if err != nil {
+			writeErr(w, 500, "序列化题目失败")
+			return
+		}
+		res := align.Evaluate(ch)
+		remoteKey := fmt.Sprintf("ctf2:%d:practice:%s:%s", req.AccountID, req.Ground, cid)
+		if ov, ok := req.Overrides[remoteKey]; ok {
+			res = align.ApplyOverride(res, ov)
+		}
+		pc, err := s.m.pg.UpsertPlatformChallenge(req.AccountID, req.Ground, ch, res, raw)
+		if err != nil {
+			writeErr(w, 500, "写对齐账本失败: "+err.Error())
+			return
+		}
+		items = append(items, map[string]any{
+			"remote_key": remoteKey, "title": ch.Name, "alignment": res,
+			"status": pc.AlignmentStatus, "local_task_id": pc.LocalTaskID,
+			"submission_type": res.SubmissionType, "suite_mode": res.SuiteMode,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"items": items})
+}
+
 func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/platform/accounts", s.pgListPlatformAccounts)
 	mux.HandleFunc("POST /api/platform/accounts", s.pgCreatePlatformAccount)
 	mux.HandleFunc("PUT /api/platform/accounts/{id}", s.pgUpdatePlatformAccount)
 	mux.HandleFunc("POST /api/platform/accounts/{id}/test", s.pgTestPlatformAccount)
 	mux.HandleFunc("POST /api/platform/accounts/{id}/disable", s.pgDisablePlatformAccount)
+	mux.HandleFunc("GET /api/platform/accounts/{id}/practice", s.pgPlatformPracticeList)
+	mux.HandleFunc("GET /api/platform/accounts/{id}/practice/{ground}/challenges", s.pgPlatformChallengeList)
+	mux.HandleFunc("POST /api/platform/pull/preview", s.pgPlatformPullPreview)
 }
 
 // 平台模块错误（不来自平台 API 的本地错误）。

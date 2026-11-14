@@ -20,6 +20,7 @@ import { useStoredSortPreference } from "@/lib/sort-preference";
 import type { DeleteTaskOptions, Task, TaskStatus } from "@/lib/types";
 
 import { ImportChallengesDialog } from "./import-challenges-dialog";
+import { ImportPlatformDialog } from "./import-platform-dialog";
 import { NewChallengeDialog } from "./new-challenge-dialog";
 
 /**
@@ -159,6 +160,7 @@ export default function CtfChallengesPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <ImportPlatformDialog onImported={() => void load()} />
           <ImportChallengesDialog onImported={() => void load()} />
           <NewChallengeDialog onCreated={() => void load()} />
           <Button variant="outline" size="icon" aria-label="刷新" onClick={() => void load()} disabled={loading}>

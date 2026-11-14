@@ -165,3 +165,114 @@ func TestAccountOwnerOnly(t *testing.T) {
 		t.Fatalf("trainee create account: %d", rec.Code)
 	}
 }
+
+func fakeCTF2Preview(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/open/v1/user/practice/g1/challenges/c1/":
+			json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{
+				"id": "c1", "name": "Blockchain 题", "category": "Blockchain", "difficulty": "简单",
+				"flag_completion_mode": "all", "has_container": true, "requires_running_target_for_submit": true,
+				"sub_flags": []map[string]any{{"id": "sf1", "index": 1, "points": 10, "is_solved": false, "earned_points": 0}},
+				"files":     []map[string]any{},
+			}})
+		case r.URL.Path == "/api/open/v1/user/practice/g1/challenges/":
+			if r.URL.Query().Get("page") != "2" || r.URL.Query().Get("limit") != "100" {
+				t.Errorf("pagination not passed: %v", r.URL.Query())
+			}
+			json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{
+				"items": []any{}, "page": 2, "page_size": 100, "total": 250, "total_page": 3,
+			}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+}
+
+func TestPreviewWritesLedgerAndPendsUnknown(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	seedPlatformKey(t, s)
+	if err := s.m.pg.SetSetting("platform.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.SetSetting("platform.pull_enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	fake := fakeCTF2Preview(t)
+	defer fake.Close()
+	s.platformBase = fake.URL
+	code, out := do("POST", "/api/platform/accounts", map[string]any{
+		"label": "pull-" + serverUniqueSuffix(), "identity_kind": "agent", "token": "tok",
+	})
+	if code != 200 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	acctID := int64(out["id"].(float64))
+	code, out = do("POST", "/api/platform/pull/preview", map[string]any{
+		"account_id": acctID, "ground": "g1", "challenge_ids": []string{"c1"},
+	})
+	if code != 200 {
+		t.Fatalf("preview: %d %v", code, out)
+	}
+	items, _ := out["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items=%v", out)
+	}
+	it := items[0].(map[string]any)
+	if it["status"] != "pending" {
+		t.Fatalf("unknown category must pend: %v", it)
+	}
+	var status string
+	var n int
+	if err := s.m.pg.QueryRow(`SELECT alignment_status FROM platform_challenges WHERE challenge_id='c1' AND account_id=$1`, acctID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "pending" {
+		t.Fatalf("ledger status=%s", status)
+	}
+	// 幂等：同 payload 再 preview 不新增行
+	code, _ = do("POST", "/api/platform/pull/preview", map[string]any{
+		"account_id": acctID, "ground": "g1", "challenge_ids": []string{"c1"},
+	})
+	if code != 200 {
+		t.Fatal(code)
+	}
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM platform_challenges WHERE challenge_id='c1' AND account_id=$1`, acctID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("preview not idempotent: n=%d err=%v", n, err)
+	}
+	// override 后预览变 aligned（应用在返回与账本写入上）
+	key := fmt.Sprintf("ctf2:%d:practice:g1:c1", acctID)
+	code, out = do("POST", "/api/platform/pull/preview", map[string]any{
+		"account_id": acctID, "ground": "g1", "challenge_ids": []string{"c1"},
+		"overrides": map[string]map[string]string{key: {"category": "web"}},
+	})
+	if code != 200 {
+		t.Fatalf("override preview: %d %v", code, out)
+	}
+	items, _ = out["items"].([]any)
+	if items[0].(map[string]any)["status"] != "aligned" {
+		t.Fatalf("override must align: %v", items[0])
+	}
+}
+
+func TestChallengeListPaginationPassthrough(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	seedPlatformKey(t, s)
+	_ = s.m.pg.SetSetting("platform.enabled", "1")
+	_ = s.m.pg.SetSetting("platform.pull_enabled", "1")
+	fake := fakeCTF2Preview(t)
+	defer fake.Close()
+	s.platformBase = fake.URL
+	code, out := do("POST", "/api/platform/accounts", map[string]any{
+		"label": "page-" + serverUniqueSuffix(), "identity_kind": "agent", "token": "tok",
+	})
+	if code != 200 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	acctID := int64(out["id"].(float64))
+	code, out = do("GET", fmt.Sprintf("/api/platform/accounts/%d/practice/g1/challenges?page=2&limit=100", acctID), nil)
+	if code != 200 || out["total"] != float64(250) || out["total_page"] != float64(3) {
+		t.Fatalf("pagination passthrough: %d %v", code, out)
+	}
+}
