@@ -533,6 +533,11 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/platform/accounts/{id}/practice", s.pgPlatformPracticeList)
 	mux.HandleFunc("GET /api/platform/accounts/{id}/practice/{ground}/challenges", s.pgPlatformChallengeList)
 	mux.HandleFunc("POST /api/platform/pull/preview", s.pgPlatformPullPreview)
+	mux.HandleFunc("POST /api/platform/pull/commit", s.pgPlatformPullCommit)
+	mux.HandleFunc("GET /api/tasks/{id}/platform", s.pgPlatformTaskSummary)
+	mux.HandleFunc("POST /api/platform/challenges/{id}/environment/start", s.pgPlatformEnvStart)
+	mux.HandleFunc("POST /api/platform/challenges/{id}/environment/extend", s.pgPlatformEnvExtend)
+	mux.HandleFunc("DELETE /api/platform/challenges/{id}/environment", s.pgPlatformEnvStop)
 }
 
 // 平台模块错误（不来自平台 API 的本地错误）。

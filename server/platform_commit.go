@@ -1,0 +1,458 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform/ctf2"
+)
+
+// ---------- commit 建题（spec §7.3） ----------
+
+type platformCommitReq struct {
+	RemoteKeys []string `json:"remote_keys"`
+	Mode       string   `json:"mode"`
+}
+
+func (s *Server) pgPlatformPullCommit(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) || !s.requireOwner(w, r) {
+		return
+	}
+	if !s.pullEnabled() {
+		writeErr(w, 503, "拉题功能未启用")
+		return
+	}
+	var req platformCommitReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if req.Mode != "solve" && req.Mode != "coach" {
+		writeErr(w, 400, "平台题只支持 solve/coach")
+		return
+	}
+	if len(req.RemoteKeys) == 0 {
+		writeErr(w, 400, "remote_keys 不能为空")
+		return
+	}
+	v, _ := viewerFrom(r)
+	created := []int64{}
+	rollback := func() {
+		for _, id := range created {
+			if _, err := s.m.DeleteTask(strconv.FormatInt(id, 10), DeleteTaskOptions{}); err != nil {
+				logf("platform commit rollback task %d: %v", id, err)
+			}
+		}
+	}
+	results := []map[string]any{}
+	for _, key := range req.RemoteKeys {
+		pc, err := s.m.pg.PlatformChallengeByRemoteKey(key)
+		if err != nil {
+			rollback()
+			writeErr(w, 404, "未知 remote_key")
+			return
+		}
+		if pc.AlignmentStatus != "aligned" {
+			rollback()
+			writeErr(w, 422, "存在未对齐字段，请先 override")
+			return
+		}
+		if pc.SubmissionType != "flag" {
+			rollback()
+			writeErr(w, 422, "v1 仅支持 flag 题")
+			return
+		}
+		if pc.LocalTaskID != 0 {
+			results = append(results, map[string]any{"remote_key": key, "task_id": pc.LocalTaskID, "idempotent": true})
+			continue
+		}
+		task, err := s.m.CreateTaskWithOptions(pc.DescriptionText(), pc.Goal(), db.TaskCreateOptions{Name: pc.Title()})
+		if err != nil {
+			rollback()
+			writeErr(w, 500, "建题失败: "+err.Error())
+			return
+		}
+		taskID := mustParseInt64(task.ID)
+		created = append(created, taskID)
+		card := pc.CardForCommit(req.Mode)
+		card.CheckpointTotal = 1
+		if err := s.m.pg.SetTaskChallengeMeta(taskID, &card, &req.Mode, &v.ID); err != nil {
+			rollback()
+			writeErr(w, 500, "写题目元数据失败: "+err.Error())
+			return
+		}
+		if err := s.downloadPlatformAttachments(r.Context(), taskID, pc); err != nil {
+			rollback()
+			writeErr(w, 502, "附件下载失败，已回滚: "+err.Error())
+			return
+		}
+		if err := s.m.pg.ReplaceCheckpoints(taskID, []db.Checkpoint{pc.PlatformCheckpoint()}); err != nil {
+			rollback()
+			writeErr(w, 500, "写 checkpoint 失败: "+err.Error())
+			return
+		}
+		if err := s.m.pg.LinkPlatformChallengeTask(pc.ID, taskID); err != nil {
+			rollback()
+			writeErr(w, 500, "更新账本失败: "+err.Error())
+			return
+		}
+		results = append(results, map[string]any{"remote_key": key, "task_id": taskID})
+	}
+	writeJSON(w, 200, map[string]any{"items": results})
+}
+
+// ---------- 附件 ----------
+
+type platformFileRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Mime string `json:"mime_type"`
+	Size int64  `json:"size"`
+}
+
+func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, pc db.PlatformChallenge) error {
+	var files []platformFileRef
+	if len(pc.RawPayloadFiles()) > 0 {
+		_ = json.Unmarshal(pc.RawPayloadFiles(), &files)
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	client, _, err := s.platformClient(pc.AccountID)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(s.dataDir, "files", strconv.FormatInt(taskID, 10))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	hc := &http.Client{Timeout: 60 * time.Second}
+	for _, f := range files {
+		var fd ctf2.FileDownload
+		if err := s.platformGateway().Do(ctx, pc.AccountID, "user_get_file_download", func() error {
+			var e error
+			fd, e = client.FileDownload(ctx, pc.PracticeGroundID, pc.ChallengeID, f.ID)
+			return e
+		}); err != nil {
+			return err
+		}
+		// 签名 URL 不再带 Authorization（5 分钟有效、与调用者绑定）。
+		resp, err := hc.Get(fd.URL)
+		if err != nil {
+			return err
+		}
+		data, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		resp.Body.Close()
+		if resp.StatusCode >= 400 || rerr != nil {
+			return fmt.Errorf("下载附件 %s 失败: status=%d", f.Name, resp.StatusCode)
+		}
+		sum := sha256.Sum256(data)
+		hexSum := hex.EncodeToString(sum[:])
+		name := sanitizeFileName(f.Name)
+		stored := filepath.Join(dir, hexSum[:16]+"-"+name)
+		if err := os.WriteFile(stored, data, 0o644); err != nil {
+			return err
+		}
+		if _, err := s.m.pg.AddChallengeFile(db.ChallengeFile{
+			TaskID: taskID, Filename: f.Name, SHA256: hexSum, SizeBytes: int64(len(data)),
+			Mime: f.Mime, Role: "material", StoredPath: stored,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sanitizeFileName(name string) string {
+	name = filepath.Base(strings.TrimSpace(name))
+	if name == "" || name == "." || name == ".." {
+		return "attachment"
+	}
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+// ---------- 环境生命周期（spec §7.4） ----------
+
+func (s *Server) pgPlatformEnvStart(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	pc, ok := s.platformChallengeForManager(w, r)
+	if !ok {
+		return
+	}
+	client, _, err := s.platformClient(pc.AccountID)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	ctx := r.Context()
+	var env ctf2.Environment
+	if err := s.platformGateway().Do(ctx, pc.AccountID, "user_post_environment_start", func() error {
+		var e error
+		env, e = client.EnvStart(ctx, pc.PracticeGroundID, pc.ChallengeID)
+		return e
+	}); err != nil {
+		writeErr(w, 502, "启动环境失败: "+platformErrCode(err))
+		return
+	}
+	// 轮询到 access_ready（最多 ~20s）。
+	for i := 0; i < 10 && !env.AccessReady; i++ {
+		select {
+		case <-ctx.Done():
+			writeErr(w, 499, "请求已取消")
+			return
+		case <-time.After(2 * time.Second):
+		}
+		var next ctf2.Environment
+		if err := s.platformGateway().Do(ctx, pc.AccountID, "user_get_environment", func() error {
+			var e error
+			next, e = client.EnvGet(ctx, pc.PracticeGroundID, pc.ChallengeID)
+			return e
+		}); err != nil {
+			writeErr(w, 502, "读取环境失败: "+platformErrCode(err))
+			return
+		}
+		env = next
+	}
+	expires := strings.TrimSpace(env.ExpiresAt)
+	if err := s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.AccessURLs, &expires); err != nil {
+		writeErr(w, 500, "保存环境失败: "+err.Error())
+		return
+	}
+	if env.AccessReady && pc.LocalTaskID > 0 {
+		if err := s.applyPlatformConnection(pc, env); err != nil {
+			writeErr(w, 409, err.Error())
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"environment": env})
+}
+
+// applyPlatformConnection 先逐 host 登记 scope，再写卡（R7 裁定：失败只会多登记 scope）。
+func (s *Server) applyPlatformConnection(pc db.PlatformChallenge, env ctf2.Environment) error {
+	mainURL, hosts, err := parseAccessHosts(env.AccessURLs)
+	if err != nil {
+		return err
+	}
+	if mainURL == "" {
+		return fmt.Errorf("环境未提供可用的 http 地址")
+	}
+	card, _, _, err := s.m.pg.TaskChallengeMeta(pc.LocalTaskID)
+	if err != nil {
+		return err
+	}
+	if card.DispatchedAt != "" && card.ConnectionInfo != mainURL {
+		return fmt.Errorf("已派发任务的环境地址变更，请完成或软删重建")
+	}
+	as := s.m.Assets()
+	if as == nil {
+		return fmt.Errorf("asset store 未启用")
+	}
+	for _, h := range hosts {
+		if _, err := as.AddAgentScope(pc.LocalTaskID, h.kind, h.value, "ctf2 env "+env.EnvironmentID, "manual"); err != nil {
+			return fmt.Errorf("登记 scope %s 失败: %w", h.value, err)
+		}
+	}
+	card.ConnectionInfo = mainURL
+	if err := s.m.pg.SetTaskChallengeMeta(pc.LocalTaskID, &card, nil, nil); err != nil {
+		return fmt.Errorf("写卡失败: %w", err)
+	}
+	return nil
+}
+
+type scopeHost struct{ kind, value string }
+
+// parseAccessHosts 从 access_urls 提取主 URL 与逐 host 登记项；CIDR/通配直接拒绝。
+func parseAccessHosts(accessURLs []string) (string, []scopeHost, error) {
+	var mainURL string
+	hosts := []scopeHost{}
+	seen := map[string]bool{}
+	for _, raw := range accessURLs {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		host := ""
+		switch {
+		case strings.HasPrefix(u, "http://"), strings.HasPrefix(u, "https://"):
+			parsed, err := url.Parse(u)
+			if err != nil || parsed.Hostname() == "" {
+				return "", nil, fmt.Errorf("无法解析地址: %s", u)
+			}
+			host = parsed.Hostname()
+			if mainURL == "" {
+				mainURL = u
+			}
+		case strings.HasPrefix(u, "nc://"):
+			parsed, err := url.Parse(u)
+			if err != nil || parsed.Hostname() == "" {
+				return "", nil, fmt.Errorf("无法解析 nc 地址: %s", u)
+			}
+			host = parsed.Hostname()
+		default:
+			// "nc host port" 或裸 host:port
+			fields := strings.Fields(u)
+			hp := u
+			if len(fields) >= 2 && fields[0] == "nc" {
+				hp = fields[1]
+			}
+			h, _, err := net.SplitHostPort(hp)
+			if err != nil {
+				h = hp
+			}
+			host = h
+		}
+		if host == "" || strings.ContainsAny(host, "*/") {
+			return "", nil, fmt.Errorf("环境地址必须是精确 host（禁 CIDR/通配）: %s", u)
+		}
+		kind := "subdomain"
+		if net.ParseIP(host) != nil {
+			kind = "ip"
+		}
+		if !seen[host] {
+			seen[host] = true
+			hosts = append(hosts, scopeHost{kind: kind, value: host})
+		}
+	}
+	return mainURL, hosts, nil
+}
+
+func (s *Server) pgPlatformEnvExtend(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	pc, ok := s.platformChallengeForManager(w, r)
+	if !ok {
+		return
+	}
+	client, _, err := s.platformClient(pc.AccountID)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	var env ctf2.Environment
+	if err := s.platformGateway().Do(r.Context(), pc.AccountID, "user_post_environment_extend", func() error {
+		var e error
+		env, e = client.EnvExtend(r.Context(), pc.PracticeGroundID, pc.ChallengeID)
+		return e
+	}); err != nil {
+		writeErr(w, 502, "续期失败: "+platformErrCode(err))
+		return
+	}
+	expires := strings.TrimSpace(env.ExpiresAt)
+	_ = s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.AccessURLs, &expires)
+	writeJSON(w, 200, map[string]any{"environment": env})
+}
+
+func (s *Server) pgPlatformEnvStop(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	pc, ok := s.platformChallengeForManager(w, r)
+	if !ok {
+		return
+	}
+	if pc.LocalTaskID > 0 {
+		card, _, _, err := s.m.pg.TaskChallengeMeta(pc.LocalTaskID)
+		if err == nil && card.DispatchedAt != "" {
+			writeErr(w, 409, "任务已派发，停止环境会使地址失效；请完成或软删重建")
+			return
+		}
+	}
+	client, _, err := s.platformClient(pc.AccountID)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.platformGateway().Do(r.Context(), pc.AccountID, "user_delete_environment", func() error {
+		return client.EnvStop(r.Context(), pc.PracticeGroundID, pc.ChallengeID)
+	}); err != nil {
+		writeErr(w, 502, "停止环境失败: "+platformErrCode(err))
+		return
+	}
+	_ = s.m.pg.UpdatePlatformEnvironment(pc.ID, "", "stopped", nil, nil)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// platformChallengeForManager 加载账本行并校验 owner/coach 权限。
+func (s *Server) platformChallengeForManager(w http.ResponseWriter, r *http.Request) (db.PlatformChallenge, bool) {
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "平台题 id 无效")
+		return db.PlatformChallenge{}, false
+	}
+	pc, err := s.m.pg.PlatformChallengeByID(id)
+	if err != nil {
+		writeErr(w, 404, "平台题不存在")
+		return db.PlatformChallenge{}, false
+	}
+	if pc.LocalTaskID == 0 || !s.isChallengeManager(r, pc.LocalTaskID) {
+		writeErr(w, 404, "任务不存在")
+		return db.PlatformChallenge{}, false
+	}
+	return pc, true
+}
+
+// ---------- 任务平台摘要 ----------
+
+func (s *Server) pgPlatformTaskSummary(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	taskID := mustParseInt64(task.ID)
+	if !s.isChallengeManager(r, taskID) {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
+	pc, found, err := s.m.pg.PlatformChallengeByTask(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !found {
+		writeErr(w, 404, "该任务不是平台题")
+		return
+	}
+	var urls []string
+	_ = json.Unmarshal(pc.EnvironmentURLs, &urls)
+	writeJSON(w, 200, map[string]any{
+		"challenge_id": pc.ChallengeID, "remote_key": pc.RemoteKey,
+		"title": pc.Title(), "suite_mode": pc.SuiteMode, "status": pc.AlignmentStatus,
+		"environment": map[string]any{
+			"id": pc.EnvironmentID, "status": pc.EnvironmentStatus, "urls": urls,
+		},
+	})
+}
+
+func logf(format string, args ...any) {
+	// 平台路径的日志只写非敏感上下文（题目 id、错误码）。
+	log.Printf("[platform] "+format, args...)
+}

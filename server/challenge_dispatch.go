@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -116,6 +117,13 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
 	if mode != challengeModeSolve && mode != challengeModeCoach {
 		writeErr(w, http.StatusConflict, "只有 solve / coach 题目可以派发")
 		return
+	}
+	// 平台容器题：环境必须先 ready 且卡上地址与账本当前环境一致（spec §7.4.1）。
+	if pc, found, perr := s.m.pg.PlatformChallengeByTask(taskID); perr == nil && found && pc.HasContainer() {
+		if strings.TrimSpace(card.ConnectionInfo) == "" || !pc.ConnectionInfoMatches(card.ConnectionInfo) {
+			writeErr(w, http.StatusConflict, "平台容器题需先启动环境并写入最新靶机地址")
+			return
+		}
 	}
 	lifecycle := task.lifecycleSnapshot()
 	switch {
