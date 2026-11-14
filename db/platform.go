@@ -82,6 +82,73 @@ func (d *DB) PlatformAccountCount() (int, error) {
 	return n, err
 }
 
+type PlatformAccountRow struct {
+	ID            int64  `json:"id"`
+	Label         string `json:"label"`
+	IdentityKind  string `json:"identity_kind"`
+	Status        string `json:"status"`
+	LastErrorCode string `json:"last_error_code"`
+}
+
+func (d *DB) ListPlatformAccounts() ([]PlatformAccountRow, error) {
+	rows, err := d.Query(`SELECT id,label,identity_kind,status,last_error_code FROM platform_accounts ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PlatformAccountRow{}
+	for rows.Next() {
+		var r PlatformAccountRow
+		if err := rows.Scan(&r.ID, &r.Label, &r.IdentityKind, &r.Status, &r.LastErrorCode); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) UpdatePlatformAccount(id int64, label, kind, enc, ref string) error {
+	_, err := d.Exec(`UPDATE platform_accounts SET label=$2, identity_kind=$3, credential_enc=$4, credential_ref=$5 WHERE id=$1`,
+		id, label, kind, enc, ref)
+	return err
+}
+
+func (d *DB) SetPlatformAccountCheck(id int64, status string, scopes, tools []string, quota string, errCode string) error {
+	if scopes == nil {
+		scopes = []string{}
+	}
+	if tools == nil {
+		tools = []string{}
+	}
+	if quota == "" {
+		quota = "{}"
+	}
+	_, err := d.Exec(`UPDATE platform_accounts SET status=$2, scopes=$3, allowed_tools=$4, quota=$5, last_error_code=$6, last_check_at=now() WHERE id=$1`,
+		id, status, scopes, tools, quota, errCode)
+	return err
+}
+
+func (d *DB) SetPlatformAccountStatus(id int64, status string) error {
+	_, err := d.Exec(`UPDATE platform_accounts SET status=$2 WHERE id=$1`, id, status)
+	return err
+}
+
+func (d *DB) InsertPlatformAudit(event string, actor int64, refType string, refID int64, detail string) error {
+	if detail == "" {
+		detail = "{}"
+	}
+	_, err := d.Exec(`INSERT INTO platform_audit(event, actor_user_id, ref_type, ref_id, detail)
+		VALUES ($1,NULLIF($2,0),$3,$4,$5)`, event, actor, refType, refID, detail)
+	return err
+}
+
+func (d *DB) InsertPlatformRun(accountID int64, operation string, httpStatus int, errorCode string, retryable bool, retryAfterMs, elapsedMs int) error {
+	_, err := d.Exec(`INSERT INTO platform_runs(account_id, operation, http_status, error_code, retryable, retry_after_ms, elapsed_ms)
+		VALUES (NULLIF($1,0),$2,$3,$4,$5,$6,$7)`, accountID, operation, httpStatus, errorCode, retryable, retryAfterMs, elapsedMs)
+	return err
+}
+
+
 func (d *DB) InsertPlatformSubmission(s PlatformSubmission) (int64, error) {
 	var id int64
 	err := d.QueryRow(`INSERT INTO platform_submissions(task_id,platform_challenge_id,sub_flag_id,flag_hmac,flag_enc,state,source,requested_by,idempotency_key)
