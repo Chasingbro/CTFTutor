@@ -1802,3 +1802,38 @@ rg -n "<本轮测试用高熵 flag>" data/transcripts/
 
 - 每个 Task 完成后跑受影响包测试再 commit；Task 间接口以各 Task 的 Interfaces 块为准，签名不一致先停下对齐再写。
 - M0/M1/M2 的真实平台验证步骤需要用户提供 CTF2 token 并人工操作，执行者不得自行索取或记录 token 到任何文件。
+
+---
+
+## 执行记录（2026-11-14）
+
+**状态：17/17 Task 已实现并提交**，分支 `feat/ctf2-integration`（base `12c259e`）。
+
+| Task | commit | 备注 |
+|---|---|---|
+| T1 7 表 DDL | e31056d | 全新库实测 partial unique 与幂等迁移 |
+| T2 credential | f02e6ab | AES-GCM+HKDF，密钥丢失 fail closed |
+| T3 ctf2 client | f1dfb67 | DTO 按 `user_openapi.json` 实测修正（`name` 字段、`{data,success}` 信封、无 `submission_type`） |
+| T4 gateway | 321dc5b | 熔断 60s、runs 记录 |
+| T5 align | 87bcb02 | 修复 override 共享 map 别名缺陷 |
+| T6 account API | 28fe771 | 开关 settings 直读；npm shim 失效改用 biome 直跑 |
+| T7 pull preview | 4c2aee7 | 修复同 payload override 不落账本 |
+| T8 probe 类型 | 8f3945a | Validate 白名单+纯函数 |
+| T9 commit/env | 2b98caa | probe JSON 需 `spec` 层（T13 修复）；先 scope 后写卡（R7） |
+| T10 详情卡 | 6f069f9 | 拉题弹窗接建题 |
+| T11 intent | cbb1621 | transcript post-append 脱敏（R8） |
+| T12 状态机 | 3918dc5 | 六分支矩阵、终态幂等/unknown 409 实测 |
+| T13 checkpoint/对账 | 9abd8ea | 平台分支不写 VerifiedFlag；旧通道 400 |
+| T14 审核 UI | 8e548b3 | trainee 只见自己的候选 |
+| T15/T16 入站 MCP | e1502c9 | 精确路径豁免回归、viewer 合成、5 工具、审计 |
+| T17 验收/文档 | 8de6fb1 + b2c37ae | 见下方验证结果 |
+
+**验证结果（实测）**
+
+- `go test ./platform/... ./probe/`：全绿；`server` 平台定向用例（账号/预览/commit/提交/审批/对账/MCP/grant/脱敏/派发 409）在全新库 `artex_test2` 全绿（22s）。
+- `server` 全量在全新库：6 个既有 Windows/证据文件用例失败（finding traffic ×5 `Access is denied`、`TestSkillRelPath`），与本改动无关。
+- 泄漏扫描（spec §11.2 #5 原样命令，含 `platform/`）：0 命中。
+- `go vet`、`tsc --noEmit`：通过。全量 `biome check` 受既有配置版本不兼容影响（CLI 2.6.7 vs schema 2.5.1），非本次引入。
+- 视觉与真实平台闭环：见收尾说明（视觉用静态导出+无头 Edge 验证；真实 CTF2 需用户 token）。
+
+**计划外裁定（已记入 SDD ledger）**：无 subagent 环境（串行执行）；`requireOwner` 新helper；`GetUser` 替代 `UserByID`；不新增 `platform.base_url` 设置键；`submission_type` 缺省按 flag；写卡与 scope 改为「先 scope 后写卡」；transcript 用工具返回前原子重写脱敏。
