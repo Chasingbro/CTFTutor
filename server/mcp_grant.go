@@ -17,7 +17,6 @@ import (
 
 var (
 	errGrantUnauthorized = errors.New("grant 无效")
-	errGrantScope        = errors.New("grant scope 不足")
 	errGrantRateLimited  = errors.New("grant 调用频率超限")
 	errInboundDisabled   = errors.New("入站 MCP 未启用")
 )
