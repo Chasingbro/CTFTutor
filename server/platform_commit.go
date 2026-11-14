@@ -444,7 +444,7 @@ func (s *Server) pgPlatformTaskSummary(w http.ResponseWriter, r *http.Request) {
 	var urls []string
 	_ = json.Unmarshal(pc.EnvironmentURLs, &urls)
 	writeJSON(w, 200, map[string]any{
-		"challenge_id": pc.ChallengeID, "remote_key": pc.RemoteKey,
+		"id": pc.ID, "challenge_id": pc.ChallengeID, "remote_key": pc.RemoteKey,
 		"title": pc.Title(), "suite_mode": pc.SuiteMode, "status": pc.AlignmentStatus,
 		"environment": map[string]any{
 			"id": pc.EnvironmentID, "status": pc.EnvironmentStatus, "urls": urls,

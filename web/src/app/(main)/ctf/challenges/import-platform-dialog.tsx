@@ -66,7 +66,9 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
   const [total, setTotal] = React.useState(0);
   const [selected, setSelected] = React.useState<Record<string, boolean>>({});
   const [previews, setPreviews] = React.useState<PreviewItem[]>([]);
-  const [busy, setBusy] = React.useState<"" | "load" | "preview">("");
+  const [mode, setMode] = React.useState("solve");
+  const [overrides, setOverrides] = React.useState<Record<string, { category?: string; difficulty?: string }>>({});
+  const [busy, setBusy] = React.useState<"" | "load" | "preview" | "commit">("");
   const [error, setError] = React.useState("");
 
   const reset = () => {
@@ -134,7 +136,7 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
     try {
       const res = await http<{ items: PreviewItem[] }>("/platform/pull/preview", {
         method: "POST",
-        body: JSON.stringify({ account_id: Number(accountID), ground, challenge_ids: ids }),
+        body: JSON.stringify({ account_id: Number(accountID), ground, challenge_ids: ids, overrides }),
       });
       setPreviews(res.items ?? []);
       toast.success("已写入对齐账本");
@@ -146,6 +148,30 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
   }
 
   const pendingCount = previews.filter((p) => p.status === "pending").length;
+
+  async function commit() {
+    const keys = previews.filter((p) => p.status === "aligned" && !p.local_task_id).map((p) => p.remote_key);
+    if (keys.length === 0) {
+      toast.error("没有可建题的已对齐题目（pending 需先 override）");
+      return;
+    }
+    setBusy("commit");
+    setError("");
+    try {
+      const res = await http<{ items: { task_id: number }[] }>("/platform/pull/commit", {
+        method: "POST",
+        body: JSON.stringify({ remote_keys: keys, mode }),
+      });
+      toast.success(`已建 ${res.items?.length ?? 0} 个任务`);
+      onImported();
+      setOpen(false);
+      reset();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "建题失败");
+    } finally {
+      setBusy("");
+    }
+  }
 
   return (
     <Dialog
@@ -276,6 +302,54 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
                   : ""}
               </div>
             ))}
+            {pendingCount > 0 ? (
+              <div className="flex flex-col gap-2 rounded border p-2">
+                {previews
+                  .filter((p) => p.status === "pending")
+                  .map((p) => (
+                    <div key={p.remote_key} className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="w-40 truncate">{p.title}</span>
+                      <Select
+                        value={overrides[p.remote_key]?.category ?? ""}
+                        onValueChange={(v) =>
+                          setOverrides((o) => ({ ...o, [p.remote_key]: { ...o[p.remote_key], category: v } }))
+                        }
+                      >
+                        <SelectTrigger className="h-7 w-28">
+                          <SelectValue placeholder="赛道" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {["web", "pwn", "rev", "crypto", "forensics", "misc"].map((c) => (
+                            <SelectItem key={c} value={c}>
+                              {c}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Select
+                        value={overrides[p.remote_key]?.difficulty ?? ""}
+                        onValueChange={(v) =>
+                          setOverrides((o) => ({ ...o, [p.remote_key]: { ...o[p.remote_key], difficulty: v } }))
+                        }
+                      >
+                        <SelectTrigger className="h-7 w-24">
+                          <SelectValue placeholder="难度" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {["easy", "medium", "hard"].map((d) => (
+                            <SelectItem key={d} value={d}>
+                              {d}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ))}
+                <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => void runPreview()}>
+                  应用 override 并重新预览
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -283,8 +357,17 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
           <Button variant="outline" onClick={() => setOpen(false)}>
             关闭
           </Button>
-          <Button disabled title="建题在 M1 里程碑接线">
-            建卡片（M1）
+          <Select value={mode} onValueChange={setMode}>
+            <SelectTrigger className="w-28">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="solve">AI 解题</SelectItem>
+              <SelectItem value="coach">指导</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button disabled={busy !== "" || pendingCount > 0 || previews.length === 0} onClick={() => void commit()}>
+            {busy === "commit" ? <Loader2 className="size-4 animate-spin" /> : null} 建卡片
           </Button>
         </DialogFooter>
       </DialogContent>
