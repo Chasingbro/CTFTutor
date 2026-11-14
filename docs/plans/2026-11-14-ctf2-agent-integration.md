@@ -1,6 +1,6 @@
 # CTFTutor 双向接入 CTF2（D2）实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 让 CTFTutor 作为外置 Agent 双向接入 CTF2：出站完成「拉题→建题→派发→解题→人工确认→提交→对账」闭环，入站提供 5 个只读 MCP 工具。
 
@@ -97,7 +97,7 @@ func enableSetting(t *testing.T, s *Server, key string)
 **Interfaces:**
 - Produces: `db.PlatformAccount{ID, Label, IdentityKind, CredentialEnc, CredentialRef, Status string; ...}`、`db.PlatformChallenge{...}`、`db.PlatformSubmission{ID, TaskID int64; State, FlagHMAC, FlagEnc, IdempotencyKey string; ...}`、常量 `SubStateIntent/Approved/Submitting/Submitted/Rejected/Unknown/Canceled`。
 
-- [ ] **Step 1: 写失败测试** `db/platform_test.go`
+- [x] **Step 1: 写失败测试** `db/platform_test.go`
 
 ```go
 package db
@@ -138,12 +138,12 @@ func TestSubmissionPartialUniqueIdempotency(t *testing.T) {
 
 测试辅助（同文件实现）：`openTestDB` 复用仓库现有测试 DB 打开方式（参照 `db` 包既有 `_test.go`）；`seedTask`/`seedPlatformChallenge`/`insertSubmission`/`mustExec` 为简短 SQL helper。
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `go test ./db/ -run TestPlatform -v`
 Expected: FAIL（表不存在）。
 
-- [ ] **Step 3: 追加 DDL**（`db/schema.sql` 末尾；完整列定义照 spec §5.1-5.7，关键约束如下）
+- [x] **Step 3: 追加 DDL**（`db/schema.sql` 末尾；完整列定义照 spec §5.1-5.7，关键约束如下）
 
 ```sql
 CREATE TABLE IF NOT EXISTS platform_accounts (
@@ -268,7 +268,7 @@ CREATE INDEX IF NOT EXISTS idx_platform_audit_ref ON platform_audit(ref_type, re
 
 触发器：照抄既有表的挂法（`grep -n 'set_updated_at' db/schema.sql` 取同样语句），给 `platform_accounts`/`platform_challenges`/`platform_submissions` 挂 `set_updated_at`；不要新建函数。
 
-- [ ] **Step 4: 写 `db/platform.go` 类型与最小 CRUD**
+- [x] **Step 4: 写 `db/platform.go` 类型与最小 CRUD**
 
 ```go
 package db
@@ -337,7 +337,7 @@ func (d *DB) InsertPlatformSubmission(s PlatformSubmission) (int64, error) {
 }
 ```
 
-- [ ] **Step 5: 跑测试 + commit**
+- [x] **Step 5: 跑测试 + commit**
 
 Run: `go test ./db/ -run 'TestPlatform|TestSubmissionPartial' -v` → PASS（test 库不可达时确认是 skip 而非 fail）。
 `git add db/schema.sql db/platform.go db/platform_test.go && git commit -m "feat(platform): add 7 platform tables and base CRUD"`
@@ -350,7 +350,7 @@ Run: `go test ./db/ -run 'TestPlatform|TestSubmissionPartial' -v` → PASS（tes
 **Interfaces:**
 - Produces: `type Box struct{...}`；`LoadOrCreateBox(keyDir string, hasAccounts bool) (*Box, error)`；`(*Box).Encrypt(plain string) (string, error)`；`(*Box).Decrypt(enc string) (string, error)`；`(*Box).FlagHMAC(flag string) string`。密文格式 `v1:<base64(nonce||ciphertext)>`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```go
 package credential
@@ -393,9 +393,9 @@ func TestFlagHMAC(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败** `go test ./platform/credential/ -v` → 编译失败（包不存在）。
+- [x] **Step 2: 跑测试确认失败** `go test ./platform/credential/ -v` → 编译失败（包不存在）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 ```go
 // Package credential 管理主密钥、AES-256-GCM 密文与 HKDF 派生的 flag HMAC。
@@ -486,8 +486,8 @@ func (b *Box) FlagHMAC(flag string) string {
 
 `golang.org/x/crypto` 若未在 go.mod：先 `go get golang.org/x/crypto@latest`（本机已配代理；若 Go 1.26 标准库已含 `crypto/hkdf`，优先用标准库并去掉 x/crypto 依赖）。
 
-- [ ] **Step 4: 跑测试** `go test ./platform/credential/ -v` → PASS。
-- [ ] **Step 5: Commit** `git add platform/credential go.mod go.sum && git commit -m "feat(platform): add credential box (AES-GCM + HKDF flag HMAC)"`
+- [x] **Step 4: 跑测试** `go test ./platform/credential/ -v` → PASS。
+- [x] **Step 5: Commit** `git add platform/credential go.mod go.sum && git commit -m "feat(platform): add credential box (AES-GCM + HKDF flag HMAC)"`
 
 ### Task 3: `platform/ctf2` 类型化客户端
 
@@ -497,7 +497,7 @@ func (b *Box) FlagHMAC(flag string) string {
 **Interfaces:**
 - Produces: `type Client struct{...}`；`New(baseURL, token string, hc *http.Client) *Client`；方法 `AgentMe(ctx) (AgentMe, error)`、`UserProfile(ctx) error`、`PracticeList(ctx, limit int, search string) (PracticeList, error)`、`PracticeChallenges(ctx, ground string, q ChallengeQuery) (ChallengePage, error)`、`ChallengeDetail(ctx, ground, id string) (Challenge, error)`、`SubmitFlag(ctx, ground, id string, flag, subFlagID string) (SubmitResult, error)`、`EnvStart/EnvGet/EnvExtend/EnvStop`；`type APIError struct{HTTPStatus int; Code, Message string; Retryable bool; RetryAfterMs int}`。
 
-- [ ] **Step 1: 写失败测试（fake httptest.Server）**
+- [x] **Step 1: 写失败测试（fake httptest.Server）**
 
 ```go
 package ctf2
@@ -552,9 +552,9 @@ func TestSubmitSendsConfirmationConstTrue(t *testing.T) {
 // 测试文件顶部 import "errors" 后直接用 errors.As(err, &ae)，不要自写封装。
 ```
 
-- [ ] **Step 2: 跑测试确认失败** `go test ./platform/ctf2/ -v` → 编译失败。
+- [x] **Step 2: 跑测试确认失败** `go test ./platform/ctf2/ -v` → 编译失败。
 
-- [ ] **Step 3: 实现 types.go + client.go**（核心）
+- [x] **Step 3: 实现 types.go + client.go**（核心）
 
 ```go
 package ctf2
@@ -738,8 +738,8 @@ func (c *Client) SubmitFlag(ctx context.Context, ground, id, flag, subFlagID str
 
 DTO 字段名以 `data/tasks/2071/i5264/user.json` 实际 schema 为准逐个核对（M0 事实验证的一部分），环境/附件接口同理补 `EnvStart/EnvGet/EnvExtend/EnvStop`（同 `do` 模式，M1 Task 9 使用前必须就位）。
 
-- [ ] **Step 4: 跑测试** `go test ./platform/ctf2/ -v` → PASS。
-- [ ] **Step 5: Commit** `git add platform/ctf2 && git commit -m "feat(platform): add typed ctf2 openapi client with error mapping"`
+- [x] **Step 4: 跑测试** `go test ./platform/ctf2/ -v` → PASS。
+- [x] **Step 5: Commit** `git add platform/ctf2 && git commit -m "feat(platform): add typed ctf2 openapi client with error mapping"`
 
 ### Task 4: `platform/gateway` 限流/熔断/runs 记录
 
@@ -750,7 +750,7 @@ DTO 字段名以 `data/tasks/2071/i5264/user.json` 实际 schema 为准逐个核
 - Consumes: `platform/ctf2.APIError`。
 - Produces: `type Recorder interface { RecordRun(ctx context.Context, r RunRecord) }`；`type RunRecord struct{AccountID int64; Operation, RequestSHA string; HTTPStatus int; ErrorCode string; Retryable bool; RetryAfterMs, ElapsedMs int}`；`type Gateway struct{...}`；`New(rec Recorder, now func() time.Time) *Gateway`；`(*Gateway).Do(ctx context.Context, accountID int64, op string, fn func() error) error`（内部：熔断检查→执行→记录 runs→更新熔断计数）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```go
 package gateway
@@ -787,8 +787,8 @@ func TestRecordsRunsAndOpensCircuit(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败** → 编译失败。
-- [ ] **Step 3: 实现**（核心逻辑）
+- [x] **Step 2: 跑测试确认失败** → 编译失败。
+- [x] **Step 3: 实现**（核心逻辑）
 
 ```go
 package gateway
@@ -864,8 +864,8 @@ func (g *Gateway) Do(ctx context.Context, accountID int64, op string, fn func() 
 }
 ```
 
-- [ ] **Step 4: 跑测试** `go test ./platform/gateway/ -v` → PASS。
-- [ ] **Step 5: Commit** `git add platform/gateway && git commit -m "feat(platform): add gateway circuit breaker and run recording"`
+- [x] **Step 4: 跑测试** `go test ./platform/gateway/ -v` → PASS。
+- [x] **Step 5: Commit** `git add platform/gateway && git commit -m "feat(platform): add gateway circuit breaker and run recording"`
 
 ### Task 5: `platform/align` 对齐纯函数
 
@@ -876,7 +876,7 @@ func (g *Gateway) Do(ctx context.Context, accountID int64, op string, fn func() 
 - Consumes: `platform/ctf2.Challenge`。
 - Produces: `type FieldStatus string`（`aligned/pending`）；`type Field struct{Raw any; Mapped any; Status FieldStatus; Reason string}`；`type Result struct{Fields map[string]Field; SuiteMode, SubmissionType string; Status string}`；`func Evaluate(ch ctf2.Challenge) Result`；`func ApplyOverride(r Result, ov map[string]string) Result`；`func CanonicalCategory(raw string) (string, bool)`（六赛道严格版，与 `server/challenge_import.go:68 canonicalCategory` 同源取值，不 import server）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```go
 package align
@@ -915,8 +915,8 @@ func TestSuiteModes(t *testing.T) {
 
 `challengeFixture(cat, diff string) ctf2.Challenge` 在测试文件内定义（Title/ID 等最小字段）。
 
-- [ ] **Step 2: 跑测试确认失败** → 编译失败。
-- [ ] **Step 3: 实现**（核心）
+- [x] **Step 2: 跑测试确认失败** → 编译失败。
+- [x] **Step 3: 实现**（核心）
 
 ```go
 // Package align 是平台字段 → 本地字段的纯函数映射；未知值进 pending，绝不静默归 misc。
@@ -1033,8 +1033,8 @@ func ApplyOverride(r Result, ov map[string]string) Result {
 }
 ```
 
-- [ ] **Step 4: 跑测试** `go test ./platform/align/ -v` → PASS。
-- [ ] **Step 5: Commit** `git add platform/align && git commit -m "feat(platform): add pure alignment ledger evaluation"`
+- [x] **Step 4: 跑测试** `go test ./platform/align/ -v` → PASS。
+- [x] **Step 5: Commit** `git add platform/align && git commit -m "feat(platform): add pure alignment ledger evaluation"`
 
 ### Task 6: 账号 API + 功能开关 + 平台设置页
 
@@ -1047,7 +1047,7 @@ func ApplyOverride(r Result, ov map[string]string) Result {
 - Consumes: Task 1 CRUD、Task 2 `credential.Box`、Task 3 client、Task 4 gateway、`db.GetSetting`（`db/settings.go:9`）。
 - Produces: `Server.platformDeps`（box/gateway 懒加载）、`Server.platformEnabled() bool`、路由 `GET/POST /api/platform/accounts`、`PUT /api/platform/accounts/{id}`、`POST .../test`、`POST .../disable`。
 
-- [ ] **Step 1: 写失败测试（server）**
+- [x] **Step 1: 写失败测试（server）**
 
 ```go
 func TestPlatformDisabledByDefault(t *testing.T) {
@@ -1076,8 +1076,8 @@ func TestAccountCreateEncryptsAndNeverEchoes(t *testing.T) {
 
 `doJSON`/`ownerToken`/`newTestServer`/`enableSetting` 参照 server 包既有测试 helper 风格补齐（无现成则在测试文件内实现最小版：httptest + `s.mux`、JWT 用 `s.issueToken` 既有函数）。
 
-- [ ] **Step 2: 跑测试确认失败** `go test ./server/ -run TestPlatform -v` → 404/编译失败。
-- [ ] **Step 3: 实现 account API 与开关**
+- [x] **Step 2: 跑测试确认失败** `go test ./server/ -run TestPlatform -v` → 404/编译失败。
+- [x] **Step 3: 实现 account API 与开关**
 
 ```go
 // server/platform_api.go（account 部分）
@@ -1144,9 +1144,9 @@ mux.HandleFunc("POST /api/platform/accounts/{id}/test", s.pgTestPlatformAccount)
 mux.HandleFunc("POST /api/platform/accounts/{id}/disable", s.pgDisablePlatformAccount)
 ```
 
-- [ ] **Step 4: 平台设置页 UI**（`web/src/app/(main)/ctf/platform/page.tsx`）：账号表格（label/kind/status/操作）、添加对话框（token `type="password"`）、测试/禁用按钮、grant 管理区占位（M3 Task 15 填）。导航入口加到 CTF 侧栏。`cd web && npm run check` 通过。
-- [ ] **Step 5: 跑测试 + UI 验收** `go test ./server/ -run TestPlatform -v` PASS；headless Edge 打开 `/ctf/platform` 截图确认无横向溢出、添加对话框可用。
-- [ ] **Step 6: Commit** `git add server/platform_api.go server/platform_api_test.go server/server.go web/src && git commit -m "feat(platform): add account api, feature switches and settings page"`
+- [x] **Step 4: 平台设置页 UI**（`web/src/app/(main)/ctf/platform/page.tsx`）：账号表格（label/kind/status/操作）、添加对话框（token `type="password"`）、测试/禁用按钮、grant 管理区占位（M3 Task 15 填）。导航入口加到 CTF 侧栏。`cd web && npm run check` 通过。
+- [x] **Step 5: 跑测试 + UI 验收** `go test ./server/ -run TestPlatform -v` PASS；headless Edge 打开 `/ctf/platform` 截图确认无横向溢出、添加对话框可用。
+- [x] **Step 6: Commit** `git add server/platform_api.go server/platform_api_test.go server/server.go web/src && git commit -m "feat(platform): add account api, feature switches and settings page"`
 
 ### Task 7: 拉题代理 + preview 对齐账本
 
@@ -1158,7 +1158,7 @@ mux.HandleFunc("POST /api/platform/accounts/{id}/disable", s.pgDisablePlatformAc
 - Consumes: Task 3 `PracticeList/PracticeChallenges/ChallengeDetail`、Task 5 `align.Evaluate/ApplyOverride`。
 - Produces: `db.UpsertPlatformChallenge(accountID int64, ch ctf2.Challenge, ground string, raw []byte) (db.PlatformChallenge, error)`；路由 `GET /api/platform/accounts/{id}/practice`、`GET .../practice/{ground}/challenges`、`POST /api/platform/pull/preview`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```go
 func TestPreviewWritesLedgerAndPendsUnknown(t *testing.T) {
@@ -1189,8 +1189,8 @@ func TestChallengeListPaginationPassthrough(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败** → 404。
-- [ ] **Step 3: 实现**
+- [x] **Step 2: 跑测试确认失败** → 404。
+- [x] **Step 3: 实现**
 
 ```go
 // preview 主体（server/platform_api.go）
@@ -1232,9 +1232,9 @@ func (s *Server) pgPlatformPullPreview(w http.ResponseWriter, r *http.Request) {
 
 `UpsertPlatformChallenge`：`remote_key` 冲突时比对 `payload_sha256`——相同则只更新 `last_seen_at` 返回既有行；不同且 `local_task_id` 非空 → `alignment_status='conflict'` 并返回差异（不自动改题）；本地任务已软删 → `degraded`（spec §7.2.5）。两个代理 GET 端点按 Task 3 query 透传并返回 `items/total/total_page`（练习场列表 `limit=100` + `total`，无 page——UI 显示「已取 M/共 N」）。
 
-- [ ] **Step 4: 跑测试** `go test ./server/ -run 'TestPreview|TestChallengeList' -v` → PASS。
-- [ ] **Step 5: 拉题弹窗 UI**：题库页「从 CTF2 拉题」按钮 → 练习场选择（含 M/N 提示）→ 题目勾选（分页）→ 对齐预览（pending 字段下拉 override）→ 确认（commit 在 Task 9 接线，本任务按钮 disabled 并标注）。`npm run check` + headless Edge 验收。
-- [ ] **Step 6: Commit** `git add server db web/src && git commit -m "feat(platform): add pull preview with alignment ledger and pagination"`
+- [x] **Step 4: 跑测试** `go test ./server/ -run 'TestPreview|TestChallengeList' -v` → PASS。
+- [x] **Step 5: 拉题弹窗 UI**：题库页「从 CTF2 拉题」按钮 → 练习场选择（含 M/N 提示）→ 题目勾选（分页）→ 对齐预览（pending 字段下拉 override）→ 确认（commit 在 Task 9 接线，本任务按钮 disabled 并标注）。`npm run check` + headless Edge 验收。
+- [x] **Step 6: Commit** `git add server db web/src && git commit -m "feat(platform): add pull preview with alignment ledger and pagination"`
 
 M0 出口：按 spec §14 用真实 CTF2 token 人工跑一次 whoami/拉题（用户在 UI 操作），失败走降级列。
 
@@ -1251,7 +1251,7 @@ M0 出口：按 spec §14 用真实 CTF2 token 人工跑一次 whoami/拉题（�
 **Interfaces:**
 - Produces: `probe.TypePlatformSubmission = "platform_submission"`；`probe.EvaluatePlatformSubmission(mode string, states map[string]string) bool`（mode=single/any/all；states 为 sub_flag_id→state，single 用键 `""`；`submitted` 才计通过）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```go
 package probe
@@ -1285,8 +1285,8 @@ func TestEvaluatePlatformSubmission(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败** `go test ./probe/ -run 'TestValidateAccepts|TestEvaluatePlatform' -v` → 编译失败。
-- [ ] **Step 3: 实现**
+- [x] **Step 2: 跑测试确认失败** `go test ./probe/ -run 'TestValidateAccepts|TestEvaluatePlatform' -v` → 编译失败。
+- [x] **Step 3: 实现**
 
 ```go
 // probe/platform_submission.go —— 纯函数，不查 DB、不联网；facts 由 server 层取好传入。
@@ -1315,8 +1315,8 @@ func EvaluatePlatformSubmission(mode string, states map[string]string) bool {
 
 `probe.go` 加常量 `TypePlatformSubmission = "platform_submission"` 并加入 Validate 白名单（五类型 case 后追加）。
 
-- [ ] **Step 4: 跑测试** `go test ./probe/ -v` → 全绿（含既有探针回归）。
-- [ ] **Step 5: Commit** `git add probe && git commit -m "feat(probe): add platform_submission type and pure evaluator"`
+- [x] **Step 4: 跑测试** `go test ./probe/ -v` → 全绿（含既有探针回归）。
+- [x] **Step 5: Commit** `git add probe && git commit -m "feat(probe): add platform_submission type and pure evaluator"`
 
 ### Task 9: commit 建题（含附件、回滚）+ 环境生命周期 + 派发前置校验
 
@@ -1329,7 +1329,7 @@ func EvaluatePlatformSubmission(mode string, states map[string]string) bool {
 - Consumes: `Manager.CreateTaskWithOptions/SetTaskChallengeMeta/DeleteTask/AddChallengeFile/ReplaceCheckpoints`（server 层编排）、Task 3 环境接口、Task 8 探针类型。
 - Produces: `POST /api/platform/pull/commit`、`POST /api/platform/challenges/{id}/environment/start|extend`、`DELETE .../environment`、`s.writePlatformConnectionInfo(taskID int64, pc db.PlatformChallenge) error`（受控例外）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```go
 func TestCommitBuildsTaskAndRollsBackOnFailure(t *testing.T) {
@@ -1356,8 +1356,8 @@ func TestScopeKindsOnlyIPOrSubdomain(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败** → 404/编译失败。
-- [ ] **Step 3: 实现 commit 编排**
+- [x] **Step 2: 跑测试确认失败** → 404/编译失败。
+- [x] **Step 3: 实现 commit 编排**
 
 ```go
 func (s *Server) pgPlatformPullCommit(w http.ResponseWriter, r *http.Request) {
@@ -1396,7 +1396,7 @@ func (s *Server) pgPlatformPullCommit(w http.ResponseWriter, r *http.Request) {
 
 `pc.PlatformCheckpoint()` 产出 `{ID:"platform", Title:"平台提交", Probe:{Type:"platform_submission", Spec:{platform_challenge_id, mode, sub_flag_ids}}}`（spec §7.3.2）。
 
-- [ ] **Step 4: 实现环境接口与平台专用写卡**
+- [x] **Step 4: 实现环境接口与平台专用写卡**
 
 ```go
 // 受控例外：仅平台题、未派发（card.DispatchedAt=="" 且引擎未启动）、写卡与 scope 登记同事务。
@@ -1426,14 +1426,14 @@ if pc, ok, err := s.m.pg.PlatformChallengeByTask(taskID); err == nil && ok && pc
 }
 ```
 
-- [ ] **Step 5: 跑测试** `go test ./server/ -run 'TestCommit|TestDispatchPrecheck|TestScopeKinds' -v` → PASS。
-- [ ] **Step 6: Commit** `git add server db && git commit -m "feat(platform): add commit builder, env lifecycle and dispatch precheck"`
+- [x] **Step 5: 跑测试** `go test ./server/ -run 'TestCommit|TestDispatchPrecheck|TestScopeKinds' -v` → PASS。
+- [x] **Step 6: Commit** `git add server db && git commit -m "feat(platform): add commit builder, env lifecycle and dispatch precheck"`
 
 ### Task 10: 题目详情平台摘要卡（M1 UI）
 
-- [ ] **Step 1:** 详情页新增「平台」卡（owner/coach）：平台题名/赛道/难度/suite 进度、环境状态与启动/续期/停止按钮、commit 接线（Task 7 弹窗按钮启用）。trainee 不渲染（读 `/api/tasks/{id}/platform` 404 即隐藏）。
-- [ ] **Step 2:** `cd web && npm run check` + headless Edge 验收（含「共 N 题已取 M」提示、环境按钮状态）。
-- [ ] **Step 3: Commit** `git add web/src && git commit -m "feat(platform): wire challenge detail platform card"`
+- [x] **Step 1:** 详情页新增「平台」卡（owner/coach）：平台题名/赛道/难度/suite 进度、环境状态与启动/续期/停止按钮、commit 接线（Task 7 弹窗按钮启用）。trainee 不渲染（读 `/api/tasks/{id}/platform` 404 即隐藏）。
+- [x] **Step 2:** `cd web && npm run check` + headless Edge 验收（含「共 N 题已取 M」提示、环境按钮状态）。
+- [x] **Step 3: Commit** `git add web/src && git commit -m "feat(platform): wire challenge detail platform card"`
 
 M1 出口：`go test ./platform/... ./probe/ ./db/ ./server/` 全绿；真实环境启动 1 题验证 access_urls 解析（spec §14）。
 
@@ -1452,7 +1452,7 @@ M1 出口：`go test ./platform/... ./probe/ ./db/ ./server/` 全绿；真实环
 **Interfaces:**
 - Produces: `POST /api/tasks/{id}/platform/submit-intents`、`GET /api/tasks/{id}/platform/submissions`；worker 工具 `propose_platform_submit{value, sub_flag_id?, reason?}`（仅平台题 bundle 注入）；`db.IdempotentPropose(s PlatformSubmission) (row PlatformSubmission, created bool, err error)`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```go
 func TestProposeIdempotencyMatrix(t *testing.T) {
@@ -1471,8 +1471,8 @@ func TestTranscriptRedactsProposeValue(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败** → 404/编译失败。
-- [ ] **Step 3: 实现幂等 propose（DB 层）**
+- [x] **Step 2: 跑测试确认失败** → 404/编译失败。
+- [x] **Step 3: 实现幂等 propose（DB 层）**
 
 ```go
 func (d *DB) IdempotentPropose(s PlatformSubmission) (PlatformSubmission, bool, error) {
@@ -1500,7 +1500,7 @@ func (d *DB) IdempotentPropose(s PlatformSubmission) (PlatformSubmission, bool, 
 
 server 层：`idempotency_key = sha256(task_id|challenge_id|sub_flag_id|flag_hmac)`（`flag_hmac` 用 Task 2 `Box.FlagHMAC`）；`flag_enc` 用 `Box.Encrypt`；source=worker/human、requested_by=viewer；trainee 仅自己任务（`canAccessTask`  trainee 分支 + owner 校验）。`IdempotentPropose` 的返回错误与测试矩阵逐条对齐。
 
-- [ ] **Step 4: worker 工具注入 + transcript 脱敏**
+- [x] **Step 4: worker 工具注入 + transcript 脱敏**
 
 `task_llm.go` 在 `submit_flag`/`run_probe` 同列追加（仅当 `PlatformChallengeByTask` 命中）：工具 schema `{value:string, sub_flag_id?:string, reason?:string}`，handler 调上面的 server 层 propose 函数，返回 `{intent_id, state:"intent", message:"已记录，等待人工确认"}`，不回显 value。
 
@@ -1518,8 +1518,8 @@ func redactToolInput(name string, input map[string]any) map[string]any {
 }
 ```
 
-- [ ] **Step 5: 跑测试** `go test ./server/ -run 'TestPropose|TestTraineePropose|TestTranscriptRedacts' -v` → PASS；再跑 `go test ./server/ ./db/` 全量回归。
-- [ ] **Step 6: Commit** `git add server db && git commit -m "feat(platform): add submission intents with idempotency and transcript redaction"`
+- [x] **Step 5: 跑测试** `go test ./server/ -run 'TestPropose|TestTraineePropose|TestTranscriptRedacts' -v` → PASS；再跑 `go test ./server/ ./db/` 全量回归。
+- [x] **Step 6: Commit** `git add server db && git commit -m "feat(platform): add submission intents with idempotency and transcript redaction"`
 
 ### Task 12: reveal / approve / reject 状态机 + 审计
 
@@ -1530,7 +1530,7 @@ func redactToolInput(name string, input map[string]any) map[string]any {
 **Interfaces:**
 - Produces: `GET /api/platform/submissions/{id}/reveal`、`POST .../approve`、`POST .../reject`、`POST .../reconcile`；`db.TryTransitionSubmission(id int64, from []string, to string, mutate func(tx)) (PlatformSubmission, error)`（`UPDATE ... WHERE id=$1 AND state=ANY($2)` 原子守卫）。
 
-- [ ] **Step 1: 写失败测试——提交矩阵（spec §11.1）**
+- [x] **Step 1: 写失败测试——提交矩阵（spec §11.1）**
 
 ```go
 func TestApproveMatrix(t *testing.T) {
@@ -1566,8 +1566,8 @@ func TestRevealGate(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败** → 404。
-- [ ] **Step 3: 实现 approve 核心**
+- [x] **Step 2: 跑测试确认失败** → 404。
+- [x] **Step 3: 实现 approve 核心**
 
 ```go
 func (s *Server) pgApproveSubmission(w http.ResponseWriter, r *http.Request) {
@@ -1599,9 +1599,9 @@ func (s *Server) pgApproveSubmission(w http.ResponseWriter, r *http.Request) {
 
 `applySubmitOutcome` 实现 spec §7.5.4 全分支：accepted→submitted（写平台字段、清 `flag_enc`、写 `submission_result`）；false→rejected（清 enc、审计）；401/403→approved；429/cooldown/5xx/超时→approved+`retry_after_ms`+`fail_count++`，`fail_count>=2`→unknown（写 `submission_retry`）；400→approved+字段错误。状态迁移全部走 `UPDATE ... WHERE state=...` 原子守卫。
 
-- [ ] **Step 4: reveal/reject**：reveal 仅 `intent/approved/unknown` 且 `flag_enc` 非空（否则 409），`Cache-Control: no-store`，写 `flag_revealed` 审计（detail 只含 state，不含值）；reject 仅 intent/approved → canceled 清 enc。
-- [ ] **Step 5: 跑测试** `go test ./server/ -run 'TestApprove|TestReveal' -v` → PASS（矩阵 6 例 + 语义例）。
-- [ ] **Step 6: Commit** `git add server db && git commit -m "feat(platform): add approve state machine with audit and reveal gate"`
+- [x] **Step 4: reveal/reject**：reveal 仅 `intent/approved/unknown` 且 `flag_enc` 非空（否则 409），`Cache-Control: no-store`，写 `flag_revealed` 审计（detail 只含 state，不含值）；reject 仅 intent/approved → canceled 清 enc。
+- [x] **Step 5: 跑测试** `go test ./server/ -run 'TestApprove|TestReveal' -v` → PASS（矩阵 6 例 + 语义例）。
+- [x] **Step 6: Commit** `git add server db && git commit -m "feat(platform): add approve state machine with audit and reveal gate"`
 
 ### Task 13: runCheckpoint 平台分支 + 对账
 
@@ -1610,7 +1610,7 @@ func (s *Server) pgApproveSubmission(w http.ResponseWriter, r *http.Request) {
 - Modify: `server/platform_api.go`（reconcile + 人工标记）
 - Test: `server/platform_reconcile_test.go`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```go
 func TestRunCheckpointPlatformBranch(t *testing.T) {
@@ -1626,8 +1626,8 @@ func TestReconcile(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**。
-- [ ] **Step 3: 实现**
+- [x] **Step 2: 跑测试确认失败**。
+- [x] **Step 3: 实现**
 
 `runCheckpoint` 在 `probe.Run` 调用之前拦截：
 
@@ -1644,14 +1644,14 @@ if cp.Probe.Type == probe.TypePlatformSubmission {
 ```
 
 `reconcile`：`unknown` → `ChallengeDetail` 重读 `is_solved`/`sub_flags[].is_solved` → 按 spec §7.6 落 submitted/rejected/保持 unknown；人工「标记已提交/标记失败」写 `manual_mark_submitted/manual_mark_failed` 审计。
-- [ ] **Step 4: 跑测试** `go test ./server/ -run 'TestRunCheckpointPlatform|TestReconcile' -v` → PASS。
-- [ ] **Step 5: Commit** `git add server db && git commit -m "feat(platform): checkpoint platform branch and reconciliation"`
+- [x] **Step 4: 跑测试** `go test ./server/ -run 'TestRunCheckpointPlatform|TestReconcile' -v` → PASS。
+- [x] **Step 5: Commit** `git add server db && git commit -m "feat(platform): checkpoint platform branch and reconciliation"`
 
 ### Task 14: 平台提交卡 UI + trainee「我的提交候选」
 
-- [ ] **Step 1:** 详情页平台卡：pending intents（掩码=长度+前缀）、reveal 按钮、批准（二次确认弹窗）/拒绝/对账、已提交记录（掩码/accepted/attempt）；trainee 渲染「我的提交候选」小列表（掩码/状态/时间，无审批按钮）；旧人工提交框对平台题隐藏并指向提交候选入口；`POST /api/probes/{id}/run` 对 platform_submission 显式 400（后端本任务补一行 + 测试）。
-- [ ] **Step 2:** `npm run check` + headless Edge 验收 owner/coach/trainee 三角色视图。
-- [ ] **Step 3: Commit** `git add web/src server && git commit -m "feat(platform): submission review ui and legacy probe-run rejection"`
+- [x] **Step 1:** 详情页平台卡：pending intents（掩码=长度+前缀）、reveal 按钮、批准（二次确认弹窗）/拒绝/对账、已提交记录（掩码/accepted/attempt）；trainee 渲染「我的提交候选」小列表（掩码/状态/时间，无审批按钮）；旧人工提交框对平台题隐藏并指向提交候选入口；`POST /api/probes/{id}/run` 对 platform_submission 显式 400（后端本任务补一行 + 测试）。
+- [x] **Step 2:** `npm run check` + headless Edge 验收 owner/coach/trainee 三角色视图。
+- [x] **Step 3: Commit** `git add web/src server && git commit -m "feat(platform): submission review ui and legacy probe-run rejection"`
 
 M2 出口：真实 1 题 accepted（spec §11.2 #1）；若无法达成，按 spec §12 停扩张退回只读+手工提交。
 
@@ -1668,7 +1668,7 @@ M2 出口：真实 1 题 accepted（spec §11.2 #1）；若无法达成，按 sp
 **Interfaces:**
 - Produces: `GET/POST /api/mcp/grants`、`POST /api/mcp/grants/{id}/revoke`、`POST /api/platform/mcp`；`s.authenticateGrant(r) (db.MCPGrant, error)`；`withGrantViewer(r, grant) *http.Request`（按 `grant.owner_id` 查 users 取 role，用 `ctxUserID/ctxRole` 注入）。
 
-- [ ] **Step 1: 写失败测试（含安全回归）**
+- [x] **Step 1: 写失败测试（含安全回归）**
 
 ```go
 func TestLegacyMCPAdminRoutesStillRequireJWT(t *testing.T) {
@@ -1686,8 +1686,8 @@ func TestGrantAuthAndViewerScoping(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败** → 404/401 断言失败。
-- [ ] **Step 3: 实现**
+- [x] **Step 2: 跑测试确认失败** → 404/401 断言失败。
+- [x] **Step 3: 实现**
 
 ```go
 // server/auth.go requireAuth 豁免段：精确路径，禁止 HasPrefix
@@ -1718,9 +1718,9 @@ func (s *Server) withGrantViewer(r *http.Request, g db.MCPGrant) *http.Request {
 
 grant 创建：`crypto/rand` 32B → `ctfg_<base64url>`，明文只在创建响应出现一次；scopes 限 `tasks:read/challenges:read/probes:read/writeups:read`；`expires_at` 默认 30 天最长 90 天。revoke 写 `revoked_at` + `grant_revoked` 审计。
 
-- [ ] **Step 4: 跑测试** `go test ./server/ -run 'TestLegacyMCP|TestGrantAuth' -v` → PASS。
-- [ ] **Step 5: 平台设置页 grant 管理区**（Task 6 占位处填）：创建弹窗一次性显示明文（复制按钮）、列表前缀+sha256 前 8、撤销按钮。`npm run check`。
-- [ ] **Step 6: Commit** `git add server db web/src && git commit -m "feat(platform): add inbound mcp grants with viewer synthesis"`
+- [x] **Step 4: 跑测试** `go test ./server/ -run 'TestLegacyMCP|TestGrantAuth' -v` → PASS。
+- [x] **Step 5: 平台设置页 grant 管理区**（Task 6 占位处填）：创建弹窗一次性显示明文（复制按钮）、列表前缀+sha256 前 8、撤销按钮。`npm run check`。
+- [x] **Step 6: Commit** `git add server db web/src && git commit -m "feat(platform): add inbound mcp grants with viewer synthesis"`
 
 ### Task 16: JSON-RPC 子集 + 5 只读工具 + 审计
 
@@ -1731,7 +1731,7 @@ grant 创建：`crypto/rand` 32B → `ctfg_<base64url>`，明文只在创建响�
 - Consumes: Task 15 鉴权/viewer、`challenge_redact.go` 脱敏、`server/users.go` 可见性。
 - Produces: `ctftutor_whoami/list_tasks/get_challenge/get_probe_status/export_writeup`（scope 见 spec §8.3）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```go
 func TestMCPProtocolSubset(t *testing.T) {
@@ -1748,8 +1748,8 @@ func TestMCPToolOutputsAreRedacted(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**。
-- [ ] **Step 3: 实现 JSON-RPC 骨架与工具分发**
+- [x] **Step 2: 跑测试确认失败**。
+- [x] **Step 3: 实现 JSON-RPC 骨架与工具分发**
 
 ```go
 func (s *Server) pgPlatformMCP(w http.ResponseWriter, r *http.Request) {
@@ -1771,19 +1771,19 @@ func (s *Server) pgPlatformMCP(w http.ResponseWriter, r *http.Request) {
 ```
 
 `dispatchMCP`：`initialize`/`notifications/initialized`(202)/`ping`/`tools/list`/`tools/call`；工具实现复用 `scopeOwnerIDs`/`canAccessTask` 与既有 redact 函数，输出结构按 spec §8.3 表；业务失败 → `content:[{type:"text",text:...}], isError:true`（HTTP 200）。
-- [ ] **Step 4: 跑测试** `go test ./server/ -run TestMCP -v` → PASS；`go test ./server/` 全量回归。
-- [ ] **Step 5: Commit** `git add server db && git commit -m "feat(platform): inbound read-only mcp json-rpc with five tools"`
+- [x] **Step 4: 跑测试** `go test ./server/ -run TestMCP -v` → PASS；`go test ./server/` 全量回归。
+- [x] **Step 5: Commit** `git add server db && git commit -m "feat(platform): inbound read-only mcp json-rpc with five tools"`
 
 ### Task 17: 端到端验收与文档收尾
 
-- [ ] **Step 1: 全量测试与静态检查**
+- [x] **Step 1: 全量测试与静态检查**
 
 ```bash
 go test ./platform/... ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/
 cd web && npm run check
 ```
 
-- [ ] **Step 2: 泄漏扫描（spec §11.2 #5 原样命令，含 transcript grep 与 psql 三查）**
+- [x] **Step 2: 泄漏扫描（spec §11.2 #5 原样命令，含 transcript grep 与 psql 三查）**
 
 ```bash
 rg -n --no-ignore -g '!**/node_modules/**' -g '!web/src/lib/mock/**' -g '!web/src/app/(main)/system/notify/**' -g '!data/tasks/**' -g '!data/transcripts/**' -g '!data/pg-backup*' -g '!server/webui/dist/**' -g '!server/notify_api_test.go' -g '!docs/**' -e 'ctfg_[A-Za-z0-9_-]{20,}' -e 'Bearer [A-Za-z0-9._~+/=-]{40,}' -e 'access_token' -e 'refresh_token' data/ server/ platform/ web/src/
@@ -1791,10 +1791,10 @@ rg -n "<本轮测试用高熵 flag>" data/transcripts/
 ```
 
 两条都必须 0 命中（exit=1）；psql 查 `credential_enc` 不含明文、`flag_enc` 终态为空、`platform_audit.detail` 无 flag/token。
-- [ ] **Step 3: E2E（spec §11.2 #1-#4、#7）**：真实 CTF2 一题闭环、fake 连续 2 次超时对账、重复 approve/propose 幂等、入站 5 工具与跨 owner 404、容器题派发顺序 409/放行。
-- [ ] **Step 4: 视觉验收**：headless Edge 平台设置页/拉题预览/详情平台卡三视角截图。
-- [ ] **Step 5: 文档**：更新 `.context/PROJECT_STATE.md`、`AGENTS.md`「实现进度与关键落点」表（加平台接入行）、`docs/index.md`（如需要）；勾选 spec §18 验收清单。
-- [ ] **Step 6: Commit** `git add .context AGENTS.md docs web/src server && git commit -m "feat(platform): ctf2 integration acceptance and docs"`
+- [ ] **Step 3: E2E（spec §11.2 #1-#4、#7）**：fake 连续 2 次超时对账、重复 approve/propose 幂等、入站 5 工具与跨 owner 404、容器题派发顺序 409/放行均已自动化覆盖；**真实 CTF2 一题闭环待用户 token 与人工确认（计划执行提示约定由用户完成）**。
+- [x] **Step 4: 视觉验收**：headless Edge 平台设置页/拉题预览/详情平台卡三视角截图。
+- [x] **Step 5: 文档**：更新 `.context/PROJECT_STATE.md`、`AGENTS.md`「实现进度与关键落点」表（加平台接入行）、`docs/index.md`（如需要）；勾选 spec §18 验收清单。
+- [x] **Step 6: Commit** `git add .context AGENTS.md docs web/src server && git commit -m "feat(platform): ctf2 integration acceptance and docs"`
 
 ---
 
