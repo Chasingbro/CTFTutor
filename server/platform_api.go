@@ -538,6 +538,8 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/platform/challenges/{id}/environment/start", s.pgPlatformEnvStart)
 	mux.HandleFunc("POST /api/platform/challenges/{id}/environment/extend", s.pgPlatformEnvExtend)
 	mux.HandleFunc("DELETE /api/platform/challenges/{id}/environment", s.pgPlatformEnvStop)
+	mux.HandleFunc("POST /api/tasks/{id}/platform/submit-intents", s.pgPlatformSubmitIntent)
+	mux.HandleFunc("GET /api/tasks/{id}/platform/submissions", s.pgPlatformSubmissionList)
 }
 
 // 平台模块错误（不来自平台 API 的本地错误）。

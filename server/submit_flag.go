@@ -90,6 +90,12 @@ func (s *Server) submitFlagTool(task *Task) actool.CoreTool {
 				"total":      len(ordered),
 				"all_passed": len(failed) == 0,
 			})
+			// transcript 入参脱敏：与 propose_platform_submit 同一承诺（spec §7.5.8）。
+			if candidate != "" {
+				if redactErr := s.redactTranscriptValue(task.ExpID, candidate); redactErr != nil {
+					logf("transcript redact failed task=%s: %v", task.ID, redactErr)
+				}
+			}
 			return res, nil
 		})
 }
