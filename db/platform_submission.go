@@ -71,3 +71,62 @@ func (d *DB) ListSubmissionsForTask(taskID int64) ([]PlatformSubmission, error) 
 	}
 	return out, rows.Err()
 }
+
+// MarkSubmitting 把 intent/approved 原子迁到 submitting；首审写 approved_by/at。
+func (d *DB) MarkSubmitting(id int64, first bool, actor int64) error {
+	res, err := d.Exec(`UPDATE platform_submissions SET
+		state='submitting',
+		approved_by = CASE WHEN $2 THEN NULLIF($3,0) ELSE approved_by END,
+		approved_at = CASE WHEN $2 THEN now() ELSE approved_at END
+		WHERE id=$1 AND state IN ('intent','approved')`, id, first, actor)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errStateConflict
+	}
+	return nil
+}
+
+var errStateConflict = errors.New("提交状态已变化，请刷新")
+
+// ApplySubmitOutcome 写回平台调用结果（终态清 flag_enc）。
+type SubmitOutcome struct {
+	State               string
+	PlatformSubmissionID string
+	Attempt             int
+	Accepted            bool
+	IsSolved            bool
+	ErrorCode           string
+	RetryAfterMs        int
+	IncrementFail       bool
+	ResetFail           bool
+}
+
+func (d *DB) ApplySubmitOutcome(id int64, o SubmitOutcome) error {
+	_, err := d.Exec(`UPDATE platform_submissions SET
+		state=$2,
+		platform_submission_id=CASE WHEN $3<>'' THEN $3 ELSE platform_submission_id END,
+		attempt=CASE WHEN $4>0 THEN $4 ELSE attempt END,
+		accepted=$5, is_solved=$6,
+		last_error_code=$7,
+		retry_after_ms=$8,
+		fail_count=CASE WHEN $9 THEN fail_count+1 WHEN $10 THEN 0 ELSE fail_count END,
+		flag_enc=CASE WHEN $2 IN ('submitted','rejected') THEN '' ELSE flag_enc END
+		WHERE id=$1`,
+		id, o.State, o.PlatformSubmissionID, o.Attempt, o.Accepted, o.IsSolved,
+		o.ErrorCode, o.RetryAfterMs, o.IncrementFail, o.ResetFail)
+	return err
+}
+
+// CancelSubmission 只允许 intent/approved → canceled（reject）。
+func (d *DB) CancelSubmission(id int64) error {
+	res, err := d.Exec(`UPDATE platform_submissions SET state='canceled', flag_enc='' WHERE id=$1 AND state IN ('intent','approved')`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errStateConflict
+	}
+	return nil
+}
