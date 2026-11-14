@@ -12,8 +12,8 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/platform/align"
-	"github.com/Autumn-27/artex/platform/ctf2"
 	"github.com/Autumn-27/artex/platform/credential"
+	"github.com/Autumn-27/artex/platform/ctf2"
 	"github.com/Autumn-27/artex/platform/gateway"
 )
 
@@ -471,10 +471,10 @@ func (s *Server) pgPlatformPullPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		AccountID    int64                          `json:"account_id"`
-		Ground       string                         `json:"ground"`
-		ChallengeIDs []string                       `json:"challenge_ids"`
-		Overrides    map[string]map[string]string   `json:"overrides"`
+		AccountID    int64                        `json:"account_id"`
+		Ground       string                       `json:"ground"`
+		ChallengeIDs []string                     `json:"challenge_ids"`
+		Overrides    map[string]map[string]string `json:"overrides"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "请求格式错误")

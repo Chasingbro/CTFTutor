@@ -24,7 +24,9 @@ type RunRecord struct {
 	ElapsedMs    int
 }
 
-type Recorder interface{ RecordRun(context.Context, RunRecord) }
+type Recorder interface {
+	RecordRun(context.Context, RunRecord)
+}
 
 type circuit struct {
 	fails    int

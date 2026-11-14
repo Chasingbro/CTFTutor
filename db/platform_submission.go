@@ -93,15 +93,15 @@ var errStateConflict = errors.New("提交状态已变化，请刷新")
 
 // ApplySubmitOutcome 写回平台调用结果（终态清 flag_enc）。
 type SubmitOutcome struct {
-	State               string
+	State                string
 	PlatformSubmissionID string
-	Attempt             int
-	Accepted            bool
-	IsSolved            bool
-	ErrorCode           string
-	RetryAfterMs        int
-	IncrementFail       bool
-	ResetFail           bool
+	Attempt              int
+	Accepted             bool
+	IsSolved             bool
+	ErrorCode            string
+	RetryAfterMs         int
+	IncrementFail        bool
+	ResetFail            bool
 }
 
 func (d *DB) ApplySubmitOutcome(id int64, o SubmitOutcome) error {

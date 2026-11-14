@@ -4,6 +4,8 @@
 
 ## 当前阶段
 
+**2026-11-14 CTF2 双向接入（D2，M0–M3 代码落地）**：按 [实施计划](../docs/plans/2026-11-14-ctf2-agent-integration.md) 完成 17 个 Task。新增 `platform/` 四包（credential/ctf2/gateway/align）、7 张平台表、`server/platform_api.go`（账号/拉题/建题/环境/提交编排）、`server/mcp_server.go`（入站只读 MCP 5 工具）；`probe` 新增 `platform_submission`；`startTask` 新增平台容器题前置 409；transcript 工具入参脱敏；精确路径豁免 `/api/platform/mcp`。前端新增平台设置页与题目详情平台提交卡。验收：平台定向测试全绿（全新库 `artex_test2`），泄漏扫描 0 命中，`go vet` 与 `tsc --noEmit` 通过；`server` 包既有 6 个 Windows/证据文件用例失败（`Access is denied`、`TestSkillRelPath`），与本次改动无关。**未做**：真实 CTF2 线上闭环（需用户 token 与人工确认）、浏览器视觉验收、独立 reviewer 复核（无可用 subagent）。下一步：用户按 spec §14 做 M0 真实性验证。
+
 **阶段 A–E 已实现**（计划书 §10）。代码在仓库根，`upstream/artex/` 保持只读快照。
 
 **2026-11-12 前端整改**：题库页改为表格（筛选/表头排序/单条删除/导入弹窗）；

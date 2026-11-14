@@ -130,17 +130,17 @@ type SubmitResult struct {
 }
 
 type Environment struct {
-	EnvironmentID  string   `json:"environment_id"`
-	Status         string   `json:"status"`
-	AccessReady    bool     `json:"access_ready"`
-	AccessType     string   `json:"access_type"`
-	AccessURL      string   `json:"access_url"`
-	AccessURLs     []string `json:"access_urls"`
-	NCSsl          bool     `json:"nc_ssl"`
-	ExpiresAt      string   `json:"expires_at"`
-	RemainingSeconds *int   `json:"remaining_seconds"`
-	ExtendedSeconds  int    `json:"extended_seconds"`
-	LifecycleFailed  bool   `json:"lifecycle_failed"`
+	EnvironmentID    string   `json:"environment_id"`
+	Status           string   `json:"status"`
+	AccessReady      bool     `json:"access_ready"`
+	AccessType       string   `json:"access_type"`
+	AccessURL        string   `json:"access_url"`
+	AccessURLs       []string `json:"access_urls"`
+	NCSsl            bool     `json:"nc_ssl"`
+	ExpiresAt        string   `json:"expires_at"`
+	RemainingSeconds *int     `json:"remaining_seconds"`
+	ExtendedSeconds  int      `json:"extended_seconds"`
+	LifecycleFailed  bool     `json:"lifecycle_failed"`
 }
 
 type FileDownload struct {

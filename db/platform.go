@@ -148,7 +148,6 @@ func (d *DB) InsertPlatformRun(accountID int64, operation string, httpStatus int
 	return err
 }
 
-
 func (d *DB) InsertPlatformSubmission(s PlatformSubmission) (int64, error) {
 	var id int64
 	err := d.QueryRow(`INSERT INTO platform_submissions(task_id,platform_challenge_id,sub_flag_id,flag_hmac,flag_enc,state,source,requested_by,idempotency_key)

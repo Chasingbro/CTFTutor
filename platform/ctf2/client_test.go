@@ -63,10 +63,10 @@ func TestChallengeDetailFlexFields(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{
 			"id": "c1", "name": "Web101",
-			"category":   "Web",
-			"difficulty": map[string]any{"name": "简单"},
+			"category":             "Web",
+			"difficulty":           map[string]any{"name": "简单"},
 			"flag_completion_mode": "all",
-			"has_container": true, "requires_running_target_for_submit": true,
+			"has_container":        true, "requires_running_target_for_submit": true,
 			"sub_flags": []map[string]any{
 				{"id": "sf1", "index": 1, "points": 10, "is_solved": false, "earned_points": 0},
 			},
