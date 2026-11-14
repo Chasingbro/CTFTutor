@@ -194,6 +194,30 @@ func (s *Server) runCheckpoint(ctx context.Context, task *Task, cp *db.Checkpoin
 		p.Spec = map[string]any{}
 	}
 	taskID := mustParseInt64(task.ID)
+	// 平台提交 checkpoint：只查本地 facts，绝不进 probe.Run（不调平台、无文件/网络副作用）。
+	if p.Type == probe.TypePlatformSubmission {
+		states, mode, ferr := s.m.pg.PlatformSubmissionFacts(taskID, p.Spec)
+		if ferr != nil {
+			return out, fmt.Errorf("读取平台提交状态失败: %w", ferr)
+		}
+		pass := probe.EvaluatePlatformSubmission(mode, states)
+		res := probe.Result{ProbeID: cp.ID, Type: p.Type, Pass: pass, Observed: "平台提交状态判定"}
+		out.Pass, out.Observed = pass, res.Observed
+		row, rerr := s.m.pg.RecordProbeResult(db.ProbeResult{
+			TaskID: taskID, ProbeID: cp.ID, Pass: pass, Observed: res.Observed,
+		})
+		if rerr != nil {
+			log.Printf("[probe] 写历史失败: %v", rerr)
+		}
+		if row != nil {
+			out.ResultID = row.ID
+		}
+		if pass {
+			s.recordCheckpointFact(task, cp)
+			// 不写 VerifiedFlag：flag 明文只属 flag_match 的已验证候选。
+		}
+		return out, nil
+	}
 	// 范围白名单注入：port_open 的目标必须命中本任务 task_scope。
 	if p.Type == probe.TypePortOpen {
 		if as := s.m.Assets(); as != nil {
@@ -267,6 +291,11 @@ func (s *Server) runProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	if target == nil {
 		writeErr(w, 404, "checkpoint 不存在")
+		return
+	}
+	// 平台题探针不消费候选值：旧人工提交通道显式拒绝，避免 flag 被静默丢弃。
+	if checkpointProbeType(*target) == probe.TypePlatformSubmission {
+		writeErr(w, 400, "平台题请走提交候选入口")
 		return
 	}
 	// flag_match 允许用请求体覆盖候选值（选手提交 flag）。

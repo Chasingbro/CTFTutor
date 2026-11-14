@@ -202,3 +202,94 @@ func (s *Server) pgPlatformReject(w http.ResponseWriter, r *http.Request) {
 	fresh, _ := s.m.pg.PlatformSubmissionByID(sub.ID)
 	writeJSON(w, 200, s.maskedSubmission(fresh))
 }
+
+// POST /api/platform/submissions/{id}/reconcile —— Agent 不能读提交历史，
+// 用题目重读的 is_solved/sub_flags 对账（spec §7.6）。不自动重发。
+func (s *Server) pgPlatformReconcile(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	sub, ok := s.loadSubmissionForManager(w, r)
+	if !ok {
+		return
+	}
+	if sub.State != db.SubStateUnknown {
+		writeErr(w, 409, "只有 unknown 状态需要对账")
+		return
+	}
+	pc, err := s.m.pg.PlatformChallengeByID(sub.PlatformChallenge)
+	if err != nil {
+		writeErr(w, 500, "平台题映射缺失")
+		return
+	}
+	client, _, err := s.platformClient(pc.AccountID)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	var ch ctf2.Challenge
+	if err := s.platformGateway().Do(r.Context(), pc.AccountID, "user_get_practice_challenge", func() error {
+		var e error
+		ch, e = client.ChallengeDetail(r.Context(), pc.PracticeGroundID, pc.ChallengeID)
+		return e
+	}); err != nil {
+		writeErr(w, 502, "重读题目失败，保持 unknown: "+platformErrCode(err))
+		return
+	}
+	solved := ch.IsSolved
+	if sub.SubFlagID != "" {
+		solved = false
+		for _, sf := range ch.SubFlags {
+			if sf.ID == sub.SubFlagID && sf.IsSolved {
+				solved = true
+				break
+			}
+		}
+	}
+	v, _ := viewerFrom(r)
+	state, code := db.SubStateRejected, "reconcile_not_solved"
+	if solved {
+		state, code = db.SubStateSubmitted, ""
+	}
+	_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: state, ErrorCode: code, ResetFail: true})
+	detail, _ := json.Marshal(map[string]any{"state": state})
+	_ = s.m.pg.InsertPlatformAudit("submission_result", v.ID, "submission", sub.ID, string(detail))
+	fresh, _ := s.m.pg.PlatformSubmissionByID(sub.ID)
+	writeJSON(w, 200, s.maskedSubmission(fresh))
+}
+
+// POST /api/platform/submissions/{id}/manual-mark {mark: submitted|failed}
+func (s *Server) pgPlatformManualMark(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	sub, ok := s.loadSubmissionForManager(w, r)
+	if !ok {
+		return
+	}
+	if sub.State != db.SubStateUnknown {
+		writeErr(w, 409, "只有 unknown 状态可人工标记")
+		return
+	}
+	var req struct {
+		Mark string `json:"mark"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	v, _ := viewerFrom(r)
+	switch req.Mark {
+	case "submitted":
+		_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateSubmitted, ResetFail: true})
+		_ = s.m.pg.InsertPlatformAudit("manual_mark_submitted", v.ID, "submission", sub.ID, "{}")
+	case "failed":
+		_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateRejected, ErrorCode: "manual_mark_failed", ResetFail: true})
+		_ = s.m.pg.InsertPlatformAudit("manual_mark_failed", v.ID, "submission", sub.ID, "{}")
+	default:
+		writeErr(w, 400, "mark 只能是 submitted/failed")
+		return
+	}
+	fresh, _ := s.m.pg.PlatformSubmissionByID(sub.ID)
+	writeJSON(w, 200, s.maskedSubmission(fresh))
+}

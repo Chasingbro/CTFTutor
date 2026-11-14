@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -129,4 +130,44 @@ func (d *DB) CancelSubmission(id int64) error {
 		return errStateConflict
 	}
 	return nil
+}
+
+// PlatformSubmissionFacts 返回某平台 checkpoint 所需的 facts：
+// sub_flag_id → 最新提交状态，外加 suite mode（来自探针 spec）。
+func (d *DB) PlatformSubmissionFacts(taskID int64, spec map[string]any) (map[string]string, string, error) {
+	mode, _ := spec["mode"].(string)
+	var pcID int64
+	switch v := spec["platform_challenge_id"].(type) {
+	case float64:
+		pcID = int64(v)
+	case int64:
+		pcID = v
+	case json.Number:
+		pcID, _ = v.Int64()
+	}
+	states := map[string]string{}
+	rows, err := d.Query(`SELECT DISTINCT ON (sub_flag_id) sub_flag_id, state
+		FROM platform_submissions WHERE task_id=$1 AND platform_challenge_id=$2
+		ORDER BY sub_flag_id, id DESC`, taskID, pcID)
+	if err != nil {
+		return nil, mode, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sf, st string
+		if err := rows.Scan(&sf, &st); err != nil {
+			return nil, mode, err
+		}
+		states[sf] = st
+	}
+	if mode == "single" {
+		// single 探针用键 ""；若历史行带 sub_flag_id，取其中一条的最终状态。
+		if _, ok := states[""]; !ok {
+			for _, v := range states {
+				states = map[string]string{"": v}
+				break
+			}
+		}
+	}
+	return states, mode, rows.Err()
 }

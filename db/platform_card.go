@@ -98,11 +98,13 @@ func (pc PlatformChallenge) PlatformCheckpoint() Checkpoint {
 		}
 	}
 	probeJSON, _ := json.Marshal(map[string]any{
-		"id":                    "platform",
-		"type":                  "platform_submission",
-		"platform_challenge_id": pc.ID,
-		"mode":                  pc.SuiteMode,
-		"sub_flag_ids":          subFlagIDs,
+		"id":   "platform",
+		"type": "platform_submission",
+		"spec": map[string]any{
+			"platform_challenge_id": pc.ID,
+			"mode":                  pc.SuiteMode,
+			"sub_flag_ids":          subFlagIDs,
+		},
 	})
 	return Checkpoint{ID: "platform", Title: "平台提交", Weight: 1, Probe: probeJSON}
 }
