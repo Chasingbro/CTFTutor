@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Loader2, Plug, Plus, RefreshCw } from "lucide-react";
+import { Check, Copy, Loader2, Plug, Plus, RefreshCw, ShieldOff } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,17 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { http } from "@/lib/api";
+
+interface MCPGrant {
+  id: number;
+  name: string;
+  owner_id: number;
+  scopes: string[];
+  prefix: string;
+  revoked: boolean;
+}
+
+const ALL_SCOPES = ["tasks:read", "challenges:read", "probes:read", "writeups:read"];
 
 interface PlatformAccount {
   id: number;
@@ -35,13 +46,22 @@ export default function PlatformPage() {
   const [kind, setKind] = React.useState("agent");
   const [token, setToken] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [grants, setGrants] = React.useState<MCPGrant[]>([]);
+  const [grantName, setGrantName] = React.useState("");
+  const [grantScopes, setGrantScopes] = React.useState<string[]>(["tasks:read"]);
+  const [grantDays, setGrantDays] = React.useState(30);
+  const [newToken, setNewToken] = React.useState("");
 
   const load = React.useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const res = await http<{ items: PlatformAccount[] }>("/platform/accounts");
+      const [res, gres] = await Promise.all([
+        http<{ items: PlatformAccount[] }>("/platform/accounts"),
+        http<{ items: MCPGrant[] }>("/mcp/grants").catch(() => ({ items: [] })),
+      ]);
       setItems(res.items ?? []);
+      setGrants(gres.items ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "读取失败");
     } finally {
@@ -198,9 +218,135 @@ export default function PlatformPage() {
             </TableBody>
           </Table>
         )}
-        <p className="text-muted-foreground mt-3 text-xs">
-          入站 MCP grant 管理（创建/一次性显示/撤销）在 M3 里程碑提供。
+      </Card>
+
+      <Card className="flex flex-col gap-3 p-4">
+        <div className="flex items-center gap-2 text-sm font-medium">
+          <Plug className="size-4" /> 入站 MCP grant
+        </div>
+        <p className="text-muted-foreground text-xs">
+          外部 agent 用 grant token 调用 /api/platform/mcp 的只读工具；token 明文只在创建时显示一次。
         </p>
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="flex flex-col gap-1">
+            <span className="text-muted-foreground text-xs">名称</span>
+            <Input className="w-40" value={grantName} onChange={(e) => setGrantName(e.target.value)} />
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-muted-foreground text-xs">scopes</span>
+            <div className="flex gap-2">
+              {ALL_SCOPES.map((sc) => (
+                <label key={sc} className="flex items-center gap-1 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={grantScopes.includes(sc)}
+                    onChange={(e) =>
+                      setGrantScopes((prev) => (e.target.checked ? [...prev, sc] : prev.filter((x) => x !== sc)))
+                    }
+                  />
+                  {sc}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-muted-foreground text-xs">有效天数（≤90）</span>
+            <Input
+              className="w-24"
+              type="number"
+              value={grantDays}
+              onChange={(e) => setGrantDays(Number(e.target.value))}
+            />
+          </div>
+          <Button
+            disabled={busy || !grantName.trim() || grantScopes.length === 0}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const res = await http<{ token: string }>("/mcp/grants", {
+                  method: "POST",
+                  body: JSON.stringify({ name: grantName.trim(), scopes: grantScopes, days: grantDays }),
+                });
+                setNewToken(res.token);
+                setGrantName("");
+                await load();
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "创建失败");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <Plus className="size-4" /> 创建 grant
+          </Button>
+        </div>
+        {newToken ? (
+          <div className="flex items-center gap-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs">
+            <Check className="size-4 text-amber-600" />
+            <code className="font-mono">{newToken}</code>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                void navigator.clipboard.writeText(newToken);
+                toast.success("已复制");
+              }}
+            >
+              <Copy className="size-3.5" />
+            </Button>
+            <span className="text-muted-foreground">只显示这一次，请立即保存。</span>
+          </div>
+        ) : null}
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>名称</TableHead>
+              <TableHead>前缀</TableHead>
+              <TableHead>scopes</TableHead>
+              <TableHead>状态</TableHead>
+              <TableHead className="text-right">操作</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {grants.length === 0 ? (
+              <TableRow>
+                <TableCell className="text-muted-foreground" colSpan={5}>
+                  还没有 grant。
+                </TableCell>
+              </TableRow>
+            ) : (
+              grants.map((g) => (
+                <TableRow key={g.id}>
+                  <TableCell>{g.name}</TableCell>
+                  <TableCell className="font-mono text-xs">{g.prefix}…</TableCell>
+                  <TableCell className="text-xs">{g.scopes.join(", ")}</TableCell>
+                  <TableCell>{g.revoked ? "已撤销" : "有效"}</TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy || g.revoked}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await http(`/mcp/grants/${g.id}/revoke`, { method: "POST" });
+                          toast.success("已撤销");
+                          await load();
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : "撤销失败");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      <ShieldOff className="size-3.5" /> 撤销
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
       </Card>
     </div>
   );

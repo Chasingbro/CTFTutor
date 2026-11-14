@@ -56,6 +56,7 @@ type Server struct {
 	platformBoxErr error
 	platformBase   string // CTF2 OpenAPI 基址；空用 ctf2.DefaultBaseURL（测试可注入）
 	platformGWVal  *platformgateway.Gateway
+	grantRate      map[int64]*rateWindow
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count

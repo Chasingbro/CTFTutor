@@ -545,6 +545,10 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/platform/submissions/{id}/reject", s.pgPlatformReject)
 	mux.HandleFunc("POST /api/platform/submissions/{id}/reconcile", s.pgPlatformReconcile)
 	mux.HandleFunc("POST /api/platform/submissions/{id}/manual-mark", s.pgPlatformManualMark)
+	mux.HandleFunc("GET /api/mcp/grants", s.pgListMCPGrants)
+	mux.HandleFunc("POST /api/mcp/grants", s.pgCreateMCPGrant)
+	mux.HandleFunc("POST /api/mcp/grants/{id}/revoke", s.pgRevokeMCPGrant)
+	mux.HandleFunc("POST /api/platform/mcp", s.pgPlatformMCP)
 }
 
 // 平台模块错误（不来自平台 API 的本地错误）。
