@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 生成问卷时替换 quiz-id、标题、决策卡与题卡；保留分支/汇总逻辑。 -->
+<meta name="quiz-id" content="2026-11-14-ctf2-integration-acceptance">
+<title>决策反馈问卷：CTF2 双向接入 D2 实施验收</title>
+<style>
+:root{--accent:#7aa2ff;--accent2:#9d8cff;--ok:#5dd39e}
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;background:linear-gradient(165deg,#0e1530 0%,#182348 55%,#2a1e50 100%);color:#e8ecf8;font-family:"Microsoft YaHei",system-ui,sans-serif;padding:32px 16px 48px}
+.wrap{max-width:760px;margin:0 auto}
+header h1{font-size:26px;line-height:1.4}
+header .meta{margin-top:8px;color:#b3bde0;font-size:14px;line-height:1.7}
+.card{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:20px 22px;margin-top:18px}
+.card h2{font-size:17px;margin-bottom:12px;color:#d7e0ff;line-height:1.5}
+.card p{line-height:1.7}
+.card .tip{color:#bbc6e7;font-size:13px;margin:8px 0}
+.card .cond{color:#9bdcff;font-size:13px;margin-bottom:10px}
+.qcard.hidden,.hidden{display:none}
+.ynrow,.scalerow{display:flex;gap:10px;flex-wrap:wrap}
+label.opt{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border:1px solid rgba(255,255,255,.22);border-radius:10px;margin-top:10px;cursor:pointer;font-size:14.5px;line-height:1.6;flex:1;min-width:130px}
+label.opt:hover,label.opt:focus-within{border-color:var(--accent)}
+label.opt input{margin-top:4px;accent-color:var(--accent);flex:none}
+label.opt.checked{border-color:var(--accent);background:rgba(122,162,255,.19)}
+label.opt.scale{min-width:55px;justify-content:center}
+textarea,input[type=text]{width:100%;margin-top:10px;background:rgba(0,0,0,.25);border:1px solid rgba(255,255,255,.3);border-radius:10px;color:#fff;padding:10px 12px;font-size:14px;font-family:inherit}
+textarea{min-height:80px;resize:vertical}
+summary{cursor:pointer;font-weight:700;font-size:17px;line-height:1.5;color:#d7e0ff}
+details .qcard{margin-top:14px}
+.preview p{margin-top:8px;color:#d9e4ff}
+.output textarea{font-family:Consolas,monospace;font-size:13px;min-height:140px}
+button#copy{margin-top:14px;width:100%;padding:13px;border:0;border-radius:12px;font-size:16px;font-weight:700;color:#0d1330;cursor:pointer;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+button#copy:hover{filter:brightness(1.1)}
+#hint{display:block;margin-top:10px;text-align:center;font-size:13.5px;color:var(--ok);min-height:18px}
+footer{margin-top:18px;color:#b3bde0;font-size:12.5px;line-height:1.8;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>决策反馈问卷：<span id="topic">CTF2 双向接入 D2 实施验收</span></h1>
+    <p class="meta">日期：2026-11-14 · 状态：待填写 · 本页旁有同名 .md 底稿</p>
+    <p class="meta">先答三道快评与复盘三问，需要时展开深入反馈；点「复制反馈结果」后回对话粘贴。未体验也可以回传，不会算作验收通过。</p>
+  </header>
+  <section class="card" aria-label="本次决策">
+    <h2>本次决策</h2>
+    <p>做了什么、为什么：<strong>按 D2 spec 完成 CTF2 双向接入：出站账号（PG 密文+主密钥）/类型化客户端/对齐账本/建题与回滚/环境+scope/人工确认提交状态机/对账；入站静态 grant + viewer 合成 + 5 只读 MCP 工具。17 个 Task、20 个提交（分支 feat/ctf2-integration）。</strong></p>
+    <p>入口与最短试用步骤：<strong>本地 ./dev.sh → 登录 → 侧栏「平台接入」添加账号 → 题库「从 CTF2 拉题」→ 预览/override → 建卡片 → 详情页启动环境/派发/审批。真实闭环需要你的 CTF2 Agent token，步骤见下方指引。</strong></p>
+    <p>agent 已验证：<strong>平台定向测试全新库全绿（账号/预览/commit/审批六分支/对账/MCP/授权/脱敏/派发 409）；泄漏扫描 0 命中；go vet 与 tsc 通过；静态导出+无头 Edge 四屏视觉核验（截图在 docs/research/2026-11-14-ctf2-agent-integration/visual/）。</strong></p>
+    <p>还需要你确认：<strong>① 真实 CTF2 token 下的 M0–M2 闭环；② 平台页/提交卡交互是否符合习惯；③ 4 个开关默认全关是否符合部署预期。</strong></p>
+    <p>agent 自复盘（✓ 做得好 / ⚠ 风险 / → 改进）：<strong>✓ spec 4 轮互审 26 finding 全修；✓ TDD+逐 Task 回归；⚠ 无 subagent（R3/R4 与实现均串行自审）；⚠ npm/biome 工具链噪声未修；⚠ 既有 Windows 测试失败增加判别成本；→ 下次优先 dev server 交互验收。</strong></p>
+  </section>
+  <main>
+    <section class="card qcard" data-qid="Q1">
+      <h2>Q1. 你实际使用了吗？</h2>
+      <div class="ynrow">
+        <label class="opt"><input type="radio" name="Q1" value="已使用"><span>已使用</span></label>
+        <label class="opt"><input type="radio" name="Q1" value="只看过"><span>只看过</span></label>
+        <label class="opt"><input type="radio" name="Q1" value="尚未体验"><span>尚未体验</span></label>
+      </div>
+    </section>
+    <section class="card qcard hidden" data-qid="Q1N" data-showif="Q1=尚未体验">
+      <h2>最短试用指引</h2>
+      <p>入口：<strong>平台接入页 /ctf/platform、题库页「从 CTF2 拉题」、题目详情「平台提交」卡</strong>；操作：<strong>添加 agent 账号并点「测试」→ 拉题预览并 override → 建卡片 → 启动环境 → 派发 → 提出候选 → 查看/批准</strong>；应看到：<strong>whoami 状态变「可用」、pending 字段被 override 后 aligned、环境地址写卡、批准后状态变「已提交」</strong>。</p>
+      <p class="tip">现在不试也可以复制反馈；验收待办会继续保留。</p>
+    </section>
+    <section class="card qcard hidden" data-qid="Q2" data-showif="Q1=已使用|只看过">
+      <h2>Q2. 结果和你的预期一致吗？</h2>
+      <p class="tip">如果只是看过，回答仅代表初印象，不会关闭实测验收。</p>
+      <div class="ynrow">
+        <label class="opt"><input type="radio" name="Q2" value="达到预期"><span>达到预期</span></label>
+        <label class="opt"><input type="radio" name="Q2" value="部分达到"><span>部分达到</span></label>
+        <label class="opt"><input type="radio" name="Q2" value="未达到"><span>未达到</span></label>
+      </div>
+    </section>
+    <section class="card qcard hidden" data-qid="Q2N" data-showif="Q2=部分达到|未达到">
+      <h2>Q2N. 哪一步卡住了？影响有多大？</h2>
+      <textarea data-free placeholder="具体步骤或现象；请勿填写账号、token 等凭据"></textarea>
+      <div class="ynrow">
+        <label class="opt"><input type="radio" name="Q2N" value="无法使用"><span>无法使用</span></label>
+        <label class="opt"><input type="radio" name="Q2N" value="需要绕路"><span>需要绕路</span></label>
+        <label class="opt"><input type="radio" name="Q2N" value="轻微不便"><span>轻微不便</span></label>
+        <label class="opt"><input type="radio" name="Q2N" value="其他"><span>其他</span></label>
+      </div>
+    </section>
+    <section class="card qcard" data-qid="Q3" data-category="priority">
+      <h2>Q3. 如果只能先改一件事，你会选什么？</h2>
+      <p class="tip">选择只表达优先级，不授权直接改生产。</p>
+      <label class="opt"><input type="radio" name="Q3" value="陪跑真实闭环"><span>陪跑真实 CTF2 闭环（M0–M2 联调）</span></label>
+      <label class="opt"><input type="radio" name="Q3" value="平台页交互改进"><span>平台设置页交互改进（账号与 grant 管理）</span></label>
+      <label class="opt"><input type="radio" name="Q3" value="提交卡信息密度"><span>提交审批卡信息密度调整</span></label>
+      <label class="opt"><input type="radio" name="Q3" value="保持现状"><span>保持现状</span></label>
+      <label class="opt"><input type="radio" name="Q3" value="其他"><span>其他</span></label>
+      <input type="text" data-free data-when="其他" class="hidden" placeholder="其他：你希望先改哪件事？">
+    </section>
+    <section class="card" aria-label="复盘门禁">
+      <h2>复盘门禁：下面三题都回答后，任务才算关闭</h2>
+      <p class="tip">「没卡 / 都懂了 / 都先不用」都是有效答案；候选项按本次任务改写。</p>
+    </section>
+    <section class="card qcard" data-qid="R1">
+      <h2>R1. 这次哪里卡了？（多选）</h2>
+      <label class="opt"><input type="checkbox" value="子 agent 不可用（全程串行）"><span>子 agent 不可用（全程串行）</span></label>
+      <label class="opt"><input type="checkbox" value="Bash/curl 中文编码坑"><span>Bash/curl 中文编码坑</span></label>
+        <label class="opt"><input type="checkbox" value="npm/biome 工具链不兼容"><span>npm/biome 工具链不兼容</span></label>
+        <label class="opt"><input type="checkbox" value="既有 Windows 测试失败噪声"><span>既有 Windows 测试失败噪声</span></label>
+        <label class="opt"><input type="checkbox" value="端口被占用"><span>端口被占用</span></label>
+      <label class="opt"><input type="checkbox" value="没卡"><span>没卡</span></label>
+      <label class="opt"><input type="checkbox" value="其他"><span>其他</span></label>
+      <input type="text" data-free data-when="其他" class="hidden" placeholder="其他卡点（可选）">
+    </section>
+    <section class="card qcard" data-qid="R2">
+      <h2>R2. 哪个概念还没懂？（多选）</h2>
+      <label class="opt"><input type="checkbox" value="提交状态机与对账"><span>提交状态机（approved/submitting/unknown 与对账）</span></label>
+      <label class="opt"><input type="checkbox" value="对齐账本"><span>对齐账本（pending/conflict/degraded）</span></label>
+        <label class="opt"><input type="checkbox" value="grant scope 与 viewer 合成"><span>入站 grant scope 与 viewer 合成</span></label>
+        <label class="opt"><input type="checkbox" value="transcript 脱敏边界"><span>transcript 脱敏边界</span></label>
+        <label class="opt"><input type="checkbox" value="Agent 身份与 PAT 区别"><span>CTF2 Agent 身份与 PAT 的区别</span></label>
+      <label class="opt"><input type="checkbox" value="都懂了"><span>都懂了</span></label>
+      <label class="opt"><input type="checkbox" value="其他"><span>其他</span></label>
+      <input type="text" data-free data-when="其他" class="hidden" placeholder="其他概念（可选）">
+    </section>
+    <section class="card qcard" data-qid="R3">
+      <h2>R3. 下次想多接哪一步？（多选）</h2>
+      <label class="opt"><input type="checkbox" value="真实 CTF2 M0 探活"><span>真实 CTF2 M0 探活（你自己操作）</span></label>
+      <label class="opt"><input type="checkbox" value="token 录入与账号测试"><span>token 录入平台账号</span></label>
+        <label class="opt"><input type="checkbox" value="拉题 override 决策"><span>拉题 override 决策</span></label>
+        <label class="opt"><input type="checkbox" value="人工审批提交"><span>人工审批提交</span></label>
+      <label class="opt"><input type="checkbox" value="都先不用"><span>都先不用</span></label>
+      <label class="opt"><input type="checkbox" value="其他"><span>其他</span></label>
+      <input type="text" data-free data-when="其他" class="hidden" placeholder="其他想接手的步骤（可选）">
+    </section>
+    <details class="card" id="deep">
+      <summary>深入反馈（可选：工作评价、画像校准、未来期望）</summary>
+      <section class="card qcard" data-qid="Q4">
+        <h2>Q4. 本轮 agent 工作评价（1–5 分）</h2>
+        <div class="scalerow">
+          <label class="opt scale"><input type="radio" name="Q4" value="1"><span>1</span></label>
+          <label class="opt scale"><input type="radio" name="Q4" value="2"><span>2</span></label>
+          <label class="opt scale"><input type="radio" name="Q4" value="3"><span>3</span></label>
+          <label class="opt scale"><input type="radio" name="Q4" value="4"><span>4</span></label>
+          <label class="opt scale"><input type="radio" name="Q4" value="5"><span>5</span></label>
+        </div>
+      </section>
+      <section class="card qcard" data-qid="Q5">
+        <h2>Q5. 哪些地方做得好或需要改进？</h2>
+        <label class="opt"><input type="checkbox" value="决策清楚"><span>决策清楚</span></label>
+        <label class="opt"><input type="checkbox" value="验证充分"><span>验证充分</span></label>
+        <label class="opt"><input type="checkbox" value="操作麻烦"><span>操作麻烦</span></label>
+        <label class="opt"><input type="checkbox" value="其他"><span>其他</span></label>
+        <input type="text" data-free data-when="其他" class="hidden" placeholder="其他评价（可选）">
+      </section>
+      <section class="card qcard" data-qid="Q6">
+        <h2>Q6. 画像校准：我认为你更看重「验证证据可复现、决策有记录」，对吗？</h2>
+        <div class="ynrow">
+          <label class="opt"><input type="radio" name="Q6" value="是"><span>是</span></label>
+          <label class="opt"><input type="radio" name="Q6" value="否"><span>否</span></label>
+        </div>
+      </section>
+      <section class="card qcard hidden" data-qid="Q6N" data-showif="Q6=否">
+        <h2>Q6N. 哪里需要修正？</h2>
+        <textarea data-free placeholder="你实际的偏好"></textarea>
+      </section>
+      <section class="card qcard" data-qid="Q7" data-category="future">
+        <h2>Q7. 以后还希望我帮助解决什么？</h2>
+        <textarea data-free placeholder="未来想法；不会视为本次执行授权"></textarea>
+      </section>
+    </details>
+  </main>
+  <section class="card preview" aria-live="polite">
+    <h2>复制前的处置预览</h2>
+    <p id="acceptance"></p>
+    <p id="problem"></p>
+    <p id="future"></p>
+    <p id="gate"></p>
+    <p class="tip">这是分类提示，发送后 agent 还会核对你的原话；未来想法不等于授权执行。</p>
+  </section>
+  <section class="card output">
+    <h2>反馈结果（只汇总可见且已填写的题）</h2>
+    <textarea id="result" readonly></textarea>
+    <button id="copy" type="button">复制反馈结果</button>
+    <span id="hint"></span>
+  </section>
+  <footer>网页离线填写，同名 .md 是处理记录。密码、token、凭据和含私人信息的截图请勿填入问卷。</footer>
+</div>
+<script>
+const quizId = document.querySelector('meta[name="quiz-id"]').content.trim();
+const result = document.getElementById('result');
+function answer(qid) {
+  const card = document.querySelector('.qcard[data-qid="' + qid + '"]');
+  if (!card || card.classList.contains('hidden')) return '';
+  const chosen = card.querySelector('input:checked');
+  return chosen ? chosen.value : '';
+}
+function updateVisibility() {
+  document.querySelectorAll('.qcard[data-showif]').forEach(card => {
+    const [parent, values] = card.dataset.showif.split('=');
+    const show = values.split('|').includes(answer(parent));
+    card.classList.toggle('hidden', !show);
+    if (!show) card.querySelectorAll('input,textarea').forEach(field => {
+      if (field.type === 'radio' || field.type === 'checkbox') field.checked = false;
+      else field.value = '';
+    });
+  });
+  document.querySelectorAll('[data-when]').forEach(field => {
+    const card = field.closest('.qcard');
+    const show = [...card.querySelectorAll('input:checked')].some(input => input.value === field.dataset.when);
+    field.classList.toggle('hidden', !show);
+    if (!show) field.value = '';
+  });
+}
+function visibleCards() {
+  return [...document.querySelectorAll('.qcard')].filter(card =>
+    !card.classList.contains('hidden') && (!card.closest('details') || card.closest('details').open));
+}
+function build() {
+  const lines = ['【问卷反馈】' + quizId];
+  visibleCards().forEach(card => {
+    const picked = [...card.querySelectorAll('input:checked')].map(field => field.value);
+    const free = [...card.querySelectorAll('[data-free]')].filter(field =>
+      !field.classList.contains('hidden')).map(field => field.value.trim()).filter(Boolean);
+    const parts = [...picked, ...free];
+    if (parts.length) lines.push(card.dataset.qid + '：' + parts.join('；'));
+  });
+  return lines.join('\n');
+}
+function updatePreview() {
+  const use = answer('Q1');
+  const expected = answer('Q2');
+  const priority = answer('Q3');
+  document.getElementById('acceptance').textContent = '验收结论：' + (
+    use === '尚未体验' ? '尚未体验，保留待验收。' :
+    use === '只看过' ? '仅有初印象，仍待实测。' :
+    use === '已使用' && expected === '达到预期' ? '已使用且达到预期，可核对后验收。' :
+    use === '已使用' && expected ? '已使用但存在差距，待处理。' : '尚未形成验收结论。');
+  document.getElementById('problem').textContent = '问题反馈：' + (
+    expected === '部分达到' || expected === '未达到' ? '已标记差距；按卡点和影响处理。' :
+    priority && priority !== '保持现状' ? '记录优先改进项，不等于直接执行。' : '暂无明确问题。');
+  const future = document.querySelector('[data-qid="Q7"] [data-free]');
+  document.getElementById('future').textContent = '未来想法：' + (
+    document.getElementById('deep').open && future.value.trim() ? '已记录，另行评估和确认。' : '未填写。');
+  const gateMissing = ['R1', 'R2', 'R3'].filter(qid => {
+    const card = document.querySelector('.qcard[data-qid="' + qid + '"]');
+    return !card || !card.querySelector('input:checked');
+  });
+  document.getElementById('gate').textContent = '复盘门禁：' + (
+    gateMissing.length ? '还差 ' + gateMissing.join('、') + '，任务保持未关闭。' : '三问已答，门禁可关闭。');
+}
+function refresh() {
+  updateVisibility();
+  document.querySelectorAll('label.opt').forEach(label =>
+    label.classList.toggle('checked', !!label.querySelector('input:checked')));
+  updatePreview();
+  result.value = build();
+}
+function onEdit() {
+  document.getElementById('hint').textContent = '';
+  refresh();
+}
+document.addEventListener('input', onEdit);
+document.addEventListener('change', onEdit);
+document.getElementById('deep').addEventListener('toggle', refresh);
+document.getElementById('copy').addEventListener('click', async () => {
+  refresh();
+  const missing = ['Q1', 'Q2', 'Q3'].filter(qid => {
+    const card = document.querySelector('.qcard[data-qid="' + qid + '"]');
+    return !card.classList.contains('hidden') && !answer(qid);
+  });
+  if (missing.length) {
+    document.getElementById('hint').textContent = '请先回答 ' + missing.join('、') + '；尚未体验时 Q2 会自动跳过';
+    return;
+  }
+  if (answer('Q3') === '其他' && !document.querySelector('[data-qid="Q3"] [data-free]').value.trim()) {
+    document.getElementById('hint').textContent = '请写明 Q3「其他」想先改的事项';
+    return;
+  }
+  const gateOpen = ['R1', 'R2', 'R3'].filter(qid => {
+    const card = document.querySelector('.qcard[data-qid="' + qid + '"]');
+    return !card || !card.querySelector('input:checked');
+  });
+  if (gateOpen.length) {
+    document.getElementById('hint').textContent = '复盘门禁还差 ' + gateOpen.join('、') +
+      '；「没卡 / 都懂了 / 都先不用」也是答案，选上即可';
+    return;
+  }
+  let ok = false;
+  try { await navigator.clipboard.writeText(result.value); ok = true; } catch (e) {}
+  if (!ok) { try { result.select(); ok = document.execCommand('copy'); } catch (e) {} }
+  document.getElementById('hint').textContent = ok
+    ? '已复制 ✓ 回到对话框粘贴发送即可'
+    : '自动复制失败——请在上方结果框手动全选复制';
+});
+refresh();
+</script>
+</body>
+</html>
