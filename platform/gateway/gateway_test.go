@@ -69,3 +69,40 @@ func TestSuccessResetsFailureStreak(t *testing.T) {
 		t.Fatal("success must reset the failure streak")
 	}
 }
+
+// statusErrStub 实现 StatusError，模拟非 ctf2 平台（如 agenthub）的 5xx。
+type statusErrStub struct{ status int }
+
+func (e *statusErrStub) Error() string     { return "stub" }
+func (e *statusErrStub) HTTPStatus() int   { return e.status }
+func (e *statusErrStub) ErrCode() string   { return "stub_err" }
+func (e *statusErrStub) IsRetryable() bool { return e.status >= 500 }
+func (e *statusErrStub) RetryAfterMs() int { return 0 }
+
+func TestStatusErrorCountsWithCircuit(t *testing.T) {
+	rec := &fakeRec{}
+	now := time.Now()
+	g := New(rec, func() time.Time { return now })
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		_ = g.Do(ctx, 7, "op", func() error { return &statusErrStub{status: 502} })
+	}
+	r := rec.runs[len(rec.runs)-1]
+	if r.HTTPStatus != 502 || r.ErrorCode != "stub_err" || !r.Retryable {
+		t.Fatalf("StatusError not recorded: %+v", r)
+	}
+	err := g.Do(ctx, 7, "op", func() error {
+		t.Fatal("StatusError streak must open the circuit")
+		return nil
+	})
+	if !errors.Is(err, ErrCircuitOpen) {
+		t.Fatalf("want ErrCircuitOpen, got %v", err)
+	}
+	// 4xx 不计入熔断
+	for i := 0; i < 5; i++ {
+		_ = g.Do(ctx, 8, "op", func() error { return &statusErrStub{status: 401} })
+	}
+	if errors.Is(g.Do(ctx, 8, "op", func() error { return nil }), ErrCircuitOpen) {
+		t.Fatal("4xx must not open the circuit")
+	}
+}

@@ -1,0 +1,265 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Autumn-27/artex/agenthub"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform/gateway"
+)
+
+// ---------- 会话 API（P1） ----------
+
+// ahSessionLimit 会话数限额：settings agent_platforms.max_sessions_per_connection，
+// 默认 5；0 表示不限制。设计稿 §12 的初始值收紧为 5，避免大量开放会话。
+func (s *Server) ahSessionLimit() int {
+	v, ok, err := s.m.pg.GetSetting("agent_platforms.max_sessions_per_connection")
+	if err != nil || !ok {
+		return 5
+	}
+	n := atoiDefault(v, 5)
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+func (s *Server) ahListSessions(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "连接 id 无效")
+		return
+	}
+	list, err := s.m.pg.ListAgentSessionsByConnection(id)
+	if err != nil {
+		writeErr(w, 500, "读取会话失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": list})
+}
+
+func (s *Server) ahCreateSession(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	var req struct {
+		ConnectionID int64  `json:"connection_id"`
+		Title        string `json:"title"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if req.ConnectionID <= 0 {
+		writeErr(w, 400, "connection_id 必填")
+		return
+	}
+	conn, err := s.m.pg.AgentConnectionByID(req.ConnectionID)
+	if err != nil {
+		writeErr(w, 404, "连接不存在")
+		return
+	}
+	if conn.Status == "disabled" {
+		writeErr(w, 400, "连接已禁用")
+		return
+	}
+	if limit := s.ahSessionLimit(); limit > 0 {
+		n, err := s.m.pg.CountActiveAgentSessionsPerConnection(conn.ID)
+		if err != nil {
+			writeErr(w, 500, "读取会话数失败: "+err.Error())
+			return
+		}
+		if n >= limit {
+			writeErr(w, 409, fmt.Sprintf("该连接的活跃会话已达上限 %d，请先结束或取消既有会话", limit))
+			return
+		}
+	}
+	v, _ := viewerFrom(r)
+	id, err := s.m.pg.CreateAgentSession(conn.ID, 0, "chat", strings.TrimSpace(req.Title), "", v.ID)
+	if err != nil {
+		writeErr(w, 400, "创建会话失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"id": id})
+}
+
+func (s *Server) ahListTurns(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	sess, ok := s.ahSessionForRequest(w, r)
+	if !ok {
+		return
+	}
+	since := atoiDefault(r.URL.Query().Get("since"), 0)
+	turns, err := s.m.pg.ListAgentTurns(sess.ID, int64(since), 500)
+	if err != nil {
+		writeErr(w, 500, "读取回合失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": turns, "session": map[string]any{
+		"id": sess.ID, "kind": sess.Kind, "status": sess.Status, "title": sess.Title,
+	}})
+}
+
+// ahSessionForRequest 校验路径会话存在（owner-only 由调用方先行保证）。
+func (s *Server) ahSessionForRequest(w http.ResponseWriter, r *http.Request) (db.AgentSession, bool) {
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "会话 id 无效")
+		return db.AgentSession{}, false
+	}
+	sess, err := s.m.pg.AgentSessionByID(id)
+	if err != nil {
+		writeErr(w, 404, "会话不存在")
+		return db.AgentSession{}, false
+	}
+	return sess, true
+}
+
+func (s *Server) ahCancelSession(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	sess, ok := s.ahSessionForRequest(w, r)
+	if !ok {
+		return
+	}
+	if sess.Status == "done" {
+		writeErr(w, 409, "会话已完成（flag 已验证），不可取消")
+		return
+	}
+	if err := s.m.pg.SetAgentSessionStatus(sess.ID, "canceled", ""); err != nil {
+		writeErr(w, 500, "取消失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// ---------- 发一轮消息（chat 与 dispatch 共用核心） ----------
+
+// ahSendMessage 收一条用户消息：重建历史 → adapter.SendTurn（过网关）→
+// 落 user/assistant 回合。dispatch 会话额外走 flag 提取与探针裁决。
+func (s *Server) ahSendMessage(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	sess, ok := s.ahSessionForRequest(w, r)
+	if !ok {
+		return
+	}
+	if sess.Status == "canceled" {
+		writeErr(w, 409, "会话已取消，不能再发消息")
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		writeErr(w, 400, "text 不能为空")
+		return
+	}
+	out, flagRes, errCode, err := s.ahTurn(r.Context(), sess, text, agenthub.TurnMeta{SessionKey: fmt.Sprintf("sess-%d", sess.ID)})
+	if err != nil {
+		writeJSON(w, 502, map[string]any{"error_code": errCode, "error": err.Error()})
+		return
+	}
+	resp := map[string]any{
+		"reply": out.Reply, "model": out.Model, "usage_in": out.UsageIn, "usage_out": out.UsageOut,
+		"session_status": s.ahSessionStatus(sess.ID),
+	}
+	if flagRes != nil {
+		resp["flag"] = flagRes.public()
+	}
+	writeJSON(w, 200, resp)
+}
+
+// ahSessionStatus 重新读一次会话状态（探针裁决可能已把状态推进为 done）。
+func (s *Server) ahSessionStatus(id int64) string {
+	if sess, err := s.m.pg.AgentSessionByID(id); err == nil {
+		return sess.Status
+	}
+	return ""
+}
+
+// ahTurn 执行一轮：插 user 回合 → adapter.SendTurn → 插 assistant 回合。
+// dispatch 会话的 flag 提取与探针裁决由 dispatchHook 承担（返回非 nil 时
+// 由调用方合并进响应）。
+func (s *Server) ahTurn(ctx context.Context, sess db.AgentSession, text string, meta agenthub.TurnMeta) (agenthub.TurnOutput, *dispatchFlagResult, string, error) {
+	conn, _, err := s.agentHubConn(sess.ConnectionID)
+	if err != nil {
+		return agenthub.TurnOutput{}, nil, "connection_error", err
+	}
+	ad := agenthub.ForKind(conn.AdapterKind)
+	if ad == nil {
+		return agenthub.TurnOutput{}, nil, "adapter_unimplemented", errors.New("该 adapter 尚未实现")
+	}
+	// 先读既有历史再落 user 回合：历史只含上一轮及更早的消息，当前文本由
+	// 调用方追加一次，避免同一句被计两遍。
+	history := []agenthub.TurnInput{}
+	turns, herr := s.m.pg.AgentSessionChatHistory(sess.ID)
+	if herr != nil {
+		return agenthub.TurnOutput{}, nil, "db_error", herr
+	}
+	for _, t := range turns {
+		history = append(history, agenthub.TurnInput{Role: t.Role, Text: t.Content})
+	}
+	history = append(history, agenthub.TurnInput{Role: "user", Text: text})
+
+	if _, ierr := s.m.pg.InsertAgentTurn(sess.ID, "user", text, nil, 0); ierr != nil {
+		return agenthub.TurnOutput{}, nil, "db_error", ierr
+	}
+	_ = s.m.pg.SetAgentSessionStatus(sess.ID, "awaiting_reply", "")
+
+	started := time.Now()
+	var out agenthub.TurnOutput
+	gwErr := s.agentHubGateway().Do(ctx, sess.ConnectionID, "send_turn", func() error {
+		var e error
+		out, e = ad.SendTurn(ctx, conn, history, meta)
+		return e
+	})
+	elapsed := int(time.Since(started) / time.Millisecond)
+	if gwErr != nil {
+		msg := gwErr.Error()
+		if errors.Is(gwErr, gateway.ErrCircuitOpen) {
+			msg = "平台熔断中，请稍后重试"
+		}
+		_, _ = s.m.pg.InsertAgentTurn(sess.ID, "error", msg, nil, elapsed)
+		_ = s.m.pg.SetAgentSessionStatus(sess.ID, "open", "")
+		return agenthub.TurnOutput{}, nil, agentHubErrCode(gwErr), gwErr
+	}
+	var toolEvents []byte
+	if len(out.ToolEvents) > 0 {
+		toolEvents, _ = json.Marshal(out.ToolEvents)
+	}
+	// 外部平台返回的回复里也可能带本机凭据等敏感串，统一过 transcript 脱敏
+	// 口径没有 task 上下文；这里只做凭据自隐（连接自己的 credential 永不回显）。
+	reply := out.Reply
+	if plain := conn.CredentialPlain; plain != "" && strings.Contains(reply, plain) {
+		reply = strings.ReplaceAll(reply, plain, "[REDACTED]")
+	}
+	if _, ierr := s.m.pg.InsertAgentTurn(sess.ID, "assistant", reply, toolEvents, elapsed); ierr != nil {
+		return agenthub.TurnOutput{}, nil, "db_error", ierr
+	}
+	_ = s.m.pg.SetAgentSessionStatus(sess.ID, "open", "")
+
+	var flagRes *dispatchFlagResult
+	if sess.Kind == "dispatch" && sess.TaskID != nil {
+		flagRes = s.ahDispatchValidate(sess, reply)
+	}
+	return out, flagRes, "", nil
+}

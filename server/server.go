@@ -56,6 +56,7 @@ type Server struct {
 	platformBoxErr error
 	platformBase   string // CTF2 OpenAPI 基址；空用 ctf2.DefaultBaseURL（测试可注入）
 	platformGWVal  *platformgateway.Gateway
+	agentHubGWVal  *platformgateway.Gateway // agenthub 连接的独立熔断器（流水落 agent_connection_runs）
 	grantRate      map[int64]*rateWindow
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
@@ -957,6 +958,7 @@ func (s *Server) Handler() http.Handler {
 	// CTF 教学扩展路由（用户/角色/coach 指派/探针/评分/题库）。
 	s.registerCTFRoutes(mux)
 	s.registerPlatformRoutes(mux)
+	s.registerAgentHubRoutes(mux)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the

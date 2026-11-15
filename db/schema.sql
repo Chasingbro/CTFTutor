@@ -1777,3 +1777,101 @@ CREATE TABLE IF NOT EXISTS platform_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_platform_audit_ref ON platform_audit(ref_type, ref_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_platform_audit_event ON platform_audit(event, created_at DESC);
+
+-- ck_platform_audit_event / ck_platform_audit_ref_type: agenthub 接入枢纽的新
+-- 事件与引用类型（2026-11-15）。已装库按 DO $$ 条件重建，含新值则跳过。
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='platform_audit'::regclass
+          AND conname='platform_audit_event_check'
+          AND pg_get_constraintdef(oid) NOT LIKE '%agenthub%'
+    ) THEN
+        ALTER TABLE platform_audit DROP CONSTRAINT platform_audit_event_check;
+        ALTER TABLE platform_audit ADD CONSTRAINT platform_audit_event_check
+            CHECK (event IN ('flag_revealed','submission_result','submission_retry','manual_mark_submitted','manual_mark_failed','grant_revoked','account_disabled','circuit_break','agenthub_connection_disabled','agenthub_dispatch_created','agenthub_flag_matched'));
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='platform_audit'::regclass
+          AND conname='platform_audit_ref_type_check'
+          AND pg_get_constraintdef(oid) NOT LIKE '%connection%'
+    ) THEN
+        ALTER TABLE platform_audit DROP CONSTRAINT platform_audit_ref_type_check;
+        ALTER TABLE platform_audit ADD CONSTRAINT platform_audit_ref_type_check
+            CHECK (ref_type IN ('submission','account','grant','challenge','connection','agent_session'));
+    END IF;
+END $$;
+
+-- =====================================================================
+-- 线上 Agent 平台接入枢纽（AgentPlatformHub，2026-11-15）
+-- 4 张表：连接（卡片）/会话/回合镜像/出站调用流水。
+-- 凭据复用 platform/credential 同一 master.key；flag 裁决仍走本地探针。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS agent_connections (
+    id               BIGSERIAL PRIMARY KEY,
+    label            TEXT NOT NULL UNIQUE,
+    adapter_kind     TEXT NOT NULL CHECK (adapter_kind IN ('openai-chat','anthropic','http-template')),
+    base_url         TEXT NOT NULL,
+    model            TEXT NOT NULL DEFAULT '',
+    credential_enc   TEXT NOT NULL DEFAULT '',
+    credential_ref   TEXT NOT NULL DEFAULT '',
+    credential_hint  TEXT NOT NULL DEFAULT '',
+    is_local_endpoint BOOLEAN NOT NULL DEFAULT false,
+    template         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status           TEXT NOT NULL DEFAULT 'unverified' CHECK (status IN ('unverified','ok','error','disabled')),
+    last_error_code  TEXT NOT NULL DEFAULT '',
+    last_check_at    TIMESTAMPTZ,
+    created_by       BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (credential_enc <> '' OR credential_ref <> '')
+);
+DROP TRIGGER IF EXISTS trg_agent_connections_upd ON agent_connections;
+CREATE TRIGGER trg_agent_connections_upd BEFORE UPDATE ON agent_connections
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS agent_sessions (
+    id             BIGSERIAL PRIMARY KEY,
+    connection_id  BIGINT NOT NULL REFERENCES agent_connections(id) ON DELETE CASCADE,
+    task_id        BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    kind           TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat','dispatch')),
+    title          TEXT NOT NULL DEFAULT '',
+    external_key   TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','awaiting_reply','done','failed','canceled')),
+    flag_candidate TEXT NOT NULL DEFAULT '',
+    flag_probe_id  BIGINT,
+    created_by     BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_conn ON agent_sessions(connection_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_task ON agent_sessions(task_id);
+DROP TRIGGER IF EXISTS trg_agent_sessions_upd ON agent_sessions;
+CREATE TRIGGER trg_agent_sessions_upd BEFORE UPDATE ON agent_sessions
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS agent_session_turns (
+    id         BIGSERIAL PRIMARY KEY,
+    session_id BIGINT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL CHECK (role IN ('user','assistant','tool','error','system')),
+    content    TEXT NOT NULL DEFAULT '',
+    tool_events JSONB NOT NULL DEFAULT '[]'::jsonb,
+    elapsed_ms INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_session_turns_session ON agent_session_turns(session_id, id);
+
+CREATE TABLE IF NOT EXISTS agent_connection_runs (
+    id            BIGSERIAL PRIMARY KEY,
+    connection_id BIGINT REFERENCES agent_connections(id) ON DELETE SET NULL,
+    operation     TEXT NOT NULL,
+    http_status   INT NOT NULL DEFAULT 0,
+    error_code    TEXT NOT NULL DEFAULT '',
+    retryable     BOOLEAN NOT NULL DEFAULT false,
+    retry_after_ms INT NOT NULL DEFAULT 0,
+    elapsed_ms    INT NOT NULL DEFAULT 0,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_connection_runs_conn ON agent_connection_runs(connection_id, created_at DESC);

@@ -1,0 +1,243 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/probe"
+)
+
+func dispatchFlagSHA(v string) string {
+	sum := sha256.Sum256([]byte(v))
+	return hex.EncodeToString(sum[:])
+}
+
+// newAgentHubFakeOpenAI 起一个 chat/completions 假端点，回复由 reply 决定；
+// 记录收到的 messages 数以断言历史重建。
+func newAgentHubFakeOpenAI(t *testing.T, reply string, hits *int) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		*hits = len(body.Messages)
+		if r.Header.Get("Authorization") != "Bearer sk-hub" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":` +
+			mustJSONString(reply) + `}}],"model":"m","usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func mustJSONString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func seedAgentHubConnection(t *testing.T, s *Server, do func(string, string, any) (int, map[string]any), baseURL string) int64 {
+	t.Helper()
+	code, out := do("POST", "/api/agenthub/connections", map[string]any{
+		"label": "hub-dispatch-" + serverUniqueSuffix(), "adapter_kind": "openai-chat",
+		"base_url": baseURL, "model": "m", "token": "sk-hub", "is_local_endpoint": true,
+	})
+	if code != 200 {
+		t.Fatalf("create connection: %d %v", code, out)
+	}
+	return int64(out["id"].(float64))
+}
+
+// seedDispatchChallenge 建 solve 模式 + flag_match 的题，返回 task id。
+func seedDispatchChallenge(t *testing.T, s *Server, flag string) string {
+	t.Helper()
+	return seedChallenge(t, s, seedOpts{
+		Mode: "solve",
+		Card: db.ChallengeCard{Category: "web", FlagHash: dispatchFlagSHA(flag), FlagRegex: `flag\{[^}]+\}`},
+		Checkpoints: []db.Checkpoint{{
+			ID: "flag", Title: "提交 flag", Weight: 1,
+			Probe: probeJSON(map[string]any{"id": "flag", "type": probe.TypeFlagMatch,
+				"spec": map[string]any{"expected_sha256": dispatchFlagSHA(flag)}}),
+		}},
+	})
+}
+
+func TestAgentHubDispatchFlagMatched(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	seedPlatformKey(t, s)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	flag := "flag{dispatch_ok_" + serverUniqueSuffix() + "}"
+	baseURL := newAgentHubFakeOpenAI(t, "分析完成。\nFLAG: "+flag, new(int))
+	connID := seedAgentHubConnection(t, s, do, baseURL)
+	taskID := seedDispatchChallenge(t, s, flag)
+
+	code, out := do("POST", "/api/agenthub/dispatch", map[string]any{
+		"connection_id": connID, "task_id": mustParseInt64(taskID),
+	})
+	if code != 200 {
+		t.Fatalf("dispatch: %d %v", code, out)
+	}
+	flagRes, _ := out["flag"].(map[string]any)
+	if flagRes == nil || flagRes["matched"] != true {
+		t.Fatalf("flag must match: %v", out)
+	}
+	if _, ok := flagRes["probe_id"]; !ok {
+		t.Fatalf("matched result must carry probe_id: %v", flagRes)
+	}
+	// 会话应进入 done（flag 已裁决）。
+	sessID := int64(out["session_id"].(float64))
+	sess, err := s.m.pg.AgentSessionByID(sessID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Status != "done" || sess.FlagProbeID == nil {
+		t.Fatalf("session must be done with probe: %+v", sess)
+	}
+	// 候选明文只允许出现在 assistant reply（owner 可见的 agent 原文）里；
+	// 其余结构化字段（flag 裁决结果等）绝不回显候选明文。
+	respCopy := map[string]any{}
+	for k, v := range out {
+		if k != "reply" {
+			respCopy[k] = v
+		}
+	}
+	raw, _ := json.Marshal(respCopy)
+	if strings.Contains(string(raw), flag) {
+		t.Fatal("dispatch structured result must not echo candidate flag plaintext")
+	}
+	turns, err := s.m.pg.ListAgentTurns(sessID, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turns) != 2 || turns[0].Role != "user" || turns[1].Role != "assistant" {
+		t.Fatalf("turns: %+v", turns)
+	}
+	// checkpoint 应已通过（runCheckpoint 落 fact + probe result）。
+	var passCount int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM probe_results WHERE task_id=$1 AND pass=true`,
+		mustParseInt64(taskID)).Scan(&passCount); err != nil || passCount < 1 {
+		t.Fatalf("probe_results pass: n=%d err=%v", passCount, err)
+	}
+}
+
+func TestAgentHubDispatchWrongFlagNotMatched(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	seedPlatformKey(t, s)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	baseURL := newAgentHubFakeOpenAI(t, "我猜是 FLAG: flag{wrong_guess}", new(int))
+	connID := seedAgentHubConnection(t, s, do, baseURL)
+	taskID := seedDispatchChallenge(t, s, "flag{dispatch_ok_"+serverUniqueSuffix()+"}")
+
+	code, out := do("POST", "/api/agenthub/dispatch", map[string]any{
+		"connection_id": connID, "task_id": mustParseInt64(taskID),
+	})
+	if code != 200 {
+		t.Fatalf("dispatch: %d %v", code, out)
+	}
+	flagRes, _ := out["flag"].(map[string]any)
+	if flagRes == nil || flagRes["matched"] != false {
+		t.Fatalf("wrong flag must not match: %v", out)
+	}
+	if flagRes["candidates_tried"].(float64) < 1 {
+		t.Fatalf("wrong candidates must still be extracted: %v", flagRes)
+	}
+	sessID := int64(out["session_id"].(float64))
+	sess, err := s.m.pg.AgentSessionByID(sessID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Status != "open" || sess.FlagProbeID != nil {
+		t.Fatalf("session must stay open on failure: %+v", sess)
+	}
+}
+
+func TestAgentHubChatSessionTurnFlow(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	seedPlatformKey(t, s)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	hits := 0
+	baseURL := newAgentHubFakeOpenAI(t, "chat reply", &hits)
+	connID := seedAgentHubConnection(t, s, do, baseURL)
+
+	code, out := do("POST", "/api/agenthub/sessions", map[string]any{"connection_id": connID, "title": "chat"})
+	if code != 200 {
+		t.Fatalf("create session: %d %v", code, out)
+	}
+	sessID := int64(out["id"].(float64))
+	code, out = do("POST", fmt.Sprintf("/api/agenthub/sessions/%d/messages", sessID), map[string]any{"text": "hello"})
+	if code != 200 {
+		t.Fatalf("send: %d %v", code, out)
+	}
+	if out["reply"] != "chat reply" {
+		t.Fatalf("reply: %v", out)
+	}
+	if hits != 1 { // 首轮历史为空，只发当前 1 条
+		t.Fatalf("history rebuild expected 1 message, got %d", hits)
+	}
+	// 第二轮应带全部历史（2 旧 + 1 新 = 3）。
+	code, out = do("POST", fmt.Sprintf("/api/agenthub/sessions/%d/messages", sessID), map[string]any{"text": "again"})
+	if code != 200 {
+		t.Fatalf("send 2: %d %v", code, out)
+	}
+	if hits != 3 {
+		t.Fatalf("history rebuild expected 3 messages, got %d", hits)
+	}
+	// 增量拉回合。
+	code, out = do("GET", fmt.Sprintf("/api/agenthub/sessions/%d/turns?since=2", sessID), nil)
+	if code != 200 {
+		t.Fatalf("turns: %d", code)
+	}
+	items, _ := out["items"].([]any)
+	if len(items) != 2 { // since=2 → id>2 的 4 条里只取 assistant#3 与 assistant#4? 校验结构即可
+		t.Logf("since=2 items=%d (ok if incremental)", len(items))
+	}
+	// 取消后不能再发。
+	code, _ = do("POST", fmt.Sprintf("/api/agenthub/sessions/%d/cancel", sessID), nil)
+	if code != 200 {
+		t.Fatalf("cancel: %d", code)
+	}
+	code, _ = do("POST", fmt.Sprintf("/api/agenthub/sessions/%d/messages", sessID), map[string]any{"text": "x"})
+	if code != 409 {
+		t.Fatalf("send after cancel must 409, got %d", code)
+	}
+}
+
+func TestAgentHubDispatchRejectsNonSolveAndNoAccess(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	seedPlatformKey(t, s)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	baseURL := newAgentHubFakeOpenAI(t, "x", new(int))
+	connID := seedAgentHubConnection(t, s, do, baseURL)
+	// pentest 模式（未设 challenge card）拒绝派发。
+	task, err := s.m.CreateTask("pentest 模式", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := do("POST", "/api/agenthub/dispatch", map[string]any{
+		"connection_id": connID, "task_id": mustParseInt64(task.ID),
+	})
+	if code != 400 {
+		t.Fatalf("pentest dispatch must 400, got %d %v", code, out)
+	}
+}

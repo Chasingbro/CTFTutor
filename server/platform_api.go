@@ -80,7 +80,13 @@ func (s *Server) platformBox() (*credential.Box, error) {
 		s.platformBoxErr = err
 		return nil, err
 	}
-	box, err := credential.LoadOrCreateBox(s.keyDir, n > 0)
+	// agenthub 连接与 CTF2 账号共用同一 master.key，任一方已有凭据就禁止静默重建。
+	hubN, err := s.m.pg.AgentConnectionCount()
+	if err != nil {
+		s.platformBoxErr = err
+		return nil, err
+	}
+	box, err := credential.LoadOrCreateBox(s.keyDir, n > 0 || hubN > 0)
 	if err != nil {
 		s.platformBoxErr = err
 		return nil, err

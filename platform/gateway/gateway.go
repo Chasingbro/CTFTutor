@@ -28,6 +28,16 @@ type Recorder interface {
 	RecordRun(context.Context, RunRecord)
 }
 
+// StatusError 让非 ctf2 平台的适配器错误（如 agenthub.APIError）也能进入
+// 调用流水与熔断统计，避免为每个平台复制一套网关。
+type StatusError interface {
+	error
+	HTTPStatus() int
+	ErrCode() string
+	IsRetryable() bool
+	RetryAfterMs() int
+}
+
 type circuit struct {
 	fails    int
 	openedAt time.Time
@@ -64,9 +74,14 @@ func (g *Gateway) Do(ctx context.Context, accountID int64, op string, fn func() 
 	start := g.now()
 	err := fn()
 	rec := RunRecord{AccountID: accountID, Operation: op, ElapsedMs: int(g.now().Sub(start) / time.Millisecond)}
+	status5xx := false
 	var ae *ctf2.APIError
 	if errors.As(err, &ae) {
 		rec.HTTPStatus, rec.ErrorCode, rec.Retryable, rec.RetryAfterMs = ae.HTTPStatus, ae.Code, ae.Retryable, ae.RetryAfterMs
+		status5xx = ae.HTTPStatus >= 500
+	} else if se, ok := err.(StatusError); ok {
+		rec.HTTPStatus, rec.ErrorCode, rec.Retryable, rec.RetryAfterMs = se.HTTPStatus(), se.ErrCode(), se.IsRetryable(), se.RetryAfterMs()
+		status5xx = se.HTTPStatus() >= 500
 	} else if err != nil {
 		rec.ErrorCode = "transport_error"
 	}
@@ -74,7 +89,7 @@ func (g *Gateway) Do(ctx context.Context, accountID int64, op string, fn func() 
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if ae != nil && ae.HTTPStatus >= 500 {
+	if status5xx {
 		c.fails++
 		c.openedAt = g.now()
 	} else if err == nil {

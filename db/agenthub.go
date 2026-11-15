@@ -1,0 +1,291 @@
+package db
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// AgentConnection 是 agent_connections 的一行；凭据字段永不序列化。
+type AgentConnection struct {
+	ID              int64      `json:"id"`
+	Label           string     `json:"label"`
+	AdapterKind     string     `json:"adapter_kind"`
+	BaseURL         string     `json:"base_url"`
+	Model           string     `json:"model"`
+	CredentialEnc   string     `json:"-"`
+	CredentialRef   string     `json:"-"`
+	CredentialHint  string     `json:"-"`
+	IsLocalEndpoint bool       `json:"is_local_endpoint"`
+	Template        []byte     `json:"-"`
+	Status          string     `json:"status"`
+	LastErrorCode   string     `json:"last_error_code"`
+	LastCheckAt     *time.Time `json:"last_check_at"`
+	CreatedAt       time.Time  `json:"created_at"`
+}
+
+type AgentConnectionRow struct {
+	ID              int64  `json:"id"`
+	Label           string `json:"label"`
+	AdapterKind     string `json:"adapter_kind"`
+	BaseURL         string `json:"base_url"`
+	Model           string `json:"model"`
+	CredentialHint  string `json:"credential_hint"`
+	IsLocalEndpoint bool   `json:"is_local_endpoint"`
+	Status          string `json:"status"`
+	LastErrorCode   string `json:"last_error_code"`
+}
+
+func (d *DB) CreateAgentConnection(label, kind, baseURL, model, enc, ref, hint string, isLocal bool, template string, createdBy int64) (int64, error) {
+	if template == "" {
+		template = "{}"
+	}
+	var id int64
+	err := d.QueryRow(`INSERT INTO agent_connections(label, adapter_kind, base_url, model, credential_enc, credential_ref, credential_hint, is_local_endpoint, template, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,0)) RETURNING id`,
+		label, kind, baseURL, model, enc, ref, hint, isLocal, template, createdBy).Scan(&id)
+	return id, err
+}
+
+func (d *DB) AgentConnectionByID(id int64) (AgentConnection, error) {
+	var c AgentConnection
+	err := d.QueryRow(`SELECT id,label,adapter_kind,base_url,model,credential_enc,credential_ref,credential_hint,
+		is_local_endpoint,template,status,last_error_code,last_check_at,created_at
+		FROM agent_connections WHERE id=$1`, id).
+		Scan(&c.ID, &c.Label, &c.AdapterKind, &c.BaseURL, &c.Model, &c.CredentialEnc, &c.CredentialRef, &c.CredentialHint,
+			&c.IsLocalEndpoint, &c.Template, &c.Status, &c.LastErrorCode, &c.LastCheckAt, &c.CreatedAt)
+	return c, err
+}
+
+// AgentConnectionCount 供 platformBox 判断 master.key 是否可以新建
+// （agenthub 与 CTF2 账号共用同一主密钥）。
+func (d *DB) AgentConnectionCount() (int, error) {
+	var n int
+	err := d.QueryRow(`SELECT count(*) FROM agent_connections`).Scan(&n)
+	return n, err
+}
+
+func (d *DB) ListAgentConnections() ([]AgentConnectionRow, error) {
+	rows, err := d.Query(`SELECT id,label,adapter_kind,base_url,model,credential_hint,is_local_endpoint,status,last_error_code
+		FROM agent_connections ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AgentConnectionRow{}
+	for rows.Next() {
+		var r AgentConnectionRow
+		if err := rows.Scan(&r.ID, &r.Label, &r.AdapterKind, &r.BaseURL, &r.Model, &r.CredentialHint, &r.IsLocalEndpoint, &r.Status, &r.LastErrorCode); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// UpdateAgentConnection 覆盖字段；enc/ref/hint 为空串时保留旧值（由调用方
+// 先读旧行合并）。template 为空串时不改模板。
+func (d *DB) UpdateAgentConnection(id int64, label, kind, baseURL, model, enc, ref, hint string, isLocal bool, template string) error {
+	if enc == "" || ref == "" || hint == "" || template == "" {
+		old, err := d.AgentConnectionByID(id)
+		if err != nil {
+			return err
+		}
+		if enc == "" {
+			enc = old.CredentialEnc
+		}
+		if ref == "" {
+			ref = old.CredentialRef
+		}
+		if hint == "" {
+			hint = old.CredentialHint
+		}
+		if template == "" {
+			template = string(old.Template)
+		}
+	}
+	if template == "" {
+		template = "{}"
+	}
+	_, err := d.Exec(`UPDATE agent_connections SET label=$2, adapter_kind=$3, base_url=$4, model=$5,
+		credential_enc=$6, credential_ref=$7, credential_hint=$8, is_local_endpoint=$9, template=$10 WHERE id=$1`,
+		id, label, kind, baseURL, model, enc, ref, hint, isLocal, template)
+	return err
+}
+
+func (d *DB) SetAgentConnectionCheck(id int64, status, errCode string) error {
+	_, err := d.Exec(`UPDATE agent_connections SET status=$2, last_error_code=$3, last_check_at=now() WHERE id=$1`,
+		id, status, errCode)
+	return err
+}
+
+func (d *DB) SetAgentConnectionStatus(id int64, status string) error {
+	_, err := d.Exec(`UPDATE agent_connections SET status=$2 WHERE id=$1`, id, status)
+	return err
+}
+
+func (d *DB) InsertAgentConnectionRun(connID int64, operation string, httpStatus int, errorCode string, retryable bool, retryAfterMs, elapsedMs int) error {
+	_, err := d.Exec(`INSERT INTO agent_connection_runs(connection_id, operation, http_status, error_code, retryable, retry_after_ms, elapsed_ms)
+		VALUES (NULLIF($1,0),$2,$3,$4,$5,$6,$7)`, connID, operation, httpStatus, errorCode, retryable, retryAfterMs, elapsedMs)
+	return err
+}
+
+// ---------- 会话与回合 ----------
+
+type AgentSession struct {
+	ID            int64     `json:"id"`
+	ConnectionID  int64     `json:"connection_id"`
+	TaskID        *int64    `json:"task_id"`
+	Kind          string    `json:"kind"`
+	Title         string    `json:"title"`
+	ExternalKey   string    `json:"external_key"`
+	Status        string    `json:"status"`
+	FlagCandidate string    `json:"-"`
+	FlagProbeID   *int64    `json:"-"`
+	CreatedBy     int64     `json:"created_by"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type AgentSessionRow struct {
+	ID             int64     `json:"id"`
+	ConnectionID   int64     `json:"connection_id"`
+	TaskID         *int64    `json:"task_id"`
+	Kind           string    `json:"kind"`
+	Title          string    `json:"title"`
+	Status         string    `json:"status"`
+	FlagMatched    bool      `json:"flag_matched"`
+	LastActivityAt time.Time `json:"last_activity_at"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+func (d *DB) CreateAgentSession(connID int64, taskID int64, kind, title, externalKey string, createdBy int64) (int64, error) {
+	var id int64
+	err := d.QueryRow(`INSERT INTO agent_sessions(connection_id, task_id, kind, title, external_key, created_by)
+		VALUES ($1,NULLIF($2,0),$3,$4,$5,NULLIF($6,0)) RETURNING id`,
+		connID, taskID, kind, title, externalKey, createdBy).Scan(&id)
+	return id, err
+}
+
+func (d *DB) AgentSessionByID(id int64) (AgentSession, error) {
+	var s AgentSession
+	err := d.QueryRow(`SELECT id,connection_id,task_id,kind,title,external_key,status,flag_candidate,flag_probe_id,
+		COALESCE(created_by,0),created_at,updated_at FROM agent_sessions WHERE id=$1`, id).
+		Scan(&s.ID, &s.ConnectionID, &s.TaskID, &s.Kind, &s.Title, &s.ExternalKey, &s.Status,
+			&s.FlagCandidate, &s.FlagProbeID, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt)
+	return s, err
+}
+
+// ListAgentSessionsByConnection / ByTask 列会话；flag_matched 取自
+// flag_probe_id 是否已裁决（探针通过时写入）。
+func (d *DB) ListAgentSessionsByConnection(connID int64) ([]AgentSessionRow, error) {
+	return d.scanSessionRows(`SELECT id,connection_id,task_id,kind,title,status,
+		COALESCE(flag_probe_id,0) > 0, updated_at, created_at
+		FROM agent_sessions WHERE connection_id=$1 ORDER BY updated_at DESC`, connID)
+}
+
+func (d *DB) ListAgentSessionsByTask(taskID int64) ([]AgentSessionRow, error) {
+	return d.scanSessionRows(`SELECT id,connection_id,task_id,kind,title,status,
+		COALESCE(flag_probe_id,0) > 0, updated_at, created_at
+		FROM agent_sessions WHERE task_id=$1 ORDER BY updated_at DESC`, taskID)
+}
+
+func (d *DB) scanSessionRows(query string, arg int64) ([]AgentSessionRow, error) {
+	rows, err := d.Query(query, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AgentSessionRow{}
+	for rows.Next() {
+		var r AgentSessionRow
+		if err := rows.Scan(&r.ID, &r.ConnectionID, &r.TaskID, &r.Kind, &r.Title, &r.Status,
+			&r.FlagMatched, &r.LastActivityAt, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// SetAgentSessionStatus 更新状态；externalKey 非空时一并落库。
+func (d *DB) SetAgentSessionStatus(id int64, status, externalKey string) error {
+	if externalKey == "" {
+		_, err := d.Exec(`UPDATE agent_sessions SET status=$2 WHERE id=$1`, id, status)
+		return err
+	}
+	_, err := d.Exec(`UPDATE agent_sessions SET status=$2, external_key=$3 WHERE id=$1`, id, status, externalKey)
+	return err
+}
+
+// SetAgentSessionFlagMatch 在 flag_match 探针通过后写入候选与探针结果 id。
+// 候选明文只在本地 DB；API 层不回显。
+func (d *DB) SetAgentSessionFlagMatch(id int64, candidate string, probeResultID int64) error {
+	_, err := d.Exec(`UPDATE agent_sessions SET flag_candidate=$2, flag_probe_id=$3, status='done' WHERE id=$1`,
+		id, candidate, probeResultID)
+	return err
+}
+
+// CountActiveAgentSessionsPerConnection 供会话数限额（设计稿 §12）。
+func (d *DB) CountActiveAgentSessionsPerConnection(connID int64) (int, error) {
+	var n int
+	err := d.QueryRow(`SELECT count(*) FROM agent_sessions WHERE connection_id=$1 AND status IN ('open','awaiting_reply')`, connID).Scan(&n)
+	return n, err
+}
+
+type AgentTurn struct {
+	ID         int64           `json:"id"`
+	SessionID  int64           `json:"session_id"`
+	Role       string          `json:"role"`
+	Content    string          `json:"content"`
+	ToolEvents json.RawMessage `json:"tool_events"`
+	ElapsedMs  int             `json:"elapsed_ms"`
+	CreatedAt  time.Time       `json:"created_at"`
+}
+
+func (d *DB) InsertAgentTurn(sessionID int64, role, content string, toolEvents []byte, elapsedMs int) (int64, error) {
+	if len(toolEvents) == 0 {
+		toolEvents = []byte("[]")
+	}
+	var id int64
+	err := d.QueryRow(`INSERT INTO agent_session_turns(session_id, role, content, tool_events, elapsed_ms)
+		VALUES ($1,$2,$3,$4,$5) RETURNING id`, sessionID, role, content, toolEvents, elapsedMs).Scan(&id)
+	return id, err
+}
+
+// ListAgentTurns 按 id 升序拉回合；sinceID > 0 时只取增量。
+func (d *DB) ListAgentTurns(sessionID int64, sinceID int64, limit int) ([]AgentTurn, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := d.Query(`SELECT id,session_id,role,content,tool_events,elapsed_ms,created_at
+		FROM agent_session_turns WHERE session_id=$1 AND id > $2 ORDER BY id LIMIT $3`,
+		sessionID, sinceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AgentTurn{}
+	for rows.Next() {
+		var t AgentTurn
+		if err := rows.Scan(&t.ID, &t.SessionID, &t.Role, &t.Content, &t.ToolEvents, &t.ElapsedMs, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// AgentSessionChatHistory 取 user/assistant 文本回合，重建 adapter 历史。
+func (d *DB) AgentSessionChatHistory(sessionID int64) ([]AgentTurn, error) {
+	turns, err := d.ListAgentTurns(sessionID, 0, 500)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AgentTurn, 0, len(turns))
+	for _, t := range turns {
+		if t.Role == "user" || t.Role == "assistant" {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}

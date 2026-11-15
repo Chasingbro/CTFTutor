@@ -86,6 +86,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "ctf-questions", title: "题库", url: "/ctf/challenges", icon: Flag },
       { id: "ctf-knowledge", title: "知识库", url: "/ctf/knowledge", icon: Network },
       { id: "ctf-platform", title: "平台接入", url: "/ctf/platform", icon: Plug },
+      { id: "ctf-agent-hub", title: "Agent 平台", url: "/ctf/agent-hub", icon: Bot },
     ],
   },
   {
