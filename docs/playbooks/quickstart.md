@@ -2,14 +2,14 @@
 
 从服务已启动到跑出第一个任务。全程约 15 分钟，其中配 LLM 占大头。
 
-前置条件：已完成 [deploy.md](../deploy.md) 的部署，`curl -s localhost:8787/api/health` 返回 `{"ok":true}`。
+前置条件：已完成 [deploy.md](../deploy.md) 的部署，`curl -s localhost:9787/api/health` 返回 `{"ok":true}`。
 
 ## 第 0 步：确认服务健康
 
 目的：排除环境问题，避免把"服务没起来"误判成"任务跑不动"。
 
 ```bash
-curl -s localhost:8787/api/health
+curl -s localhost:9787/api/health
 docker compose ps
 ```
 

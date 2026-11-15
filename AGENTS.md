@@ -50,9 +50,9 @@
 Docker 版一键脚本保留用于验收/演示，它把 Node 构建、Go 编译、PG 启动、健康检查都封装在容器里：
 
 ```bash
-./scripts/start.sh                 # 构建 + 前台启动，默认 http://127.0.0.1:8787
+./scripts/start.sh                 # 构建 + 前台启动，默认 http://127.0.0.1:9787
 ./scripts/start.sh -d              # 后台启动
-./scripts/start.sh -d --port 9000  # 换 HTTP 端口（8787 被占用时）
+./scripts/start.sh -d --port 9887  # 换 HTTP 端口（默认 9787 被占用时）
 ./scripts/start.sh status          # 看容器状态与实际访问地址
 ./scripts/start.sh logs            # 跟随日志
 ./scripts/start.sh stop            # 停止，数据保留（再 start 即恢复）
@@ -67,7 +67,8 @@ PG 默认映射到宿主机 `127.0.0.1:5433`（避开常被占用的 5432），�
 日常开发（本机 Go 1.26.3，位于 `C:\Tools\go\bin`）：
 
 ```bash
-# 本地开发：后端 :8787 + 流量代理 :8788 + 前端 next dev :5173
+# 本地开发：后端 :9787 + 流量代理 :9788 + 前端 next dev :5174（ARTEX 占 8787/8788/5173）
+# 同机第二份副本用 CTF_DEV_HTTP_PORT/CTF_DEV_PROXY_PORT/CTF_DEV_WEB_PORT 换段
 # 后端由 air 热重载（保存 .go 自动重编译重启，配置 .air.toml）；前端保存即 HMR
 ./dev.sh
 
