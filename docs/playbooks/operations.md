@@ -8,7 +8,7 @@
 
 ```bash
 # 1. 服务健康
-curl -s localhost:8787/api/health
+curl -s localhost:9787/api/health
 
 # 2. 容器状态
 docker compose ps
@@ -148,7 +148,7 @@ docker compose logs artex | grep -i "LLM provider"
 
 位置：「功能 → 流量」。
 
-流量由记录型 MITM 代理采集，监听 `127.0.0.1:8788`（仅本机）。
+流量由记录型 MITM 代理采集，宿主机映射 `127.0.0.1:9788`（容器内 8788，仅本机）。
 
 注意：
 

@@ -4,6 +4,11 @@
 
 ## 当前阶段
 
+**2026-11-15 端口隔离**：本机 ARTEX 容器占 8787/8788/5173，Next dev 默认 `/api` 反代到 8787
+会把 CTFTutor 请求打到旧镜像；开发链路整体改为 9787/9788/5174，前端 `/api` 与 SSE 默认同步，
+Docker 宿主映射改为 9787/9788（容器内仍 8787/8788），PG 保持 5433。同机第二份副本用
+`CTF_DEV_*` 换段。
+
 **阶段 A–E 已实现**（计划书 §10）。代码在仓库根，`upstream/artex/` 保持只读快照。
 
 **2026-11-12 前端整改**：题库页改为表格（筛选/表头排序/单条删除/导入弹窗）；
@@ -51,7 +56,7 @@ E2E（隔离库 `artex_e2e`）：DVWA #2384 生成 v4（12 步）并发布；导
 ## 本地开发环境（2026-11-10）
 
 - Go 1.26.3 安装在 `C:\Tools\go`，用户 PATH 已加入 `C:\Tools\go\bin`；`go env GOPROXY=https://goproxy.cn,direct`。
-- 日常启动：`./dev.sh` → 后端 `:8787`、流量代理 `:8788`、前端 `http://localhost:5173`。
+- 日常启动：`./dev.sh` → 后端 `:9787`、流量代理 `:9788`、前端 `http://localhost:5174`。
 - 后端热重载用 air v1.67.4（`C:\Users\MECHREVO\go\bin\air.exe`，配置 `.air.toml`）：保存 `.go` 自动重编译并重启；air 缺失时 dev.sh 退回 `go run`。
 - 前端 `next dev` 保存即 HMR。
 - 数据库：`ctftutor-postgres` 容器（`127.0.0.1:5433`）；本地 `config.json`（gitignored）指向它。

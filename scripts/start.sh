@@ -19,7 +19,7 @@
 #   ./scripts/start.sh clean           停止并删除数据卷（销毁题库与账号）
 #
 # 环境变量：
-#   CTF_HTTP_PORT     HTTP 端口，默认 8787
+#   CTF_HTTP_PORT     HTTP 端口，默认 9787
 #   CTF_PG_PORT       PG 映射到宿主机的端口，默认 5433
 #   CTF_DATA_DIR      数据目录，默认 <仓库>/data
 #   CTF_PG_PASSWORD   数据库密码，默认 ctftutor（仅本地开发用）
@@ -33,7 +33,7 @@ cd "$ROOT"
 APP=ctftutor
 PG=ctftutor-postgres
 NET="${CTF_NETWORK:-ctftutor-net}"
-HTTP_PORT="${CTF_HTTP_PORT:-8787}"
+HTTP_PORT="${CTF_HTTP_PORT:-9787}"
 PG_PORT="${CTF_PG_PORT:-5433}"
 DATA_DIR="${CTF_DATA_DIR:-$ROOT/data}"
 GO_IMAGE="${CTF_GO_IMAGE:-golang:1.26}"
@@ -142,7 +142,7 @@ start_app() {
 
 		c_info "启动服务容器 $APP（宿主端口 $HTTP_PORT）"
 		# -proxy 传空串：容器内不额外监听流量录制代理端口。需要录制 web 题流量时，
-		# 改成 -proxy 0.0.0.0:8788 并额外 -p 127.0.0.1:8788:8788。
+		# 改成 -proxy 0.0.0.0:8788 并额外 -p 127.0.0.1:9788:8788。
 		docker run -d --name "$APP" --network "$NET" \
 			-p "$HTTP_PORT:8787" \
 			-v "$ROOT/dist/artex:/app/artex:ro" \
@@ -174,7 +174,7 @@ CTFTutor 启动脚本
 
   ./scripts/start.sh                 构建并前台启动
   ./scripts/start.sh -d              后台启动
-  ./scripts/start.sh -d --port 9000  指定 HTTP 端口
+  ./scripts/start.sh -d --port 9887  指定 HTTP 端口
   ./scripts/start.sh build-only      只构建，不启动
   ./scripts/start.sh status          查看容器与访问地址
   ./scripts/start.sh logs            跟随服务日志
@@ -182,7 +182,7 @@ CTFTutor 启动脚本
   ./scripts/start.sh clean           停止并删除数据卷（销毁题库与账号）
 
 环境变量：
-  CTF_HTTP_PORT   默认 8787
+  CTF_HTTP_PORT   默认 9787
   CTF_PG_PORT     默认 5433
   CTF_DATA_DIR    默认 ./data
   CTF_PULL=1      启动前拉取基础镜像

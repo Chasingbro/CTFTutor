@@ -26,7 +26,7 @@ CTFTutor 是基于 [ARTEX](upstream/artex/) 二次改造的 CTF 解题与教学�
 ./scripts/start.sh stop   # 停止，保留数据
 ```
 
-首次启动后访问 `http://127.0.0.1:8787/setup` 创建管理员，之后从 `/login` 登录。默认 PostgreSQL 映射到 `127.0.0.1:5433`，数据保存在 Docker 卷 `ctftutor-pgdata` 与仓库下的 `data/`。`./scripts/start.sh clean` 会连同数据库卷和 `data/` 一起删除，只用于可丢弃的环境。
+首次启动后访问 `http://127.0.0.1:9787/setup` 创建管理员，之后从 `/login` 登录。默认 PostgreSQL 映射到 `127.0.0.1:5433`，数据保存在 Docker 卷 `ctftutor-pgdata` 与仓库下的 `data/`。`./scripts/start.sh clean` 会连同数据库卷和 `data/` 一起删除，只用于可丢弃的环境。
 
 脚本在容器里完成 Next.js 构建和 Go 编译。首次运行需要拉取 `golang:1.26`、`node:22-bookworm`、`postgres:16-alpine`，耗时取决于网络。
 
@@ -38,7 +38,7 @@ cd ..
 ./dev.sh
 ```
 
-`dev.sh` 启动后端 `:8787`、流量代理 `:8788` 和 Next dev 前端 `http://localhost:5173`。后端由 air 热重载，前端保存即更新。需要本机 Go 1.26.3、Node 和 Docker；数据库使用 `ctftutor-postgres` 容器（`127.0.0.1:5433`），`config.json` 指向它。
+`dev.sh` 启动后端 `:9787`、流量代理 `:9788` 和 Next dev 前端 `http://localhost:5174`。端口与同机的上游 ARTEX（8787/8788/5173）错开；同机再跑一份副本时用 `CTF_DEV_HTTP_PORT` / `CTF_DEV_PROXY_PORT` / `CTF_DEV_WEB_PORT` 换段。后端由 air 热重载，前端保存即更新。需要本机 Go 1.26.3、Node 和 Docker；数据库使用 `ctftutor-postgres` 容器（`127.0.0.1:5433`），`config.json` 指向它。
 
 没有配置 LLM 时后端保持 `engine idle`：可以登录和浏览界面，任务不会执行。
 
