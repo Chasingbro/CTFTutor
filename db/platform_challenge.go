@@ -117,7 +117,7 @@ var ErrNotFound = errors.New("not found")
 func (d *DB) PlatformChallengeByRemoteKey(remoteKey string) (PlatformChallenge, error) {
 	pc, err := d.scanPlatformChallenge(d.QueryRow(`SELECT id, account_id, practice_ground_id, challenge_id, remote_key,
 		raw_payload, payload_sha256, COALESCE(local_task_id,0), alignment_status, alignment, suite_mode, submission_type,
-		environment_id, environment_status, environment_urls
+		environment_id, environment_status, environment_urls, environment_expires_at
 		FROM platform_challenges WHERE remote_key=$1`, remoteKey))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -132,7 +132,7 @@ func (d *DB) scanPlatformChallenge(row interface{ Scan(...any) error }) (Platfor
 	var pc PlatformChallenge
 	err := row.Scan(&pc.ID, &pc.AccountID, &pc.PracticeGroundID, &pc.ChallengeID, &pc.RemoteKey,
 		&pc.RawPayload, &pc.PayloadSHA256, &pc.LocalTaskID, &pc.AlignmentStatus, &pc.Alignment, &pc.SuiteMode,
-		&pc.SubmissionType, &pc.EnvironmentID, &pc.EnvironmentStatus, &pc.EnvironmentURLs)
+		&pc.SubmissionType, &pc.EnvironmentID, &pc.EnvironmentStatus, &pc.EnvironmentURLs, &pc.EnvironmentExpiresAt)
 	return pc, err
 }
 
@@ -145,7 +145,7 @@ func (d *DB) LinkPlatformChallengeTask(pcID, taskID int64) error {
 func (d *DB) PlatformChallengeByTask(taskID int64) (PlatformChallenge, bool, error) {
 	pc, err := d.scanPlatformChallenge(d.QueryRow(`SELECT id, account_id, practice_ground_id, challenge_id, remote_key,
 		raw_payload, payload_sha256, COALESCE(local_task_id,0), alignment_status, alignment, suite_mode, submission_type,
-		environment_id, environment_status, environment_urls
+		environment_id, environment_status, environment_urls, environment_expires_at
 		FROM platform_challenges WHERE local_task_id=$1 ORDER BY id DESC LIMIT 1`, taskID))
 	if err != nil {
 		return PlatformChallenge{}, false, nil

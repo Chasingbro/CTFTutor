@@ -27,21 +27,22 @@ type PlatformAccount struct {
 
 // PlatformChallenge 是 platform_challenges 的一行（对齐账本）。
 type PlatformChallenge struct {
-	ID                int64
-	AccountID         int64
-	PracticeGroundID  string
-	ChallengeID       string
-	RemoteKey         string
-	RawPayload        []byte
-	PayloadSHA256     string
-	LocalTaskID       int64
-	AlignmentStatus   string
-	Alignment         []byte
-	SuiteMode         string
-	SubmissionType    string
-	EnvironmentID     string
-	EnvironmentStatus string
-	EnvironmentURLs   []byte
+	ID                   int64
+	AccountID            int64
+	PracticeGroundID     string
+	ChallengeID          string
+	RemoteKey            string
+	RawPayload           []byte
+	PayloadSHA256        string
+	LocalTaskID          int64
+	AlignmentStatus      string
+	Alignment            []byte
+	SuiteMode            string
+	SubmissionType       string
+	EnvironmentID        string
+	EnvironmentStatus    string
+	EnvironmentURLs      []byte
+	EnvironmentExpiresAt *time.Time
 }
 
 type PlatformSubmission struct {

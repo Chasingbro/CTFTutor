@@ -225,3 +225,37 @@ func ownerJWT(t *testing.T, s *Server) string {
 	}
 	return tok
 }
+
+func TestApproveRequiresRunningEnvironment(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	seedPlatformKey(t, s)
+	_ = s.m.pg.SetSetting("platform.enabled", "1")
+	_ = s.m.pg.SetSetting("platform.submit_enabled", "1")
+	fake, _ := fakeCTF2Submit(t)
+	defer fake.Close()
+	taskID := seedSubmissionTask(t, s, do, fake.URL)
+	// 标记该题要求靶机运行中才能提交
+	raw := []byte(`{"id":"c5","name":"审批题","category":"Web","difficulty":"easy","has_container":true,"requires_running_target_for_submit":true,"flag_completion_mode":"all","sub_flags":[{"id":"sf1","index":1,"points":10,"is_solved":false,"earned_points":0}]}`)
+	if _, err := s.m.pg.Exec(`UPDATE platform_challenges SET raw_payload=$1 WHERE local_task_id=$2`, raw, taskID); err != nil {
+		t.Fatal(err)
+	}
+	intentID := proposeForTest(t, do, taskID, "flag{need_env_ok}")
+	// 环境未运行 → 409，状态回 approved
+	code, _ := do("POST", fmt.Sprintf("/api/platform/submissions/%d/approve", intentID), map[string]any{"confirm": true})
+	if code != 409 {
+		t.Fatalf("no env must 409, got %d", code)
+	}
+	sub, _ := s.m.pg.PlatformSubmissionByID(intentID)
+	if sub.State != db.SubStateApproved {
+		t.Fatalf("state=%s want approved", sub.State)
+	}
+	// 环境 running 且未过期 → 允许提交
+	var pcID int64
+	_ = s.m.pg.QueryRow(`SELECT id FROM platform_challenges WHERE local_task_id=$1`, taskID).Scan(&pcID)
+	expires := "2099-01-01T00:00:00Z"
+	_ = s.m.pg.UpdatePlatformEnvironment(pcID, "env-1", "running", []string{"h:1"}, &expires)
+	code, out := do("POST", fmt.Sprintf("/api/platform/submissions/%d/approve", intentID), map[string]any{"confirm": true})
+	if code != 200 || out["state"] != "submitted" {
+		t.Fatalf("running env must submit: %d %v", code, out)
+	}
+}

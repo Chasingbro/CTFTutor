@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/platform/ctf2"
@@ -117,6 +118,18 @@ func (s *Server) pgPlatformApprove(w http.ResponseWriter, r *http.Request) {
 		_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: "challenge_missing"})
 		writeErr(w, 500, "平台题映射缺失")
 		return
+	}
+	// spec §7.4.5：平台要求靶机运行中才允许提交时，先校验环境状态与有效期。
+	var ch ctf2.Challenge
+	_ = json.Unmarshal(pc.RawPayload, &ch)
+	if ch.RequiresRunningTargetForSubmit {
+		running := pc.EnvironmentStatus == "running"
+		expired := pc.EnvironmentExpiresAt != nil && time.Now().After(*pc.EnvironmentExpiresAt)
+		if !running || expired {
+			_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: "environment_not_running"})
+			writeErr(w, 409, "本题提交前需要运行中的靶机环境，请先启动或续期环境")
+			return
+		}
 	}
 	client, _, err := s.platformClient(pc.AccountID)
 	if err != nil {

@@ -112,7 +112,7 @@ func (pc PlatformChallenge) PlatformCheckpoint() Checkpoint {
 func (d *DB) PlatformChallengeByID(id int64) (PlatformChallenge, error) {
 	pc, err := d.scanPlatformChallenge(d.QueryRow(`SELECT id, account_id, practice_ground_id, challenge_id, remote_key,
 		raw_payload, payload_sha256, COALESCE(local_task_id,0), alignment_status, alignment, suite_mode, submission_type,
-		environment_id, environment_status, environment_urls
+		environment_id, environment_status, environment_urls, environment_expires_at
 		FROM platform_challenges WHERE id=$1`, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
