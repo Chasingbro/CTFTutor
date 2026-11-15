@@ -34,6 +34,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
+import { PlatformSummaryCard } from "./platform-summary-card";
+import { AgentHubDispatchCard } from "./agent-hub-dispatch-card";
 import type {
   CtfChallengeAggregate,
   CtfChallengeFile,
@@ -367,6 +369,8 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
         </TabsList>
 
         <TabsContent value="overview" className="flex flex-col gap-4">
+          <PlatformSummaryCard taskId={taskId} canManage={agg.can_manage && ctfMode} />
+          <AgentHubDispatchCard taskId={taskId} visible={agg.can_manage && ctfMode} />
           <section className="grid gap-4 md:grid-cols-2">
             <Card>
               <CardHeader>

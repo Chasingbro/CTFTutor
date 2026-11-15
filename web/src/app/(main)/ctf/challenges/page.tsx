@@ -4,7 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { Flag, Loader2, RefreshCw, Search, X } from "lucide-react";
+import { Bot, Flag, Loader2, RefreshCw, Search, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { DeleteTaskDialog } from "@/components/delete-task-dialog";
@@ -18,8 +18,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { api } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import type { DeleteTaskOptions, Task, TaskStatus } from "@/lib/types";
+import { useAgentHubStore } from "@/stores/agent-hub/agent-hub-store";
 
 import { ImportChallengesDialog } from "./import-challenges-dialog";
+import { ImportPlatformDialog } from "./import-platform-dialog";
 import { NewChallengeDialog } from "./new-challenge-dialog";
 
 /**
@@ -51,6 +53,7 @@ const STATUS_OPTIONS: { value: TaskStatus; label: string }[] = [
 const STATUS_RANK = new Map(STATUS_OPTIONS.map((option, index) => [option.value, index]));
 
 export default function CtfChallengesPage() {
+  const openDrawer = useAgentHubStore((s) => s.openDrawer);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
@@ -159,6 +162,10 @@ export default function CtfChallengesPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => openDrawer()}>
+            <Bot /> Agent 平台
+          </Button>
+          <ImportPlatformDialog onImported={() => void load()} />
           <ImportChallengesDialog onImported={() => void load()} />
           <NewChallengeDialog onCreated={() => void load()} />
           <Button variant="outline" size="icon" aria-label="刷新" onClick={() => void load()} disabled={loading}>
@@ -175,7 +182,7 @@ export default function CtfChallengesPage() {
 
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:max-w-xs">
-          <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="搜索名称 / 描述 / 靶机地址"
             value={query}
@@ -187,7 +194,7 @@ export default function CtfChallengesPage() {
               type="button"
               onClick={() => setQuery("")}
               aria-label="清除搜索"
-              className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2"
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
             >
               <X className="size-4" />
             </button>

@@ -24,6 +24,8 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/platform/credential"
+	platformgateway "github.com/Autumn-27/artex/platform/gateway"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -45,6 +47,17 @@ type Server struct {
 
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
+	keyDir   string // root for master.key (platform credentials)
+	dataDir  string
+
+	// 平台接入：credential box 懒加载（主密钥丢失时保留错误，平台功能整体禁用）。
+	platformMu     sync.Mutex
+	platformBoxVal *credential.Box
+	platformBoxErr error
+	platformBase   string // CTF2 OpenAPI 基址；空用 ctf2.DefaultBaseURL（测试可注入）
+	platformGWVal  *platformgateway.Gateway
+	agentHubGWVal  *platformgateway.Gateway // agenthub 连接的独立熔断器（流水落 agent_connection_runs）
+	grantRate      map[int64]*rateWindow
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
@@ -151,7 +164,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, keyDir: keyDir, dataDir: dataDir, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -958,6 +971,8 @@ func (s *Server) Handler() http.Handler {
 
 	// CTF 教学扩展路由（用户/角色/coach 指派/探针/评分/题库）。
 	s.registerCTFRoutes(mux)
+	s.registerPlatformRoutes(mux)
+	s.registerAgentHubRoutes(mux)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the

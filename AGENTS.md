@@ -123,6 +123,7 @@ docker compose up -d
 - **单一 owner**：同一事实只写一处。设计细节进计划书，不复制进本文件。
 - **本文件体积预算**：≤8KB、单行 ≤400 字。超了就下沉到计划书。
 - **`.context/PROJECT_STATE.md`**：开始实现后建立，每轮任务收尾刷新（≤4KB）。
+- **决策反馈问卷**：`feedback/`（`YYYY-MM-DD-<主题>.md` 是事实源，同名 `.html` 是填写页）。**会话开工前先扫描该目录**，有 `状态: 待填写` 的问卷就提醒一次；R1–R3 未答的问卷视为复盘门禁未关闭。
 - 计划书版本变更时，同步更新本文件的「改造范围速查」——但只放结论，不放论证。
 
 ## 已知约束
@@ -159,6 +160,7 @@ docker compose up -d
 | checkpoint 单条删除 | `server/challenge_api.go` 的 `deleteCheckpoint`、`db/challenges.go` | `DELETE /api/tasks/{id}/checkpoints/{cp}`；同时清该探针历史并回写 `checkpoint_total` |
 | 进程内探针工具 | `server/run_probe.go`、`server/task_llm.go` | CTF 任务的 worker 直接调用 `run_probe`（复用 `runCheckpoint`）；指导模式不回显 observed；solver 不再需要读 `jwt.key` |
 | LLM 复核通道 | `server/diagnosis_review.go`、`server/users.go` | `POST /api/tasks/{id}/diagnosis/review`；仅 `unknown` 可调用，citation 必须命中轨迹活动 id，输出不落库、不进 CCI |
+| CTF2 双向接入 | `platform/`、`server/platform_api.go`、`server/mcp_server.go`、`db/platform*.go` | D2 spec：账号/凭据（PG 密文+主密钥）、7 表对齐账本、提交状态机（人工确认）、入站 5 只读 MCP 工具；开关 `platform.enabled` 等 4 键（settings 直读） |
 
 **验证命令**：`go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`。数据库相关
 测试需要 `ARTEX_PG_DSN`；不可达时自动 skip。**测试必须指向独立库**（本机用容器内的

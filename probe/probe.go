@@ -30,6 +30,9 @@ const (
 	TypePredicate     = "predicate"
 	TypeFlagMatch     = "flag_match"
 	TypePortOpen      = "port_open"
+	// TypePlatformSubmission 由 server 层查 DB facts 后调 EvaluatePlatformSubmission，
+	// 不进 Run 的 switch。
+	TypePlatformSubmission = "platform_submission"
 )
 
 // defaultTimeout 是单条探针的默认墙钟上限（秒）。
@@ -72,7 +75,7 @@ func (p Probe) Validate() error {
 		return errors.New("探针缺少 id")
 	}
 	switch p.Type {
-	case TypeFileExists, TypeOutputMatches, TypePredicate, TypeFlagMatch, TypePortOpen:
+	case TypeFileExists, TypeOutputMatches, TypePredicate, TypeFlagMatch, TypePortOpen, TypePlatformSubmission:
 		return nil
 	case "":
 		return errors.New("探针缺少 type")

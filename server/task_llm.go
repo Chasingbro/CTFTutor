@@ -568,6 +568,10 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	if s.shouldSubmitFlagTool(t) {
 		extra = append(extra, s.submitFlagTool(t))
 	}
+	// 平台题：worker 只有 propose 工具（只落 intent，提交必须人工确认）。
+	if s.shouldProposePlatformTool(t) {
+		extra = append(extra, s.proposePlatformSubmitTool(t))
+	}
 	// CTF 任务的 worker 直接拿到进程内探针工具：不必再伪造 token 调 HTTP API。
 	if s.shouldRunProbeTool(t) {
 		extra = append(extra, s.runProbeTool(t))

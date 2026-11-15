@@ -1,0 +1,373 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/Autumn-27/artex/agenthub"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform/gateway"
+)
+
+// ---------- 功能开关 ----------
+
+// agentHubEnabled 控制线上 agent 平台接入枢纽；默认关（设计稿 §8.7）。
+func (s *Server) agentHubEnabled() bool {
+	return platformSwitch("ARTEX_AGENT_HUB_ENABLED", "agent_platforms.enabled", s.m.pg)
+}
+
+func (s *Server) requireAgentHub(w http.ResponseWriter) bool {
+	if !s.agentHubEnabled() {
+		writeErr(w, 503, "agent 平台接入未启用")
+		return false
+	}
+	return true
+}
+
+// ---------- 凭据与网关 ----------
+
+// agentHubToken 解出连接凭据：credential_enc 优先，否则 credential_ref
+// （env:NAME / file:/abs）。不套用 CTF2 的 normalizeToken 前缀截取逻辑。
+func (s *Server) agentHubToken(c db.AgentConnection) (string, error) {
+	if strings.TrimSpace(c.CredentialEnc) != "" {
+		box, err := s.platformBox()
+		if err != nil {
+			return "", err
+		}
+		return box.Decrypt(c.CredentialEnc)
+	}
+	ref := strings.TrimSpace(c.CredentialRef)
+	switch {
+	case strings.HasPrefix(ref, "env:"):
+		return strings.TrimSpace(os.Getenv(strings.TrimPrefix(ref, "env:"))), nil
+	case strings.HasPrefix(ref, "file:"):
+		b, err := os.ReadFile(strings.TrimPrefix(ref, "file:"))
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(b)), nil
+	default:
+		return "", errPlatformNoCredential
+	}
+}
+
+// agentHubConn 解密凭据并组装 adapter 内存态连接。
+func (s *Server) agentHubConn(id int64) (agenthub.Connection, db.AgentConnection, error) {
+	c, err := s.m.pg.AgentConnectionByID(id)
+	if err != nil {
+		return agenthub.Connection{}, c, err
+	}
+	if c.Status == "disabled" {
+		return agenthub.Connection{}, c, errPlatformDisabled
+	}
+	tok, err := s.agentHubToken(c)
+	if err != nil {
+		return agenthub.Connection{}, c, err
+	}
+	return agenthub.Connection{
+		ID: c.ID, Label: c.Label, AdapterKind: c.AdapterKind,
+		BaseURL: c.BaseURL, Model: c.Model,
+		CredentialPlain: tok, IsLocalEndpoint: c.IsLocalEndpoint,
+		TemplateRaw: c.Template,
+	}, c, nil
+}
+
+type agentHubRunRecorder struct{ pg *db.DB }
+
+func (r agentHubRunRecorder) RecordRun(_ context.Context, rec gateway.RunRecord) {
+	_ = r.pg.InsertAgentConnectionRun(rec.AccountID, rec.Operation, rec.HTTPStatus, rec.ErrorCode, rec.Retryable, rec.RetryAfterMs, rec.ElapsedMs)
+}
+
+// agentHubGateway 与 CTF2 网关分开实例化：熔断按连接 id 隔离，流水落
+// agent_connection_runs 而不是 platform_runs。
+func (s *Server) agentHubGateway() *gateway.Gateway {
+	s.platformMu.Lock()
+	defer s.platformMu.Unlock()
+	if s.agentHubGWVal == nil {
+		s.agentHubGWVal = gateway.New(agentHubRunRecorder{pg: s.m.pg}, nil)
+	}
+	return s.agentHubGWVal
+}
+
+func agentHubErrCode(err error) string {
+	var ae *agenthub.APIError
+	if errors.As(err, &ae) {
+		return ae.ErrCode()
+	}
+	return "transport_error"
+}
+
+// ---------- 校验 ----------
+
+// validateAgentHubBaseURL 强制 base_url 可解析且 scheme 受限；http 明文或
+// 回环/内网 host 必须显式勾选 is_local_endpoint（设计稿 §8.6）。
+func validateAgentHubBaseURL(raw string, isLocal bool) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return errors.New("base_url 需要可解析的 scheme 与 host")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("base_url 仅支持 http/https")
+	}
+	host := u.Hostname()
+	sensitive := false
+	if ip := net.ParseIP(host); ip != nil {
+		sensitive = ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	} else {
+		sensitive = host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal")
+	}
+	if u.Scheme == "http" || sensitive {
+		if !isLocal {
+			return errors.New("http 明文或本地/内网端点必须勾选 is_local_endpoint")
+		}
+	}
+	return nil
+}
+
+// credentialHint 只暴露尾 4 位；ref 凭据不产生 hint。
+func credentialHint(token string) string {
+	t := strings.TrimSpace(token)
+	if t == "" {
+		return ""
+	}
+	if len(t) > 4 {
+		return t[len(t)-4:]
+	}
+	return "****"
+}
+
+// ---------- connection API ----------
+
+func (s *Server) ahListConnections(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	list, err := s.m.pg.ListAgentConnections()
+	if err != nil {
+		writeErr(w, 500, "读取连接失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": list})
+}
+
+type agentHubConnReq struct {
+	Label           string          `json:"label"`
+	AdapterKind     string          `json:"adapter_kind"`
+	BaseURL         string          `json:"base_url"`
+	Model           string          `json:"model"`
+	Token           string          `json:"token"`
+	CredentialRef   string          `json:"credential_ref"`
+	IsLocalEndpoint bool            `json:"is_local_endpoint"`
+	Template        json.RawMessage `json:"template"`
+}
+
+func (s *Server) ahCreateConnection(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	var req agentHubConnReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	label := strings.TrimSpace(req.Label)
+	if label == "" {
+		writeErr(w, 400, "label 不能为空")
+		return
+	}
+	if !agenthub.KnownKind(req.AdapterKind) {
+		writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template")
+		return
+	}
+	if err := validateAgentHubBaseURL(req.BaseURL, req.IsLocalEndpoint); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	enc, hint := "", ""
+	ref := strings.TrimSpace(req.CredentialRef)
+	if ref == "" {
+		tok := strings.TrimSpace(req.Token)
+		if tok == "" {
+			writeErr(w, 400, "token 与 credential_ref 至少提供一个")
+			return
+		}
+		box, err := s.platformBox()
+		if err != nil {
+			writeErr(w, 500, "凭据加密失败: "+err.Error())
+			return
+		}
+		if enc, err = box.Encrypt(tok); err != nil {
+			writeErr(w, 500, "凭据加密失败: "+err.Error())
+			return
+		}
+		hint = credentialHint(tok)
+	}
+	template := "{}"
+	if len(req.Template) > 0 {
+		if !json.Valid(req.Template) {
+			writeErr(w, 400, "template 不是合法 JSON")
+			return
+		}
+		template = string(req.Template)
+	}
+	v, _ := viewerFrom(r)
+	id, err := s.m.pg.CreateAgentConnection(label, req.AdapterKind, strings.TrimSpace(req.BaseURL),
+		strings.TrimSpace(req.Model), enc, ref, hint, req.IsLocalEndpoint, template, v.ID)
+	if err != nil {
+		writeErr(w, 400, "创建失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"id": id})
+}
+
+func (s *Server) ahUpdateConnection(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "连接 id 无效")
+		return
+	}
+	old, err := s.m.pg.AgentConnectionByID(id)
+	if err != nil {
+		writeErr(w, 404, "连接不存在")
+		return
+	}
+	var req agentHubConnReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	label, kind := old.Label, old.AdapterKind
+	baseURL, model := old.BaseURL, old.Model
+	isLocal := old.IsLocalEndpoint
+	if strings.TrimSpace(req.Label) != "" {
+		label = strings.TrimSpace(req.Label)
+	}
+	if req.AdapterKind != "" {
+		if !agenthub.KnownKind(req.AdapterKind) {
+			writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template")
+			return
+		}
+		kind = req.AdapterKind
+	}
+	if strings.TrimSpace(req.BaseURL) != "" {
+		baseURL = strings.TrimSpace(req.BaseURL)
+	}
+	if strings.TrimSpace(req.Model) != "" {
+		model = strings.TrimSpace(req.Model)
+	}
+	if len(req.Template) > 0 {
+		if !json.Valid(req.Template) {
+			writeErr(w, 400, "template 不是合法 JSON")
+			return
+		}
+	}
+	enc, ref, hint := old.CredentialEnc, old.CredentialRef, old.CredentialHint
+	if strings.TrimSpace(req.Token) != "" {
+		box, err := s.platformBox()
+		if err != nil {
+			writeErr(w, 500, "凭据加密失败: "+err.Error())
+			return
+		}
+		if enc, err = box.Encrypt(strings.TrimSpace(req.Token)); err != nil {
+			writeErr(w, 500, "凭据加密失败: "+err.Error())
+			return
+		}
+		ref, hint = "", credentialHint(strings.TrimSpace(req.Token))
+	} else if strings.TrimSpace(req.CredentialRef) != "" {
+		ref = strings.TrimSpace(req.CredentialRef)
+		enc, hint = "", ""
+	}
+	if err := validateAgentHubBaseURL(baseURL, req.IsLocalEndpoint || isLocal); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	template := ""
+	if len(req.Template) > 0 {
+		template = string(req.Template)
+	}
+	if err := s.m.pg.UpdateAgentConnection(id, label, kind, baseURL, model, enc, ref, hint, req.IsLocalEndpoint || isLocal, template); err != nil {
+		writeErr(w, 400, "保存失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"id": id, "ok": true})
+}
+
+// ahTestConnection 探活：经 gateway 熔断调 adapter.Test，结果回写状态。
+func (s *Server) ahTestConnection(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "连接 id 无效")
+		return
+	}
+	conn, _, err := s.agentHubConn(id)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	ad := agenthub.ForKind(conn.AdapterKind)
+	if ad == nil {
+		writeErr(w, 400, "该 adapter 尚未实现")
+		return
+	}
+	testConn := conn
+	testConn.CredentialPlain = conn.CredentialPlain
+	if err := s.agentHubGateway().Do(r.Context(), id, "test", func() error {
+		return ad.Test(r.Context(), testConn)
+	}); err != nil {
+		code := agentHubErrCode(err)
+		_ = s.m.pg.SetAgentConnectionCheck(id, "error", code)
+		writeJSON(w, 200, map[string]any{"status": "error", "error_code": code})
+		return
+	}
+	if err := s.m.pg.SetAgentConnectionCheck(id, "ok", ""); err != nil {
+		writeErr(w, 500, "保存探活结果失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"status": "ok"})
+}
+
+func (s *Server) ahDisableConnection(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "连接 id 无效")
+		return
+	}
+	if err := s.m.pg.SetAgentConnectionStatus(id, "disabled"); err != nil {
+		writeErr(w, 500, "禁用失败: "+err.Error())
+		return
+	}
+	v, _ := viewerFrom(r)
+	_ = s.m.pg.InsertPlatformAudit("agenthub_connection_disabled", v.ID, "connection", id, "{}")
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) registerAgentHubRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/agenthub/connections", s.ahListConnections)
+	mux.HandleFunc("POST /api/agenthub/connections", s.ahCreateConnection)
+	mux.HandleFunc("PUT /api/agenthub/connections/{id}", s.ahUpdateConnection)
+	mux.HandleFunc("POST /api/agenthub/connections/{id}/test", s.ahTestConnection)
+	mux.HandleFunc("POST /api/agenthub/connections/{id}/disable", s.ahDisableConnection)
+	mux.HandleFunc("GET /api/agenthub/connections/{id}/sessions", s.ahListSessions)
+	mux.HandleFunc("POST /api/agenthub/sessions", s.ahCreateSession)
+	mux.HandleFunc("GET /api/agenthub/sessions/{id}/turns", s.ahListTurns)
+	mux.HandleFunc("POST /api/agenthub/sessions/{id}/messages", s.ahSendMessage)
+	mux.HandleFunc("POST /api/agenthub/sessions/{id}/cancel", s.ahCancelSession)
+	mux.HandleFunc("POST /api/agenthub/dispatch", s.ahDispatch)
+	mux.HandleFunc("GET /api/tasks/{id}/agenthub", s.ahTaskSessions)
+	mux.HandleFunc("POST /api/agenthub/suggest", s.ahSuggest)
+}
