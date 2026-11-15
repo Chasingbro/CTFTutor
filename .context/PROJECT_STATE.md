@@ -4,6 +4,8 @@
 
 ## 当前阶段
 
+**2026-11-15 验收反馈（Q2 未达到 → 环境根因）**：用户添加 CTF2 账号 404。根因是 **8787 被 docker compose 容器 `artex-artex-1` 占用**，其镜像内二进制是旧构建（无 `api/platform/*` 路由），而 5173 Next dev 的 `/api` 代理指向 8787。代码本身在测试与独立实例实测正常。已起隔离联调环境：后端 `127.0.0.1:8797`（开发库 artex）+ 静态 UI `127.0.0.1:5274`（当前构建）。**长期注意**：本地联调前先 `docker compose stop artex`（或确认 compose 镜像内的 `dist/amd64/artex` 已用当前代码重建），再用 `./dev.sh`。学习任务（用户点名）：入站 grant scope 与 viewer 合成、Agent 身份与 PAT 的区别。
+
 **2026-11-14 CTF2 双向接入（D2，M0–M3 代码落地）**：按 [实施计划](../docs/plans/2026-11-14-ctf2-agent-integration.md) 完成 17 个 Task。新增 `platform/` 四包（credential/ctf2/gateway/align）、7 张平台表、`server/platform_api.go`（账号/拉题/建题/环境/提交编排）、`server/mcp_server.go`（入站只读 MCP 5 工具）；`probe` 新增 `platform_submission`；`startTask` 新增平台容器题前置 409；transcript 工具入参脱敏；精确路径豁免 `/api/platform/mcp`。前端新增平台设置页与题目详情平台提交卡。验收：平台定向测试全绿（全新库 `artex_test2`），泄漏扫描 0 命中，`go vet` 与 `tsc --noEmit` 通过；`server` 包既有 6 个 Windows/证据文件用例失败（`Access is denied`、`TestSkillRelPath`），与本次改动无关。视觉验收已完成：静态导出 + 无头 Edge（1440×1000）实测平台设置页/详情平台卡/题库拉取按钮/拉题弹窗四屏，截图存 `docs/research/2026-11-14-ctf2-agent-integration/visual/`。**未做**：真实 CTF2 线上闭环（需用户 token 与人工确认）、独立 reviewer 复核（无可用 subagent）。下一步：用户按 spec §14 做 M0 真实性验证。
 
 **阶段 A–E 已实现**（计划书 §10）。代码在仓库根，`upstream/artex/` 保持只读快照。

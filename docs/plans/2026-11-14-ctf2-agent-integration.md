@@ -1837,3 +1837,5 @@ rg -n "<本轮测试用高熵 flag>" data/transcripts/
 - 视觉与真实平台闭环：见收尾说明（视觉用静态导出+无头 Edge 验证；真实 CTF2 需用户 token）。
 
 **计划外裁定（已记入 SDD ledger）**：无 subagent 环境（串行执行）；`requireOwner` 新helper；`GetUser` 替代 `UserByID`；不新增 `platform.base_url` 设置键；`submission_type` 缺省按 flag；写卡与 scope 改为「先 scope 后写卡」；transcript 用工具返回前原子重写脱敏。
+
+**2026-11-15 用户验收反馈后的阶段移交**：用户已接手并执行 M0 探活、token 录入、拉题 override 决策（R3 选择）。当前阻塞：本地 8787 被 compose 旧镜像容器占用导致新 API 404（代码无缺陷）；已提供 8797/5274 隔离联调环境，用户在 5274 完成 M0 后回填问卷 Q2。
