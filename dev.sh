@@ -70,7 +70,10 @@ if ! command -v air >/dev/null 2>&1; then
 fi
 if command -v air >/dev/null 2>&1; then
 	BACK_HINT="air 热重载，保存 .go 自动重启"
-	air -c .air.toml -build.full_bin "./artex-dev.exe -addr :$HTTP_PORT -proxy 127.0.0.1:$PROXY_PORT" &
+	air -c .air.toml \
+		-build.entrypoint "./artex-dev.exe" \
+		-build.entrypoint "-addr" -build.entrypoint ":$HTTP_PORT" \
+		-build.entrypoint "-proxy" -build.entrypoint "127.0.0.1:$PROXY_PORT" &
 else
 	BACK_HINT="未装 air，Go 改动需 Ctrl-C 重跑"
 	go run ./cmd/artex -addr ":$HTTP_PORT" -proxy "127.0.0.1:$PROXY_PORT" &
