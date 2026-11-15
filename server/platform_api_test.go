@@ -276,3 +276,18 @@ func TestChallengeListPaginationPassthrough(t *testing.T) {
 		t.Fatalf("pagination passthrough: %d %v", code, out)
 	}
 }
+
+func TestNormalizeToken(t *testing.T) {
+	cases := map[string]string{
+		"ctf2_abc":                   "ctf2_abc",
+		"Bearer ctf2_abc":            "ctf2_abc",
+		"CTF2_AGENT_TOKEN: ctf2_abc": "ctf2_abc",
+		"  环境变量：CTF2_AGENT_TOKEN: ctf2_abc \n": "ctf2_abc",
+		"\"ctf2_abc\"": "ctf2_abc",
+	}
+	for raw, want := range cases {
+		if got := normalizeToken(raw); got != want {
+			t.Errorf("%q => %q, want %q", raw, got, want)
+		}
+	}
+}

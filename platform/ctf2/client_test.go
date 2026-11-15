@@ -107,3 +107,49 @@ func TestPaginationPassthrough(t *testing.T) {
 		t.Fatalf("%+v %v", pg, err)
 	}
 }
+
+func TestNestedErrorEnvelope(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "TOKEN_EXPIRED", "hint": "ask the owner for a new Agent token"}, "success": false})
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok", srv.Client())
+	_, err := c.AgentMe(context.Background())
+	var ae *APIError
+	if err == nil || !errors.As(err, &ae) || ae.Code != "TOKEN_EXPIRED" {
+		t.Fatalf("nested envelope not mapped: %#v", err)
+	}
+}
+
+func TestPATHeader(t *testing.T) {
+	var gotKey string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey = r.Header.Get("X-CTF2-API-Key")
+		json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{}})
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok", srv.Client()).AsPAT()
+	if _, err := c.AgentMe(context.Background()); err != nil || gotKey != "tok" {
+		t.Fatalf("PAT header: %q err=%v", gotKey, err)
+	}
+}
+
+func TestEnvironmentObjectURLs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{
+			"environment_id": "env1", "status": "running", "access_ready": true,
+			"access_urls": []any{
+				map[string]any{"type": "nc", "url": "abc.tcp-ctf2.dasctf.com:9999", "nc_ssl": true},
+			},
+		}})
+	}))
+	defer srv.Close()
+	env, err := New(srv.URL, "tok", srv.Client()).EnvGet(context.Background(), "g", "c")
+	if err != nil || len(env.AccessURLs) != 1 || env.AccessURLs[0].URL != "abc.tcp-ctf2.dasctf.com:9999" || !env.AccessURLs[0].NCSsl {
+		t.Fatalf("object urls not parsed: %+v err=%v", env, err)
+	}
+	if got := env.URLStrings(); len(got) != 1 || got[0] != "abc.tcp-ctf2.dasctf.com:9999" {
+		t.Fatalf("URLStrings=%v", got)
+	}
+}

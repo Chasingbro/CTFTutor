@@ -21,6 +21,8 @@ type Client struct {
 	base  string
 	token string
 	hc    *http.Client
+	// pat 为 true 时额外发送 X-CTF2-API-Key（PAT 的备用鉴权头，见 open-api.md）。
+	pat bool
 }
 
 func New(baseURL, token string, hc *http.Client) *Client {
@@ -28,6 +30,13 @@ func New(baseURL, token string, hc *http.Client) *Client {
 		hc = &http.Client{Timeout: 30 * time.Second}
 	}
 	return &Client{base: baseURL, token: token, hc: hc}
+}
+
+// AsPAT 返回发送 X-CTF2-API-Key 头的副本（PAT 账号使用）。
+func (c *Client) AsPAT() *Client {
+	cp := *c
+	cp.pat = true
+	return &cp
 }
 
 // do 发出请求并把 {data,success} 信封解包到 out；错误按顶层
@@ -51,6 +60,9 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
+	if c.pat {
+		req.Header.Set("X-CTF2-API-Key", c.token)
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return err
@@ -67,9 +79,24 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 			Message      string `json:"message"`
 			Retryable    bool   `json:"retryable"`
 			RetryAfterMs int    `json:"retry_after_ms"`
+			// 平台鉴权/部分错误用嵌套信封：{"error":{"code":"TOKEN_EXPIRED",...}}
+			Error *struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+				Hint    string `json:"hint"`
+			} `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &p)
 		ae.Code, ae.Message, ae.Retryable, ae.RetryAfterMs = p.Code, p.Message, p.Retryable, p.RetryAfterMs
+		if ae.Code == "" && p.Error != nil {
+			ae.Code = p.Error.Code
+			if ae.Message == "" {
+				ae.Message = p.Error.Message
+			}
+			if ae.Message == "" {
+				ae.Message = p.Error.Hint
+			}
+		}
 		return ae
 	}
 	if out == nil {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform/ctf2"
 	"github.com/Autumn-27/artex/probe"
 )
 
@@ -131,7 +132,11 @@ func TestCommitRollbackOnAttachmentFailure(t *testing.T) {
 }
 
 func TestParseAccessHosts(t *testing.T) {
-	main, hosts, err := parseAccessHosts([]string{"http://10.0.0.5:8080", "nc://target.example:1337", "http://10.0.0.5:9090"})
+	main, hosts, err := parseAccessHosts([]ctf2.AccessURL{
+		{Type: "http", URL: "http://10.0.0.5:8080"},
+		{Type: "nc", URL: "target.example:1337", NCSsl: true},
+		{Type: "http", URL: "http://10.0.0.5:9090"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,10 +146,10 @@ func TestParseAccessHosts(t *testing.T) {
 	if len(hosts) != 2 || hosts[0].kind != "ip" || hosts[1].kind != "subdomain" {
 		t.Fatalf("hosts=%+v", hosts)
 	}
-	if _, _, err := parseAccessHosts([]string{"10.0.0.0/24"}); err == nil {
+	if _, _, err := parseAccessHosts([]ctf2.AccessURL{{Type: "nc", URL: "10.0.0.0/24"}}); err == nil {
 		t.Fatal("CIDR must be rejected")
 	}
-	if _, _, err := parseAccessHosts([]string{"http://*.example.com"}); err == nil {
+	if _, _, err := parseAccessHosts([]ctf2.AccessURL{{Type: "http", URL: "http://*.example.com"}}); err == nil {
 		t.Fatal("wildcard must be rejected")
 	}
 }

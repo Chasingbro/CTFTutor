@@ -97,24 +97,51 @@ func (s *Server) platformBaseURL() string {
 }
 
 // platformToken 解出账号 token：credential_enc 优先，否则 credential_ref（env:NAME / file:/abs）
+// 兼容用户从平台页面整段粘贴的 "Bearer xxx" / 引号包裹形态。
 func (s *Server) platformToken(a db.PlatformAccount) (string, error) {
+	var tok string
 	if strings.TrimSpace(a.CredentialEnc) != "" {
 		box, err := s.platformBox()
 		if err != nil {
 			return "", err
 		}
-		return box.Decrypt(a.CredentialEnc)
+		if tok, err = box.Decrypt(a.CredentialEnc); err != nil {
+			return "", err
+		}
+	} else {
+		ref := strings.TrimSpace(a.CredentialRef)
+		switch {
+		case strings.HasPrefix(ref, "env:"):
+			tok = os.Getenv(strings.TrimPrefix(ref, "env:"))
+		case strings.HasPrefix(ref, "file:"):
+			b, err := os.ReadFile(strings.TrimPrefix(ref, "file:"))
+			if err != nil {
+				return "", err
+			}
+			tok = string(b)
+		default:
+			return "", errPlatformNoCredential
+		}
 	}
-	ref := strings.TrimSpace(a.CredentialRef)
-	switch {
-	case strings.HasPrefix(ref, "env:"):
-		return os.Getenv(strings.TrimPrefix(ref, "env:")), nil
-	case strings.HasPrefix(ref, "file:"):
-		b, err := os.ReadFile(strings.TrimPrefix(ref, "file:"))
-		return strings.TrimSpace(string(b)), err
-	default:
-		return "", errPlatformNoCredential
+	return normalizeToken(tok), nil
+}
+
+// normalizeToken 兼容从平台页面整段粘贴的形态：
+// "Bearer xxx" / "CTF2_AGENT_TOKEN: xxx" / 引号包裹 / 多余换行。
+func normalizeToken(raw string) string {
+	tok := strings.TrimSpace(raw)
+	tok = strings.Trim(tok, `"'`)
+	if len(tok) > 7 && strings.EqualFold(tok[:7], "Bearer ") {
+		tok = strings.TrimSpace(tok[7:])
 	}
+	// 平台 token 固定以 ctf2_ 开头；整行粘贴时从该前缀截取到第一个空白。
+	if i := strings.Index(tok, "ctf2_"); i > 0 {
+		tok = tok[i:]
+	}
+	if fields := strings.Fields(tok); len(fields) > 0 {
+		tok = fields[0]
+	}
+	return tok
 }
 
 func (s *Server) platformClient(accountID int64) (*ctf2.Client, db.PlatformAccount, error) {
@@ -132,7 +159,11 @@ func (s *Server) platformClient(accountID int64) (*ctf2.Client, db.PlatformAccou
 	if strings.TrimSpace(tok) == "" {
 		return nil, a, errPlatformNoCredential
 	}
-	return ctf2.New(s.platformBaseURL(), tok, nil), a, nil
+	c := ctf2.New(s.platformBaseURL(), tok, nil)
+	if a.IdentityKind == "pat" {
+		c = c.AsPAT()
+	}
+	return c, a, nil
 }
 
 type platformRunRecorder struct{ pg *db.DB }

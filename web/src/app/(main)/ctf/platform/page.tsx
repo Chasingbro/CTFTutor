@@ -98,8 +98,17 @@ export default function PlatformPage() {
   async function probeAccount(id: number) {
     setBusy(true);
     try {
-      const res = await http<{ status: string }>(`/platform/accounts/${id}/test`, { method: "POST" });
-      toast[res.status === "ok" ? "success" : "error"](res.status === "ok" ? "探活通过" : "探活失败");
+      const res = await http<{ status: string; error_code?: string }>(`/platform/accounts/${id}/test`, { method: "POST" });
+      if (res.status === "ok") {
+        toast.success("探活通过");
+      } else {
+        const code = res.error_code || "unknown";
+        toast.error(
+          code === "TOKEN_EXPIRED" || code === "unauthorized"
+            ? `探活失败：${code}（token 无效或过期；请确认复制的是 Agent token，或改用 PAT）`
+            : `探活失败：${code}`,
+        );
+      }
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "探活失败");

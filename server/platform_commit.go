@@ -239,7 +239,7 @@ func (s *Server) pgPlatformEnvStart(w http.ResponseWriter, r *http.Request) {
 		env = next
 	}
 	expires := strings.TrimSpace(env.ExpiresAt)
-	if err := s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.AccessURLs, &expires); err != nil {
+	if err := s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.URLStrings(), &expires); err != nil {
 		writeErr(w, 500, "保存环境失败: "+err.Error())
 		return
 	}
@@ -286,13 +286,15 @@ func (s *Server) applyPlatformConnection(pc db.PlatformChallenge, env ctf2.Envir
 
 type scopeHost struct{ kind, value string }
 
-// parseAccessHosts 从 access_urls 提取主 URL 与逐 host 登记项；CIDR/通配直接拒绝。
-func parseAccessHosts(accessURLs []string) (string, []scopeHost, error) {
+// parseAccessHosts 从 access_urls 提取主地址与逐 host 登记项；CIDR/通配直接拒绝。
+// 平台 access_urls 元素是对象 {type:"http"|"nc", url:"...", nc_ssl:bool}，
+// nc 形态的 url 是裸 "host:port"。
+func parseAccessHosts(accessURLs []ctf2.AccessURL) (string, []scopeHost, error) {
 	var mainURL string
 	hosts := []scopeHost{}
 	seen := map[string]bool{}
-	for _, raw := range accessURLs {
-		u := strings.TrimSpace(raw)
+	for _, au := range accessURLs {
+		u := strings.TrimSpace(au.URL)
 		if u == "" {
 			continue
 		}
@@ -314,20 +316,19 @@ func parseAccessHosts(accessURLs []string) (string, []scopeHost, error) {
 			}
 			host = parsed.Hostname()
 		default:
-			// "nc host port" 或裸 host:port
-			fields := strings.Fields(u)
 			hp := u
-			if len(fields) >= 2 && fields[0] == "nc" {
-				hp = fields[1]
+			if h, _, err := net.SplitHostPort(hp); err == nil {
+				host = h
+			} else {
+				host = hp
 			}
-			h, _, err := net.SplitHostPort(hp)
-			if err != nil {
-				h = hp
-			}
-			host = h
 		}
 		if host == "" || strings.ContainsAny(host, "*/") {
 			return "", nil, fmt.Errorf("环境地址必须是精确 host（禁 CIDR/通配）: %s", u)
+		}
+		if mainURL == "" {
+			// 无 http 地址时（如纯 nc 题）用裸 host:port 作为卡上地址。
+			mainURL = strings.TrimPrefix(u, "nc://")
 		}
 		kind := "subdomain"
 		if net.ParseIP(host) != nil {
@@ -364,7 +365,7 @@ func (s *Server) pgPlatformEnvExtend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expires := strings.TrimSpace(env.ExpiresAt)
-	_ = s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.AccessURLs, &expires)
+	_ = s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.URLStrings(), &expires)
 	writeJSON(w, 200, map[string]any{"environment": env})
 }
 

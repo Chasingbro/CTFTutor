@@ -129,18 +129,57 @@ type SubmitResult struct {
 	IsSolved     bool   `json:"is_solved"`
 }
 
+// AccessURL 兼容平台两种形态：字符串，或对象 {type,url,nc_ssl}。
+type AccessURL struct {
+	Type  string `json:"type"`
+	URL   string `json:"url"`
+	NCSsl bool   `json:"nc_ssl"`
+}
+
+func (a *AccessURL) UnmarshalJSON(b []byte) error {
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		a.URL = s
+		return nil
+	}
+	type plain AccessURL
+	var v plain
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	*a = AccessURL(v)
+	return nil
+}
+
+func (a AccessURL) String() string { return strings.TrimSpace(a.URL) }
+
+// URLStrings 返回用于展示/存账本的 URL 字符串列表。
+func (e Environment) URLStrings() []string {
+	out := make([]string, 0, len(e.AccessURLs))
+	for _, u := range e.AccessURLs {
+		if s := u.String(); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 type Environment struct {
-	EnvironmentID    string   `json:"environment_id"`
-	Status           string   `json:"status"`
-	AccessReady      bool     `json:"access_ready"`
-	AccessType       string   `json:"access_type"`
-	AccessURL        string   `json:"access_url"`
-	AccessURLs       []string `json:"access_urls"`
-	NCSsl            bool     `json:"nc_ssl"`
-	ExpiresAt        string   `json:"expires_at"`
-	RemainingSeconds *int     `json:"remaining_seconds"`
-	ExtendedSeconds  int      `json:"extended_seconds"`
-	LifecycleFailed  bool     `json:"lifecycle_failed"`
+	EnvironmentID    string      `json:"environment_id"`
+	Status           string      `json:"status"`
+	AccessReady      bool        `json:"access_ready"`
+	AccessType       string      `json:"access_type"`
+	AccessURL        string      `json:"access_url"`
+	AccessURLs       []AccessURL `json:"access_urls"`
+	NCSsl            bool        `json:"nc_ssl"`
+	ExpiresAt        string      `json:"expires_at"`
+	RemainingSeconds *int        `json:"remaining_seconds"`
+	ExtendedSeconds  int         `json:"extended_seconds"`
+	LifecycleFailed  bool        `json:"lifecycle_failed"`
 }
 
 type FileDownload struct {
