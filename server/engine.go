@@ -845,13 +845,19 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
 			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
-				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
-				// pause/delete/超时收尾的状态转换。
-				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
-					log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
-				} else if won {
-					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-						Summary: "目标已全部达成，直投意图已执行完毕，任务结束"})
+				// 从未启动过的 created 任务（典型：建题后还没派发就遇到后端重启、
+				// 启动自恢复把 plannerLoop 拉起来）此时没有 goal 是正常的——goal 由
+				// 派发时的 bootstrap 拆解创建。这里绝不能判 done，否则任务再也无法
+				// 派发（startTask 会以「任务已结束」409）。
+				if goallessFinalizeAllowed(t.lifecycleSnapshot()) {
+					// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
+					// pause/delete/超时收尾的状态转换。
+					if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
+						log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
+					} else if won {
+						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+							Summary: "目标已全部达成，直投意图已执行完毕，任务结束"})
+					}
 				}
 			}
 			return // goalless 分支永不进入 planner.Plan
@@ -1242,4 +1248,14 @@ func (e *Engine) claimNext(t *Task, name string) *db.Node {
 		}
 	}
 	return nil
+}
+
+// goallessFinalizeAllowed 判定「无 open 目标且无活跃意图」时是否可以落 done。
+// 从未启动过的 created 任务必须排除：它的 goal 要等显式派发时由 bootstrap 拆解创建，
+// 启动自恢复触发的 plannerLoop 不能把这种任务误判为已完成。
+func goallessFinalizeAllowed(lc taskLifecycleState) bool {
+	if lc.Status == "created" && lc.FirstRunAt == 0 {
+		return false
+	}
+	return true
 }

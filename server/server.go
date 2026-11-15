@@ -296,11 +296,25 @@ func (s *Server) restoreTaskRuntimes() {
 	// occupants without live loops, which could permanently block the persistent
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
-		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		if shouldRestoreRuntime(t.lifecycleSnapshot()) {
 			s.engine.Run(s.ctx, t)
 		}
 	}
+}
+
+// shouldRestoreRuntime 判定启动自恢复是否应给该任务拉起引擎循环。
+// 只有「曾经被 admit 过」的任务才恢复：status=created 且从未运行的任务
+// 是建题后还没派发的（platform commit 建题后的常态），它的 goal 要等
+// 显式派发时由 bootstrap 拆解创建。若在启动时拉起，会凭空变成
+// 「已启动但无 agent 在跑」，并让之后的派发被 409「已在执行中」拒绝。
+func shouldRestoreRuntime(lc taskLifecycleState) bool {
+	if lc.Queued || isTerminalStatus(lc.Status) {
+		return false
+	}
+	if lc.Status == "created" && lc.FirstRunAt == 0 {
+		return false
+	}
+	return true
 }
 
 // agentMaxTurns returns the configured max_turns for an agent key (0 = unlimited,
