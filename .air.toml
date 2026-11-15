@@ -6,7 +6,7 @@ tmp_dir = "data/.air"
 [build]
   cmd = "go build -o ./artex-dev.exe ./cmd/artex"
   bin = "./artex-dev.exe"
-  entrypoint = ["./artex-dev.exe", "-addr", ":8787", "-proxy", "127.0.0.1:8788"]
+  entrypoint = ["./artex-dev.exe", "-addr", ":9787", "-proxy", "127.0.0.1:9788"]
   args_bin = []
   delay = 800
   exclude_dir = [".git", "web", "upstream", "data", "dist", "node_modules", "screenshots", "changelog", "docs", "skills"]
@@ -33,7 +33,7 @@ tmp_dir = "data/.air"
     args_bin = []
     bin = "./artex-dev.exe"
     cmd = "go build -o ./artex-dev.exe ./cmd/artex"
-    entrypoint = ["./artex-dev.exe", "-addr", ":8787", "-proxy", "127.0.0.1:8788"]
+    entrypoint = ["./artex-dev.exe", "-addr", ":9787", "-proxy", "127.0.0.1:9788"]
     full_bin = ""
     post_cmd = []
     pre_cmd = []

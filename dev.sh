@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
-# 日常开发：本机 Go 后端(:8787) + 流量代理(:8788) + Next dev 前端(:5173)。
+# 日常开发：本机 Go 后端(:9787) + 流量代理(:9788) + Next dev 前端(:5174)。
+# 端口约定：上游 ARTEX 占 8787/8788/5173，CTFTutor 用 9787/9788/5174，可并行运行。
+# 同机再跑一份副本时用 CTF_DEV_HTTP_PORT / CTF_DEV_PROXY_PORT / CTF_DEV_WEB_PORT 换段。
 # 前端 /api 反代到后端；数据库用 ctftutor-postgres 容器（127.0.0.1:5433）。
 # 单二进制（前端内嵌）验收方式见 scripts/start.sh，不走这个脚本。
 set -euo pipefail
 cd "$(dirname "$0")"
+
+HTTP_PORT="${CTF_DEV_HTTP_PORT:-9787}"
+PROXY_PORT="${CTF_DEV_PROXY_PORT:-9788}"
+WEB_PORT="${CTF_DEV_WEB_PORT:-5174}"
+export AUTOPENTEST_API="${AUTOPENTEST_API:-http://127.0.0.1:$HTTP_PORT}"
+export NEXT_PUBLIC_SSE_BASE="${NEXT_PUBLIC_SSE_BASE-http://127.0.0.1:$HTTP_PORT}"
 
 # 旧会话可能残留指向不存在目录的 GOROOT（例如 C:\Program Files\Go）。
 if [ -n "${GOROOT:-}" ] && [ ! -d "$GOROOT" ]; then
@@ -62,18 +70,18 @@ if ! command -v air >/dev/null 2>&1; then
 fi
 if command -v air >/dev/null 2>&1; then
 	BACK_HINT="air 热重载，保存 .go 自动重启"
-	air -c .air.toml &
+	air -c .air.toml -build.full_bin "./artex-dev.exe -addr :$HTTP_PORT -proxy 127.0.0.1:$PROXY_PORT" &
 else
 	BACK_HINT="未装 air，Go 改动需 Ctrl-C 重跑"
-	go run ./cmd/artex -addr :8787 -proxy 127.0.0.1:8788 &
+	go run ./cmd/artex -addr ":$HTTP_PORT" -proxy "127.0.0.1:$PROXY_PORT" &
 fi
 BACK_PID=$!
 
-( cd web && exec node node_modules/next/dist/bin/next dev -p 5173 ) &
+( cd web && exec node node_modules/next/dist/bin/next dev -p "$WEB_PORT" ) &
 FRONT_PID=$!
 
-echo "[dev] 后端 http://127.0.0.1:8787  代理 127.0.0.1:8788（$BACK_HINT）"
-echo "[dev] 前端 http://localhost:5173  保存即热更新（Ctrl-C 退出）"
+echo "[dev] 后端 http://127.0.0.1:$HTTP_PORT  代理 127.0.0.1:$PROXY_PORT（$BACK_HINT）"
+echo "[dev] 前端 http://localhost:$WEB_PORT  保存即热更新（Ctrl-C 退出）"
 wait -n
 echo "[dev] 有进程退出，正在停止另一个…"
 
