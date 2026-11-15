@@ -91,8 +91,16 @@ export function ImportChallengesDialog({ onImported }: { onImported: () => void 
             className="min-h-40 w-full rounded-md border border-input bg-background p-3 font-mono text-xs"
             placeholder='{"name":"web-ssrf-01","category":"Web","description":"..."}'
             value={raw}
-            onChange={(e) => setRaw(e.target.value)}
+            onChange={(e) => {
+              setRaw(e.target.value);
+              // 改动原文即作废上一次解析：否则「确认导入」会静默写入旧预览。
+              setPreviews([]);
+              setNotice("");
+            }}
           />
+          {previews.length === 0 && raw.trim() !== "" ? (
+            <p className="text-muted-foreground text-xs">内容已修改，请重新「解析预览」后再导入。</p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => void onPreview()} disabled={busy !== "" || raw.trim() === ""}>
               {busy === "preview" ? <Loader2 className="size-4 animate-spin" /> : null} 解析预览

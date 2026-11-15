@@ -63,6 +63,11 @@ func (s *Server) pgListLLMRecords(w http.ResponseWriter, r *http.Request) {
 	session := q.Get("session")
 	task := q.Get("task")
 
+	if task != "" && !s.canAccessTaskParam(r, task) {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
+
 	records, total, err := s.m.PG().ListLLMRecords(model, session, task, page, size)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -79,6 +84,10 @@ func (s *Server) pgTokenByModel(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("task"))
 	if id == "" {
 		writeErr(w, 400, "missing task")
+		return
+	}
+	if !s.canAccessTaskParam(r, id) {
+		writeErr(w, 404, "任务不存在")
 		return
 	}
 	pg := s.m.PG()
@@ -135,6 +144,10 @@ func (s *Server) pgDeleteLLMRecords(w http.ResponseWriter, r *http.Request) {
 	task := strings.TrimSpace(r.URL.Query().Get("task"))
 	if task == "" {
 		writeErr(w, 400, "missing task")
+		return
+	}
+	if !s.canAccessTaskParam(r, task) {
+		writeErr(w, 404, "任务不存在")
 		return
 	}
 	n, err := s.m.PG().DeleteLLMRecords(task)

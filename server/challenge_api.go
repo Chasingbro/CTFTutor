@@ -36,6 +36,35 @@ func (s *Server) taskForRequest(w http.ResponseWriter, r *http.Request) (*Task, 
 	return task, true
 }
 
+// taskFromQuery 解析 ?task= 并做归属校验。参数为空时返回 (nil, true)，
+// 保持调用方原有的「无 task 参数 = 全局视角」语义；参数存在但越权时写 404。
+func (s *Server) taskFromQuery(w http.ResponseWriter, r *http.Request) (*Task, bool) {
+	raw := strings.TrimSpace(r.URL.Query().Get("task"))
+	if raw == "" {
+		return nil, true
+	}
+	task := s.m.ResolveTask(raw)
+	if task == nil {
+		writeErr(w, 404, "任务不存在")
+		return nil, false
+	}
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil || !s.canAccessTask(r, id) {
+		writeErr(w, 404, "任务不存在")
+		return nil, false
+	}
+	return task, true
+}
+
+// canAccessTaskParam 校验任意来源的 task id 字符串（query/body）。解析失败按越权处理。
+func (s *Server) canAccessTaskParam(r *http.Request, raw string) bool {
+	id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || id <= 0 {
+		return false
+	}
+	return s.canAccessTask(r, id)
+}
+
 func mustParseInt64(raw string) int64 {
 	n, _ := strconv.ParseInt(raw, 10, 64)
 	return n
@@ -180,6 +209,35 @@ type checkpointRunResult struct {
 	ResultID     int64
 }
 
+// probeScopeAllow 把 task_scope 行投影为 AllowedTarget 的 allow 列表。
+// 复用 taskScopeAllowValues，避免各消费点各读一个字段（ip 行存的是 Net）。
+func probeScopeAllow(rows []db.TaskScope) []any {
+	vals := taskScopeAllowValues(rows)
+	out := make([]any, len(vals))
+	for i, v := range vals {
+		out[i] = v
+	}
+	return out
+}
+
+// setProbeScope 总是覆盖 spec["scope"]：读取失败时写入空列表（只允许回环），
+// 防止 checkpoint 定义里自带的 scope 在数据库故障时接管授权判定。
+func (s *Server) setProbeScope(spec map[string]any, taskID int64) {
+	var rows []db.TaskScope
+	var err error
+	if as := s.m.Assets(); as != nil {
+		rows, err = as.ListTaskScope(taskID)
+	} else {
+		err = errors.New("asset store 未启用")
+	}
+	if err != nil {
+		log.Printf("[probe] 读取 task_scope 失败，按空白名单收紧: %v", err)
+		spec["scope"] = []any{}
+		return
+	}
+	spec["scope"] = probeScopeAllow(rows)
+}
+
 // runCheckpoint 执行一条 checkpoint 的探针并落历史 / fact / verified flag。
 // candidate 是候选 flag（选手手动提交或 worker 调用 submit_flag 传入）；
 // 空串表示沿用探针定义里的 value / path。
@@ -195,24 +253,9 @@ func (s *Server) runCheckpoint(ctx context.Context, task *Task, cp *db.Checkpoin
 	}
 	taskID := mustParseInt64(task.ID)
 	// 范围白名单注入：port_open 的目标必须命中本任务 task_scope。
+	// 无论读取成功与否都必须覆盖 spec["scope"]，否则定义自带的 scope 会绕过授权。
 	if p.Type == probe.TypePortOpen {
-		if as := s.m.Assets(); as != nil {
-			scope, serr := as.ListTaskScope(taskID)
-			if serr == nil {
-				allowed := make([]any, 0, len(scope))
-				for _, row := range scope {
-					switch row.Kind {
-					case "cidr":
-						allowed = append(allowed, row.Net)
-					case "root_domain", "subdomain":
-						allowed = append(allowed, row.Domain)
-					case "ip":
-						allowed = append(allowed, row.Value)
-					}
-				}
-				p.Spec["scope"] = allowed
-			}
-		}
+		s.setProbeScope(p.Spec, taskID)
 	}
 	if candidate != "" {
 		p.Spec["value"] = candidate
@@ -753,16 +796,7 @@ func (s *Server) hostAllowedForCTF(host string) bool {
 		if err != nil {
 			continue
 		}
-		for _, row := range rows {
-			switch row.Kind {
-			case "cidr":
-				allow = append(allow, row.Net)
-			case "root_domain", "subdomain":
-				allow = append(allow, row.Domain)
-			case "ip":
-				allow = append(allow, row.Value)
-			}
-		}
+		allow = append(allow, taskScopeAllowValues(rows)...)
 	}
 	if !hasCTF {
 		return true

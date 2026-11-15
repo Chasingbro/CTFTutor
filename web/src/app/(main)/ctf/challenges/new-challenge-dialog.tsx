@@ -84,6 +84,13 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
       setError("题面不能为空");
       return;
     }
+    // 建题成功后重点「仅保存」既不会再建题也不会再提交字段，直接说明而不是静默关窗。
+    if (createdId && !dispatch) {
+      setError(
+        `题目已创建（#${createdId}），此弹窗不会再保存字段修改；请到题目详情页编辑，或点击「保存并派发」重试派发`,
+      );
+      return;
+    }
     setBusy(dispatch ? "dispatch" : "save");
     setError("");
     // 上一轮已经建好题（附件或派发失败后重试）时只重试后续步骤，避免重复建题。
@@ -166,6 +173,12 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
             填题面与靶机地址；「保存并派发」会登记范围并按模式启动引擎。flag 只以哈希入库。
           </DialogDescription>
         </DialogHeader>
+
+        {createdId ? (
+          <p className="text-amber-600 text-sm">
+            题目已创建（#{createdId}），后续字段修改不会保存；可重试「保存并派发」或关闭后到题目详情页编辑。
+          </p>
+        ) : null}
 
         <div className="grid gap-3">
           <div className="grid gap-1.5">
@@ -331,7 +344,7 @@ export function NewChallengeDialog({ onCreated }: { onCreated: () => void }) {
         </div>
 
         <DialogFooter>
-          <Button variant="outline" disabled={busy !== ""} onClick={() => void create(false)}>
+          <Button variant="outline" disabled={busy !== "" || createdId !== ""} onClick={() => void create(false)}>
             {busy === "save" ? <Loader2 className="size-4 animate-spin" /> : null} 仅保存
           </Button>
           <Button disabled={busy !== ""} onClick={() => void create(true)}>

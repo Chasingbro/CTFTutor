@@ -36,9 +36,8 @@ func validWorkerMessageRequestID(id string) bool {
 // restart re-runs the intent from its transcript without the message, which is
 // acceptable for this rare interrupt-then-continue action.
 func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
 	iid, err := strconv.ParseInt(r.PathValue("iid"), 10, 64)

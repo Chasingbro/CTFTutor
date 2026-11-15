@@ -676,8 +676,8 @@ func (s *Server) Handler() http.Handler {
 	// 页面一键更新。走的是默认的 JWT 鉴权（auth.go 只放行 /api/auth/* 和
 	// /api/health），所以这几个改动程序自身的接口天然需要登录。
 	mux.HandleFunc("GET /api/update/check", s.updateCheck)
-	mux.HandleFunc("POST /api/update/apply", s.updateApply)
-	mux.HandleFunc("POST /api/update/rollback", s.updateRollback)
+	mux.HandleFunc("POST /api/update/apply", s.requireOwner(s.updateApply))
+	mux.HandleFunc("POST /api/update/rollback", s.requireOwner(s.updateRollback))
 	mux.HandleFunc("GET /api/update/stream", s.updateStream)
 
 	mux.HandleFunc("GET /api/tasks", s.listTasks)
@@ -745,8 +745,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/active", s.setActive)
 
 	mux.HandleFunc("GET /api/llm", s.getLLM)
-	mux.HandleFunc("POST /api/llm", s.setLLM)
-	mux.HandleFunc("POST /api/llm/test", s.testLLM)
+	mux.HandleFunc("POST /api/llm", s.requireOwner(s.setLLM))
+	mux.HandleFunc("POST /api/llm/test", s.requireOwner(s.testLLM))
 
 	// asset system
 	mux.HandleFunc("GET /api/assets", s.listAssets)
@@ -792,34 +792,34 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tokens/usage", s.pgUsageStats) // 全局 llm_usage 聚合（仪表盘新版视图）
 
 	mux.HandleFunc("GET /api/audit", s.getAudit)
-	mux.HandleFunc("POST /api/gc", s.gc)
+	mux.HandleFunc("POST /api/gc", s.requireOwner(s.gc))
 	mux.HandleFunc("GET /api/traffic", s.getTraffic)
 	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
-	mux.HandleFunc("DELETE /api/traffic", s.deleteTraffic)
-	mux.HandleFunc("DELETE /api/traffic/hosts", s.deleteTrafficHosts)
-	mux.HandleFunc("DELETE /api/traffic/all", s.deleteAllTraffic)
+	mux.HandleFunc("DELETE /api/traffic", s.requireOwner(s.deleteTraffic))
+	mux.HandleFunc("DELETE /api/traffic/hosts", s.requireOwner(s.deleteTrafficHosts))
+	mux.HandleFunc("DELETE /api/traffic/all", s.requireOwner(s.deleteAllTraffic))
 	mux.HandleFunc("GET /api/traffic/exchange", s.getTrafficExchange)
 	mux.HandleFunc("GET /api/traffic/blob", s.getTrafficBlob)
 	mux.HandleFunc("GET /api/commands", s.pgListCommands)
 	mux.HandleFunc("GET /api/commands/stats", s.pgToolStats) // 按工具聚合调用次数
 	mux.HandleFunc("GET /api/llm/records", s.pgListLLMRecords)
-	mux.HandleFunc("DELETE /api/llm/records", s.pgDeleteLLMRecords)
+	mux.HandleFunc("DELETE /api/llm/records", s.requireOwner(s.pgDeleteLLMRecords))
 	mux.HandleFunc("GET /api/llm/records/tasks", s.pgLLMTasks)
 	mux.HandleFunc("GET /api/llm/records/by-model", s.pgTokenByModel) // 按模型聚合本任务 token 用量
 	mux.HandleFunc("GET /api/llm/records/{id}", s.pgGetLLMRecord)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
-	mux.HandleFunc("PUT /api/settings", s.putSettings)
+	mux.HandleFunc("PUT /api/settings", s.requireOwner(s.putSettings))
 	// 漏洞 IM 推送。渠道是「多实例 + 各自过滤规则」的资源，因此独立成一组
 	// REST 接口，而不是塞进扁平的 /api/settings 键值里。
 	mux.HandleFunc("GET /api/notify/meta", s.notifyMeta)
 	mux.HandleFunc("GET /api/notify/channels", s.notifyListChannels)
-	mux.HandleFunc("POST /api/notify/channels", s.notifyCreateChannel)
-	mux.HandleFunc("PATCH /api/notify/channels/{id}", s.notifyUpdateChannel)
-	mux.HandleFunc("DELETE /api/notify/channels/{id}", s.notifyDeleteChannel)
-	mux.HandleFunc("POST /api/notify/channels/{id}/test", s.notifyTestChannel)
+	mux.HandleFunc("POST /api/notify/channels", s.requireOwner(s.notifyCreateChannel))
+	mux.HandleFunc("PATCH /api/notify/channels/{id}", s.requireOwner(s.notifyUpdateChannel))
+	mux.HandleFunc("DELETE /api/notify/channels/{id}", s.requireOwner(s.notifyDeleteChannel))
+	mux.HandleFunc("POST /api/notify/channels/{id}/test", s.requireOwner(s.notifyTestChannel))
 	mux.HandleFunc("GET /api/notify/deliveries", s.notifyListDeliveries)
-	mux.HandleFunc("POST /api/notify/deliveries/{id}/retry", s.notifyRetryDelivery)
-	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
+	mux.HandleFunc("POST /api/notify/deliveries/{id}/retry", s.requireOwner(s.notifyRetryDelivery))
+	mux.HandleFunc("POST /api/settings/web-search/test", s.requireOwner(s.testWebSearch))
 	mux.HandleFunc("GET /api/report", s.getReport)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
 	mux.HandleFunc("POST /api/chat", s.chat)
@@ -843,41 +843,41 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
 
 	mux.HandleFunc("GET /api/agents", s.pgListAgents)
-	mux.HandleFunc("POST /api/agents", s.pgCreateAgent)
+	mux.HandleFunc("POST /api/agents", s.requireOwner(s.pgCreateAgent))
 	mux.HandleFunc("GET /api/agents/{key}", s.pgGetAgent)
-	mux.HandleFunc("PATCH /api/agents/{key}", s.pgUpdateAgent)
-	mux.HandleFunc("DELETE /api/agents/{key}", s.pgDeleteAgent)
-	mux.HandleFunc("PUT /api/agents/{key}/config", s.pgSaveAgentConfig)
-	mux.HandleFunc("PUT /api/agents/{key}/prompt", s.pgSavePrompt)
-	mux.HandleFunc("POST /api/agents/{key}/prompt/reset", s.pgResetPrompt)
-	mux.HandleFunc("PUT /api/agents/{key}/wrapup", s.pgSaveWrapup)
-	mux.HandleFunc("POST /api/agents/{key}/wrapup/reset", s.pgResetWrapup)
-	mux.HandleFunc("PUT /api/agents/{key}/wrapup/task-timeout", s.pgSaveTaskTimeoutWrapup)
-	mux.HandleFunc("POST /api/agents/{key}/wrapup/task-timeout/reset", s.pgResetTaskTimeoutWrapup)
+	mux.HandleFunc("PATCH /api/agents/{key}", s.requireOwner(s.pgUpdateAgent))
+	mux.HandleFunc("DELETE /api/agents/{key}", s.requireOwner(s.pgDeleteAgent))
+	mux.HandleFunc("PUT /api/agents/{key}/config", s.requireOwner(s.pgSaveAgentConfig))
+	mux.HandleFunc("PUT /api/agents/{key}/prompt", s.requireOwner(s.pgSavePrompt))
+	mux.HandleFunc("POST /api/agents/{key}/prompt/reset", s.requireOwner(s.pgResetPrompt))
+	mux.HandleFunc("PUT /api/agents/{key}/wrapup", s.requireOwner(s.pgSaveWrapup))
+	mux.HandleFunc("POST /api/agents/{key}/wrapup/reset", s.requireOwner(s.pgResetWrapup))
+	mux.HandleFunc("PUT /api/agents/{key}/wrapup/task-timeout", s.requireOwner(s.pgSaveTaskTimeoutWrapup))
+	mux.HandleFunc("POST /api/agents/{key}/wrapup/task-timeout/reset", s.requireOwner(s.pgResetTaskTimeoutWrapup))
 	mux.HandleFunc("GET /api/agents/{key}/triggers", s.pgListTriggers)
-	mux.HandleFunc("POST /api/agents/{key}/triggers", s.pgCreateTrigger)
-	mux.HandleFunc("PATCH /api/triggers/{id}", s.pgUpdateTrigger)
-	mux.HandleFunc("DELETE /api/triggers/{id}", s.pgDeleteTrigger)
+	mux.HandleFunc("POST /api/agents/{key}/triggers", s.requireOwner(s.pgCreateTrigger))
+	mux.HandleFunc("PATCH /api/triggers/{id}", s.requireOwner(s.pgUpdateTrigger))
+	mux.HandleFunc("DELETE /api/triggers/{id}", s.requireOwner(s.pgDeleteTrigger))
 	mux.HandleFunc("GET /api/agents/{key}/prompts", s.pgListPromptVersions)
 	mux.HandleFunc("GET /api/agents/{key}/variables", s.pgPromptVars)
 	mux.HandleFunc("POST /api/agents/{key}/prompt/preview", s.pgPreviewPrompt)
 	mux.HandleFunc("GET /api/agents/{key}/visibility", s.pgGetAgentVisibility)
-	mux.HandleFunc("PUT /api/agents/{key}/visibility", s.pgSetAgentVisibility)
+	mux.HandleFunc("PUT /api/agents/{key}/visibility", s.requireOwner(s.pgSetAgentVisibility))
 	// 内置工具目录（描述/参数默认值可改、按 agent 绑定；key 与 handler 在代码层）
 	mux.HandleFunc("GET /api/tools", s.pgListTools)
-	mux.HandleFunc("PUT /api/tools/{key}", s.pgUpdateTool)
-	mux.HandleFunc("POST /api/tools/custom", s.pgCreateCustomTool)
-	mux.HandleFunc("POST /api/tools/custom/test", s.pgTestCustomTool)
-	mux.HandleFunc("PUT /api/tools/custom/{key}", s.pgUpdateCustomTool)
-	mux.HandleFunc("DELETE /api/tools/custom/{key}", s.pgDeleteCustomTool)
-	mux.HandleFunc("POST /api/settings/python/detect", s.pgDetectPython)
-	mux.HandleFunc("POST /api/tools/{key}/reset", s.pgResetTool)
+	mux.HandleFunc("PUT /api/tools/{key}", s.requireOwner(s.pgUpdateTool))
+	mux.HandleFunc("POST /api/tools/custom", s.requireOwner(s.pgCreateCustomTool))
+	mux.HandleFunc("POST /api/tools/custom/test", s.requireOwner(s.pgTestCustomTool))
+	mux.HandleFunc("PUT /api/tools/custom/{key}", s.requireOwner(s.pgUpdateCustomTool))
+	mux.HandleFunc("DELETE /api/tools/custom/{key}", s.requireOwner(s.pgDeleteCustomTool))
+	mux.HandleFunc("POST /api/settings/python/detect", s.requireOwner(s.pgDetectPython))
+	mux.HandleFunc("POST /api/tools/{key}/reset", s.requireOwner(s.pgResetTool))
 	// MCP CRUD
 	mux.HandleFunc("GET /api/mcp", s.pgListMCP)
-	mux.HandleFunc("POST /api/mcp", s.pgSaveMCP)
-	mux.HandleFunc("DELETE /api/mcp/{id}", s.pgDeleteMCP)
+	mux.HandleFunc("POST /api/mcp", s.requireOwner(s.pgSaveMCP))
+	mux.HandleFunc("DELETE /api/mcp/{id}", s.requireOwner(s.pgDeleteMCP))
 	mux.HandleFunc("GET /api/mcp/{id}/tools", s.pgMCPTools)
-	mux.HandleFunc("POST /api/mcp/{id}/refresh", s.pgRefreshMCP)
+	mux.HandleFunc("POST /api/mcp/{id}/refresh", s.requireOwner(s.pgRefreshMCP))
 	// 资产同步 — ScopeSentry 数据源
 	mux.HandleFunc("GET /api/sync/scopesentry/status", s.syncSSStatus)
 	mux.HandleFunc("POST /api/sync/scopesentry/datasource", s.syncSSDatasource)
@@ -886,18 +886,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sync/scopesentry/sync", s.syncSSRun)
 	// Skill CRUD (文件系统)
 	mux.HandleFunc("GET /api/skills", s.fsListSkills)
-	mux.HandleFunc("POST /api/skills", s.fsCreateSkill)
-	mux.HandleFunc("POST /api/skills/upload", s.fsUploadSkill)
-	mux.HandleFunc("DELETE /api/skills/{name}", s.fsDeleteSkill)
+	mux.HandleFunc("POST /api/skills", s.requireOwner(s.fsCreateSkill))
+	mux.HandleFunc("POST /api/skills/upload", s.requireOwner(s.fsUploadSkill))
+	mux.HandleFunc("DELETE /api/skills/{name}", s.requireOwner(s.fsDeleteSkill))
 	mux.HandleFunc("GET /api/skills/missing", s.fsMissingSkills)   // 未命中(想调但不存在)的 skill 名
 	mux.HandleFunc("GET /api/skills/{name}/usage", s.fsSkillUsage) // 单个 skill 的最近调用
-	mux.HandleFunc("PUT /api/skills/{name}/meta", s.fsUpdateSkillMeta)
-	mux.HandleFunc("POST /api/skills/{name}/dirs", s.fsCreateDir)
+	mux.HandleFunc("PUT /api/skills/{name}/meta", s.requireOwner(s.fsUpdateSkillMeta))
+	mux.HandleFunc("POST /api/skills/{name}/dirs", s.requireOwner(s.fsCreateDir))
 	mux.HandleFunc("GET /api/skills/{name}/files", s.fsListFiles)
 	// {file...} captures path segments including slashes (e.g. scripts/extract.py)
 	mux.HandleFunc("GET /api/skills/{name}/files/{file...}", s.fsReadFile)
-	mux.HandleFunc("PUT /api/skills/{name}/files/{file...}", s.fsWriteFile)
-	mux.HandleFunc("DELETE /api/skills/{name}/files/{file...}", s.fsDeletePath)
+	mux.HandleFunc("PUT /api/skills/{name}/files/{file...}", s.requireOwner(s.fsWriteFile))
+	mux.HandleFunc("DELETE /api/skills/{name}/files/{file...}", s.requireOwner(s.fsDeletePath))
 	// MCP 资源侧可见性（更具体的 skill 路由会优先匹配）
 	mux.HandleFunc("GET /api/visibility/{kind}/{id}", s.pgResourceVisibility)
 	mux.HandleFunc("POST /api/visibility/toggle", s.pgToggleVisibility)
@@ -906,13 +906,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/visibility/skill/toggle", s.pgToggleSkillVisibility)
 	// LLM 多 profile
 	mux.HandleFunc("GET /api/llm/profiles", s.pgListProfiles)
-	mux.HandleFunc("POST /api/llm/profiles", s.pgSaveProfile)
-	mux.HandleFunc("DELETE /api/llm/profiles/{id}", s.pgDeleteProfile)
-	mux.HandleFunc("POST /api/llm/profiles/active", s.pgActivateProfile)
+	mux.HandleFunc("POST /api/llm/profiles", s.requireOwner(s.pgSaveProfile))
+	mux.HandleFunc("DELETE /api/llm/profiles/{id}", s.requireOwner(s.pgDeleteProfile))
+	mux.HandleFunc("POST /api/llm/profiles/active", s.requireOwner(s.pgActivateProfile))
 	mux.HandleFunc("GET /api/llm/retry-policy", s.pgGetLLMRetryPolicy)
-	mux.HandleFunc("POST /api/llm/retry-policy", s.pgSaveLLMRetryPolicy)
+	mux.HandleFunc("POST /api/llm/retry-policy", s.requireOwner(s.pgSaveLLMRetryPolicy))
 	mux.HandleFunc("GET /api/llm/pool", s.pgLLMPoolStatus)
-	mux.HandleFunc("POST /api/llm/pool/reset", s.pgLLMPoolReset)
+	mux.HandleFunc("POST /api/llm/pool/reset", s.requireOwner(s.pgLLMPoolReset))
 	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
 
 	// 拦截规则管理
@@ -980,14 +980,18 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// resolve the task: explicit ?task=<id> binds to that task (so a detail view
-	// never silently follows a globally-changed active task); empty = active.
-	taskParam := r.URL.Query().Get("task")
-	t := s.m.ResolveTask(taskParam)
+	// never silently follows a globally-changed active task). 无参数时沿用 dashboard
+	// 的「跟随活跃任务」语义，但活跃任务必须对调用者可见，别人的按没有任务处理。
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
-		if taskParam != "" && taskParam != "active" {
-			writeErr(w, 404, "task not found")
-			return
+		if active := s.m.ActiveTask(); active != nil && s.canAccessTaskParam(r, active.ID) {
+			t = active
 		}
+	}
+	if t == nil {
 		writeJSON(w, 200, out) // no task selected: only global fields
 		return
 	}
@@ -1146,6 +1150,10 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if !s.canAccessTaskParam(r, req.ID) {
+		writeErr(w, 404, "task not found")
+		return
+	}
 	if !s.m.SetActive(req.ID) {
 		writeErr(w, 404, "task not found")
 		return
@@ -1160,9 +1168,8 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 
 // control pauses/resumes a task's autonomous execution (planner + workers).
 func (s *Server) control(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
 		return
 	}
 	var req struct {
@@ -1188,9 +1195,8 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 // worker is always stopped before state mutation/cleanup, preventing tool output
 // that arrives after the user action from recreating deleted blackboard records.
 func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
@@ -1240,9 +1246,8 @@ func restoreRerunIntent(t *Task, before *db.Node) error {
 }
 
 func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
 		return
 	}
 	iid, err := strconv.ParseInt(r.PathValue("iid"), 10, 64)
@@ -1284,9 +1289,8 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 // rerunBlocked 批量重跑本任务全部 blocked 意图(适合一次网络/LLM 断连导致多条 blocked 后
 // 一键全部重试),置回 open 并复活任务;返回重开的条数。
 func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
@@ -1756,9 +1760,8 @@ func (s *Server) validateTaskProfileIDs(ids []int64) error {
 }
 
 func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
 		return
 	}
 	// 任何生命周期状态(含终态)都可以改链:任务结束后主 Agent 对话仍走这条链,
@@ -1958,14 +1961,8 @@ func (s *Server) seedFirstIntent(t *Task) {
 }
 
 func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	// A6：越权访问与不存在同样回 404，避免探测他人任务是否存在。
-	if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil && !s.canAccessTask(r, id) {
-		writeErr(w, 404, "task not found")
 		return
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
@@ -1983,9 +1980,8 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 
 // taskCoverage returns a task's rough asset test coverage (denominator/tested/backlog).
 func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
 		return
 	}
 	as := s.m.Assets()
@@ -2011,9 +2007,8 @@ func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
 // taskCoverageGraph returns the force-directed asset coverage graph for a task:
 // all in-scope assets (每种类型) + 连接用的根域名/公司节点, each carrying tested/in_scope.
 func (s *Server) taskCoverageGraph(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
 		return
 	}
 	as := s.m.Assets()
@@ -2033,9 +2028,8 @@ func (s *Server) taskCoverageGraph(w http.ResponseWriter, r *http.Request) {
 // taskAssetRefs returns the intents / facts / findings in this task anchored to a
 // given asset id — powers the coverage-graph node drawer's「关联意图 / 关联事实」。
 func (s *Server) taskAssetRefs(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
 		return
 	}
 	assetID, _ := strconv.ParseInt(r.URL.Query().Get("asset_id"), 10, 64)
@@ -2148,7 +2142,10 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) frontier(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeJSON(w, 200, []any{})
 		return
@@ -2190,7 +2187,10 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"items": out, "total": total, "page": page, "page_size": limit})
 		return
 	}
-	t := s.m.ResolveTask(taskParam)
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeJSON(w, 200, []any{})
 		return
@@ -2613,9 +2613,12 @@ func (s *Server) deleteFinding(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
-		// Back-compat: bare list shape when the task can't be resolved.
+		// Back-compat: bare list shape when no task is selected.
 		writeJSON(w, 200, []any{})
 		return
 	}
@@ -2738,7 +2741,10 @@ func taskIntentHistoryPage(store *db.ExplorationStore, before int64, limit int, 
 
 // explorationGraph returns the whole exploration chain (task graph) as nodes+edges.
 func (s *Server) explorationGraph(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeJSON(w, 200, map[string]any{"nodes": []any{}, "edges": []any{}})
 		return
@@ -2787,7 +2793,10 @@ func (s *Server) explorationNodes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := atoiDefault(q.Get("page"), 1)
 	size := atoiDefault(q.Get("size"), 20)
-	t := s.m.ResolveTask(q.Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeJSON(w, 200, map[string]any{
 			"items": []any{}, "total": 0, "page": page, "size": size,
@@ -2887,7 +2896,17 @@ func csvValues(s string) []string {
 
 // activity returns the worker execution step log (incremental via ?since=seq).
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
+	if t == nil {
+		// 无参数沿用「跟随活跃任务」语义（dashboard 轮询不带 task），但活跃任务
+		// 必须对调用者可见；别人的活跃任务按没有任务处理。
+		if active := s.m.ActiveTask(); active != nil && s.canAccessTaskParam(r, active.ID) {
+			t = active
+		}
+	}
 	if t == nil {
 		writeJSON(w, 200, map[string]any{"items": []any{}, "cursor": 0})
 		return
@@ -2982,7 +3001,10 @@ func activitySessionStore(t *Task, filter db.ActivitySessionFilter) (*db.Explora
 // it to open the single task SSE at since=snapshot_cursor so history (id<=cursor) and
 // the live tail (id>cursor) meet with no gap and no overlap.
 func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeErr(w, 404, "task not found")
 		return
@@ -3054,9 +3076,14 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 // tokenStats returns per-worker token usage (input/output/cache read/write) for a
-// task — main agent, planner, and each work#N.
+// task — main agent, planner, and each work#N. 解析不到或无权访问的 task 一律按
+// 「没有任务」返回稳定空结构：dashboard 轮询不会因参数过期而报错，也不暴露他人
+// 的任务是否存在。
 func (s *Server) tokenStats(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t := s.m.ResolveTask(strings.TrimSpace(r.URL.Query().Get("task")))
+	if t != nil && !s.canAccessTaskParam(r, t.ID) {
+		t = nil
+	}
 	if t == nil {
 		writeJSON(w, 200, map[string]any{
 			"workers":  []db.TokenUsage{},
@@ -3224,7 +3251,10 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeErr(w, 404, "task not found")
 		return
@@ -3323,7 +3353,10 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 
 // activityDetail lazily returns the full detail blob for one step.
 func (s *Server) activityDetail(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeErr(w, 404, "no task")
 		return
@@ -3865,7 +3898,10 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 // mainSessions lists the task's main-agent conversation segments (newest-first) and
 // the current one. The frontend renders these as switchable sessions under 主 Agent.
 func (s *Server) mainSessions(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeErr(w, 404, "task not found")
 		return
@@ -3886,7 +3922,10 @@ func (s *Server) mainSessions(w http.ResponseWriter, r *http.Request) {
 // counter advances — the task's exploration graph, assets and goal are untouched, so
 // the main agent continues over the same task with a clean transcript/context.
 func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeErr(w, 404, "task not found")
 		return
@@ -3904,7 +3943,10 @@ func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeErr(w, 404, "no active task")
 		return
@@ -4033,9 +4075,8 @@ func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 // Activity timestamps are not a reliable proxy because a tool or LLM call may run
 // for minutes without emitting an intermediate frame.
 func (s *Server) taskChatStatus(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.PathValue("id"))
-	if t == nil {
-		writeErr(w, http.StatusNotFound, "task not found")
+	t, ok := s.taskForRequest(w, r)
+	if !ok {
 		return
 	}
 	s.chatMu.Lock()
@@ -4048,9 +4089,8 @@ func (s *Server) taskChatStatus(w http.ResponseWriter, r *http.Request) {
 // Mirrors pgStopConversation: cancels only the current turn; planner/workers are
 // unaffected and continue running. The user can send a new message immediately.
 func (s *Server) stopChat(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.PathValue("id"))
-	if t == nil {
-		writeErr(w, 404, "task not found")
+	t, ok := s.taskForRequest(w, r)
+	if !ok {
 		return
 	}
 	if !s.cancelTaskChat(t.ID, agent.AbortChatStoppedByUser) {
@@ -4086,7 +4126,10 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 }
 
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeErr(w, 404, "no active task")
 		return
@@ -4109,7 +4152,10 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getAudit(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	t, ok := s.taskFromQuery(w, r)
+	if !ok {
+		return
+	}
 	if t == nil {
 		writeJSON(w, 200, []any{})
 		return
