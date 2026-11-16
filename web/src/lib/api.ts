@@ -19,6 +19,9 @@ import type {
   Audit,
   BatchCategoryItem,
   BatchControlItem,
+  ChallengeDraft,
+  ChallengeDraftInput,
+  ChallengeDraftPreview,
   ChatAttachment,
   CommandRecord,
   Company,
@@ -1534,6 +1537,17 @@ export const api = {
   userProgress: (userId: number) => get<CtfUserProgress>(`/users/${userId}/progress`),
   usersOverview: () => get<{ users: CtfUserSummary[] }>("/users/overview").then((r) => r.users ?? []),
   exportReviewBatch: () => post<unknown>("/review/export/batch"),
+
+  // ---- 题目草稿（统一建题工作区）----
+  // 草稿读写只带 draft id；描述、图片与 token 一律不进 URL。
+  createChallengeDraft: (input: ChallengeDraftInput) => post<ChallengeDraft>("/ctf/drafts", input),
+  getChallengeDraft: (id: string) => get<ChallengeDraft>(`/ctf/drafts/${encodeURIComponent(id)}`),
+  updateChallengeDraft: (
+    id: string,
+    body: { revision: number; input: ChallengeDraftInput; connection_id?: number | null },
+  ) => put<ChallengeDraft>(`/ctf/drafts/${encodeURIComponent(id)}`, body),
+  previewChallengeDraft: (id: string, revision: number) =>
+    post<ChallengeDraftPreview>(`/ctf/drafts/${encodeURIComponent(id)}/preview`, { revision }),
 
   // ---- 一键更新 ----
   // 检查以后端为准：下载是后端做的，浏览器能连 GitHub 而服务器连不上的情况很常见

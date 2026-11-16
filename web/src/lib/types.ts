@@ -1987,3 +1987,70 @@ export interface CtfUserProgress {
   count: number;
   average_cci: number;
 }
+
+// ---- 统一建题工作区：草稿 ----
+// 字段与后端 server/challenge_drafts.go 的 JSON 逐字对应（snake_case）。
+export type ChallengeDraftSource = "manual" | "assistant" | "platform";
+export type ChallengeDraftFieldOrigin = "user" | "image" | "platform" | "unknown";
+
+export interface ChallengeDraftCheckpointInput {
+  id: string;
+  title: string;
+  probe: Record<string, unknown>;
+}
+
+export interface ChallengeDraftInput {
+  name: string;
+  description: string;
+  goal: string;
+  mode: "solve" | "coach";
+  category: string;
+  difficulty: string;
+  connection_info: string;
+  verify_mode: "manual" | "auto";
+  attachment_ids: string[];
+  checkpoints: ChallengeDraftCheckpointInput[];
+  source: ChallengeDraftSource;
+  platform_remote_key?: string;
+  origins: Record<string, ChallengeDraftFieldOrigin>;
+}
+
+export interface DraftIssue {
+  field: string;
+  code: string;
+  message: string;
+}
+
+export interface ChallengeDraftPreviewTarget {
+  host: string;
+  loopback: boolean;
+  needs_authorization: boolean;
+}
+
+export interface ChallengeDraftPreviewConnection {
+  id: number;
+  label: string;
+  adapter_kind: string;
+  available: boolean;
+}
+
+export interface ChallengeDraftPreview {
+  draft_id: string;
+  revision: number;
+  blocking_errors: DraftIssue[];
+  warnings: DraftIssue[];
+  origins: Record<string, ChallengeDraftFieldOrigin>;
+  target: ChallengeDraftPreviewTarget;
+  connection?: ChallengeDraftPreviewConnection;
+}
+
+export interface ChallengeDraft {
+  id: string;
+  owner_id: number;
+  input: ChallengeDraftInput;
+  revision: number;
+  connection_id: number | null;
+  task_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
