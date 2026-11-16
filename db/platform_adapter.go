@@ -1,8 +1,6 @@
 package db
 
 import (
-	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -174,14 +172,4 @@ func (d *DB) EnsurePlatformAdapterPresets() error {
 		return err
 	}
 	return d.SeedPlatformAdapters(files)
-}
-
-var errPlatformAdapterNotFound = errors.New("platform adapter not found")
-
-func (d *DB) platformAdapterOrNotFound(id int64) (PlatformAdapter, error) {
-	a, err := d.PlatformAdapterByID(id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return a, errPlatformAdapterNotFound
-	}
-	return a, err
 }

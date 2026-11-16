@@ -657,7 +657,13 @@ export function AdapterSection() {
                 复制为自定义
               </Button>
             ) : (
-              <Button size="sm" onClick={() => void save()} disabled={busy} data-testid="adapter-save">
+              <Button
+                size="sm"
+                onClick={() => void save()}
+                disabled={busy || errors.length > 0}
+                title={errors.length > 0 ? "先修掉校验错误再保存" : undefined}
+                data-testid="adapter-save"
+              >
                 保存
               </Button>
             )}
