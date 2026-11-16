@@ -4,16 +4,17 @@
 
 ## 当前阶段
 
-**2026-11-16 智能体编排与拉题主流程化：设计稿 + 实现计划成稿，待用户确认后执行**（[设计稿](../docs/plans/2026-11-16-agent-orchestration.md) +
-[实现计划](../docs/plans/2026-11-16-agent-orchestration-impl.md)，15 Task / P1–P5）。
-- 用户已拍板：混合智能体列表（CLI 型 spawn 外部智能体解题 + API 型会话式）、MCP 工具接入
-  （CTFTutor 内建 `/mcp`，`submit_flag` 仍唯一走探针裁决）、拉题入口拆分按钮 + 内嵌弹窗
-  （人工选定 / LLM 一句话找题，防幻觉三措施）。
-- 计划期四项收敛已回写设计稿：adapter_kind 五值（不加 kind 大类列，pi 走 custom-cli）、
-  MCP 复用手写 JSON-RPC（零新依赖）、找题走 globalProvider、API 型接引擎裁定 fallback
-  （转 llm_profiles 会把加密凭据落明文列，违反凭据纪律）。
-- 尚未开工。前置：用户确认两份文档（重点是设计稿 §9「CLI 智能体自身出站不受代码强制」知情项）。
-  平台适配层分支 `feat/platform-adapter-framework`（39 commits）合并决策仍待用户拍板。
+**2026-11-16 智能体编排与拉题主流程化：15 Task 全部实现，待用户验收**（[设计稿](../docs/plans/2026-11-16-agent-orchestration.md) +
+[实现计划](../docs/plans/2026-11-16-agent-orchestration-impl.md)，分支 `feat/agent-orchestration`）。
+- 已交付：adapter_kind 五值（CLI/API 混合）+ 管理页 CLI 表单；`/mcp` 手写 JSON-RPC + 会话级令牌
+  + 七工具（submit_flag 唯一裁决）；spawn supervisor（Windows 进程树）、stream-json 解析、CLI 派发
+  全链路（环境前置/取消/孤儿处置）；LLM 一句话找题（白名单防幻觉）；拆分按钮 + 四步拉题弹窗；会话视图
+  （阶段条/工具徽标/取消）。
+- 验证：`db`/`server`/`agenthub/...` 在独立库全绿；前端 tsc + biome 0 新增错误；headless Edge 实点
+  （CLI 表单、拆分按钮菜单、四步弹窗、会话阶段条/取消）。
+- **未完成（需用户侧动作）**：① claude 真机 e2e —— dev 后端 9787 仍是旧构建（无 `/mcp`），需重启；
+  且 headless claude 会消耗订阅额度。② 拉题真机链路 —— dev 平台账号 token 已过期。
+- 待填问卷：`feedback/2026-11-16-agent-orchestration.{md,html}`；平台适配层合并决策仍待拍板。
 
 **2026-11-16 平台适配层框架：P0–P2 交付，NSSCTF 与真实 CTFd 均已实测**（[设计稿](../docs/plans/2026-11-16-platform-adapter-framework.md) +
 [实现计划](../docs/plans/2026-11-16-platform-adapter-framework-impl.md) + [实测记录](../docs/checkpoints/2026-11-16-nssctf-probe.md)）。

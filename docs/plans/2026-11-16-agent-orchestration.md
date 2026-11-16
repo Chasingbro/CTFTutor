@@ -196,8 +196,8 @@ POST /api/agenthub/dispatch {task_id, agent_id}
 
 | # | 项 | 风险/动作 |
 |---|---|---|
-| R1 | pi headless 模式与 MCP 配置方式 | v1 无 pi 专属 kind（走 custom-cli 自配）；P5 后实测，值得专属 parser 再加 |
-| R2 | claude `stream-json` 事件格式与 `--mcp-config` 传参形态 | P3 parser 以公开文档样例起步，P5 真机校准后回写 |
+| R1 | pi headless 模式与 MCP 配置方式 | **保持开放**：v1 无 pi 专属 kind（走 custom-cli 自配）；真机实测需用户提供 pi 的 headless 参数形态，未实测前不改 parser |
+| R2 | claude `stream-json` 事件格式与 `--mcp-config` 传参形态 | **部分关闭（2026-11-16 实现）**：argv 拼接改为「模板命令 + 缺失参数补齐」（`--mcp-config <path>`、按需 `--dangerously-skip-permissions`）；parser 按公开文档样例实现并有单测。真机校准仍需重启 dev 后端并消耗 claude 订阅额度，待用户确认（见 §14）。 |
 | R3 | ~~MCP Go SDK 选型~~ **已关闭** | 计划期裁定：复用手写 JSON-RPC 子集（§5.1），零新依赖 |
 | R4 | 引擎 API 型接入改造量 | P3 前置调研，决定走接入还是 fallback |
 | R5 | Windows spawn 细节 | argv 直构已规避注入；进程树 kill、stdin 长文本、编码坑进 P3 测试清单 |
@@ -208,3 +208,22 @@ POST /api/agenthub/dispatch {task_id, agent_id}
 - 附件下发：`get_attachment` 工具 vs 短期 URL（倾向工具，鉴权统一走会话令牌；P2 定）。
 - claude headless 权限默认 bypass 是否需要按任务二次确认（管理页开关已设计，默认值 P3 实测后定）。
 - LLM 找题喂给模型的题库规模上限（首版限单账号全量标题 + 分值，超 500 条截断提示缩小范围）。
+
+## 14. 实现回写（2026-11-16）
+
+实现计划 15 个 Task 全部落地（分支 `feat/agent-orchestration`），与设计稿的差异与新增裁定：
+
+| 项 | 计划原文 | 实际实现 | 原因 |
+|---|---|---|---|
+| adapter_kind | 五值 | 五值（`claude-cli`/`custom-cli` 常量在 `agenthub` 包，`agenthub/cli` 引用） | 避免过渡期两处各写字符串 |
+| `BuildClaudeArgs` | 带 prompt 参数 | 改为 `BuildClaudeArgs(mcpConfigPath, bypass)`，prompt 走 stdin | 规避 Windows argv 长度上限与引号转义面 |
+| CLI argv | 模板 + 固定追加 | 模板命令 + 「缺失才补齐」`--mcp-config` / `--dangerously-skip-permissions` | 用户模板可自带 flags，重复 flag 会让 claude 报错 |
+| MCP `probe` 工具 | `{kind,target,port}` | `{probe_id,value}`，且**拒绝 flag_match**（指向 submit_flag） | 真实探针是 checkpoint 驱动（与 in-process `run_probe` 一致）；保证「submit_flag 唯一写 done 的通道」在账本层成立 |
+| CLI 退出语义 | OnExit 落 done/error | 非零退出或未裁决 → `failed`，`done` 只由探针裁决写 | 「退出码 0 = 解出」会造成假绿 |
+| 会话枚举 | kind/status 未列 cli/interrupted | Task 1 一并扩：`kind` 加 `cli`、`status` 加 `interrupted`（`failed`/`canceled` 沿用既有拼写） | Task 10 依赖，原计划遗漏 |
+| 第 4 步指派 | 复用 `DispatchPicker` | 弹窗内联连接下拉（含「不指派」） | DispatchPicker 是「选题→派给固定连接」的反向选择器 |
+| 认证/禁用旁路 | 未提 | `/mcp` 受 `agent_platforms.enabled` 总开关约束；连接 disabled 时令牌即废；签发前撤销同会话旧令牌并清扫过期条目 | 独立安全审查的 Important 项（I2/I3/I5） |
+| 附件工具 | 直接读 StoredPath | 与 HTTP 附件下载同源：相对路径以 `<data>/files` 为根、绝对路径必须仍在根内（`filepath.Rel` 校验）；>64MB 直接报错 | 上传附件存相对路径，原实现只对平台导入生效 |
+| spawn 工作目录 | 未约束 | 默认 `<data>/agent-work/sess-<id>`，禁止等于 `taskProbeDir` | 否则 agent 写文件即可让 file_exists/output_matches 类 checkpoint 变绿 |
+
+**真机 e2e 状态**：单元/集成层全部通过（`db` / `server` / `agenthub/...` 在独立库全绿；前端 tsc + biome 0 新增错误；headless Edge 实点：CLI 表单、拆分按钮+四步弹窗、会话阶段条/工具徽标/取消按钮）。claude 真机派题依赖两件用户侧动作：重启 dev 后端（当前 9787 进程仍是旧构建，无 `/mcp`）与接受 claude 订阅额度消耗——按用户「配置/服务改动不主动重启」的偏好留待确认。

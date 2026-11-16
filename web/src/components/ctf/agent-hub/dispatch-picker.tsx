@@ -64,7 +64,7 @@ export function DispatchPicker({ connectionId, onBack, onDispatched }: DispatchP
     return () => {
       live = false;
     };
-  }, []);
+  }, [connectionId]);
 
   const dispatch = async (task: TaskItem) => {
     setBusyId(task.id);

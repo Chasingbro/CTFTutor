@@ -155,7 +155,7 @@ export function ImportAgentDialog({
     if (adapterKey !== "ctf2") {
       try {
         const ares = await http<{ items: { key: string; unsupported: string[] }[] }>("/platform/adapters");
-        const ad = (ares.items ?? []).find((x) => x.key === adapterKey);
+        const ad = ares.items.find((x) => x.key === adapterKey);
         need = !(ad?.unsupported ?? []).includes("list_collections");
       } catch {
         need = true;
@@ -169,8 +169,8 @@ export function ImportAgentDialog({
     }
     try {
       const res = await http<{ items: Practice[]; total: number }>(`/platform/accounts/${id}/practice?limit=100`);
-      setPractices(res.items ?? []);
-      setPracticeTotal(res.total ?? 0);
+      setPractices(res.items);
+      setPracticeTotal(res.total);
     } catch (err) {
       setError(err instanceof Error ? err.message : "拉取练习场失败");
     } finally {
@@ -187,9 +187,9 @@ export function ImportAgentDialog({
         ? `/platform/accounts/${acctID}/practice/${g}/challenges?page=${p}&limit=100`
         : `/platform/accounts/${acctID}/challenges?page=${p}&limit=100`;
       const res = await http<{ items: PlatformChallenge[]; total: number; total_page: number }>(path);
-      setChallenges(res.items ?? []);
-      setTotal(res.total ?? 0);
-      setTotalPage(res.total_page ?? 0);
+      setChallenges(res.items);
+      setTotal(res.total);
+      setTotalPage(res.total_page);
     } catch (err) {
       setError(err instanceof Error ? err.message : "拉取题目失败");
     } finally {
@@ -210,7 +210,7 @@ export function ImportAgentDialog({
         method: "POST",
         body: JSON.stringify({ account_id: Number(accountID), ground, challenge_ids: ids, overrides }),
       });
-      setPreviews(res.items ?? []);
+      setPreviews(res.items);
       setStep(2);
       toast.success("已写入对齐账本");
     } catch (err) {
@@ -236,10 +236,10 @@ export function ImportAgentDialog({
         method: "POST",
         body: JSON.stringify({ account_id: Number(accountID), ground, text: aiText.trim() }),
       });
-      setAiItems(res.items ?? []);
+      setAiItems(res.items);
       setAiTruncated(!!res.truncated);
       setAiPicked("");
-      if ((res.items ?? []).length === 0) {
+      if (res.items.length === 0) {
         toast.info("没有找到匹配的题，换个说法或用人工选定");
       }
     } catch (err) {
@@ -275,7 +275,7 @@ export function ImportAgentDialog({
         method: "POST",
         body: JSON.stringify({ remote_keys: keys, mode }),
       });
-      const created = res.items?.map((it) => it.task_id) ?? [];
+      const created = res.items.map((it) => it.task_id);
       toast.success(`已建 ${created.length} 个任务`);
       if (assignTo !== "none" && created.length > 0) {
         let ok = 0;
