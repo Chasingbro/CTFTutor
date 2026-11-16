@@ -68,6 +68,10 @@ type Server struct {
 	agentTokensMu sync.Mutex
 	agentTokens   map[string]agentTokenEntry
 
+	// cliSup 是 CLI 智能体进程表（懒初始化）。
+	cliSupMu  sync.Mutex
+	cliSupVal *cliSupervisor
+
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
