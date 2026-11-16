@@ -141,11 +141,11 @@ func parseCategoryIDField(w http.ResponseWriter, raw json.RawMessage) (*int64, b
 }
 
 func (s *Server) updateTaskCategory(w http.ResponseWriter, r *http.Request) {
-	taskID := r.PathValue("id")
-	if _, ok := s.m.Task(taskID); !ok {
-		writeErr(w, http.StatusNotFound, "task not found")
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
 		return
 	}
+	taskID := task.ID
 	r.Body = http.MaxBytesReader(w, r.Body, maxTaskCategoryRequestBytes)
 	var request struct {
 		CategoryID json.RawMessage `json:"category_id"`
@@ -162,8 +162,8 @@ func (s *Server) updateTaskCategory(w http.ResponseWriter, r *http.Request) {
 		writeTaskCategoryError(w, err)
 		return
 	}
-	task, _ := s.m.Task(taskID)
-	writeJSON(w, http.StatusOK, taskDTO(task, s.resolvedTaskStatus(task)))
+	fresh, _ := s.m.Task(taskID)
+	writeJSON(w, http.StatusOK, taskDTO(fresh, s.resolvedTaskStatus(fresh)))
 }
 
 // batchCategoryItem reports one requested task. Unlike batch pause/resume there

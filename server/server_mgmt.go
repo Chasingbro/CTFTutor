@@ -136,6 +136,10 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "任务 id 无效")
 		return
 	}
+	if !s.canAccessTaskParam(r, id) {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
 	var opts DeleteTaskOptions
 	if err := decode(r, &opts); err != nil && err != io.EOF {
 		writeErr(w, 400, "invalid JSON: "+err.Error())

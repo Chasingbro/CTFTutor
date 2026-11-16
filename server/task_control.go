@@ -270,6 +270,11 @@ func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
 			items = append(items, item)
 			continue
 		}
+		if !s.canAccessTaskParam(r, parsed.id) {
+			item.Error = "task not found"
+			items = append(items, item)
+			continue
+		}
 		t, ok := s.m.Task(parsed.id)
 		if !ok {
 			item.Error = "task not found"

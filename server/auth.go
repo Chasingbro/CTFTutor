@@ -209,6 +209,23 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 	})
 }
 
+// requireOwner 仅允许 owner 角色调用；已认证但非 owner 返回 403。
+// 必须挂在 requireAuth 内层使用（路由级别），否则拿不到 viewer。
+func (s *Server) requireOwner(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v, ok := viewerFrom(r)
+		if !ok {
+			writeErr(w, http.StatusUnauthorized, "未授权")
+			return
+		}
+		if !v.isOwner() {
+			writeErr(w, http.StatusForbidden, "仅管理员可执行此操作")
+			return
+		}
+		h(w, r)
+	}
+}
+
 // GET /api/auth/status — reports whether the admin password has been initialised.
 // 读失败必须回 503 而不是 initialized:false：前端在 initialized:false 时会把用户
 // 送到 /setup 去设置密码（login/page.tsx），把数据库故障包装成 200 等于把用户往

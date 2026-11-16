@@ -38,6 +38,7 @@ import { PlatformSummaryCard } from "./platform-summary-card";
 import { AgentHubDispatchCard } from "./agent-hub-dispatch-card";
 import type {
   CtfChallengeAggregate,
+  CtfChallengeCard,
   CtfChallengeFile,
   CtfCheckpoint,
   CtfDiagnosis,
@@ -291,12 +292,16 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
     }
   };
 
-  if (error) {
+  // 只有首次加载失败才整页报错；已有内容后的刷新失败走下方横幅，不丢已加载的聚合。
+  if (!agg && error) {
     return (
       <div className="p-6">
         <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-destructive text-sm">
           {error}
         </div>
+        <Button className="mt-3" size="sm" variant="outline" onClick={() => void load()}>
+          重试
+        </Button>
       </div>
     );
   }
@@ -343,6 +348,20 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
           <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}>打开任务视图</Link>
         </Button>
       </header>
+
+      {error ? (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-2 text-destructive text-sm">
+          <span>{error}</span>
+          <div className="flex gap-2">
+            <Button size="sm" variant="outline" onClick={() => void load()}>
+              重试
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setError("")}>
+              忽略
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {notice ? (
         <div className="rounded-md border border-sky-400/40 bg-sky-400/10 px-4 py-3 text-sm">{notice}</div>
@@ -884,6 +903,13 @@ function ChallengeSettingsPanel({
   const [hintBudget, setHintBudget] = React.useState(challenge.hint_budget ?? 5);
   const [notes, setNotes] = React.useState(challenge.notes ?? "");
   const [verifyMode, setVerifyMode] = React.useState<"manual" | "auto">(challenge.verify_mode ?? "manual");
+  // 回退值只是下拉框的显示默认项：没动过的字段不提交，避免把空 category/difficulty 改写成 web/easy。
+  const [dirty, setDirty] = React.useState({
+    category: false,
+    difficulty: false,
+    hintBudget: false,
+    notes: false,
+  });
   const [flag, setFlag] = React.useState("");
   const [busy, setBusy] = React.useState("");
   const [notice, setNotice] = React.useState("");
@@ -897,17 +923,19 @@ function ChallengeSettingsPanel({
     const nextFlag = flag.trim();
     // checkpoint 不从表单提交：GET 视图混有 pass/evaluated，整块回传会静默丢掉探针定义。
     try {
+      // 只提交改动过的字段：后端把空串 / 零值当作「不修改」，回传回退默认值会覆盖原始空值。
+      const card: Partial<CtfChallengeCard> = {};
+      if (dirty.category) card.category = category;
+      if (dirty.difficulty) card.difficulty = difficulty;
+      if (dirty.hintBudget) card.hint_budget = hintBudget;
+      if (dirty.notes) card.notes = notes;
+      if (agg.mode === "solve") card.verify_mode = verifyMode;
       await api.updateChallengeCard(taskId, {
-        challenge_card: {
-          category,
-          difficulty,
-          hint_budget: hintBudget,
-          notes,
-          verify_mode: agg.mode === "solve" ? verifyMode : undefined,
-        },
+        challenge_card: card,
         flag: nextFlag || undefined,
       });
       setFlag("");
+      setDirty({ category: false, difficulty: false, hintBudget: false, notes: false });
       setNotice(nextFlag ? "已保存；flag 已同步到 flag_match checkpoint，可在「概览」提交验证。" : "已保存。");
       onSaved();
     } catch (e) {
@@ -947,7 +975,13 @@ function ChallengeSettingsPanel({
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-1.5">
               <Label>赛道</Label>
-              <Select value={category} onValueChange={setCategory}>
+              <Select
+                value={category}
+                onValueChange={(v) => {
+                  setCategory(v);
+                  setDirty((d) => ({ ...d, category: true }));
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -962,7 +996,13 @@ function ChallengeSettingsPanel({
             </div>
             <div className="grid gap-1.5">
               <Label>难度</Label>
-              <Select value={difficulty} onValueChange={setDifficulty}>
+              <Select
+                value={difficulty}
+                onValueChange={(v) => {
+                  setDifficulty(v);
+                  setDirty((d) => ({ ...d, difficulty: true }));
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -982,7 +1022,10 @@ function ChallengeSettingsPanel({
               type="number"
               min={1}
               value={hintBudget}
-              onChange={(e) => setHintBudget(Number(e.target.value) || 5)}
+              onChange={(e) => {
+                setHintBudget(Number(e.target.value) || 5);
+                setDirty((d) => ({ ...d, hintBudget: true }));
+              }}
             />
           </div>
           {agg.mode === "solve" ? (
@@ -1005,7 +1048,13 @@ function ChallengeSettingsPanel({
           ) : null}
           <div className="grid gap-1.5">
             <Label>备注</Label>
-            <Input value={notes} onChange={(e) => setNotes(e.target.value)} />
+            <Input
+              value={notes}
+              onChange={(e) => {
+                setNotes(e.target.value);
+                setDirty((d) => ({ ...d, notes: true }));
+              }}
+            />
           </div>
           <div className="grid gap-1.5">
             <Label>重设 flag（留空不改；只存 SHA-256）</Label>

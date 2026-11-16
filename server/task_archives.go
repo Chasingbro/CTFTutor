@@ -471,6 +471,10 @@ func (s *Server) queueTaskArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	numeric, _ := strconv.ParseInt(id, 10, 64)
+	if !s.canAccessTask(r, numeric) {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
 	item, err := s.m.pg.QueueTaskArchive(numeric)
 	if err != nil {
 		writeArchiveError(w, err)
@@ -537,6 +541,10 @@ func (s *Server) queueTaskArchivesBatch(w http.ResponseWriter, r *http.Request) 
 	ids = s.orderLiveTaskArchiveBatch(ids)
 	for _, id := range ids {
 		numeric, _ := strconv.ParseInt(id, 10, 64)
+		if !s.canAccessTask(r, numeric) {
+			items = append(items, archiveBatchItem{ID: id, Error: "任务不存在"})
+			continue
+		}
 		archive, err := s.m.pg.QueueTaskArchive(numeric)
 		item := archiveBatchItem{ID: id, OK: err == nil, Queued: err == nil}
 		if err != nil {
@@ -564,6 +572,12 @@ func (s *Server) queueTaskArchiveActionBatch(w http.ResponseWriter, r *http.Requ
 	ids = s.orderColdTaskArchiveBatch(ids, action == "restore")
 	items := make([]archiveBatchItem, 0, len(ids))
 	for _, id := range ids {
+		// 这里的 id 是归档 id，不是任务 id：先取归档行的 TaskID 再做归属校验。
+		// 归档行不存在时保持原有错误返回（交给下面的 Queue* 给出具体原因）。
+		if row, getErr := s.m.pg.GetTaskArchive(id); getErr == nil && row != nil && !s.canAccessTask(r, row.TaskID) {
+			items = append(items, archiveBatchItem{ID: strconv.FormatInt(id, 10), Archive: id, Error: "任务不存在"})
+			continue
+		}
 		var archive *pgdb.TaskArchive
 		if action == "restore" {
 			archive, err = s.m.pg.QueueTaskArchiveRestore(id)

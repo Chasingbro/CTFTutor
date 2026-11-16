@@ -18,11 +18,11 @@ const (
 // updateTaskMetadata changes list-only task metadata. It intentionally does not
 // touch lifecycle state, scheduling, or the task's immutable description/goal.
 func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
-	taskID := r.PathValue("id")
-	if _, ok := s.m.Task(taskID); !ok {
-		writeErr(w, http.StatusNotFound, "task not found")
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
 		return
 	}
+	taskID := task.ID
 	r.Body = http.MaxBytesReader(w, r.Body, maxTaskMetadataRequestSize)
 	var request struct {
 		Name   *string `json:"name"`

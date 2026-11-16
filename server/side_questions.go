@@ -231,9 +231,8 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 		p.ConversationID = id
 		return p, true
 	}
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, ok := s.taskForRequest(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
 		return p, false
 	}
 	pt, err := s.m.pg.GetTask(id)
