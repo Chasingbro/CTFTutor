@@ -13,6 +13,7 @@
 | [plans/2026-11-15-agent-platform-hub.md](plans/2026-11-15-agent-platform-hub.md) | 计划 | AgentPlatformHub：线上 agent 平台接入枢纽（P0–P4 已落地） |
 | [plans/2026-11-16-platform-adapter-framework.md](plans/2026-11-16-platform-adapter-framework.md) | 计划 | CTF 平台适配层框架：国内平台接口调研 + 数据驱动 spec + 生成式接入（设计稿，已拍板） |
 | [plans/2026-11-16-platform-adapter-framework-impl.md](plans/2026-11-16-platform-adapter-framework-impl.md) | 计划 | 上述设计稿的可执行实现计划：21 个 Task、P0 中立化重构 → P1 spec 引擎与预设 → P2 生成式接入与前端 → P3 真实平台验证 |
+| [checkpoints/2026-11-16-nssctf-probe.md](checkpoints/2026-11-16-nssctf-probe.md) | 验证记录 | NSSCTF Agent Arena 官方协议实测：token 认证通过、探活 ok=true、领题/提交流程与待授权项 |
 
 ## playbooks/
 

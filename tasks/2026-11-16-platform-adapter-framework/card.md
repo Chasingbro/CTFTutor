@@ -1,7 +1,7 @@
 # 任务卡：CTF 平台适配层框架（PlatformAdapterFramework）
 
 - 日期：2026-11-16
-- 状态：TODO（设计已拍板，实现未开工）
+- 状态：done（实现完成，等待用户验收；计划见 docs/plans/2026-11-16-platform-adapter-framework-impl.md）
 - 设计稿：[docs/plans/2026-11-16-platform-adapter-framework.md](../../docs/plans/2026-11-16-platform-adapter-framework.md)
 - 上游依据：CTF-Tutor-计划书；是 [CTF2 双向接入](../../docs/plans/2026-11-14-ctf2-agent-integration.md)（D2）的泛化，复用 [AgentPlatformHub](../../docs/plans/2026-11-15-agent-platform-hub.md) 的模板引擎与 suggest 机制
 

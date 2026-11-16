@@ -41,6 +41,7 @@ data/archives/
 # （清单见 docs/index.md 与 AGENTS.md 的「文档地图」）。作者原稿保持本机留存，不入库。
 /docs/*
 !/docs/architecture.md
+!/docs/checkpoints/
 !/docs/deploy.md
 !/docs/index.md
 !/docs/playbooks/

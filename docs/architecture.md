@@ -49,7 +49,7 @@
 | LLM 复核通道 | `server/diagnosis_review.go`、`server/users.go` | `POST /api/tasks/{id}/diagnosis/review`；仅 `unknown` 可调用，citation 必须命中轨迹活动 id，输出不落库、不进 CCI |
 | CTF2 双向接入 | `platform/`、`server/platform_api.go`、`server/mcp_server.go`、`db/platform*.go` | D2 spec：账号/凭据（PG 密文+主密钥）、7 表对齐账本、提交状态机（人工确认）、入站 5 只读 MCP 工具；开关 `platform.enabled` 等 4 键（settings 直读） |
 | 线上 agent 平台枢纽 | `agenthub/`、`server/agenthub_*.go`、`db/agenthub.go` | 4 张表（连接/会话/回合/流水）+ 三种 adapter（openai-chat / anthropic / http-template）+ LLM 一句话 suggest；全局抽屉与 `/ctf/agent-hub` 管理页 |
-| 平台适配层框架 | 待实现（设计稿 [plans/2026-11-16-platform-adapter-framework.md](plans/2026-11-16-platform-adapter-framework.md)） | 数据驱动 spec + 五个预设 + 生成式接入；状态见任务卡 |
+| 平台适配层框架 | `platform/tpl`、`platform/spec`、`platform/ctf2adapt`、`db/platform_adapter.go`、`server/platform_adapter_{api,client,suggest}.go`、`web/.../ctf/platform/adapter-workbench.tsx` | 数据驱动 spec + 五预设 + 证据闸门 + 生成式接入；开关 `platform.adapters_enabled`（关闭时整组路由 404） |
 
 ## 构建与检查命令
 
