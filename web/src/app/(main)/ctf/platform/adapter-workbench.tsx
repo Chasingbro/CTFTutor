@@ -632,9 +632,22 @@ export function AdapterSection() {
             <Button size="sm" variant="outline" onClick={() => void validate()} disabled={busy} data-testid="adapter-validate">
               校验
             </Button>
-            <Button size="sm" onClick={() => void save()} disabled={busy} data-testid="adapter-save">
-              保存
-            </Button>
+            {draft.kind === "preset" ? (
+              <Button
+                size="sm"
+                data-testid="adapter-copy"
+                onClick={() => {
+                  setDraft({ ...draft, id: null, kind: "custom", key: `${draft.key}-copy`, label: `${draft.label}（副本）` });
+                  setNotes(["已复制为自定义：保存后得到一份可编辑的副本，预设本身保持只读"]);
+                }}
+              >
+                复制为自定义
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => void save()} disabled={busy} data-testid="adapter-save">
+                保存
+              </Button>
+            )}
             {draft.id !== null && (
               <Button size="sm" variant="outline" onClick={() => void probe()} disabled={busy} data-testid="adapter-probe">
                 <FlaskConical className="size-4" /> 体检
@@ -675,6 +688,10 @@ export function AdapterSection() {
                 </div>
               ))}
             </div>
+          )}
+
+          {draft.kind === "preset" && (
+            <p className="text-muted-foreground text-xs">预设只读（升级时会被内置内容覆盖）；要改请先「复制为自定义」。</p>
           )}
 
           {draft.kind === "custom" && draft.id !== null && (
