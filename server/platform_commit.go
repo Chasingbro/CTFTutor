@@ -124,6 +124,7 @@ type platformFileRef struct {
 	Name string `json:"name"`
 	Mime string `json:"mime_type"`
 	Size int64  `json:"size"`
+	URL  string `json:"url"`
 }
 
 func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, pc db.PlatformChallenge) error {
@@ -161,7 +162,8 @@ func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, 
 		if err != nil {
 			return err
 		}
-		hc := &http.Client{Timeout: 60 * time.Second}
+		hc := &http.Client{Timeout: 60 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		for _, f := range files {
 			var fd ctf2.FileDownload
 			if err := s.platformGateway().Do(ctx, pc.AccountID, "user_get_file_download", func() error {
@@ -183,7 +185,7 @@ func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, 
 			}
 			data, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 			resp.Body.Close()
-			if resp.StatusCode >= 400 || rerr != nil {
+			if resp.StatusCode >= 300 || rerr != nil {
 				return fmt.Errorf("下载附件 %s 失败: status=%d", f.Name, resp.StatusCode)
 			}
 			if err := persist(f, data); err != nil {
@@ -195,7 +197,9 @@ func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, 
 
 	// spec 适配器：下载统一走 OpenAttachment（内含 host 校验与网关熔断）。
 	for _, f := range files {
-		rc, _, err := cli.OpenAttachment(ctx, platform.AttachmentRef{ID: f.ID, Name: f.Name, Mime: f.Mime, Size: f.Size})
+		rc, _, err := cli.OpenAttachment(ctx, platform.AttachmentRef{
+			ID: f.ID, Name: f.Name, Mime: f.Mime, Size: f.Size, URL: f.URL,
+		})
 		if err != nil {
 			return err
 		}

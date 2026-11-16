@@ -66,3 +66,10 @@ func TestOpenAttachmentRejectsPrivateTargetWhenBasePublic(t *testing.T) {
 		t.Fatalf("私网附件地址必须被拒: %v", err)
 	}
 }
+
+// 云元数据地址（169.254/16）属 link-local，必须与私网同等对待。
+func TestValidateBaseURLRejectsLinkLocalMetadata(t *testing.T) {
+	if err := ValidateBaseURL("http://169.254.169.254/latest/meta-data/", false); err == nil {
+		t.Fatal("link-local 元数据地址必须被拒")
+	}
+}

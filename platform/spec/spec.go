@@ -410,6 +410,9 @@ var privateCIDRs = func() []*net.IPNet {
 }()
 
 func isPrivateIP(ip net.IP) bool {
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return true
+	}
 	for _, n := range privateCIDRs {
 		if n.Contains(ip) {
 			return true

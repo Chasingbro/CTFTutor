@@ -90,6 +90,7 @@ interface Draft {
   creds: CredentialFieldDef[];
   ops: Record<string, OpDraft | null>;
   attachmentsMode: string;
+  attachmentsEvidence: string;
 }
 
 function emptyDraft(): Draft {
@@ -108,6 +109,7 @@ function emptyDraft(): Draft {
     creds: [{ name: "api_token", label: "API Token", secret: true }],
     ops,
     attachmentsMode: "none",
+    attachmentsEvidence: "",
   };
 }
 
@@ -117,6 +119,9 @@ function buildSpec(d: Draft): Record<string, unknown> {
   for (const c of CAPS) {
     if (c === "attachments") {
       capabilities[c] = d.attachmentsMode === "none" ? null : { mode: d.attachmentsMode, auth: "inherit", op: null };
+      if (d.attachmentsMode !== "none" && d.attachmentsEvidence.trim()) {
+        evidence[c] = d.attachmentsEvidence.trim();
+      }
       continue;
     }
     const op = d.ops[c];
@@ -175,6 +180,7 @@ function parseDraft(spec: Record<string, unknown>, summary: AdapterSummary): Dra
     if (c === "attachments") {
       const a = caps[c] as Record<string, unknown> | null;
       d.attachmentsMode = a && a.mode ? String(a.mode) : "none";
+      d.attachmentsEvidence = evidence[c] ?? "";
       continue;
     }
     const op = caps[c] as Record<string, unknown> | null;
@@ -539,6 +545,13 @@ export function AdapterSection() {
                         </SelectContent>
                       </Select>
                     </div>
+                    {draft.attachmentsMode !== "none" && (
+                      <Input
+                        placeholder="evidence：文档原文摘录（≥20 字符，必填）"
+                        value={draft.attachmentsEvidence}
+                        onChange={(e) => setDraft({ ...draft, attachmentsEvidence: e.target.value })}
+                      />
+                    )}
                   </div>
                 );
               }
