@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { http } from "@/lib/api";
 
 interface Account {
@@ -48,6 +49,15 @@ interface PreviewItem {
   suite_mode: string;
   local_task_id: number;
   alignment: { fields: Record<string, { status: string; reason?: string }> };
+}
+
+interface SuggestItem {
+  remote_key: string;
+  title: string;
+  category?: string;
+  difficulty?: string;
+  points?: number;
+  reason?: string;
 }
 
 interface AgentConn {
@@ -90,6 +100,11 @@ export function ImportAgentDialog({
   const [overrides, setOverrides] = React.useState<Record<string, { category?: string; difficulty?: string }>>({});
   const [connections, setConnections] = React.useState<AgentConn[]>([]);
   const [assignTo, setAssignTo] = React.useState("none");
+  const [aiText, setAiText] = React.useState("");
+  const [aiBusy, setAiBusy] = React.useState(false);
+  const [aiItems, setAiItems] = React.useState<SuggestItem[]>([]);
+  const [aiTruncated, setAiTruncated] = React.useState(false);
+  const [aiPicked, setAiPicked] = React.useState("");
   const [busy, setBusy] = React.useState<"" | "load" | "preview" | "commit">("");
   const [error, setError] = React.useState("");
 
@@ -104,6 +119,9 @@ export function ImportAgentDialog({
     setOverrides({});
     setSearch("");
     setAssignTo("none");
+    setAiText("");
+    setAiItems([]);
+    setAiPicked("");
     setError("");
   }, []);
 
@@ -200,6 +218,46 @@ export function ImportAgentDialog({
     } finally {
       setBusy("");
     }
+  }
+
+  async function runAiSuggest() {
+    if (!accountID || (needCollection && !ground)) {
+      toast.error("先在上一步选择账号与范围");
+      return;
+    }
+    if (!aiText.trim()) {
+      toast.error("先一句话描述想找什么题");
+      return;
+    }
+    setAiBusy(true);
+    setError("");
+    try {
+      const res = await http<{ items: SuggestItem[]; truncated: boolean }>("/platform/challenges/suggest", {
+        method: "POST",
+        body: JSON.stringify({ account_id: Number(accountID), ground, text: aiText.trim() }),
+      });
+      setAiItems(res.items ?? []);
+      setAiTruncated(!!res.truncated);
+      setAiPicked("");
+      if ((res.items ?? []).length === 0) {
+        toast.info("没有找到匹配的题，换个说法或用人工选定");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "AI 找题失败");
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  function confirmAiPick() {
+    if (!aiPicked) {
+      toast.error("先选中一道题");
+      return;
+    }
+    // remote_key 末段是平台侧题目 id；写入勾选态后回到人工列表确认。
+    const id = aiPicked.split(":").pop() ?? "";
+    if (id) setSelected((s) => ({ ...s, [id]: true }));
+    toast.success("已加入勾选，确认后预览对齐");
   }
 
   const pendingCount = previews.filter((p) => p.status === "pending").length;
@@ -393,8 +451,50 @@ export function ImportAgentDialog({
                 </Button>
               </div>
             </TabsContent>
-            <TabsContent value="ai">
-              <p className="text-muted-foreground py-6 text-center text-xs">AI 找题接线进行中（下一步交付）。</p>
+            <TabsContent value="ai" className="flex flex-col gap-2">
+              <div className="flex gap-2">
+                <Textarea
+                  rows={2}
+                  placeholder="例如：来一道 web 简单的、带附件的题"
+                  value={aiText}
+                  onChange={(e) => setAiText(e.target.value)}
+                />
+                <Button size="sm" disabled={aiBusy} onClick={() => void runAiSuggest()}>
+                  {aiBusy ? <Loader2 className="size-4 animate-spin" /> : null} 找题
+                </Button>
+              </div>
+              {aiTruncated ? (
+                <p className="text-amber-600 text-xs">题库超过 500 题已截断，建议把范围说得更具体。</p>
+              ) : null}
+              {aiItems.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  {aiItems.map((it) => (
+                    <label
+                      key={it.remote_key}
+                      className="flex cursor-pointer items-start gap-2 rounded border p-2 text-xs hover:bg-muted/50"
+                    >
+                      <input
+                        type="radio"
+                        name="ai-pick"
+                        checked={aiPicked === it.remote_key}
+                        onChange={() => setAiPicked(it.remote_key)}
+                      />
+                      <span className="min-w-0">
+                        <span className="font-medium">{it.title}</span>
+                        <span className="text-muted-foreground">
+                          {" "}
+                          · {it.category ?? "—"} · {it.difficulty ?? "—"}
+                          {it.points ? ` · ${it.points} 分` : ""}
+                        </span>
+                        {it.reason ? <span className="block text-muted-foreground">{it.reason}</span> : null}
+                      </span>
+                    </label>
+                  ))}
+                  <Button size="sm" variant="secondary" disabled={!aiPicked} onClick={confirmAiPick}>
+                    确认选中
+                  </Button>
+                </div>
+              ) : null}
             </TabsContent>
           </Tabs>
         ) : null}
