@@ -484,7 +484,7 @@ func (s *Server) pgPlatformPracticeList(w http.ResponseWriter, r *http.Request) 
 		limit = 100
 	}
 	var cols []platform.Collection
-	if err := s.platformGateway().Do(r.Context(), id, "user_get_practice_list", func() error {
+	if err := s.withPlatformGateway(r.Context(), id, "user_get_practice_list", cli, func() error {
 		var e error
 		cols, e = cli.ListCollections(r.Context(), limit, r.URL.Query().Get("search"))
 		return e
@@ -526,7 +526,7 @@ func (s *Server) pgPlatformChallengeList(w http.ResponseWriter, r *http.Request)
 		Search: q.Get("search"),
 	}
 	var page platform.ChallengePage
-	if err := s.platformGateway().Do(r.Context(), id, "user_get_practice_challenges", func() error {
+	if err := s.withPlatformGateway(r.Context(), id, "user_get_practice_challenges", cli, func() error {
 		var e error
 		page, e = cli.ListChallenges(r.Context(), ground, cq)
 		return e
@@ -575,7 +575,7 @@ func (s *Server) pgPlatformPullPreview(w http.ResponseWriter, r *http.Request) {
 	items := []map[string]any{}
 	for _, cid := range req.ChallengeIDs {
 		var neutral platform.Challenge
-		if err := s.platformGateway().Do(r.Context(), req.AccountID, "user_get_practice_challenge", func() error {
+		if err := s.withPlatformGateway(r.Context(), req.AccountID, "user_get_practice_challenge", cli, func() error {
 			var e error
 			neutral, e = cli.ChallengeDetail(r.Context(), req.Ground, cid)
 			return e

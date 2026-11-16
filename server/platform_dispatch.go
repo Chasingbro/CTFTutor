@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/Autumn-27/artex/db"
@@ -24,6 +25,16 @@ func (s *Server) ctf2ClientFor(accountID int64) (platform.PlatformClient, db.Pla
 		return nil, a, err
 	}
 	return ctf2adapt.New(c), a, nil
+}
+
+// withPlatformGateway 只给 ctf2 的 typed 客户端包外层网关；
+// spec.Client 在 execOp 内部已过网关，再包一次会让熔断阈值减半、流水翻倍。
+func (s *Server) withPlatformGateway(ctx context.Context, accountID int64, op string,
+	cli platform.PlatformClient, fn func() error) error {
+	if cli.AdapterKey() == "ctf2" {
+		return s.platformGateway().Do(ctx, accountID, op, fn)
+	}
+	return fn()
 }
 
 // platformClientFor 是出站数据路径的唯一入口：按账号所属 adapter 分派。

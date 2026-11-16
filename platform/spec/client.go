@@ -473,6 +473,9 @@ func (c *Client) OpenAttachment(ctx context.Context, ref platform.AttachmentRef)
 		return nil, platform.AttachmentMeta{}, fmt.Errorf("附件缺少 URL")
 	}
 
+	if err := c.checkAttachmentTarget(target); err != nil {
+		return nil, platform.AttachmentMeta{}, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, platform.AttachmentMeta{}, err
@@ -482,9 +485,6 @@ func (c *Client) OpenAttachment(ctx context.Context, ref platform.AttachmentRef)
 		if err := ApplyAuth(req, c.spec.Auth, req.URL.Path, c.creds); err != nil {
 			return nil, platform.AttachmentMeta{}, err
 		}
-	}
-	if err := c.checkAttachmentTarget(target); err != nil {
-		return nil, platform.AttachmentMeta{}, err
 	}
 	var resp *http.Response
 	fetch := func() error {

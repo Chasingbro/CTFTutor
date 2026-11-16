@@ -20,6 +20,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Autumn-27/artex/platform/spec"
 )
 
 // ---------- commit 建题（spec §7.3） ----------
@@ -133,10 +134,7 @@ func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, 
 	if len(files) == 0 {
 		return nil
 	}
-	if pc.AdapterKey != "ctf2" {
-		return fmt.Errorf("%w: 该适配器不支持 ctf2 签名 URL 下载", platform.ErrCapabilityUnsupported)
-	}
-	client, _, err := s.platformClient(pc.AccountID)
+	cli, _, err := s.platformClientFor(pc.AccountID)
 	if err != nil {
 		return err
 	}
@@ -144,37 +142,69 @@ func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	hc := &http.Client{Timeout: 60 * time.Second}
-	for _, f := range files {
-		var fd ctf2.FileDownload
-		if err := s.platformGateway().Do(ctx, pc.AccountID, "user_get_file_download", func() error {
-			var e error
-			fd, e = client.FileDownload(ctx, pc.PracticeGroundID, pc.ChallengeID, f.ID)
-			return e
-		}); err != nil {
-			return err
-		}
-		// 签名 URL 不再带 Authorization（5 分钟有效、与调用者绑定）。
-		resp, err := hc.Get(fd.URL)
-		if err != nil {
-			return err
-		}
-		data, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-		resp.Body.Close()
-		if resp.StatusCode >= 400 || rerr != nil {
-			return fmt.Errorf("下载附件 %s 失败: status=%d", f.Name, resp.StatusCode)
-		}
+	persist := func(f platformFileRef, data []byte) error {
 		sum := sha256.Sum256(data)
 		hexSum := hex.EncodeToString(sum[:])
-		name := sanitizeFileName(f.Name)
-		stored := filepath.Join(dir, hexSum[:16]+"-"+name)
+		stored := filepath.Join(dir, hexSum[:16]+"-"+sanitizeFileName(f.Name))
 		if err := os.WriteFile(stored, data, 0o644); err != nil {
 			return err
 		}
-		if _, err := s.m.pg.AddChallengeFile(db.ChallengeFile{
+		_, err := s.m.pg.AddChallengeFile(db.ChallengeFile{
 			TaskID: taskID, Filename: f.Name, SHA256: hexSum, SizeBytes: int64(len(data)),
 			Mime: f.Mime, Role: "material", StoredPath: stored,
-		}); err != nil {
+		})
+		return err
+	}
+
+	if cli.AdapterKey() == "ctf2" {
+		client, _, err := s.platformClient(pc.AccountID)
+		if err != nil {
+			return err
+		}
+		hc := &http.Client{Timeout: 60 * time.Second}
+		for _, f := range files {
+			var fd ctf2.FileDownload
+			if err := s.platformGateway().Do(ctx, pc.AccountID, "user_get_file_download", func() error {
+				var e error
+				fd, e = client.FileDownload(ctx, pc.PracticeGroundID, pc.ChallengeID, f.ID)
+				return e
+			}); err != nil {
+				return err
+			}
+			// 平台返回的下载地址同样要过信任校验：私网/回环地址一律拒绝。
+			if err := spec.ValidateBaseURL(fd.URL, platformAllowLocalBase()); err != nil {
+				return fmt.Errorf("附件地址不可信: %w", err)
+			}
+			// 签名 URL 不再带 Authorization（5 分钟有效、与调用者绑定）。
+			resp, err := hc.Get(fd.URL)
+			if err != nil {
+				// 错误文案不带原始 URL：签名 query 等于短时凭证。
+				return fmt.Errorf("下载附件失败: %s", platformErrCode(err))
+			}
+			data, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+			resp.Body.Close()
+			if resp.StatusCode >= 400 || rerr != nil {
+				return fmt.Errorf("下载附件 %s 失败: status=%d", f.Name, resp.StatusCode)
+			}
+			if err := persist(f, data); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	// spec 适配器：下载统一走 OpenAttachment（内含 host 校验与网关熔断）。
+	for _, f := range files {
+		rc, _, err := cli.OpenAttachment(ctx, platform.AttachmentRef{ID: f.ID, Name: f.Name, Mime: f.Mime, Size: f.Size})
+		if err != nil {
+			return err
+		}
+		data, rerr := io.ReadAll(io.LimitReader(rc, 64<<20))
+		rc.Close()
+		if rerr != nil {
+			return rerr
+		}
+		if err := persist(f, data); err != nil {
 			return err
 		}
 	}

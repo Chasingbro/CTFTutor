@@ -139,7 +139,7 @@ func (s *Server) pgPlatformApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var res platform.SubmitResult
-	err = s.platformGateway().Do(r.Context(), pc.AccountID, "user_post_submit", func() error {
+	err = s.withPlatformGateway(r.Context(), pc.AccountID, "user_post_submit", cli, func() error {
 		var e error
 		res, e = cli.SubmitFlag(r.Context(), pc.PracticeGroundID, pc.ChallengeID, flag, sub.SubFlagID)
 		return e
@@ -242,7 +242,7 @@ func (s *Server) pgPlatformReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ch platform.Challenge
-	if err := s.platformGateway().Do(r.Context(), pc.AccountID, "user_get_practice_challenge", func() error {
+	if err := s.withPlatformGateway(r.Context(), pc.AccountID, "user_get_practice_challenge", cli, func() error {
 		var e error
 		ch, e = cli.ChallengeDetail(r.Context(), pc.PracticeGroundID, pc.ChallengeID)
 		return e
