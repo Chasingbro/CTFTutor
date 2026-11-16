@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,7 +19,9 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Autumn-27/artex/platform/spec"
 )
 
 // ---------- commit 建题（spec §7.3） ----------
@@ -122,6 +125,7 @@ type platformFileRef struct {
 	Name string `json:"name"`
 	Mime string `json:"mime_type"`
 	Size int64  `json:"size"`
+	URL  string `json:"url"`
 }
 
 func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, pc db.PlatformChallenge) error {
@@ -132,7 +136,7 @@ func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, 
 	if len(files) == 0 {
 		return nil
 	}
-	client, _, err := s.platformClient(pc.AccountID)
+	cli, _, err := s.platformClientFor(pc.AccountID)
 	if err != nil {
 		return err
 	}
@@ -140,37 +144,72 @@ func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	hc := &http.Client{Timeout: 60 * time.Second}
-	for _, f := range files {
-		var fd ctf2.FileDownload
-		if err := s.platformGateway().Do(ctx, pc.AccountID, "user_get_file_download", func() error {
-			var e error
-			fd, e = client.FileDownload(ctx, pc.PracticeGroundID, pc.ChallengeID, f.ID)
-			return e
-		}); err != nil {
-			return err
-		}
-		// 签名 URL 不再带 Authorization（5 分钟有效、与调用者绑定）。
-		resp, err := hc.Get(fd.URL)
-		if err != nil {
-			return err
-		}
-		data, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-		resp.Body.Close()
-		if resp.StatusCode >= 400 || rerr != nil {
-			return fmt.Errorf("下载附件 %s 失败: status=%d", f.Name, resp.StatusCode)
-		}
+	persist := func(f platformFileRef, data []byte) error {
 		sum := sha256.Sum256(data)
 		hexSum := hex.EncodeToString(sum[:])
-		name := sanitizeFileName(f.Name)
-		stored := filepath.Join(dir, hexSum[:16]+"-"+name)
+		stored := filepath.Join(dir, hexSum[:16]+"-"+sanitizeFileName(f.Name))
 		if err := os.WriteFile(stored, data, 0o644); err != nil {
 			return err
 		}
-		if _, err := s.m.pg.AddChallengeFile(db.ChallengeFile{
+		_, err := s.m.pg.AddChallengeFile(db.ChallengeFile{
 			TaskID: taskID, Filename: f.Name, SHA256: hexSum, SizeBytes: int64(len(data)),
 			Mime: f.Mime, Role: "material", StoredPath: stored,
-		}); err != nil {
+		})
+		return err
+	}
+
+	if cli.AdapterKey() == "ctf2" {
+		client, _, err := s.platformClient(pc.AccountID)
+		if err != nil {
+			return err
+		}
+		hc := &http.Client{Timeout: 60 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		for _, f := range files {
+			var fd ctf2.FileDownload
+			if err := s.platformGateway().Do(ctx, pc.AccountID, "user_get_file_download", func() error {
+				var e error
+				fd, e = client.FileDownload(ctx, pc.PracticeGroundID, pc.ChallengeID, f.ID)
+				return e
+			}); err != nil {
+				return err
+			}
+			// 平台返回的下载地址同样要过信任校验：私网/回环地址一律拒绝。
+			if err := spec.ValidateBaseURL(fd.URL, platformAllowLocalBase()); err != nil {
+				return fmt.Errorf("附件地址不可信: %w", err)
+			}
+			// 签名 URL 不再带 Authorization（5 分钟有效、与调用者绑定）。
+			resp, err := hc.Get(fd.URL)
+			if err != nil {
+				// 错误文案不带原始 URL：签名 query 等于短时凭证。
+				return fmt.Errorf("下载附件失败: %s", platformErrCode(err))
+			}
+			data, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+			resp.Body.Close()
+			if resp.StatusCode >= 300 || rerr != nil {
+				return fmt.Errorf("下载附件 %s 失败: status=%d", f.Name, resp.StatusCode)
+			}
+			if err := persist(f, data); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	// spec 适配器：下载统一走 OpenAttachment（内含 host 校验与网关熔断）。
+	for _, f := range files {
+		rc, _, err := cli.OpenAttachment(ctx, platform.AttachmentRef{
+			ID: f.ID, Name: f.Name, Mime: f.Mime, Size: f.Size, URL: f.URL,
+		})
+		if err != nil {
+			return err
+		}
+		data, rerr := io.ReadAll(io.LimitReader(rc, 64<<20))
+		rc.Close()
+		if rerr != nil {
+			return rerr
+		}
+		if err := persist(f, data); err != nil {
 			return err
 		}
 	}
@@ -196,35 +235,29 @@ func sanitizeFileName(name string) string {
 
 // ---------- 环境生命周期（spec §7.4） ----------
 
-func (s *Server) pgPlatformEnvStart(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePlatform(w) {
-		return
-	}
-	pc, ok := s.platformChallengeForManager(w, r)
-	if !ok {
-		return
+// startPlatformEnvironment 启动平台题环境并轮询到 access_ready、回写账本与
+// scope；HTTP 与 CLI 派发共用（CLI 派发在环境未 running 时调用）。
+func (s *Server) startPlatformEnvironment(ctx context.Context, pc db.PlatformChallenge) (ctf2.Environment, error) {
+	if pc.AdapterKey != "ctf2" {
+		return ctf2.Environment{}, errLifecycleUnsupported
 	}
 	client, _, err := s.platformClient(pc.AccountID)
 	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
+		return ctf2.Environment{}, err
 	}
-	ctx := r.Context()
 	var env ctf2.Environment
 	if err := s.platformGateway().Do(ctx, pc.AccountID, "user_post_environment_start", func() error {
 		var e error
 		env, e = client.EnvStart(ctx, pc.PracticeGroundID, pc.ChallengeID)
 		return e
 	}); err != nil {
-		writeErr(w, 502, "启动环境失败: "+platformErrCode(err))
-		return
+		return env, err
 	}
 	// 轮询到 access_ready（最多 ~20s）。
 	for i := 0; i < 10 && !env.AccessReady; i++ {
 		select {
 		case <-ctx.Done():
-			writeErr(w, 499, "请求已取消")
-			return
+			return env, ctx.Err()
 		case <-time.After(2 * time.Second):
 		}
 		var next ctf2.Environment
@@ -233,21 +266,38 @@ func (s *Server) pgPlatformEnvStart(w http.ResponseWriter, r *http.Request) {
 			next, e = client.EnvGet(ctx, pc.PracticeGroundID, pc.ChallengeID)
 			return e
 		}); err != nil {
-			writeErr(w, 502, "读取环境失败: "+platformErrCode(err))
-			return
+			return env, err
 		}
 		env = next
 	}
 	expires := strings.TrimSpace(env.ExpiresAt)
 	if err := s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.URLStrings(), &expires); err != nil {
-		writeErr(w, 500, "保存环境失败: "+err.Error())
-		return
+		return env, err
 	}
 	if env.AccessReady && pc.LocalTaskID > 0 {
 		if err := s.applyPlatformConnection(pc, env); err != nil {
-			writeErr(w, 409, err.Error())
+			return env, err
+		}
+	}
+	return env, nil
+}
+
+func (s *Server) pgPlatformEnvStart(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	pc, ok := s.platformChallengeForManager(w, r)
+	if !ok {
+		return
+	}
+	env, err := s.startPlatformEnvironment(r.Context(), pc)
+	if err != nil {
+		if errors.Is(err, errLifecycleUnsupported) {
+			writeErr(w, 422, err.Error())
 			return
 		}
+		writeErr(w, 502, "启动环境失败: "+platformErrCode(err))
+		return
 	}
 	writeJSON(w, 200, map[string]any{"environment": env})
 }
@@ -342,6 +392,32 @@ func parseAccessHosts(accessURLs []ctf2.AccessURL) (string, []scopeHost, error) 
 	return mainURL, hosts, nil
 }
 
+// errLifecycleUnsupported 表示适配器没有靶机生命周期能力（哨兵错误，供
+// HTTP 422 与 MCP 错误文案共用；不要靠字符串比较分支）。
+var errLifecycleUnsupported = errors.New("该适配器不支持靶机生命周期")
+
+// extendPlatformEnvironment 续期平台题环境并回写账本；HTTP 与 MCP 共用。
+func (s *Server) extendPlatformEnvironment(ctx context.Context, pc db.PlatformChallenge) (ctf2.Environment, error) {
+	if pc.AdapterKey != "ctf2" {
+		return ctf2.Environment{}, errLifecycleUnsupported
+	}
+	client, _, err := s.platformClient(pc.AccountID)
+	if err != nil {
+		return ctf2.Environment{}, err
+	}
+	var env ctf2.Environment
+	if err := s.platformGateway().Do(ctx, pc.AccountID, "user_post_environment_extend", func() error {
+		var e error
+		env, e = client.EnvExtend(ctx, pc.PracticeGroundID, pc.ChallengeID)
+		return e
+	}); err != nil {
+		return ctf2.Environment{}, err
+	}
+	expires := strings.TrimSpace(env.ExpiresAt)
+	_ = s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.URLStrings(), &expires)
+	return env, nil
+}
+
 func (s *Server) pgPlatformEnvExtend(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatform(w) {
 		return
@@ -350,22 +426,15 @@ func (s *Server) pgPlatformEnvExtend(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	client, _, err := s.platformClient(pc.AccountID)
+	env, err := s.extendPlatformEnvironment(r.Context(), pc)
 	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	var env ctf2.Environment
-	if err := s.platformGateway().Do(r.Context(), pc.AccountID, "user_post_environment_extend", func() error {
-		var e error
-		env, e = client.EnvExtend(r.Context(), pc.PracticeGroundID, pc.ChallengeID)
-		return e
-	}); err != nil {
+		if errors.Is(err, errLifecycleUnsupported) {
+			writeErr(w, 422, err.Error())
+			return
+		}
 		writeErr(w, 502, "续期失败: "+platformErrCode(err))
 		return
 	}
-	expires := strings.TrimSpace(env.ExpiresAt)
-	_ = s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.URLStrings(), &expires)
 	writeJSON(w, 200, map[string]any{"environment": env})
 }
 
@@ -383,6 +452,10 @@ func (s *Server) pgPlatformEnvStop(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, "任务已派发，停止环境会使地址失效；请完成或软删重建")
 			return
 		}
+	}
+	if pc.AdapterKey != "ctf2" {
+		writeErr(w, 422, "该适配器不支持靶机生命周期")
+		return
 	}
 	client, _, err := s.platformClient(pc.AccountID)
 	if err != nil {

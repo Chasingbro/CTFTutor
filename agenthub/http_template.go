@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/platform/tpl"
 )
 
 // KindHTTPTemplate 是规则适配：任意 HTTP 端点用模板声明请求与回复提取，
@@ -36,8 +37,6 @@ type HTTPTemplatePoll struct {
 	IntervalMs int    `json:"interval_ms,omitempty"`
 	MaxPolls   int    `json:"max_polls,omitempty"`
 }
-
-var templateVarRe = regexp.MustCompile(`\{\{\s*([a-z_]+)\s*\}\}`)
 
 var allowedTemplateVars = map[string]bool{
 	"base_url": true, "credential": true, "model": true,
@@ -91,31 +90,22 @@ func ValidateHTTPTemplate(raw []byte) (*HTTPTemplate, error) {
 
 // checkTemplateVars 校验模板串里出现的变量都在白名单内。
 func checkTemplateVars(s string, allowID bool) error {
-	for _, m := range templateVarRe.FindAllStringSubmatch(s, -1) {
-		name := m[1]
+	return tpl.CheckVars(s, func(name string) error {
 		if name == "id" {
 			if allowID {
-				continue
+				return nil
 			}
 			return errors.New("{{id}} 只能出现在 poll.url")
 		}
 		if !allowedTemplateVars[name] {
 			return fmt.Errorf("模板变量不支持: %s", name)
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // renderTemplate 替换白名单变量；message_json 做 JSON 字符串转义。
-func renderTemplate(s string, vars map[string]string) string {
-	return templateVarRe.ReplaceAllStringFunc(s, func(m string) string {
-		name := templateVarRe.FindStringSubmatch(m)[1]
-		if v, ok := vars[name]; ok {
-			return v
-		}
-		return m
-	})
-}
+func renderTemplate(s string, vars map[string]string) string { return tpl.Render(s, vars) }
 
 // HTTPTemplateAdapter 规则适配器。
 type HTTPTemplateAdapter struct{}
@@ -261,9 +251,9 @@ func (t *HTTPTemplate) extract(obj any) (reply string, done bool) {
 		return reply, reply != ""
 	}
 	de := strings.TrimSpace(t.DoneExtract)
-	if lit, ok2 := splitDoneLiteral(de); ok2 {
-		if v, ok3 := jsonPathGet(obj, lit.path); ok3 {
-			return reply, fmt.Sprintf("%v", v) == lit.value
+	if path, value, ok2 := tpl.SplitLiteral(de); ok2 {
+		if v, ok3 := tpl.JSONPathGet(obj, path); ok3 {
+			return reply, fmt.Sprintf("%v", v) == value
 		}
 		return reply, false
 	}
@@ -280,18 +270,6 @@ func (t *HTTPTemplate) extract(obj any) (reply string, done bool) {
 		}
 	}
 	return reply, false
-}
-
-type doneLiteral struct{ path, value string }
-
-func splitDoneLiteral(de string) (doneLiteral, bool) {
-	i := strings.Index(de, "==")
-	if i < 0 {
-		return doneLiteral{}, false
-	}
-	path := strings.TrimSpace(de[:i])
-	value := strings.Trim(strings.TrimSpace(de[i+2:]), `"'`)
-	return doneLiteral{path, value}, true
 }
 
 func (a *HTTPTemplateAdapter) doJSON(ctx context.Context, method, url string, t *HTTPTemplate, vars map[string]string) (any, int, error) {
@@ -323,61 +301,4 @@ func (a *HTTPTemplateAdapter) doJSON(ctx context.Context, method, url string, t 
 }
 
 // jsonPathGet 极简 JSONPath：$.a.b[0].c；不支持通配、过滤与递归。
-func jsonPathGet(obj any, path string) (any, bool) {
-	p := strings.TrimSpace(path)
-	if !strings.HasPrefix(p, "$") {
-		return nil, false
-	}
-	p = strings.TrimPrefix(p, "$")
-	cur := obj
-	for _, seg := range splitJSONPath(p) {
-		switch {
-		case seg.index >= 0:
-			arr, ok := cur.([]any)
-			if !ok || seg.index >= len(arr) {
-				return nil, false
-			}
-			cur = arr[seg.index]
-		default:
-			m, ok := cur.(map[string]any)
-			if !ok {
-				return nil, false
-			}
-			v, ok := m[seg.name]
-			if !ok {
-				return nil, false
-			}
-			cur = v
-		}
-	}
-	return cur, true
-}
-
-type jsonPathSeg struct {
-	name  string
-	index int
-}
-
-func splitJSONPath(p string) []jsonPathSeg {
-	out := []jsonPathSeg{}
-	for _, part := range strings.Split(p, ".") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if i := strings.IndexByte(part, '['); i >= 0 && strings.HasSuffix(part, "]") {
-			name := part[:i]
-			idx, err := strconv.Atoi(part[i+1 : len(part)-1])
-			if err != nil {
-				continue
-			}
-			if name != "" {
-				out = append(out, jsonPathSeg{name: name, index: -1})
-			}
-			out = append(out, jsonPathSeg{index: idx})
-			continue
-		}
-		out = append(out, jsonPathSeg{name: part, index: -1})
-	}
-	return out
-}
+func jsonPathGet(obj any, path string) (any, bool) { return tpl.JSONPathGet(obj, path) }

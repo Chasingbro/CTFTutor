@@ -7,9 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/artex/platform/align"
-	"github.com/Autumn-27/artex/platform/ctf2"
 )
 
 // payloadHash 用规范化 JSON（Go map 的 key 排序）做 sha256，避免字段顺序造成假变更。
@@ -36,14 +37,21 @@ func (d *DB) taskDeleted(taskID int64) (bool, error) {
 	return deleted != nil, nil
 }
 
+// RemoteKey 拼装账本主键。<adapter_key>:<account_id>:<source_kind>:<collection_id>:<challenge_id>
+// ——ctf2 存量格式（ctf2:3:practice:ground-7:42）是该式在 adapter=ctf2、source=practice 下的特例。
+func RemoteKey(adapterKey string, accountID int64, sourceKind, collectionID, challengeID string) string {
+	return fmt.Sprintf("%s:%d:%s:%s:%s", adapterKey, accountID, sourceKind, collectionID, challengeID)
+}
+
 // UpsertPlatformChallenge 写/更新对齐账本（spec §7.2.5）：
 // payload 相同 → 幂等返回既有行；不同且已 commit → conflict；本地任务已软删 → degraded。
-func (d *DB) UpsertPlatformChallenge(accountID int64, ground string, ch ctf2.Challenge, res align.Result, raw []byte) (PlatformChallenge, error) {
+func (d *DB) UpsertPlatformChallenge(adapterKey string, accountID int64, sourceKind, collectionID string,
+	ch platform.Challenge, res align.Result, raw []byte) (PlatformChallenge, error) {
 	hash, err := payloadHash(raw)
 	if err != nil {
 		return PlatformChallenge{}, fmt.Errorf("payload 哈希: %w", err)
 	}
-	remoteKey := fmt.Sprintf("ctf2:%d:practice:%s:%s", accountID, ground, ch.ID)
+	remoteKey := RemoteKey(adapterKey, accountID, sourceKind, collectionID, ch.ID)
 	alignJSON, err := json.Marshal(res)
 	if err != nil {
 		return PlatformChallenge{}, err
@@ -93,10 +101,10 @@ func (d *DB) UpsertPlatformChallenge(accountID int64, ground string, ch ctf2.Cha
 		return existing, nil
 	}
 	var id int64
-	err = d.QueryRow(`INSERT INTO platform_challenges(account_id, practice_ground_id, challenge_id, remote_key,
+	err = d.QueryRow(`INSERT INTO platform_challenges(account_id, platform, practice_ground_id, challenge_id, remote_key,
 		raw_payload, payload_sha256, alignment, suite_mode, submission_type, alignment_status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-		accountID, ground, ch.ID, remoteKey, raw, hash, alignJSON, res.SuiteMode, res.SubmissionType, res.Status).Scan(&id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+		accountID, adapterKey, collectionID, ch.ID, remoteKey, raw, hash, alignJSON, res.SuiteMode, res.SubmissionType, res.Status).Scan(&id)
 	if err != nil {
 		return PlatformChallenge{}, err
 	}
@@ -133,7 +141,16 @@ func (d *DB) scanPlatformChallenge(row interface{ Scan(...any) error }) (Platfor
 	err := row.Scan(&pc.ID, &pc.AccountID, &pc.PracticeGroundID, &pc.ChallengeID, &pc.RemoteKey,
 		&pc.RawPayload, &pc.PayloadSHA256, &pc.LocalTaskID, &pc.AlignmentStatus, &pc.Alignment, &pc.SuiteMode,
 		&pc.SubmissionType, &pc.EnvironmentID, &pc.EnvironmentStatus, &pc.EnvironmentURLs, &pc.EnvironmentExpiresAt)
+	pc.AdapterKey = remoteKeyAdapter(pc.RemoteKey)
 	return pc, err
+}
+
+// remoteKeyAdapter 从账本主键前缀取适配器名；存量行恒为 ctf2。
+func remoteKeyAdapter(remoteKey string) string {
+	if k, _, ok := strings.Cut(remoteKey, ":"); ok && k != "" {
+		return k
+	}
+	return "ctf2"
 }
 
 func (d *DB) LinkPlatformChallengeTask(pcID, taskID int64) error {

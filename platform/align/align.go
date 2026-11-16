@@ -5,7 +5,7 @@ package align
 import (
 	"strings"
 
-	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Autumn-27/artex/platform"
 )
 
 type FieldStatus string
@@ -45,23 +45,28 @@ var difficulties = map[string]string{
 	"hard": "hard", "困难": "hard", "difficult": "hard",
 }
 
-func Evaluate(ch ctf2.Challenge) Result {
+func Evaluate(ch platform.Challenge) Result {
 	r := Result{Fields: map[string]Field{}, SubmissionType: "unknown", SuiteMode: "unknown"}
-	if cat, ok := CanonicalCategory(ch.Category.String()); ok {
-		r.Fields["category"] = Field{Raw: ch.Category.String(), Mapped: cat, Status: Aligned}
+	if cat, ok := CanonicalCategory(ch.Category); ok {
+		r.Fields["category"] = Field{Raw: ch.Category, Mapped: cat, Status: Aligned}
 	} else {
-		r.Fields["category"] = Field{Raw: ch.Category.String(), Status: Pending, Reason: "未知赛道，需人工 override"}
+		r.Fields["category"] = Field{Raw: ch.Category, Status: Pending, Reason: "未知赛道，需人工 override"}
 	}
-	if diff, ok := difficulties[strings.ToLower(strings.TrimSpace(ch.Difficulty.String()))]; ok {
-		r.Fields["difficulty"] = Field{Raw: ch.Difficulty.String(), Mapped: diff, Status: Aligned}
+	if diff, ok := difficulties[strings.ToLower(strings.TrimSpace(ch.Difficulty))]; ok {
+		r.Fields["difficulty"] = Field{Raw: ch.Difficulty, Mapped: diff, Status: Aligned}
 	} else {
-		r.Fields["difficulty"] = Field{Raw: ch.Difficulty.String(), Status: Pending, Reason: "未知难度，需人工 override"}
+		r.Fields["difficulty"] = Field{Raw: ch.Difficulty, Status: Pending, Reason: "未知难度，需人工 override"}
 	}
-	if ch.EffectiveSubmissionType() == "flag" {
+	// 中立 DTO 的 SubmissionType 可能为空（平台未提供），缺省按 flag（R4 裁定）。
+	st := strings.TrimSpace(ch.SubmissionType)
+	if st == "" {
+		st = "flag"
+	}
+	if st == "flag" {
 		r.SubmissionType = "flag"
-		r.Fields["submission"] = Field{Raw: ch.EffectiveSubmissionType(), Mapped: "flag", Status: Aligned}
+		r.Fields["submission"] = Field{Raw: st, Mapped: "flag", Status: Aligned}
 	} else {
-		r.Fields["submission"] = Field{Raw: ch.EffectiveSubmissionType(), Status: Pending, Reason: "v1 仅支持 flag 题"}
+		r.Fields["submission"] = Field{Raw: st, Status: Pending, Reason: "v1 仅支持 flag 题"}
 	}
 	ids := map[string]bool{}
 	dup := false

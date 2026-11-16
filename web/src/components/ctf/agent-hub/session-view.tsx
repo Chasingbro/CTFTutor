@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Loader2, Plus, Send, User } from "lucide-react";
+import { Loader2, Plus, Send, Square, User } from "lucide-react";
 import { toast } from "sonner";
 
 import { DrawerBackButton } from "@/components/ctf/agent-hub/drawer-back-button";
@@ -24,11 +24,33 @@ interface AgentSessionRow {
   last_activity_at: string;
 }
 
+interface ToolEvent {
+  name?: string;
+  input?: string;
+  output?: string;
+}
+
 interface AgentTurn {
   id: number;
   role: string;
   content: string;
+  tool_events?: ToolEvent[] | null;
   elapsed_ms: number;
+}
+
+function isProgressTurn(t: AgentTurn): boolean {
+  return t.role === "system" && (t.tool_events ?? []).some((e) => e.name === "progress");
+}
+
+function progressPhase(t: AgentTurn): string {
+  const ev = (t.tool_events ?? []).find((e) => e.name === "progress");
+  return ev?.input || "进展";
+}
+
+function toolChips(t: AgentTurn): string[] {
+  return (t.tool_events ?? [])
+    .filter((e) => e.name && e.name !== "progress")
+    .map((e) => (e.input ? `${e.name} · ${e.input.slice(0, 40)}` : (e.name as string)));
 }
 
 interface SessionViewProps {
@@ -91,12 +113,20 @@ export function SessionView({ connectionId, initialSessionId, onBack }: SessionV
     if (activeId) void loadTurns(activeId);
   }, [activeId, loadTurns]);
 
-  // awaiting_reply 时轮询回合，直到状态回到 open/done。
+  // 非终态时轮询回合（CLI 运行期状态保持 open，靠 turns 增量反映进展）。
   React.useEffect(() => {
-    if (!activeId || status !== "awaiting_reply") return;
-    const t = setInterval(() => loadTurns(activeId), 3000);
+    if (!activeId) return;
+    const terminal = status === "done" || status === "failed" || status === "canceled" || status === "interrupted";
+    if (terminal) return;
+    const t = setInterval(() => void loadTurns(activeId), 3000);
     return () => clearInterval(t);
   }, [activeId, status, loadTurns]);
+
+  const progressTurns = turns.filter(isProgressTurn);
+  const bubbleTurns = turns.filter((t) => !isProgressTurn(t));
+  const cancellable = status === "open" || status === "awaiting_reply";
+  const activeKind = sessions.find((s) => s.id === activeId)?.kind;
+  const isCLI = activeKind === "cli";
 
   const newSession = async () => {
     try {
@@ -108,6 +138,18 @@ export function SessionView({ connectionId, initialSessionId, onBack }: SessionV
       await loadSessions();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "创建会话失败");
+    }
+  };
+
+  const cancel = async () => {
+    if (!activeId) return;
+    try {
+      await http(`/agenthub/sessions/${activeId}/cancel`, { method: "POST" });
+      toast.success("已取消");
+      await loadTurns(activeId);
+      await loadSessions();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "取消失败");
     }
   };
 
@@ -158,7 +200,17 @@ export function SessionView({ connectionId, initialSessionId, onBack }: SessionV
         <>
           <ScrollArea className="min-h-0 flex-1 rounded-lg border p-3">
             <div className="flex flex-col gap-3">
-              {turns.map((t) => (
+              {progressTurns.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1 border-b pb-2">
+                  {progressTurns.map((t) => (
+                    <span key={t.id} className="rounded-full bg-secondary px-2 py-0.5 text-[10px]">
+                      {progressPhase(t)}
+                      {t.content ? `：${t.content.slice(0, 24)}` : ""}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              {bubbleTurns.map((t) => (
                 <div key={t.id} className={cn("flex gap-2", t.role === "user" ? "justify-end" : "justify-start")}>
                   <TurnAvatar role={t.role} />
                   <div
@@ -170,13 +222,25 @@ export function SessionView({ connectionId, initialSessionId, onBack }: SessionV
                     )}
                   >
                     {t.content}
+                    {toolChips(t).length > 0 ? (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {toolChips(t).map((chip) => (
+                          <span
+                            key={`${t.id}-${chip}`}
+                            className="rounded border bg-background/60 px-1 py-0.5 font-mono text-[10px] text-muted-foreground"
+                          >
+                            {chip}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                     {t.elapsed_ms > 0 ? (
                       <span className="ml-2 text-[10px] opacity-60">{(t.elapsed_ms / 1000).toFixed(1)}s</span>
                     ) : null}
                   </div>
                 </div>
               ))}
-              {turns.length === 0 ? (
+              {bubbleTurns.length === 0 && progressTurns.length === 0 ? (
                 <div className="py-8 text-center text-muted-foreground text-sm">还没有消息，输入开始对话</div>
               ) : null}
               {status === "awaiting_reply" ? (
@@ -186,19 +250,30 @@ export function SessionView({ connectionId, initialSessionId, onBack }: SessionV
               ) : null}
             </div>
           </ScrollArea>
-          <div className="flex gap-2">
-            <Input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && !sending) void send();
-              }}
-              placeholder={status === "awaiting_reply" ? "等待回复中…" : "输入消息，Enter 发送"}
-              disabled={sending || status === "awaiting_reply" || status === "canceled"}
-            />
-            <Button size="icon" disabled={sending || !input.trim() || status === "canceled"} onClick={send}>
-              {sending ? <Loader2 className="animate-spin" /> : <Send />}
-            </Button>
+          <div className="flex items-center gap-2">
+            {cancellable ? (
+              <Button size="sm" variant="outline" onClick={() => void cancel()} title="取消会话（CLI 会杀进程树）">
+                <Square /> 取消
+              </Button>
+            ) : null}
+            {isCLI ? (
+              <span className="text-muted-foreground text-xs">CLI 会话为一次性派发，不支持追问</span>
+            ) : (
+              <>
+                <Input
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && !sending) void send();
+                  }}
+                  placeholder={status === "awaiting_reply" ? "等待回复中…" : "输入消息，Enter 发送"}
+                  disabled={sending || status === "awaiting_reply" || status === "canceled"}
+                />
+                <Button size="icon" disabled={sending || !input.trim() || status === "canceled"} onClick={send}>
+                  {sending ? <Loader2 className="animate-spin" /> : <Send />}
+                </Button>
+              </>
+            )}
           </div>
         </>
       ) : (

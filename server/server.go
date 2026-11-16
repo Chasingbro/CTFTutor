@@ -64,6 +64,14 @@ type Server struct {
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
 
+	// agentTokens 是 /mcp 的会话级令牌表（只存内存，不落库/日志）。
+	agentTokensMu sync.Mutex
+	agentTokens   map[string]agentTokenEntry
+
+	// cliSup 是 CLI 智能体进程表（懒初始化）。
+	cliSupMu  sync.Mutex
+	cliSupVal *cliSupervisor
+
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
@@ -169,7 +177,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
-		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
+		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
+		agentTokens: map[string]agentTokenEntry{}}
 	s.initSideQuestions()
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
@@ -980,6 +989,9 @@ func (s *Server) Handler() http.Handler {
 	api := cors(s.requireAuth(mux))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
+	// /mcp 是给本机 CLI 智能体的入站端点：走同一 mux（会话令牌在 handler 内
+	// 校验），必须挂到 root 上，否则会落到前端兜底 handler。
+	root.Handle("/mcp", api)
 	root.Handle("/", s.webuiHandler())
 	return root
 }
@@ -4195,6 +4207,43 @@ func (s *Server) getAudit(w http.ResponseWriter, r *http.Request) {
 // gc is a no-op stub (GC not yet implemented in the new asset store).
 func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"removed": 0})
+}
+
+// mcpBaseURL 返回 CLI 智能体连回本机 MCP 端点的基址（不含 /mcp）。
+// ARTEX_MCP_BASE_URL 显式覆盖；否则把监听地址归一成客户端可达的回环地址
+// （通配监听 0.0.0.0/[::] 不能直接给客户端用）。
+func (s *Server) mcpBaseURL() string {
+	// 覆盖值只接受回环地址：CLI 子进程会把会话令牌发给这个地址，
+	// 误配/注入成外部 host 等于把令牌送出去。
+	if v := strings.TrimSpace(os.Getenv("ARTEX_MCP_BASE_URL")); v != "" {
+		if u, err := url.Parse(strings.TrimRight(v, "/")); err == nil {
+			switch u.Hostname() {
+			case "127.0.0.1", "localhost", "::1":
+				return strings.TrimRight(v, "/")
+			}
+		}
+		log.Printf("[agenthub] ARTEX_MCP_BASE_URL 不是回环地址，已忽略")
+	}
+	addr := strings.TrimSpace(os.Getenv("ARTEX_HTTP_ADDR"))
+	if addr == "" {
+		return "http://127.0.0.1:8787"
+	}
+	if strings.Contains(addr, "://") {
+		return strings.TrimRight(addr, "/")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		// 无端口/裸 IPv6 都是无效监听址，回退默认端口而不是拼出非法 URL。
+		host, port = "", "8787"
+		if strings.HasPrefix(addr, ":") {
+			port = strings.TrimPrefix(addr, ":")
+		}
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 // --- utils ---

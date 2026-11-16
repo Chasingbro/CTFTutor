@@ -4,17 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/artex/platform/align"
 	"github.com/Autumn-27/artex/platform/credential"
 	"github.com/Autumn-27/artex/platform/ctf2"
 	"github.com/Autumn-27/artex/platform/gateway"
+	"github.com/Autumn-27/artex/platform/spec"
 )
 
 // ---------- 功能开关（settings 直读 + 环境变量覆盖，spec §15） ----------
@@ -107,12 +108,13 @@ func (s *Server) platformBaseURL() string {
 func (s *Server) platformToken(a db.PlatformAccount) (string, error) {
 	var tok string
 	if strings.TrimSpace(a.CredentialEnc) != "" {
-		box, err := s.platformBox()
+		creds, err := s.credsForAccount(a)
 		if err != nil {
 			return "", err
 		}
-		if tok, err = box.Decrypt(a.CredentialEnc); err != nil {
-			return "", err
+		tok = strings.TrimSpace(creds["api_token"])
+		if tok == "" {
+			return "", errPlatformNoCredential
 		}
 	} else {
 		ref := strings.TrimSpace(a.CredentialRef)
@@ -205,7 +207,7 @@ func (s *Server) pgListPlatformAccounts(w http.ResponseWriter, r *http.Request) 
 	out := make([]map[string]any, 0, len(list))
 	for _, a := range list {
 		out = append(out, map[string]any{
-			"id": a.ID, "label": a.Label, "identity_kind": a.IdentityKind,
+			"id": a.ID, "label": a.Label, "platform": a.Platform, "identity_kind": a.IdentityKind,
 			"status": a.Status, "last_error_code": a.LastErrorCode, "configured": true,
 		})
 	}
@@ -220,10 +222,12 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		Label         string `json:"label"`
-		IdentityKind  string `json:"identity_kind"`
-		Token         string `json:"token"`
-		CredentialRef string `json:"credential_ref"`
+		Label         string            `json:"label"`
+		AdapterKey    string            `json:"adapter_key"`
+		IdentityKind  string            `json:"identity_kind"`
+		Token         string            `json:"token"`
+		Credentials   map[string]string `json:"credentials"`
+		CredentialRef string            `json:"credential_ref"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "请求格式错误")
@@ -234,34 +238,102 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "label 不能为空")
 		return
 	}
-	if req.IdentityKind != "agent" && req.IdentityKind != "pat" {
-		writeErr(w, 400, "identity_kind 只能是 agent/pat")
+	if req.AdapterKey == "" {
+		req.AdapterKey = "ctf2"
+	}
+	if req.IdentityKind == "" {
+		req.IdentityKind = "agent"
+	}
+	switch req.IdentityKind {
+	case "agent", "pat", "api_token", "cookie", "signed_key":
+	default:
+		writeErr(w, 400, "identity_kind 不支持: "+req.IdentityKind)
+		return
+	}
+	ad, err := s.m.pg.PlatformAdapterByKey(req.AdapterKey)
+	if err != nil {
+		writeErr(w, 422, "未知适配器: "+req.AdapterKey)
 		return
 	}
 	enc, ref := "", strings.TrimSpace(req.CredentialRef)
 	if ref == "" {
-		if strings.TrimSpace(req.Token) == "" {
-			writeErr(w, 400, "token 与 credential_ref 至少提供一个")
-			return
-		}
-		box, err := s.platformBox()
-		if err != nil {
-			writeErr(w, 500, "凭据加密失败: "+err.Error())
-			return
-		}
-		enc, err = box.Encrypt(strings.TrimSpace(req.Token))
-		if err != nil {
-			writeErr(w, 500, "凭据加密失败: "+err.Error())
+		creds := req.Credentials
+		if len(creds) == 0 && strings.TrimSpace(req.Token) != "" {
+			// 存量单 token 入口：保持原存储形态（密文解出来就是 token），
+			// D2 的既有账号与测试依赖这个格式。
+			box, err := s.platformBox()
+			if err != nil {
+				writeErr(w, 500, "凭据加密失败: "+err.Error())
+				return
+			}
+			if enc, err = box.Encrypt(strings.TrimSpace(req.Token)); err != nil {
+				writeErr(w, 500, "凭据加密失败: "+err.Error())
+				return
+			}
+		} else if len(creds) > 0 {
+			if sp, perr := spec.Parse(ad.Spec); perr == nil {
+				for _, f := range sp.Auth.CredentialFields {
+					if f.RequiredWhen != "" {
+						continue // 条件必填由认证器在使用时校验
+					}
+					if strings.TrimSpace(creds[f.Name]) == "" {
+						writeErr(w, 422, "缺少凭据字段: "+f.Name)
+						return
+					}
+				}
+			}
+			if enc, err = s.encodeCredentials(creds); err != nil {
+				writeErr(w, 500, "凭据加密失败: "+err.Error())
+				return
+			}
+		} else {
+			writeErr(w, 400, "credentials 与 credential_ref 至少提供一个")
 			return
 		}
 	}
 	v, _ := viewerFrom(r)
-	id, err := s.m.pg.CreatePlatformAccount(req.Label, req.IdentityKind, enc, ref, v.ID)
+	id, err := s.m.pg.CreatePlatformAccount(req.Label, req.IdentityKind, enc, ref, ad.ID, v.ID)
 	if err != nil {
 		writeErr(w, 400, "创建失败: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"id": id, "configured": true})
+	writeJSON(w, 200, map[string]any{"id": id, "adapter_key": req.AdapterKey, "configured": true})
+}
+
+// pgDeletePlatformAccount 删账号；账本非空时拒绝，避免级联删掉对齐记录。
+func (s *Server) pgDeletePlatformAccount(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	if !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "账号 id 无效")
+		return
+	}
+	if _, err := s.m.pg.PlatformAccountByID(id); err != nil {
+		writeErr(w, 404, "账号不存在")
+		return
+	}
+	n, err := s.m.pg.CountPlatformChallengesByAccount(id)
+	if err != nil {
+		writeErr(w, 500, "检查账本失败: "+err.Error())
+		return
+	}
+	if n > 0 {
+		writeErr(w, 409, "该账号下仍有 "+strconv.Itoa(n)+" 条题目账本记录，请先处理后再删账号")
+		return
+	}
+	if err := s.m.pg.DeletePlatformAccount(id); err != nil {
+		writeErr(w, 500, "删除失败: "+err.Error())
+		return
+	}
+	v, _ := viewerFrom(r)
+	// 事件枚举暂无 account_deleted：用 account_disabled + detail 标明是删除。
+	_ = s.m.pg.InsertPlatformAudit("account_disabled", v.ID, "account", id, `{"deleted":true}`)
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func (s *Server) pgUpdatePlatformAccount(w http.ResponseWriter, r *http.Request) {
@@ -282,10 +354,11 @@ func (s *Server) pgUpdatePlatformAccount(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		Label         string `json:"label"`
-		IdentityKind  string `json:"identity_kind"`
-		Token         string `json:"token"`
-		CredentialRef string `json:"credential_ref"`
+		Label         string            `json:"label"`
+		IdentityKind  string            `json:"identity_kind"`
+		Token         string            `json:"token"`
+		Credentials   map[string]string `json:"credentials"`
+		CredentialRef string            `json:"credential_ref"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "请求格式错误")
@@ -296,11 +369,38 @@ func (s *Server) pgUpdatePlatformAccount(w http.ResponseWriter, r *http.Request)
 		label = strings.TrimSpace(req.Label)
 	}
 	if req.IdentityKind != "" {
-		if req.IdentityKind != "agent" && req.IdentityKind != "pat" {
-			writeErr(w, 400, "identity_kind 只能是 agent/pat")
+		switch req.IdentityKind {
+		case "agent", "pat", "api_token", "cookie", "signed_key":
+			kind = req.IdentityKind
+		default:
+			writeErr(w, 400, "identity_kind 不支持: "+req.IdentityKind)
 			return
 		}
-		kind = req.IdentityKind
+	}
+	if len(req.Credentials) > 0 {
+		// 凭据轮换：按账号所属适配器的必填字段校验后整体重加密。
+		if ad, aerr := s.m.pg.PlatformAdapterByKey(old.Platform); aerr == nil {
+			if sp, perr := spec.Parse(ad.Spec); perr == nil {
+				for _, f := range sp.Auth.CredentialFields {
+					if f.RequiredWhen != "" {
+						continue
+					}
+					if strings.TrimSpace(req.Credentials[f.Name]) == "" {
+						writeErr(w, 422, "缺少凭据字段: "+f.Name)
+						return
+					}
+				}
+			}
+		}
+		if enc, err = s.encodeCredentials(req.Credentials); err != nil {
+			writeErr(w, 500, "凭据加密失败: "+err.Error())
+			return
+		}
+		// 新凭据写回后重置体检状态，避免旧的 http_401 一直挂着；disabled 保持不变。
+		_, _ = s.m.pg.Exec(`UPDATE platform_accounts
+			SET status = CASE WHEN status='disabled' THEN 'disabled' ELSE 'unverified' END,
+			    last_error_code = ''
+			WHERE id=$1`, id)
 	}
 	if strings.TrimSpace(req.Token) != "" {
 		box, err := s.platformBox()
@@ -341,6 +441,10 @@ func (s *Server) pgTestPlatformAccount(w http.ResponseWriter, r *http.Request) {
 	client, acct, err := s.platformClient(id)
 	if err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if s.adapterKeyFor(acct) != "ctf2" {
+		writeErr(w, 422, "该适配器不支持 agent 探活")
 		return
 	}
 	ctx := r.Context()
@@ -416,6 +520,14 @@ func platformErrCode(err error) string {
 		}
 		return "http_" + strconv.Itoa(ae.HTTPStatus)
 	}
+	// spec.Client 的错误实现 gateway.StatusError：不认它，401/429 会退化成 transport_error。
+	var se gateway.StatusError
+	if errors.As(err, &se) {
+		if code := se.ErrCode(); code != "" {
+			return code
+		}
+		return "http_" + strconv.Itoa(se.HTTPStatus())
+	}
 	return "transport_error"
 }
 
@@ -434,7 +546,7 @@ func (s *Server) pgPlatformPracticeList(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "账号 id 无效")
 		return
 	}
-	client, _, err := s.platformClient(id)
+	cli, _, err := s.platformClientFor(id)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -443,16 +555,16 @@ func (s *Server) pgPlatformPracticeList(w http.ResponseWriter, r *http.Request) 
 	if limit < 1 || limit > 100 {
 		limit = 100
 	}
-	var pl ctf2.PracticeList
-	if err := s.platformGateway().Do(r.Context(), id, "user_get_practice_list", func() error {
+	var cols []platform.Collection
+	if err := s.withPlatformGateway(r.Context(), id, "user_get_practice_list", cli, func() error {
 		var e error
-		pl, e = client.PracticeList(r.Context(), limit, r.URL.Query().Get("search"))
+		cols, e = cli.ListCollections(r.Context(), limit, r.URL.Query().Get("search"))
 		return e
 	}); err != nil {
 		writeErr(w, 502, "拉取练习场失败: "+platformErrCode(err))
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": pl.Items, "total": pl.Total})
+	writeJSON(w, 200, map[string]any{"items": cols, "total": len(cols)})
 }
 
 func (s *Server) pgPlatformChallengeList(w http.ResponseWriter, r *http.Request) {
@@ -469,7 +581,7 @@ func (s *Server) pgPlatformChallengeList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ground := r.PathValue("ground")
-	client, _, err := s.platformClient(id)
+	cli, _, err := s.platformClientFor(id)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -479,15 +591,16 @@ func (s *Server) pgPlatformChallengeList(w http.ResponseWriter, r *http.Request)
 	if limit < 1 || limit > 100 {
 		limit = 100
 	}
-	cq := ctf2.ChallengeQuery{
+	cq := platform.ChallengeQuery{
 		Page: atoiDefault(q.Get("page"), 1), Limit: limit,
 		UnsolvedOnly: q.Get("unsolved_only") == "true" || q.Get("unsolved_only") == "1",
 		Category:     q.Get("category"), Difficulty: q.Get("difficulty"),
+		Search: q.Get("search"),
 	}
-	var page ctf2.ChallengePage
-	if err := s.platformGateway().Do(r.Context(), id, "user_get_practice_challenges", func() error {
+	var page platform.ChallengePage
+	if err := s.withPlatformGateway(r.Context(), id, "user_get_practice_challenges", cli, func() error {
 		var e error
-		page, e = client.PracticeChallenges(r.Context(), ground, cq)
+		page, e = cli.ListChallenges(r.Context(), ground, cq)
 		return e
 	}); err != nil {
 		writeErr(w, 502, "拉取题目列表失败: "+platformErrCode(err))
@@ -517,43 +630,54 @@ func (s *Server) pgPlatformPullPreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
-	if req.AccountID <= 0 || req.Ground == "" || len(req.ChallengeIDs) == 0 {
-		writeErr(w, 400, "account_id / ground / challenge_ids 不能为空")
+	if req.AccountID <= 0 || len(req.ChallengeIDs) == 0 {
+		writeErr(w, 400, "account_id / challenge_ids 不能为空")
 		return
 	}
-	client, _, err := s.platformClient(req.AccountID)
+	cli, acct, err := s.platformClientFor(req.AccountID)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	adapterKey := s.adapterKeyFor(acct)
+	sourceKind := "practice"
+	if adapterKey != "ctf2" {
+		sourceKind = "collection"
+	}
+	// 没有集合概念的适配器（如 NSSCTF Arena）允许 ground 为空；ctf2 仍必须给练习场。
+	if req.Ground == "" && sourceKind != "collection" {
+		writeErr(w, 400, "该适配器需要提供 ground（练习场/集合 id）")
+		return
+	}
 	items := []map[string]any{}
 	for _, cid := range req.ChallengeIDs {
-		var ch ctf2.Challenge
-		if err := s.platformGateway().Do(r.Context(), req.AccountID, "user_get_practice_challenge", func() error {
+		var neutral platform.Challenge
+		if err := s.withPlatformGateway(r.Context(), req.AccountID, "user_get_practice_challenge", cli, func() error {
 			var e error
-			ch, e = client.ChallengeDetail(r.Context(), req.Ground, cid)
+			neutral, e = cli.ChallengeDetail(r.Context(), req.Ground, cid)
 			return e
 		}); err != nil {
 			writeErr(w, 502, "拉取题目失败: "+platformErrCode(err))
 			return
 		}
-		raw, err := json.Marshal(ch)
-		if err != nil {
-			writeErr(w, 500, "序列化题目失败")
-			return
+		raw := neutral.Raw
+		if len(raw) == 0 {
+			if b, err := json.Marshal(neutral); err == nil {
+				raw = b
+			}
 		}
-		res := align.Evaluate(ch)
-		remoteKey := fmt.Sprintf("ctf2:%d:practice:%s:%s", req.AccountID, req.Ground, cid)
+		res := align.Evaluate(neutral)
+		remoteKey := db.RemoteKey(adapterKey, req.AccountID, sourceKind, req.Ground, cid)
 		if ov, ok := req.Overrides[remoteKey]; ok {
 			res = align.ApplyOverride(res, ov)
 		}
-		pc, err := s.m.pg.UpsertPlatformChallenge(req.AccountID, req.Ground, ch, res, raw)
+		pc, err := s.m.pg.UpsertPlatformChallenge(adapterKey, req.AccountID, sourceKind, req.Ground, neutral, res, raw)
 		if err != nil {
 			writeErr(w, 500, "写对齐账本失败: "+err.Error())
 			return
 		}
 		items = append(items, map[string]any{
-			"remote_key": remoteKey, "title": ch.Name, "alignment": res,
+			"remote_key": remoteKey, "title": neutral.Name, "alignment": res,
 			"status": pc.AlignmentStatus, "local_task_id": pc.LocalTaskID,
 			"submission_type": res.SubmissionType, "suite_mode": res.SuiteMode,
 		})
@@ -565,11 +689,15 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/platform/accounts", s.pgListPlatformAccounts)
 	mux.HandleFunc("POST /api/platform/accounts", s.pgCreatePlatformAccount)
 	mux.HandleFunc("PUT /api/platform/accounts/{id}", s.pgUpdatePlatformAccount)
+	mux.HandleFunc("DELETE /api/platform/accounts/{id}", s.pgDeletePlatformAccount)
 	mux.HandleFunc("POST /api/platform/accounts/{id}/test", s.pgTestPlatformAccount)
 	mux.HandleFunc("POST /api/platform/accounts/{id}/disable", s.pgDisablePlatformAccount)
 	mux.HandleFunc("GET /api/platform/accounts/{id}/practice", s.pgPlatformPracticeList)
 	mux.HandleFunc("GET /api/platform/accounts/{id}/practice/{ground}/challenges", s.pgPlatformChallengeList)
+	// 无集合概念的适配器不能拼出 ".../practice//challenges"（Go mux 会清洗重复斜杠→404）。
+	mux.HandleFunc("GET /api/platform/accounts/{id}/challenges", s.pgPlatformChallengeList)
 	mux.HandleFunc("POST /api/platform/pull/preview", s.pgPlatformPullPreview)
+	mux.HandleFunc("POST /api/platform/challenges/suggest", s.pgPlatformChallengeSuggest)
 	mux.HandleFunc("POST /api/platform/pull/commit", s.pgPlatformPullCommit)
 	mux.HandleFunc("GET /api/tasks/{id}/platform", s.pgPlatformTaskSummary)
 	mux.HandleFunc("POST /api/platform/challenges/{id}/environment/start", s.pgPlatformEnvStart)
@@ -586,6 +714,8 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mcp/grants", s.pgCreateMCPGrant)
 	mux.HandleFunc("POST /api/mcp/grants/{id}/revoke", s.pgRevokeMCPGrant)
 	mux.HandleFunc("POST /api/platform/mcp", s.pgPlatformMCP)
+	mux.HandleFunc("POST /mcp", s.agentMCP)
+	registerPlatformAdapterRoutes(mux, s)
 }
 
 // 平台模块错误（不来自平台 API 的本地错误）。

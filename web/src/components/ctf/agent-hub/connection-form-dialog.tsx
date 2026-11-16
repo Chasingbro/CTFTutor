@@ -20,15 +20,23 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { http } from "@/lib/api";
 
+import type { AgentConnection } from "./connection-card-grid";
+
 const KIND_OPTIONS = [
   { value: "openai-chat", label: "OpenAI 兼容（chat/completions）" },
   { value: "anthropic", label: "Anthropic（v1/messages）" },
   { value: "http-template", label: "规则模板（自定义 HTTP）" },
+  { value: "claude-cli", label: "本机 claude（CLI 智能体）" },
+  { value: "custom-cli", label: "自定义命令（CLI 智能体）" },
 ];
+
+function isCLIKind(kind: string): boolean {
+  return kind === "claude-cli" || kind === "custom-cli";
+}
 
 interface ConnectionFormDialogProps {
   open: boolean;
-  editing: null | { id: number; label: string };
+  editing: AgentConnection | null;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
 }
@@ -51,6 +59,10 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
   const [credentialRef, setCredentialRef] = React.useState("");
   const [isLocal, setIsLocal] = React.useState(false);
   const [template, setTemplate] = React.useState("");
+  const [command, setCommand] = React.useState("");
+  const [workdir, setWorkdir] = React.useState("");
+  const [timeoutMs, setTimeoutMs] = React.useState("0");
+  const [bypassPerms, setBypassPerms] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
   const [suggestText, setSuggestText] = React.useState("");
   const [suggesting, setSuggesting] = React.useState(false);
@@ -60,10 +72,22 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
   React.useEffect(() => {
     if (!open) return;
     setLabel(editing ? editing.label : "");
-    if (!editing) {
+    if (editing) {
+      setKind(editing.adapter_kind);
+      setBaseURL(editing.base_url);
+      setModel(editing.model);
+      setCommand(editing.command);
+      setWorkdir(editing.workdir);
+      setTimeoutMs(String(editing.timeout_ms));
+      setBypassPerms(editing.bypass_perms);
+    } else {
       setKind("openai-chat");
       setBaseURL("");
       setModel("");
+      setCommand("");
+      setWorkdir("");
+      setTimeoutMs("0");
+      setBypassPerms(true);
     }
     setToken("");
     setCredentialRef("");
@@ -71,6 +95,8 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
     setSuggestNotes("");
     setTemplate("");
   }, [open, editing]);
+
+  const cliMode = isCLIKind(kind);
 
   const runSuggest = async () => {
     if (!suggestText.trim()) {
@@ -84,8 +110,8 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
         body: JSON.stringify({ text: suggestText.trim() }),
       });
       setKind(res.draft.adapter_kind);
-      setBaseURL(res.draft.base_url ?? "");
-      setModel(res.draft.model ?? "");
+      setBaseURL(res.draft.base_url);
+      setModel(res.draft.model);
       if (res.draft.template) setTemplate(JSON.stringify(res.draft.template, null, 2));
       setSuggestNotes(res.draft.notes ?? "");
       toast.success("已回填草稿，请确认后保存；凭据仍需手动填写");
@@ -101,13 +127,15 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
       toast.error("label 不能为空");
       return;
     }
-    if (!editing && !baseURL.trim()) {
-      toast.error("base_url 不能为空");
-      return;
-    }
-    if (!token.trim() && !credentialRef.trim() && !editing) {
-      toast.error("token 与 credential_ref 至少填一个");
-      return;
+    if (!cliMode) {
+      if (!editing && !baseURL.trim()) {
+        toast.error("base_url 不能为空");
+        return;
+      }
+      if (!token.trim() && !credentialRef.trim() && !editing) {
+        toast.error("token 与 credential_ref 至少填一个");
+        return;
+      }
     }
     setBusy(true);
     try {
@@ -116,11 +144,18 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
         adapter_kind: kind,
         is_local_endpoint: isLocal,
       };
-      if (!editing || baseURL.trim()) body.base_url = baseURL.trim();
-      if (model.trim()) body.model = model.trim();
-      if (token.trim()) body.token = token.trim();
-      if (credentialRef.trim()) body.credential_ref = credentialRef.trim();
-      if (kind === "http-template" && template.trim()) body.template = JSON.parse(template);
+      if (cliMode) {
+        if (command.trim()) body.command = command.trim();
+        if (workdir.trim()) body.workdir = workdir.trim();
+        body.timeout_ms = Number(timeoutMs) || 0;
+        body.bypass_perms = bypassPerms;
+      } else {
+        if (!editing || baseURL.trim()) body.base_url = baseURL.trim();
+        if (model.trim()) body.model = model.trim();
+        if (token.trim()) body.token = token.trim();
+        if (credentialRef.trim()) body.credential_ref = credentialRef.trim();
+        if (kind === "http-template" && template.trim()) body.template = JSON.parse(template);
+      }
       if (editing) {
         await http(`/agenthub/connections/${editing.id}`, { method: "PUT", body: JSON.stringify(body) });
         toast.success("已保存");
@@ -145,20 +180,22 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
-          <div className="rounded-lg border border-dashed p-3">
-            <Label className="text-muted-foreground text-xs">一句话让 AI 帮我填（可选）</Label>
-            <div className="mt-1 flex gap-2">
-              <Input
-                placeholder="例如：接入 DeepSeek 的 chat API"
-                value={suggestText}
-                onChange={(e) => setSuggestText(e.target.value)}
-              />
-              <Button size="sm" variant="secondary" disabled={suggesting} onClick={runSuggest}>
-                {suggesting ? <Loader2 className="animate-spin" /> : <Sparkles />} 生成
-              </Button>
+          {cliMode ? null : (
+            <div className="rounded-lg border border-dashed p-3">
+              <Label className="text-muted-foreground text-xs">一句话让 AI 帮我填（可选）</Label>
+              <div className="mt-1 flex gap-2">
+                <Input
+                  placeholder="例如：接入 DeepSeek 的 chat API"
+                  value={suggestText}
+                  onChange={(e) => setSuggestText(e.target.value)}
+                />
+                <Button size="sm" variant="secondary" disabled={suggesting} onClick={runSuggest}>
+                  {suggesting ? <Loader2 className="animate-spin" /> : <Sparkles />} 生成
+                </Button>
+              </div>
+              {suggestNotes ? <div className="mt-1 text-muted-foreground text-xs">{suggestNotes}</div> : null}
             </div>
-            {suggestNotes ? <div className="mt-1 text-muted-foreground text-xs">{suggestNotes}</div> : null}
-          </div>
+          )}
 
           <div className="grid gap-1.5">
             <Label>名称</Label>
@@ -179,48 +216,87 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
               </SelectContent>
             </Select>
           </div>
-          <div className="grid gap-1.5">
-            <Label>base_url</Label>
-            <Input
-              value={baseURL}
-              onChange={(e) => setBaseURL(e.target.value)}
-              placeholder="https://api.deepseek.com"
-            />
-            <label className="flex items-center gap-2 text-muted-foreground text-xs">
-              <input type="checkbox" checked={isLocal} onChange={(e) => setIsLocal(e.target.checked)} />
-              本地/内网端点（http 明文或回环/私网地址必须勾选）
-            </label>
-          </div>
-          <div className="grid gap-1.5">
-            <Label>模型（openai-chat / anthropic 必填）</Label>
-            <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="deepseek-chat" />
-          </div>
-          <div className="grid gap-1.5">
-            <Label>凭据（只写不回显）</Label>
-            <Input
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder={editing ? "留空保持不变" : "API key / token"}
-            />
-            <Input
-              value={credentialRef}
-              onChange={(e) => setCredentialRef(e.target.value)}
-              placeholder="或引用：env:NAME / file:/abs/path"
-            />
-          </div>
-          {kind === "http-template" ? (
-            <div className="grid gap-1.5">
-              <Label>请求模板（JSON）</Label>
-              <Textarea
-                rows={8}
-                className="font-mono text-xs"
-                value={template}
-                onChange={(e) => setTemplate(e.target.value)}
-                placeholder={`{"method":"POST","url":"{{base_url}}/run","body":"{\\"prompt\\": {{message_json}}}","reply_extract":"$.output.text"}`}
-              />
-            </div>
-          ) : null}
+          {cliMode ? (
+            <>
+              <div className="grid gap-1.5">
+                <Label>command（空格分词，argv 直构）</Label>
+                <Input
+                  className="font-mono text-xs"
+                  value={command}
+                  onChange={(e) => setCommand(e.target.value)}
+                  placeholder="claude -p --output-format stream-json --verbose"
+                />
+                <div className="text-muted-foreground text-xs">
+                  不支持引号参数；首段命令须在 PATH 中可执行。claude-cli 会自动追加 --mcp-config 指向本平台 MCP 端点。
+                </div>
+              </div>
+              <div className="grid gap-1.5">
+                <Label>工作目录（可选）</Label>
+                <Input value={workdir} onChange={(e) => setWorkdir(e.target.value)} placeholder="D:\ctf-work" />
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid gap-1.5">
+                  <Label>超时（毫秒，0=默认）</Label>
+                  <Input
+                    type="number"
+                    value={timeoutMs}
+                    onChange={(e) => setTimeoutMs(e.target.value)}
+                    min={0}
+                    max={86400000}
+                  />
+                </div>
+                <label className="flex items-center gap-2 self-end pb-2 text-muted-foreground text-xs">
+                  <input type="checkbox" checked={bypassPerms} onChange={(e) => setBypassPerms(e.target.checked)} />
+                  跳过权限确认（headless 必需）
+                </label>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="grid gap-1.5">
+                <Label>base_url</Label>
+                <Input
+                  value={baseURL}
+                  onChange={(e) => setBaseURL(e.target.value)}
+                  placeholder="https://api.deepseek.com"
+                />
+                <label className="flex items-center gap-2 text-muted-foreground text-xs">
+                  <input type="checkbox" checked={isLocal} onChange={(e) => setIsLocal(e.target.checked)} />
+                  本地/内网端点（http 明文或回环/私网地址必须勾选）
+                </label>
+              </div>
+              <div className="grid gap-1.5">
+                <Label>模型（openai-chat / anthropic 必填）</Label>
+                <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="deepseek-chat" />
+              </div>
+              <div className="grid gap-1.5">
+                <Label>凭据（只写不回显）</Label>
+                <Input
+                  type="password"
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder={editing ? "留空保持不变" : "API key / token"}
+                />
+                <Input
+                  value={credentialRef}
+                  onChange={(e) => setCredentialRef(e.target.value)}
+                  placeholder="或引用：env:NAME / file:/abs/path"
+                />
+              </div>
+              {kind === "http-template" ? (
+                <div className="grid gap-1.5">
+                  <Label>请求模板（JSON）</Label>
+                  <Textarea
+                    rows={8}
+                    className="font-mono text-xs"
+                    value={template}
+                    onChange={(e) => setTemplate(e.target.value)}
+                    placeholder={`{"method":"POST","url":"{{base_url}}/run","body":"{\\"prompt\\": {{message_json}}}","reply_extract":"$.output.text"}`}
+                  />
+                </div>
+              ) : null}
+            </>
+          )}
         </div>
 
         <DialogFooter>

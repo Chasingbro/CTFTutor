@@ -1,0 +1,63 @@
+package server
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform"
+	"github.com/Autumn-27/artex/platform/ctf2adapt"
+)
+
+// adapterKeyFor 决定账号走哪个适配器。空 platform 列按 ctf2 兜底：
+// D2 存量行早于 adapter_id 列存在，不能因为放宽约束就把它们判成未知平台。
+func (s *Server) adapterKeyFor(a db.PlatformAccount) string {
+	if a.Platform == "" {
+		return "ctf2"
+	}
+	return a.Platform
+}
+
+// ctf2ClientFor 是 ctf2 专用路径：凭据解析与 typed 客户端构造沿用 D2 原逻辑。
+func (s *Server) ctf2ClientFor(accountID int64) (platform.PlatformClient, db.PlatformAccount, error) {
+	c, a, err := s.platformClient(accountID)
+	if err != nil {
+		return nil, a, err
+	}
+	return ctf2adapt.New(c), a, nil
+}
+
+// withPlatformGateway 只给 ctf2 的 typed 客户端包外层网关；
+// spec.Client 在 execOp 内部已过网关，再包一次会让熔断阈值减半、流水翻倍。
+func (s *Server) withPlatformGateway(ctx context.Context, accountID int64, op string,
+	cli platform.PlatformClient, fn func() error) error {
+	if cli.AdapterKey() == "ctf2" {
+		return s.platformGateway().Do(ctx, accountID, op, fn)
+	}
+	return fn()
+}
+
+// platformClientFor 是出站数据路径的唯一入口：按账号所属 adapter 分派。
+func (s *Server) platformClientFor(accountID int64) (platform.PlatformClient, db.PlatformAccount, error) {
+	a, err := s.m.pg.PlatformAccountByID(accountID)
+	if err != nil {
+		return nil, a, err
+	}
+	if a.Status == "disabled" {
+		return nil, a, errPlatformDisabled
+	}
+	key := s.adapterKeyFor(a)
+	if key == "ctf2" {
+		return s.ctf2ClientFor(accountID)
+	}
+	ad, err := s.m.pg.PlatformAdapterByKey(key)
+	if err != nil {
+		return nil, a, fmt.Errorf("适配器 %s 不可用: %w", key, err)
+	}
+	creds, err := s.credsForAccount(a)
+	if err != nil {
+		return nil, a, err
+	}
+	cli, err := s.specClientForAdapter(ad, creds, "", a.ID)
+	return cli, a, err
+}

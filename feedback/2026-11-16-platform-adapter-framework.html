@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>决策反馈：平台适配层框架（2026-11-16）</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 32px auto; padding: 0 20px; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .meta { color: #666; font-size: 13px; margin-bottom: 24px; }
+  fieldset { border: 1px solid #ddd; border-radius: 8px; margin: 0 0 16px; padding: 12px 16px; }
+  legend { font-weight: 600; padding: 0 6px; }
+  label { display: block; margin: 6px 0; cursor: pointer; }
+  textarea, input[type=text] { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid #ccc; border-radius: 6px; font: inherit; }
+  textarea { min-height: 64px; }
+  .hint { color: #777; font-size: 12px; margin: 4px 0 8px; }
+  button { padding: 10px 18px; font-size: 15px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; cursor: pointer; }
+  button:active { transform: scale(.99); }
+  #out { margin-top: 16px; min-height: 24px; color: #047857; }
+</style>
+</head>
+<body>
+<h1>决策反馈：平台适配层框架</h1>
+<div class="meta">2026-11-16 · 关联 docs/plans/2026-11-16-platform-adapter-framework-impl.md · 填完点「复制反馈结果」，把文本粘贴回对话即可</div>
+
+<fieldset><legend>Q1 体检接口的凭据边界</legend>
+  <div class="hint">现状：带 account_id 的体检禁止覆盖 base_url（422）。原因：否则可把解出的 token 导流到任意主机。</div>
+  <label><input type="radio" name="q1" value="足够" checked> 足够</label>
+  <label><input type="radio" name="q1" value="更严格：禁止用存量凭据做体检"> 更严格：完全禁止用存量凭据做体检</label>
+</fieldset>
+
+<fieldset><legend>Q2 NSSCTF 是否跑「领题→详情→提交」全链路</legend>
+  <div class="hint">会真实创建 attempt 并计入 rating/统计；abandon 按未解出结算。</div>
+  <label><input type="radio" name="q2" value="直接跑（假 flag 验证后 abandon）"> 直接跑（提交一个假 flag 验证 correct:false，然后 abandon）</label>
+  <label><input type="radio" name="q2" value="等我这边有 active 题再跑" checked> 等平台侧有 active 题再跑</label>
+  <label><input type="radio" name="q2" value="先不跑"> 先不跑</label>
+</fieldset>
+
+<fieldset><legend>Q3 前端点击级验收</legend>
+  <div class="hint">in-app 浏览器不可见，点击/截图被挡；结构快照与 tsc 已通过。</div>
+  <label><input type="radio" name="q3" value="我自己按清单点" checked> 你按 5 步清单自测</label>
+  <label><input type="radio" name="q3" value="用 headless Edge + CDP 自建点击验收"> 我用 headless Edge + CDP 自建验收</label>
+  <label><input type="radio" name="q3" value="暂缓"> 暂缓</label>
+</fieldset>
+
+<fieldset><legend>Q4 npm run check（biome schema 2.5.1 vs CLI 2.6.7）</legend>
+  <label><input type="radio" name="q4" value="对齐 schema 版本"> 对齐 schema 版本</label>
+  <label><input type="radio" name="q4" value="保持现状，用 tsc 门" checked> 保持现状，前端门用 tsc --noEmit</label>
+</fieldset>
+
+<fieldset><legend>Q5 列表接口 total = len(items)</legend>
+  <div class="hint">中立 DTO 无 total 字段；limit 上限 100，一般无感。</div>
+  <label><input type="radio" name="q5" value="接受" checked> 接受</label>
+  <label><input type="radio" name="q5" value="给 DTO 补 total 透传"> 给 ChallengePage 补 total 透传</label>
+</fieldset>
+
+<fieldset><legend>复盘三问（必答）</legend>
+  <label>R1 这次哪里卡住了？
+    <textarea id="r1" placeholder="例如：NSSCTF 协议与预设不符 / 浏览器不可见 / 测试库污染"></textarea>
+  </label>
+  <label>R2 哪个概念或步骤没讲清楚？
+    <textarea id="r2" placeholder="例如：证据闸门、ok_path 比较式、signed_url 两步下载"></textarea>
+  </label>
+  <label>R3 下次想让我多接手哪一步？
+    <textarea id="r3" placeholder="例如：真实平台验证、前端实现、文档收尾"></textarea>
+  </label>
+</fieldset>
+
+<button id="copy">复制反馈结果</button>
+<div id="out"></div>
+
+<script>
+function pick(name){ const el = document.querySelector(`input[name="${name}"]:checked`); return el ? el.value : ""; }
+document.getElementById("copy").onclick = async () => {
+  const lines = [
+    "【决策反馈】平台适配层框架 2026-11-16",
+    "Q1 体检凭据边界：" + pick("q1"),
+    "Q2 NSSCTF 全链路：" + pick("q2"),
+    "Q3 前端验收方式：" + pick("q3"),
+    "Q4 biome：" + pick("q4"),
+    "Q5 total：" + pick("q5"),
+    "R1：" + document.getElementById("r1").value.trim(),
+    "R2：" + document.getElementById("r2").value.trim(),
+    "R3：" + document.getElementById("r3").value.trim(),
+  ];
+  const text = lines.join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    document.getElementById("out").textContent = "已复制，粘贴回对话即可。";
+  } catch (e) {
+    document.getElementById("out").textContent = "复制失败，请手动全选下方文本：\n" + text;
+  }
+};
+</script>
+</body>
+</html>

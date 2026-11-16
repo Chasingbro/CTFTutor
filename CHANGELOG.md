@@ -8,6 +8,8 @@
 
 ### 新增的功能
 
+- **智能体编排与拉题主流程化**：`agent_connections.adapter_kind` 扩为五值，新增 CLI 型智能体（本机 claude / 自定义命令）——argv 直构 spawn、stream-json 进度进会话 turns、Windows 进程树取消；CTFTutor 内建 `POST /mcp`（手写 JSON-RPC，会话级令牌），七工具含 `submit_flag`（flag 仍唯一由本地探针裁决）；题库页「新建题目」改为拆分按钮，拉题弹窗四步内嵌账号选择、人工选定 / LLM 一句话找题（真实清单 + 白名单防幻觉）、对齐预览与指派。设计与实现差异见 [设计稿 §14](docs/plans/2026-11-16-agent-orchestration.md)。
+
 - **CTF 教学模式端到端落地**：解题轨迹可提取为知识包（概念/技法/工具/经验），经证据校验与人工审阅发布后供学生阅读、预测与复述；支持导出 Obsidian Markdown 与离线 HTML 知识图。三道本地 DVWA Web 题完成 gold 对账（节点 P/R 1.0，边 P 0.857–0.889，证据 100%），导出 69 个 Markdown + 1 个 HTML、0 断链/0 硬秘密。设计与验收见 [计划书](docs/plans/2026-11-12-ctf-teaching-mode.md)。
 - **checkpoint 支持人工/自动两种验证方式**：题目新增 `verify_mode`（默认 `manual`），仅 solve 模式可选 `auto`，派发或首次运行后冻结。人工模式在题目详情页直接提交 flag（所有可访问该题的人都能用）；自动模式为 worker 注入 `submit_flag` 工具，先带候选值跑 `flag_match`，再确定性执行其余 checkpoint，落 `probe_results` 与 `verified_flag`，输出只含通过/失败列表，不回显哈希、observed 或明文 flag。
 

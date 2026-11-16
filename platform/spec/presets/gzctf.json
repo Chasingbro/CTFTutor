@@ -1,0 +1,59 @@
+{
+  "spec_version": 1,
+  "key": "gzctf",
+  "label": "GZCTF（开源，自托管）",
+  "provenance": "opensource",
+  "base_url": "",
+  "auth": {
+    "mode": "bearer",
+    "header": "Authorization",
+    "credential_fields": [
+      {
+        "name": "api_token",
+        "label": "API Token",
+        "secret": true
+      }
+    ]
+  },
+  "capabilities": {
+    "list_collections": {
+      "method": "GET",
+      "url": "{{base_url}}/api/game",
+      "query": {
+        "count": "{{limit}}",
+        "skip": "0"
+      },
+      "extract": {
+        "items": "$.data",
+        "total": "$.length"
+      },
+      "item_map": {
+        "id": "id",
+        "name": "title"
+      }
+    },
+    "list_challenges": null,
+    "challenge_detail": null,
+    "attachments": null,
+    "submit_flag": null
+  },
+  "unsupported": [
+    "list_challenges",
+    "challenge_detail",
+    "attachments",
+    "submit_flag",
+    "container_lifecycle",
+    "scoreboard"
+  ],
+  "pagination": {
+    "mode": "none"
+  },
+  "limits": {
+    "min_interval_ms": 500,
+    "max_page_size": 100
+  },
+  "terms_note": "GZCTF 官方源码（GZTimeWalker/GZCTF）实证：创建 API token 的 /api/tokens 带 [RequireAdmin]，选手态无法自签；题目与提交绑定「组队 + 入赛」（POST /api/game/{id} 为 JoinGame，需 team/division），不满足 v1 的 agent 直连能力面，因此只映射公开的比赛列表（GET /api/game?count=&skip=），其余能力显式 unsupported。",
+  "evidence": {
+    "list_collections": "GZCTF 源码 Controllers/GameController.cs：GET /api/game?count=&skip= 返回 ArrayResponse<BasicGameInfoModel>（data[] 含 id/title）"
+  }
+}

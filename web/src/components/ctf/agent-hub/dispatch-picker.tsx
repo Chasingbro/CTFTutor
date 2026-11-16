@@ -27,14 +27,28 @@ interface DispatchPickerProps {
   onDispatched: (sessionId: number) => void;
 }
 
+function kindLabel(kind: string): string {
+  if (kind === "openai-chat" || kind === "anthropic") return "API 型 · 会话式解题";
+  if (kind === "claude-cli" || kind === "custom-cli") return "CLI 型 · 本机进程解题";
+  return kind;
+}
+
 // DispatchPicker 从题库选一道 solve 模式的题派给当前连接。
 export function DispatchPicker({ connectionId, onBack, onDispatched }: DispatchPickerProps) {
   const [tasks, setTasks] = React.useState<TaskItem[] | null>(null);
+  const [connKind, setConnKind] = React.useState("");
   const [keyword, setKeyword] = React.useState("");
   const [busyId, setBusyId] = React.useState<string | number | null>(null);
 
   React.useEffect(() => {
     let live = true;
+    http<{ items: { id: number; adapter_kind: string }[] }>("/agenthub/connections")
+      .then((res) => {
+        if (!live) return;
+        const hit = (res.items ?? []).find((c) => c.id === connectionId);
+        setConnKind(hit?.adapter_kind ?? "");
+      })
+      .catch(() => undefined);
     api
       .tasks()
       .then((res) => {
@@ -50,7 +64,7 @@ export function DispatchPicker({ connectionId, onBack, onDispatched }: DispatchP
     return () => {
       live = false;
     };
-  }, []);
+  }, [connectionId]);
 
   const dispatch = async (task: TaskItem) => {
     setBusyId(task.id);
@@ -83,7 +97,14 @@ export function DispatchPicker({ connectionId, onBack, onDispatched }: DispatchP
   return (
     <div className="flex h-full min-h-0 flex-col gap-2 p-4">
       <DrawerBackButton onBack={onBack} label="返回连接列表" />
-      <div className="font-semibold text-sm">指派解题</div>
+      <div className="flex items-center gap-2">
+        <div className="font-semibold text-sm">指派解题</div>
+        {connKind ? (
+          <Badge variant="outline" className="text-[10px]">
+            {kindLabel(connKind)}
+          </Badge>
+        ) : null}
+      </div>
       <Input placeholder="搜索题名…" value={keyword} onChange={(e) => setKeyword(e.target.value)} />
       <ScrollArea className="min-h-0 flex-1 rounded-lg border p-2">
         {tasks === null ? <LoadingHint /> : <PickerList tasks={filtered} busyId={busyId} onDispatch={dispatch} />}

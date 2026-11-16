@@ -1,15 +1,21 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agenthub"
+	"github.com/Autumn-27/artex/agenthub/cli"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/probe"
 )
@@ -90,49 +96,65 @@ func extractFlagCandidates(reply string, card db.ChallengeCard) []string {
 	return out
 }
 
+// judgeFlagCandidate 对单个候选跑全部 flag_match checkpoint；命中即写
+// session flag + audit 并返回 matched。候选明文只在本地 DB，不回显、不落日志。
+// solve 模式闸门在这里统一判定：dispatch 的文本提取与 MCP submit_flag 共用。
+func (s *Server) judgeFlagCandidate(sess db.AgentSession, task *Task, cps []db.Checkpoint, cand string) *dispatchFlagResult {
+	res := &dispatchFlagResult{CandidatesTried: 1}
+	if sess.TaskID == nil || task == nil {
+		return res
+	}
+	if _, mode, _, err := s.m.pg.TaskChallengeMeta(*sess.TaskID); err != nil || mode != challengeModeSolve {
+		return res
+	}
+	taskID := *sess.TaskID
+	ctx := context.Background()
+	for _, cp := range cps {
+		if checkpointProbeType(cp) != probe.TypeFlagMatch {
+			continue
+		}
+		run, err := s.runCheckpoint(ctx, task, &cp, cand)
+		if err == nil && run.Pass {
+			_ = s.m.pg.SetAgentSessionFlagMatch(sess.ID, cand, run.ResultID)
+			res.Matched = true
+			res.ProbeID = cp.ID
+			res.ProbeResultID = run.ResultID
+			auditDetail, _ := json.Marshal(map[string]any{"task_id": taskID, "probe_id": cp.ID})
+			_ = s.m.pg.InsertPlatformAudit("agenthub_flag_matched", 0, "agent_session", sess.ID, string(auditDetail))
+			return res
+		}
+	}
+	return res
+}
+
 // ahDispatchValidate 对 dispatch 会话的回复做提取与探针裁决。
 // 任一 flag_match checkpoint 通过即写 session flag 并返回 matched。
 // 其余类型 checkpoint 不在此处运行（外部 agent 无本地产物）。
 func (s *Server) ahDispatchValidate(sess db.AgentSession, reply string) *dispatchFlagResult {
 	res := &dispatchFlagResult{}
+	if sess.TaskID == nil {
+		return res
+	}
 	taskID := *sess.TaskID
 	task, err := s.ahTaskForProbe(taskID)
 	if err != nil || task == nil {
 		return res
 	}
-	_, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	card, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
 	if err != nil || mode != challengeModeSolve {
-		return res
-	}
-	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
-	if err != nil {
-		return res
-	}
-	candidates := extractFlagCandidates(reply, card)
-	res.CandidatesTried = len(candidates)
-	if len(candidates) == 0 {
 		return res
 	}
 	cps, err := s.m.pg.ListCheckpoints(taskID)
 	if err != nil {
 		return res
 	}
-	ctx := context.Background()
-	for _, cp := range cps {
-		if checkpointProbeType(cp) != probe.TypeFlagMatch {
-			continue
-		}
-		for _, cand := range candidates {
-			run, err := s.runCheckpoint(ctx, task, &cp, cand)
-			if err == nil && run.Pass {
-				_ = s.m.pg.SetAgentSessionFlagMatch(sess.ID, cand, run.ResultID)
-				res.Matched = true
-				res.ProbeID = cp.ID
-				res.ProbeResultID = run.ResultID
-				auditDetail, _ := json.Marshal(map[string]any{"task_id": taskID, "probe_id": cp.ID})
-				_ = s.m.pg.InsertPlatformAudit("agenthub_flag_matched", 0, "agent_session", sess.ID, string(auditDetail))
-				return res
-			}
+	candidates := extractFlagCandidates(reply, card)
+	res.CandidatesTried = len(candidates)
+	for i, cand := range candidates {
+		r := s.judgeFlagCandidate(sess, task, cps, cand)
+		if r.Matched {
+			r.CandidatesTried = i + 1
+			return r
 		}
 	}
 	return res
@@ -229,6 +251,10 @@ func (s *Server) ahDispatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if cli.IsCLIKind(conn.AdapterKind) {
+		s.ahDispatchCLI(w, r, conn, req.TaskID)
+		return
+	}
 	dbTask, err := s.m.pg.GetTask(req.TaskID)
 	if err != nil || dbTask == nil {
 		writeErr(w, 404, "任务不存在")
@@ -289,4 +315,256 @@ func (s *Server) ahTaskSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"items": list})
+}
+
+// ---------- CLI 智能体派发（P3） ----------
+
+// buildCLIDispatchPrompt 组装 CLI 首条 stdin 消息：题卡摘要 + MCP 工具指引。
+// 不给 expected flag，也不给探针 spec 原文。
+func buildCLIDispatchPrompt(task *db.Task, card db.ChallengeCard, cps []db.Checkpoint) string {
+	var b strings.Builder
+	b.WriteString("你是一名 CTF 解题智能体，本机运行。解题所需的题目信息可通过 MCP 工具读取。\n\n")
+	b.WriteString("## 题目\n")
+	if task.Name != "" {
+		b.WriteString("- 名称: " + task.Name + "\n")
+	}
+	if task.Description != "" {
+		b.WriteString("- 描述: " + task.Description + "\n")
+	}
+	if task.Goal != "" {
+		b.WriteString("- 目标: " + task.Goal + "\n")
+	}
+	if card.Category != "" {
+		b.WriteString("- 赛道: " + card.Category + "\n")
+	}
+	if card.Difficulty != "" {
+		b.WriteString("- 难度: " + card.Difficulty + "\n")
+	}
+	if card.ConnectionInfo != "" {
+		b.WriteString("- 连接信息: " + card.ConnectionInfo + "\n")
+	}
+	if len(cps) > 0 {
+		b.WriteString("- checkpoint: ")
+		ids := make([]string, 0, len(cps))
+		for _, cp := range cps {
+			ids = append(ids, cp.ID)
+		}
+		b.WriteString(strings.Join(ids, ", ") + "\n")
+	}
+	b.WriteString("\n## 工具（MCP，均以本会话身份调用）\n")
+	b.WriteString("- get_task_brief：题卡、checkpoint、scope、附件名\n")
+	b.WriteString("- list_scope：允许出站的 host/CIDR\n")
+	b.WriteString("- probe：运行确定性探针（flag 类必须走 submit_flag）\n")
+	b.WriteString("- submit_flag：提交 flag，由本地探针裁决\n")
+	b.WriteString("- report_progress：上报阶段\n")
+	b.WriteString("- extend_env：平台题环境续期\n")
+	b.WriteString("- get_attachment：按名称读取附件内容\n")
+	b.WriteString("\n## 纪律\n")
+	b.WriteString(agentGuidance + "\n")
+	b.WriteString("不要尝试访问 brief/list_scope 之外的地址；退出码 0 不等于解出，必须经 submit_flag 得到 matched。\n")
+	return b.String()
+}
+
+// hasArg 判断 argv 是否已包含某个 flag。
+func hasArg(argv []string, flag string) bool {
+	for _, a := range argv {
+		if a == flag {
+			return true
+		}
+	}
+	return false
+}
+
+// cliProcessEnv 拼 CLI 子进程环境：连接自定义 env + MCP 通道。
+// MCP 的 URL 与令牌只走环境变量，不进 argv、不进日志、不进 turns。
+func cliProcessEnv(conn db.AgentConnection, tok, mcpBaseURL string) []string {
+	env := []string{}
+	if strings.TrimSpace(conn.EnvJSON) != "" {
+		var m map[string]string
+		if json.Unmarshal([]byte(conn.EnvJSON), &m) == nil {
+			for k, v := range m {
+				env = append(env, k+"="+v)
+			}
+		}
+	}
+	env = append(env, "CTFTUTOR_MCP_URL="+mcpBaseURL+"/mcp", "CTFTUTOR_MCP_TOKEN="+tok)
+	return env
+}
+
+// redactedToolInput 替换可能含 flag 明文的工具入参。
+const redactedToolInput = "[已脱敏]"
+
+// redactToolEvents 在落库前脱敏工具事件：
+//   - submit_flag / probe 的入参本身就是候选明文，整体替换；
+//   - 其余工具（Bash/PowerShell/curl 等）按内容兜底：Bearer 令牌与 flag{...}
+//     形态一律打码（agent 可能把配置里的令牌或题面 flag 写进命令）。
+// Output 本实现不采集，统一清空。
+func redactToolEvents(events []agenthub.ToolEvent) []agenthub.ToolEvent {
+	out := make([]agenthub.ToolEvent, 0, len(events))
+	for _, ev := range events {
+		if strings.Contains(ev.Name, "submit_flag") || strings.Contains(ev.Name, "probe") {
+			ev.Input = redactedToolInput
+		} else {
+			ev.Input = redactToolText(ev.Input)
+		}
+		ev.Output = ""
+		out = append(out, ev)
+	}
+	return out
+}
+
+var (
+	tokenPattern = regexp.MustCompile(`(?i)(bearer\s+)[0-9a-f]{32,}`)
+	flagPattern  = regexp.MustCompile(`(?i)flag\{[^}\s]{1,200}\}`)
+)
+
+// redactToolText 对任意工具文本做凭据/flag 兜底打码。
+func redactToolText(s string) string {
+	s = tokenPattern.ReplaceAllString(s, "${1}"+redactedToolInput)
+	return flagPattern.ReplaceAllString(s, "flag{"+strings.Trim(redactedToolInput, "[]")+"}")
+}
+
+// startCLIProcess 只负责解析命令/拼 argv/拉起进程（测试友好）。
+func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt string) error {
+	argv, err := cli.ParseCommand(conn.Command)
+	if err != nil {
+		return err
+	}
+	tok := s.issueAgentToken(sessID)
+	mcpBase := s.mcpBaseURL()
+	var cleanup = func() {}
+	if conn.AdapterKind == agenthub.KindClaudeCLI {
+		cfgPath, clean, cerr := writeAgentMCPConfig(mcpBase, s.dataDir, sessID, tok)
+		if cerr != nil {
+			s.revokeAgentToken(sessID)
+			return cerr
+		}
+		cleanup = clean
+		if !hasArg(argv, "--mcp-config") {
+			argv = append(argv, "--mcp-config", cfgPath)
+		}
+		if conn.BypassPerms && !hasArg(argv, "--dangerously-skip-permissions") {
+			argv = append(argv, "--dangerously-skip-permissions")
+		}
+	}
+	env := cliProcessEnv(conn, tok, mcpBase)
+	workdir := strings.TrimSpace(conn.Workdir)
+	if workdir == "" {
+		// 工作目录绝不能是 taskProbeDir（checkpoint 探针按该目录找 agent 产物），
+		// 否则 agent 写文件即可自证 checkpoint。
+		workdir = filepath.Join(s.dataDir, "agent-work", fmt.Sprintf("sess-%d", sessID))
+		if err := os.MkdirAll(workdir, 0o755); err != nil {
+			cleanup()
+			s.revokeAgentToken(sessID)
+			return err
+		}
+	}
+	timeout := time.Duration(conn.TimeoutMs) * time.Millisecond
+	if conn.TimeoutMs <= 0 {
+		timeout = 30 * time.Minute
+	}
+	stdout, err := s.cliSup().Start(sessID, SpawnConfig{
+		Argv: argv, Stdin: prompt, Workdir: workdir, Env: env, Timeout: timeout,
+		OnExit: func(exitErr error) {
+			cleanup()
+			s.revokeAgentToken(sessID)
+			sess, gerr := s.m.pg.AgentSessionByID(sessID)
+			if gerr != nil {
+				return
+			}
+			switch sess.Status {
+			case "done", "canceled", "interrupted":
+				return // 裁决/取消路径已定终态
+			}
+			if exitErr != nil {
+				_, _ = s.m.pg.InsertAgentTurn(sessID, "system", "CLI 进程异常退出", nil, 0)
+			} else {
+				_, _ = s.m.pg.InsertAgentTurn(sessID, "system", "CLI 进程退出但未提交有效 flag", nil, 0)
+			}
+			_ = s.m.pg.SetAgentSessionStatusIfActive(sessID, "failed")
+		},
+	})
+	if err != nil {
+		cleanup()
+		s.revokeAgentToken(sessID)
+		return err
+	}
+	go s.readCLIStream(sessID, stdout)
+	return nil
+}
+
+// readCLIStream 逐行解析 stream-json 并落 assistant 回合；读尽后收尾进程。
+func (s *Server) readCLIStream(sessID int64, stdout io.Reader) {
+	acc := &cli.TurnAccumulator{}
+	flush := func() {
+		for _, rec := range acc.Flush() {
+			var events []byte
+			if len(rec.ToolEvents) > 0 {
+				events, _ = json.Marshal(redactToolEvents(rec.ToolEvents))
+			}
+			_, _ = s.m.pg.InsertAgentTurn(sessID, rec.Role, rec.Content, events, 0)
+		}
+	}
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		ev, ok, err := cli.ParseClaudeLine(sc.Bytes())
+		if err != nil || !ok {
+			continue
+		}
+		acc.Feed(ev)
+		if ev.Type == "result" {
+			flush()
+		}
+	}
+	flush()
+}
+
+// ahDispatchCLI 派发到 CLI 智能体：环境前置 → 建会话 → 令牌/配置 → spawn →
+// 流式落 turns；收尾由 OnExit 统一处理。
+func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.AgentConnection, taskID int64) {
+	// 平台题：环境未运行则先启动（失败即 409，不带着无效地址派题）。
+	if pc, ok, err := s.m.pg.PlatformChallengeByTask(taskID); err == nil && ok && pc.EnvironmentStatus != "running" {
+		if _, e := s.startPlatformEnvironment(r.Context(), pc); e != nil {
+			writeErr(w, 409, "平台环境启动失败: "+platformErrCode(e))
+			return
+		}
+	}
+	dbTask, err := s.m.pg.GetTask(taskID)
+	if err != nil || dbTask == nil {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		writeErr(w, 404, "任务不存在")
+		return
+	}
+	cps, err := s.m.pg.ListCheckpoints(taskID)
+	if err != nil {
+		writeErr(w, 500, "读取 checkpoint 失败: "+err.Error())
+		return
+	}
+	if _, err := cli.ParseCommand(conn.Command); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	title := dbTask.Name
+	if title == "" {
+		title = "task-" + strconv.FormatInt(taskID, 10)
+	}
+	v, _ := viewerFrom(r)
+	sessID, err := s.m.pg.CreateAgentSession(conn.ID, taskID, "cli", title, "", v.ID)
+	if err != nil {
+		writeErr(w, 500, "创建会话失败: "+err.Error())
+		return
+	}
+	if err := s.startCLIProcess(sessID, conn, buildCLIDispatchPrompt(dbTask, card, cps)); err != nil {
+		_ = s.m.pg.SetAgentSessionStatus(sessID, "failed", "")
+		writeErr(w, 500, "启动 CLI 进程失败: "+err.Error())
+		return
+	}
+	detail, _ := json.Marshal(map[string]any{"task_id": taskID, "connection_id": conn.ID, "kind": "cli"})
+	_ = s.m.pg.InsertPlatformAudit("agenthub_dispatch_created", v.ID, "agent_session", sessID, string(detail))
+	writeJSON(w, 200, map[string]any{"session_id": sessID, "session_status": "running"})
 }

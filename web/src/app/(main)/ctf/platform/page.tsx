@@ -12,6 +12,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { http } from "@/lib/api";
 
+import { AdapterSection, type AdapterSummary } from "./adapter-workbench";
+import { type CredentialFieldDef, CredentialFields } from "./credential-fields";
+
 interface MCPGrant {
   id: number;
   name: string;
@@ -51,6 +54,10 @@ export default function PlatformPage() {
   const [grantScopes, setGrantScopes] = React.useState<string[]>(["tasks:read"]);
   const [grantDays, setGrantDays] = React.useState(30);
   const [newToken, setNewToken] = React.useState("");
+  const [adapters, setAdapters] = React.useState<AdapterSummary[]>([]);
+  const [adapterKey, setAdapterKey] = React.useState("ctf2");
+  const [credFields, setCredFields] = React.useState<CredentialFieldDef[]>([]);
+  const [credValues, setCredValues] = React.useState<Record<string, string>>({});
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -62,6 +69,8 @@ export default function PlatformPage() {
       ]);
       setItems(res.items ?? []);
       setGrants(gres.items ?? []);
+      const ares = await http<{ items: AdapterSummary[] }>("/platform/adapters").catch(() => ({ items: [] }));
+      setAdapters(ares.items ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "读取失败");
     } finally {
@@ -73,19 +82,60 @@ export default function PlatformPage() {
     void load();
   }, [load]);
 
+  // 选中适配器后按它的 spec 渲染凭据字段；ctf2 保持原有的单 token 表单。
+  React.useEffect(() => {
+    const ad = adapters.find((a) => a.key === adapterKey);
+    if (!ad) {
+      setCredFields([]);
+      return;
+    }
+    let alive = true;
+    void http<{ spec: { auth?: { credential_fields?: CredentialFieldDef[] } } }>(`/platform/adapters/${ad.id}`)
+      .then((res) => {
+        if (!alive) return;
+        setCredFields(res.spec?.auth?.credential_fields ?? []);
+      })
+      .catch(() => alive && setCredFields([]));
+    return () => {
+      alive = false;
+    };
+  }, [adapterKey, adapters]);
+
   async function createAccount() {
-    if (!label.trim() || !token.trim()) {
-      toast.error("请填写标签与 token");
+    if (!label.trim()) {
+      toast.error("请填写标签");
+      return;
+    }
+    if (adapterKey === "ctf2" && !token.trim()) {
+      toast.error("请填写 token");
       return;
     }
     setBusy(true);
     try {
-      await http("/platform/accounts", {
-        method: "POST",
-        body: JSON.stringify({ label: label.trim(), identity_kind: kind, token: token.trim() }),
-      });
+      if (adapterKey === "ctf2") {
+        await http("/platform/accounts", {
+          method: "POST",
+          body: JSON.stringify({ label: label.trim(), identity_kind: kind, token: token.trim() }),
+        });
+      } else {
+        const missing = credFields.filter((f) => f.secret && !credValues[f.name]?.trim());
+        if (missing.length > 0) {
+          toast.error(`缺少凭据：${missing.map((f) => f.label || f.name).join("、")}`);
+          return;
+        }
+        await http("/platform/accounts", {
+          method: "POST",
+          body: JSON.stringify({
+            label: label.trim(),
+            adapter_key: adapterKey,
+            identity_kind: "api_token",
+            credentials: credValues,
+          }),
+        });
+      }
       setLabel("");
       setToken("");
+      setCredValues({});
       toast.success("账号已创建");
       await load();
     } catch (err) {
@@ -98,7 +148,9 @@ export default function PlatformPage() {
   async function probeAccount(id: number) {
     setBusy(true);
     try {
-      const res = await http<{ status: string; error_code?: string }>(`/platform/accounts/${id}/test`, { method: "POST" });
+      const res = await http<{ status: string; error_code?: string }>(`/platform/accounts/${id}/test`, {
+        method: "POST",
+      });
       if (res.status === "ok") {
         toast.success("探活通过");
       } else {
@@ -112,6 +164,20 @@ export default function PlatformPage() {
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "探活失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function _deleteAccount(id: number, label: string) {
+    if (!window.confirm(`删除账号「${label}」？账本非空时会被拒绝。`)) return;
+    setBusy(true);
+    try {
+      await http(`/platform/accounts/${id}`, { method: "DELETE" });
+      toast.success("账号已删除");
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "删除失败");
     } finally {
       setBusy(false);
     }
@@ -132,6 +198,8 @@ export default function PlatformPage() {
 
   return (
     <div className="flex flex-col gap-4 p-4">
+      <AdapterSection />
+
       <Card className="flex flex-col gap-3 p-4">
         <div className="flex items-center gap-2 text-sm font-medium">
           <Plug className="size-4" /> CTF2 平台账号
@@ -157,16 +225,38 @@ export default function PlatformPage() {
             </Select>
           </div>
           <div className="flex flex-col gap-1">
-            <span className="text-muted-foreground text-xs">Token</span>
-            <Input
-              className="w-64"
-              type="password"
-              autoComplete="new-password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="只写不读"
-            />
+            <span className="text-muted-foreground text-xs">适配器</span>
+            <Select value={adapterKey} onValueChange={setAdapterKey}>
+              <SelectTrigger className="w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ctf2">CTF2（内置）</SelectItem>
+                {adapters
+                  .filter((a) => a.key !== "ctf2")
+                  .map((a) => (
+                    <SelectItem key={a.id} value={a.key}>
+                      {a.label}
+                    </SelectItem>
+                  ))}
+              </SelectContent>
+            </Select>
           </div>
+          {adapterKey === "ctf2" ? (
+            <div className="flex flex-col gap-1">
+              <span className="text-muted-foreground text-xs">Token</span>
+              <Input
+                className="w-64"
+                type="password"
+                autoComplete="new-password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="只写不读"
+              />
+            </div>
+          ) : (
+            <CredentialFields fields={credFields} value={credValues} onChange={setCredValues} />
+          )}
           <Button disabled={busy} onClick={createAccount}>
             <Plus className="size-4" /> 添加
           </Button>

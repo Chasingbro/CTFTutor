@@ -41,7 +41,15 @@ func (pc PlatformChallenge) Goal() string { return "拿到 flag" }
 
 // RawPayloadFiles 返回题目详情里的 files 原始 JSON（自由形态，由调用方解析）。
 func (pc PlatformChallenge) RawPayloadFiles() json.RawMessage {
-	return pc.challenge().Files
+	if f := pc.challenge().Files; len(f) > 0 {
+		return f
+	}
+	// spec 适配器的中立 payload 把附件放在 attachments 字段。
+	var neutral struct {
+		Attachments json.RawMessage `json:"attachments"`
+	}
+	_ = json.Unmarshal(pc.RawPayload, &neutral)
+	return neutral.Attachments
 }
 
 func (pc PlatformChallenge) HasContainer() bool { return pc.challenge().HasContainer }
@@ -73,7 +81,7 @@ func (pc PlatformChallenge) alignmentResult() align.Result {
 func (pc PlatformChallenge) CardForCommit(mode string) ChallengeCard {
 	res := pc.alignmentResult()
 	card := ChallengeCard{
-		Origin:     "ctf2",
+		Origin:     pc.AdapterKey,
 		HintBudget: 5,
 		VerifyMode: "manual",
 	}

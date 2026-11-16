@@ -1,0 +1,54 @@
+{
+  "spec_version": 1,
+  "key": "nssctf-balderich",
+  "label": "NSSCTF Balderich 开放 API（签名式）",
+  "provenance": "official",
+  "base_url": "https://www.nssctf.cn",
+  "auth": {
+    "mode": "signed-query",
+    "credential_fields": [
+      { "name": "key", "label": "API Key", "secret": false },
+      { "name": "secret", "label": "API Secret", "secret": true }
+    ],
+    "sign": {
+      "algo": "sha256",
+      "expr": "{path}#{key}#{timestamp}#{secret}",
+      "params": { "key": "key", "timestamp": "time", "sign": "sign" }
+    }
+  },
+  "capabilities": {
+    "list_collections": null,
+    "list_challenges": {
+      "method": "GET",
+      "url": "{{base_url}}/v2/api/problem/list",
+      "query": { "page": "{{page}}", "limit": "{{limit}}" },
+      "extract": { "items": "$.data", "total": "$.total" },
+      "item_map": { "id": "id", "name": "title", "category": "category", "points": "score" }
+    },
+    "challenge_detail": {
+      "method": "GET",
+      "url": "{{base_url}}/v2/api/problem/get",
+      "query": { "id": "{{challenge_id}}" },
+      "extract": { "id": "$.data.id", "name": "$.data.title", "description": "$.data.content",
+                   "category": "$.data.category", "points": "$.data.score" }
+    },
+    "attachments": null,
+    "submit_flag": {
+      "method": "POST",
+      "url": "{{base_url}}/v2/api/problem/submit",
+      "headers": { "Content-Type": "application/json" },
+      "body": "{\"id\": {{challenge_id_json}}, \"flag\": {{flag_json}}}",
+      "extract": { "accepted": "$.code == 200", "message": "$.msg" },
+      "error_map": { "401": "credential_invalid", "429": "rate_limited" }
+    }
+  },
+  "unsupported": ["list_collections", "attachments", "container_lifecycle", "scoreboard"],
+  "pagination": { "mode": "page", "max_pages": 20 },
+  "limits": { "min_interval_ms": 500, "max_page_size": 100 },
+  "terms_note": "Balderich 为 NSSCTF 官方开放 API（balderich-py / balderich-cs 两个官方 SDK 实证）。签名式：sign = SHA256(expr)，expr 与 params 按官方 SDK 原文。",
+  "evidence": {
+    "list_challenges": "官方 SDK balderich-py：/v2/api/problem/list 分页返回题目（data[] 含 id/title/category/score）",
+    "challenge_detail": "官方 SDK：/v2/api/problem/get?id=<id> 返回题面 content 与基础字段",
+    "submit_flag": "官方 SDK：/v2/api/problem/submit，body {id, flag}；签名走 query 的 key/time/sign"
+  }
+}

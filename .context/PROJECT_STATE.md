@@ -4,6 +4,30 @@
 
 ## 当前阶段
 
+**2026-11-16 智能体编排与拉题主流程化：15 Task 全部实现，待用户验收**（[设计稿](../docs/plans/2026-11-16-agent-orchestration.md) +
+[实现计划](../docs/plans/2026-11-16-agent-orchestration-impl.md)，分支 `feat/agent-orchestration`）。
+- 已交付：adapter_kind 五值（CLI/API 混合）+ 管理页 CLI 表单；`/mcp` 手写 JSON-RPC + 会话级令牌
+  + 七工具（submit_flag 唯一裁决）；spawn supervisor（Windows 进程树）、stream-json 解析、CLI 派发
+  全链路（环境前置/取消/孤儿处置）；LLM 一句话找题（白名单防幻觉）；拆分按钮 + 四步拉题弹窗；会话视图
+  （阶段条/工具徽标/取消）。
+- 验证：`db`/`server`/`agenthub/...` 在独立库全绿；前端 tsc + biome 0 新增错误；headless Edge 实点
+  （CLI 表单、拆分按钮菜单、四步弹窗、会话阶段条/取消）。
+- **未完成（需用户侧动作）**：① claude 真机 e2e —— dev 后端 9787 仍是旧构建（无 `/mcp`），需重启；
+  且 headless claude 会消耗订阅额度。② 拉题真机链路 —— dev 平台账号 token 已过期。
+- 待填问卷：`feedback/2026-11-16-agent-orchestration.{md,html}`；平台适配层合并决策仍待拍板。
+
+**2026-11-16 平台适配层框架：P0–P2 交付，NSSCTF 与真实 CTFd 均已实测**（[设计稿](../docs/plans/2026-11-16-platform-adapter-framework.md) +
+[实现计划](../docs/plans/2026-11-16-platform-adapter-framework-impl.md) + [实测记录](../docs/checkpoints/2026-11-16-nssctf-probe.md)）。
+- 交付：`platform/tpl`、`platform/spec`（Parse/Validate 证据闸门、四型认证器、Op 解释器、附件两模式、DryRun）、
+  `platform/ctf2adapt`、`platform_adapters` 表 + 五预设、适配器 CRUD/validate/probe/suggest、账号多字段凭据
+  （创建/轮换/删除）、前端适配器工作台（预设卡/分节表单/校验/体检对照/复制为自定义）与导入弹窗按适配器跳过集合步。
+- 实测：NSSCTF Arena 官方 agent 协议探活通过（只读，未领题）；本机真实 CTFd 跑通
+  体检 → 拉题 → 建题 → 提交正负例 → 附件 sha256 一致。
+- 质量：合规审查 3 轮（BLOCK→FIX→FIX）全部闭环；`go test ./server ./db ./platform/...` 在全新库真绿
+  （`TestActivityPageSessions` 在全量并行下偶发死锁，单跑稳定，属既有 flaky）；`tsc --noEmit` 干净。
+- 待办：合并到 master（待确认）；NSSCTF 领题→提交全链路（会动 rating，待授权）；GZCTF 未实测（无实例）；
+  `npm run check` 因 biome schema 2.5.1 vs CLI 2.6.7 不可用（既有环境问题）。
+
 **2026-11-15 AgentPlatformHub P0–P4 全部完成**：线上 agent 平台接入枢纽（设计稿
 [docs/plans/2026-11-15-agent-platform-hub.md](../docs/plans/2026-11-15-agent-platform-hub.md)）。
 - 后端：4 张新表 + `agenthub/` 适配器包（openai-chat / anthropic / http-template 规则模板，

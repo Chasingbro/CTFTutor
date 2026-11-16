@@ -1,0 +1,27 @@
+{
+  "spec_version": 1,
+  "key": "ctf2",
+  "label": "CTF2（内置 typed client，spec 仅用于账本对齐）",
+  "provenance": "official",
+  "base_url": "",
+  "auth": {
+    "mode": "token-prefix",
+    "header": "Authorization",
+    "prefix": "Bearer",
+    "credential_fields": [
+      { "name": "api_token", "label": "Agent Token / PAT", "secret": true }
+    ]
+  },
+  "capabilities": {
+    "list_collections": null,
+    "list_challenges": null,
+    "challenge_detail": null,
+    "attachments": null,
+    "submit_flag": null
+  },
+  "unsupported": ["list_collections", "list_challenges", "challenge_detail", "attachments", "submit_flag", "container_lifecycle", "scoreboard"],
+  "pagination": { "mode": "none" },
+  "limits": { "min_interval_ms": 500, "max_page_size": 100 },
+  "terms_note": "CTF2 的五项能力由 platform/ctf2 的 typed client 提供（含签名 URL 下载与靶机生命周期）；本 spec 只用于让适配器账本有一行可对齐，不参与出站解释。",
+  "evidence": {}
+}

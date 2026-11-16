@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Autumn-27/artex/platform/gateway"
 )
 
 func (s *Server) loadSubmissionForManager(w http.ResponseWriter, r *http.Request) (db.PlatformSubmission, bool) {
@@ -131,16 +133,16 @@ func (s *Server) pgPlatformApprove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	client, _, err := s.platformClient(pc.AccountID)
+	cli, _, err := s.platformClientFor(pc.AccountID)
 	if err != nil {
 		_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: "account_unavailable"})
 		writeErr(w, 400, err.Error())
 		return
 	}
-	var res ctf2.SubmitResult
-	err = s.platformGateway().Do(r.Context(), pc.AccountID, "user_post_submit", func() error {
+	var res platform.SubmitResult
+	err = s.withPlatformGateway(r.Context(), pc.AccountID, "user_post_submit", cli, func() error {
 		var e error
-		res, e = client.SubmitFlag(r.Context(), pc.PracticeGroundID, pc.ChallengeID, flag, sub.SubFlagID)
+		res, e = cli.SubmitFlag(r.Context(), pc.PracticeGroundID, pc.ChallengeID, flag, sub.SubFlagID)
 		return e
 	})
 	flag = "" // 明文不再使用
@@ -164,17 +166,28 @@ func (s *Server) pgPlatformApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// ctf2 的 APIError 只有字段，spec/agenthub 的实现 gateway.StatusError；两者都要分流，
+	// 不能让 spec 适配器的 401/400 退化成 transport_error。
 	var ae *ctf2.APIError
-	if errors.As(err, &ae) {
+	var se gateway.StatusError
+	status, retryAfter, ok := 0, 0, false
+	switch {
+	case errors.As(err, &ae):
+		status, retryAfter, ok = ae.HTTPStatus, ae.RetryAfterMs, true
+	case errors.As(err, &se):
+		status, retryAfter, ok = se.HTTPStatus(), se.RetryAfterMs(), true
+	}
+	if ok {
+		code := platformErrCode(err)
 		switch {
-		case ae.HTTPStatus == 401 || ae.HTTPStatus == 403:
-			_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: platformErrCode(err)})
+		case status == 401 || status == 403:
+			_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: code})
 			writeErr(w, 409, "平台拒绝凭据/权限，请检查账号后重试")
-		case ae.HTTPStatus == 400:
-			_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: platformErrCode(err)})
-			writeErr(w, 400, "平台拒绝该提交（字段错误），可修正后重试: "+platformErrCode(err))
+		case status == 400:
+			_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: code})
+			writeErr(w, 400, "平台拒绝该提交（字段错误），可修正后重试: "+code)
 		default:
-			s.applyRetryOutcome(w, r, sub, platformErrCode(err), ae.RetryAfterMs)
+			s.applyRetryOutcome(w, r, sub, code, retryAfter)
 		}
 		return
 	}
@@ -235,15 +248,15 @@ func (s *Server) pgPlatformReconcile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "平台题映射缺失")
 		return
 	}
-	client, _, err := s.platformClient(pc.AccountID)
+	cli, _, err := s.platformClientFor(pc.AccountID)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	var ch ctf2.Challenge
-	if err := s.platformGateway().Do(r.Context(), pc.AccountID, "user_get_practice_challenge", func() error {
+	var ch platform.Challenge
+	if err := s.withPlatformGateway(r.Context(), pc.AccountID, "user_get_practice_challenge", cli, func() error {
 		var e error
-		ch, e = client.ChallengeDetail(r.Context(), pc.PracticeGroundID, pc.ChallengeID)
+		ch, e = cli.ChallengeDetail(r.Context(), pc.PracticeGroundID, pc.ChallengeID)
 		return e
 	}); err != nil {
 		writeErr(w, 502, "重读题目失败，保持 unknown: "+platformErrCode(err))

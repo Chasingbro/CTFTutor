@@ -29,7 +29,9 @@
 |---|---|---|
 | 契约 | `AGENTS.md`（本文件） | 规则、命令、导航 |
 | **改造计划书** | [CTF-Tutor-计划书.md](CTF-Tutor-计划书.md) | **唯一设计依据**：术语对照、结构对齐、双模式、七项新增、分阶段落地 |
-| **CTF 教学模式计划** | [docs/plans/ctf-teaching-mode](docs/plans/2026-11-12-ctf-teaching-mode.md) | 解题轨迹 → 知识提取 → 学习页 → 导出；含 DDL、API、P0–P5 与任务清单 |
+| **实施计划集** | [docs/plans/](docs/plans/)（导航见 [docs/index.md](docs/index.md)） | 教学模式、CTF2 接入（D2）、AgentPlatformHub、平台适配层框架、智能体编排五份设计稿 |
+| **架构与实现落点** | [docs/architecture.md](docs/architecture.md) | 包职责、能力→落点对照表、验证命令与测试库隔离规则 |
+| 部署手册 | [docs/deploy.md](docs/deploy.md) | 本机 Docker 构建、compose 与 `start.sh` 两套栈的差异、排障 |
 | 闭环方法论 | [CTF教学闭环落地路线图.html](CTF教学闭环落地路线图.html) | 上游方法论（五层架构 L0–L4 / P0–P5 / hint ladder / CCI） |
 | 上游源码 | [upstream/artex/](upstream/artex/) | ARTEX 快照，只读参考 |
 | 上游契约 | [upstream/artex/AGENTS.md](upstream/artex/AGENTS.md) | ARTEX 原始工程规则与事实锚点 |
@@ -46,50 +48,20 @@
 ## 常用命令
 
 实现代码在仓库根（`upstream/artex/` 只读）。**日常开发走本机 Go + Next dev（热更新）**，
-数据库用 `ctftutor-postgres` 容器（`127.0.0.1:5433`）；应用容器 `ctftutor` 已封存。
-Docker 版一键脚本保留用于验收/演示，它把 Node 构建、Go 编译、PG 启动、健康检查都封装在容器里：
-
-```bash
-./scripts/start.sh                 # 构建 + 前台启动，默认 http://127.0.0.1:9787
-./scripts/start.sh -d              # 后台启动
-./scripts/start.sh -d --port 9887  # 换 HTTP 端口（默认 9787 被占用时）
-./scripts/start.sh status          # 看容器状态与实际访问地址
-./scripts/start.sh logs            # 跟随日志
-./scripts/start.sh stop            # 停止，数据保留（再 start 即恢复）
-./scripts/start.sh clean           # 销毁容器 + 数据库卷 + data/（会丢账号与题库）
-./scripts/start.sh build-only      # 只产出 dist/artex，不启动
-```
-
-首次启动后访问 `/setup` 设置管理员用户名与密码；之后 `/login` 用该账号登录。
-PG 默认映射到宿主机 `127.0.0.1:5433`（避开常被占用的 5432），数据在 docker 卷
-`ctftutor-pgdata` 与 `./data`。
-
-日常开发（本机 Go 1.26.3，位于 `C:\Tools\go\bin`）：
+数据库用 `ctftutor-postgres` 容器（`127.0.0.1:5433`）；应用容器 `ctftutor` 已封存：
 
 ```bash
 # 本地开发：后端 :9787 + 流量代理 :9788 + 前端 next dev :5174（ARTEX 占 8787/8788/5173）
 # 同机第二份副本用 CTF_DEV_HTTP_PORT/CTF_DEV_PROXY_PORT/CTF_DEV_WEB_PORT 换段
-# 后端由 air 热重载（保存 .go 自动重编译重启，配置 .air.toml）；前端保存即 HMR
+# 后端 air 热重载（.air.toml）；前端保存即 HMR
 ./dev.sh
 
-# 测试（Go）
-go test ./...
-
-# 知识包质量对账（pack JSON vs gold；阈值见计划书 §14.2）
-node scripts/kb_metrics.mjs --pack <pack.json> --gold <gold.json>
-
-# 前端类型检查与 lint
-cd web && npm run check
-
-# 前端静态导出（内嵌进二进制用）
-cd web && NEXT_EXPORT=1 npm run build:static
-
-# 单二进制编译（必须先导出前端并拷入 server/webui/dist）
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
-
-# Docker 部署
-docker compose up -d
+go test ./...            # 测试
+cd web && npm run check  # 前端类型检查与 lint
 ```
+
+Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与排障见
+[docs/deploy.md](docs/deploy.md)）；`start.sh clean` 会销毁容器 + 数据库卷 + `data/`，账号与题库全丢。
 
 ## 改造范围速查
 
@@ -110,13 +82,9 @@ docker compose up -d
 
 ## 与上游的关系
 
-| 项 | 说明 |
-|---|---|
-| 上游项目 | ARTEX，AGPL-3.0 |
-| 快照来源 | `D:\_Project\ARTEX`，2026-11-09，源码版（不含构建产物） |
-| 上游状态 | 上游已停止维护（作者未发布官方镜像）；本项目是独立演进分支 |
-| 许可义务 | 沿用 AGPL-3.0；若对外提供服务，必须公开完整源码（计划书 §9.3） |
-| 同步策略 | 无自动同步。上游快照冻结，因上游已停止更新 |
+上游 **ARTEX**（AGPL-3.0）已停止维护，快照冻结于 `upstream/artex/`（2026-11-09 取自
+`D:\_Project\ARTEX`，源码版），无自动同步，本项目是独立演进分支。
+**许可义务**：沿用 AGPL-3.0；若对外提供服务，必须公开完整源码（计划书 §9.3）。
 
 ## 文档维护约定
 
@@ -132,38 +100,11 @@ docker compose up -d
 - 单二进制内的 Playwright 浏览器、nmap 等工具链随镜像固定；页面「一键更新」只换二进制，不换工具链。CTF 需要的额外工具用 `customtool` 的 `shell` kind 补，或整体升级镜像。
 - 上游快照不含 `node_modules`，前端需先 `npm ci`。
 
-## 实现进度与关键落点
+## 实现落点导航
 
-设计依据仍是计划书；这里只放「改了什么、在哪」的导航。
+包职责速览与「能力 → 落点」完整对照表见 [docs/architecture.md](docs/architecture.md)，
+构建/导出/单二进制命令也在该文件；改动落地后同步刷新它。
 
-| 能力 | 落点 | 说明 |
-|---|---|---|
-| 多用户 + 三角色 | `db/users.go`、`server/auth.go`、`server/users.go` | JWT subject=userID + role claim；旧单管理员自动迁移为 id=1 的 owner |
-| 数据归属过滤 | `server/users.go` 的 `scopeOwnerIDs` / `canAccessTask` | 越权一律 404，避免探测任务是否存在 |
-| 确定性探针 | `probe/`（五类探针 + `AllowedTarget`） | 唯一裁决入口；`flag_match` 比哈希不比明文 |
-| 评分 CCI | `score/` | 纯函数，同输入必然同输出 |
-| 卡点诊断 + SM-2 | `coach/` | 规则先行；LLM 只复核措辞且必须引用 `activity.id` |
-| hint ladder 闸门 | `server/hint_gate.go` | 跳级 / 预算耗尽 / L4 未确认均回 409 |
-| dry-run | `agent/dryrun.go` + `agent/worker.go` | `mode='coach'` 时执行类工具转模拟，读类与写图类照常 |
-| 教练 agent | `db/db.go` 种子 + `agent/promptcatalog.go` | role=`coach`，只绑 `add_hint` / `graph_overview` |
-| 知识节点与复习 | `db/kb.go`、`db/kb_seed.go`、`server/review_api.go` | 40 个内置节点、17 条前置边 |
-| 知识包管线 | `server/kb_extract.go`、`server/kb_api.go`、`server/kb_export.go`、`scripts/kb_metrics.mjs` | 轨迹→提取→审阅发布→Obsidian/HTML 导出；pack 5–7 已发布，指标门槛见计划书 §14.2 |
-| writeup / 复盘 | `report/ctf.go` | 复盘严格一页四格 |
-| 两段式导入 | `server/challenge_import.go` | preview 只解析，commit 才写库 |
-| 赛道 playbook | `skills/ctf-*/SKILL.md` | 六个赛道，绑定 worker/planner/coach |
-| 前端入口 | `web/src/app/(main)/ctf/` | 题库（表格/筛选/排序/删除/导入弹窗）/ 题目详情；复习与选手页已移除，后端 API 保留 |
-| 题目设置页 | `web/.../ctf/challenges/detail/page.tsx` | 详情页「题目设置」tab（仅管理者）：元数据、重设 flag（自动同步 `flag_match`）、checkpoint 列表与删除、验证方式；任意任务状态可用 |
-| 题目录入与派发 | `server/challenge_card_api.go`、`server/challenge_dispatch.go` | `defer_start` + `POST /tasks/{id}/start`；远程靶机必须 `target_authorized` 并登记精确 host |
-| 教练提示生成 | `server/hint_generate.go` | 教练 agent 生成 + hint gate 闸门；输出含 flag 直接拒绝 |
-| CTF 权限脱敏 | `server/challenge_redact.go` | 学员看不到 probe 原文 / flag 哈希 / 探针 observed；scope 与附件写操作仅管理者 |
-| checkpoint 验证方式 | `server/challenge_card_api.go`、`server/submit_flag.go` | `verify_mode=manual/auto`（仅 solve 允许 auto）；派发或首跑后冻结；auto 给 worker 注入 `submit_flag`，人工提交走 `POST /probes/{id}/run {value}` |
-| checkpoint 单条删除 | `server/challenge_api.go` 的 `deleteCheckpoint`、`db/challenges.go` | `DELETE /api/tasks/{id}/checkpoints/{cp}`；同时清该探针历史并回写 `checkpoint_total` |
-| 进程内探针工具 | `server/run_probe.go`、`server/task_llm.go` | CTF 任务的 worker 直接调用 `run_probe`（复用 `runCheckpoint`）；指导模式不回显 observed；solver 不再需要读 `jwt.key` |
-| LLM 复核通道 | `server/diagnosis_review.go`、`server/users.go` | `POST /api/tasks/{id}/diagnosis/review`；仅 `unknown` 可调用，citation 必须命中轨迹活动 id，输出不落库、不进 CCI |
-| CTF2 双向接入 | `platform/`、`server/platform_api.go`、`server/mcp_server.go`、`db/platform*.go` | D2 spec：账号/凭据（PG 密文+主密钥）、7 表对齐账本、提交状态机（人工确认）、入站 5 只读 MCP 工具；开关 `platform.enabled` 等 4 键（settings 直读） |
-
-**验证命令**：`go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`。数据库相关
-测试需要 `ARTEX_PG_DSN`；不可达时自动 skip。**测试必须指向独立库**（本机用容器内的
-`artex_test`）：测试 Manager 会认领真实任务，跑在开发库上会接管用户正在跑的题。
-测试入口统一走 `db.TestDSN()`，库名不含 `test`/`e2e` 时整体跳过（`ARTEX_ALLOW_DEV_DB_TESTS=1`
-可强制放行）。测试库被多次跑污染后个别用例会失败，用全新库重跑即可确认。
+**验证命令**：`go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`。**测试必须指向独立库**
+（本机用容器内的 `artex_test`）——测试 Manager 会认领真实任务，跑在开发库上会接管用户正在跑的题；
+`ARTEX_PG_DSN` 不可达或库名不含 `test`/`e2e` 时整体 skip，细节与「假绿陷阱」见 architecture.md。

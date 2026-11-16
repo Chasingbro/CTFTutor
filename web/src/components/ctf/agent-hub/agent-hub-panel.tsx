@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { Bot, Plus } from "lucide-react";
 
-import { ConnectionCardGrid } from "@/components/ctf/agent-hub/connection-card-grid";
+import { type AgentConnection, ConnectionCardGrid } from "@/components/ctf/agent-hub/connection-card-grid";
 import { ConnectionFormDialog } from "@/components/ctf/agent-hub/connection-form-dialog";
 import { DispatchPicker } from "@/components/ctf/agent-hub/dispatch-picker";
 import { SessionView } from "@/components/ctf/agent-hub/session-view";
@@ -16,7 +16,7 @@ import { useAgentHubStore } from "@/stores/agent-hub/agent-hub-store";
 export function AgentHubPanel() {
   const { view, connectionId, setView, setConnectionId, setSessionId, openDrawer } = useAgentHubStore();
   const [formOpen, setFormOpen] = React.useState(false);
-  const [editing, setEditing] = React.useState<null | { id: number; label: string }>(null);
+  const [editing, setEditing] = React.useState<AgentConnection | null>(null);
   const [refreshKey, setRefreshKey] = React.useState(0);
 
   const bumpRefresh = React.useCallback(() => setRefreshKey((k) => k + 1), []);
@@ -55,9 +55,9 @@ export function AgentHubPanel() {
         <div className="flex items-center gap-2">
           <Bot className="size-5 text-primary" />
           <div>
-            <div className="font-semibold text-sm">线上 Agent 平台</div>
+            <div className="font-semibold text-sm">智能体</div>
             <div className="text-muted-foreground text-xs">
-              配置外部 agent 服务，开自由会话或指派解题；flag 由本地探针裁决
+              本机 CLI 智能体或线上 API 智能体：开自由会话或指派解题；flag 由本地探针裁决
             </div>
           </div>
         </div>
@@ -76,7 +76,7 @@ export function AgentHubPanel() {
         key={refreshKey}
         onChanged={bumpRefresh}
         onEdit={(conn) => {
-          setEditing({ id: conn.id, label: conn.label });
+          setEditing(conn);
           setFormOpen(true);
         }}
         onOpenSessions={(id) => {

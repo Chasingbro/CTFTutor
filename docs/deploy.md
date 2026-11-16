@@ -113,6 +113,29 @@ docker build --platform linux/amd64 -t artex:local . && docker compose up -d
 
 `docker compose up -d` 检测到镜像 ID 变化会自动重建容器。
 
+## 一键脚本 `scripts/start.sh`
+
+上面的 compose 流程是手工分步版；`scripts/start.sh` 把前端导出、Go 编译、PG 启动、健康检查
+封装在容器里，用于**验收与演示**。日常开发不用它，走 [../AGENTS.md](../AGENTS.md) 的 `./dev.sh`。
+
+```bash
+./scripts/start.sh                 # 构建 + 前台启动，默认 http://127.0.0.1:9787
+./scripts/start.sh -d              # 后台启动
+./scripts/start.sh -d --port 9887  # 换 HTTP 端口（默认 9787 被占用时）
+./scripts/start.sh status          # 看容器状态与实际访问地址
+./scripts/start.sh logs            # 跟随日志
+./scripts/start.sh stop            # 停止，数据保留（再 start 即恢复）
+./scripts/start.sh clean           # 销毁容器 + 数据库卷 + data/（会丢账号与题库）
+./scripts/start.sh build-only      # 只产出 dist/artex，不启动
+```
+
+首次启动后访问 `/setup` 设置管理员用户名与密码；之后 `/login` 用该账号登录。PG 默认映射到宿主机
+`127.0.0.1:5433`（避开常被占用的 5432），数据在 docker 卷 `ctftutor-pgdata` 与 [../data](../data)。
+
+**与 compose 栈不是同一套**：本脚本用容器 `ctftutor` + 卷 `ctftutor-pgdata`，上面的 compose 用
+`artex-artex-1` + 卷 `artex_pgdata`。两者会争抢 8787/9787，本地联调前先
+`docker compose stop artex`（或确认 compose 镜像内的 `dist/amd64/artex` 已用当前代码重建）。
+
 ## 排障
 
 | 现象 | 原因 | 处理 |
@@ -126,4 +149,5 @@ docker build --platform linux/amd64 -t artex:local . && docker compose up -d
 
 ## 改动记录
 
+- 2026-11-16 从 `AGENTS.md` 下沉「一键脚本 start.sh」小节（含与 compose 栈的容器/卷/端口差异警告）。
 - 2026-11-08 首次建立：基于源码完成本机 Docker 部署，记录上述步骤与排障项。

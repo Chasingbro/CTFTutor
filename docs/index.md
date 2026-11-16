@@ -4,10 +4,18 @@
 
 | 文档 | 类型 | 内容 |
 |---|---|---|
+| [architecture.md](architecture.md) | 状态 | 包职责速览、能力→落点对照、构建与验证命令、测试库隔离规则 |
 | [deploy.md](deploy.md) | 手册 | 本机 Docker 部署：源码构建、启动、运维、排障 |
 | [playbooks/](playbooks/README.md) | 手册集 | 上手、概念、日常操作三本手册 |
 | [ctftutor-architecture.html](playbooks/ctftutor-architecture.html) | 架构图 | 当前架构的可视化总览（HTML） |
 | [plans/2026-11-12-ctf-teaching-mode.md](plans/2026-11-12-ctf-teaching-mode.md) | 计划 | CTF 教学模式：解题轨迹 → 知识提取 → 学习 UI → Obsidian 导出 |
+| [plans/2026-11-14-ctf2-agent-integration.md](plans/2026-11-14-ctf2-agent-integration.md) | 计划 | CTF2 双向接入（D2）：7 表账本、凭据加密、提交状态机、入站只读 MCP |
+| [plans/2026-11-15-agent-platform-hub.md](plans/2026-11-15-agent-platform-hub.md) | 计划 | AgentPlatformHub：线上 agent 平台接入枢纽（P0–P4 已落地） |
+| [plans/2026-11-16-platform-adapter-framework.md](plans/2026-11-16-platform-adapter-framework.md) | 计划 | CTF 平台适配层框架：国内平台接口调研 + 数据驱动 spec + 生成式接入（设计稿，已拍板） |
+| [plans/2026-11-16-platform-adapter-framework-impl.md](plans/2026-11-16-platform-adapter-framework-impl.md) | 计划 | 上述设计稿的可执行实现计划：21 个 Task、P0 中立化重构 → P1 spec 引擎与预设 → P2 生成式接入与前端 → P3 真实平台验证 |
+| [plans/2026-11-16-agent-orchestration.md](plans/2026-11-16-agent-orchestration.md) | 计划 | 智能体编排与拉题主流程化：智能体统一模型（CLI/API 混合）、内建 MCP server、拉题拆分按钮与 LLM 找题（设计稿，待整体确认） |
+| [plans/2026-11-16-agent-orchestration-impl.md](plans/2026-11-16-agent-orchestration-impl.md) | 计划 | 上述设计稿的可执行实现计划：15 个 Task、P1 模型与管理页 → P2 MCP 七工具 → P3 CLI 驱动链 → P4 拉题主流程 → P5 真机 e2e |
+| [checkpoints/2026-11-16-nssctf-probe.md](checkpoints/2026-11-16-nssctf-probe.md) | 验证记录 | NSSCTF Agent Arena 官方协议实测：token 认证通过、探活 ok=true、领题/提交流程与待授权项 |
 
 ## playbooks/
 

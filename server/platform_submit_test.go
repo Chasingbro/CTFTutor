@@ -25,7 +25,7 @@ func seedPlatformTask(t *testing.T, s *Server, ownerID int64) (int64, int64) {
 	if err := s.m.pg.SetTaskChallengeMeta(taskID, &card, &mode, &ownerID); err != nil {
 		t.Fatal(err)
 	}
-	acctID, err := s.m.pg.CreatePlatformAccount("sub-"+serverUniqueSuffix(), "agent", "v1:AAAA", "", 0)
+	acctID, err := s.m.pg.CreatePlatformAccount("sub-"+serverUniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
