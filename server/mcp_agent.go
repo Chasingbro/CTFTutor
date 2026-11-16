@@ -2,9 +2,13 @@ package server
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -169,7 +173,149 @@ func (s *Server) dispatchAgentMCP(sessID int64, method string, params json.RawMe
 	}
 }
 
-// agentMCPCallTool 在本 Task 只有占位实现；真实工具在 Task 6/7 接入。
+// agentMCPCallTool 实现读侧三工具；写/裁决工具在 Task 7 接入。
+// 纪律：brief 永不含 expected flag / probe 原文 / answer 角色附件。
 func (s *Server) agentMCPCallTool(sess db.AgentSession, name string, args json.RawMessage) (string, bool) {
-	return "未知工具: " + name, true
+	switch name {
+	case "get_task_brief":
+		return s.agentBrief(sess)
+	case "list_scope":
+		return s.agentListScope(sess)
+	case "get_attachment":
+		var in struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil || strings.TrimSpace(in.Name) == "" {
+			return "name 必填", true
+		}
+		return s.agentAttachment(sess, strings.TrimSpace(in.Name))
+	default:
+		return "未知工具: " + name, true
+	}
+}
+
+const agentGuidance = "flag 必须经 submit_flag 工具提交（由本地探针裁决）；" +
+	"出站目标只限 brief 与 list_scope 列出的地址；阶段进展可用 report_progress 上报。"
+
+func (s *Server) agentBrief(sess db.AgentSession) (string, bool) {
+	if sess.TaskID == nil || *sess.TaskID <= 0 {
+		return "本会话未绑定题目", true
+	}
+	task, err := s.m.pg.GetTask(*sess.TaskID)
+	if err != nil || task == nil {
+		return "任务不存在", true
+	}
+	card, mode, _, err := s.m.pg.TaskChallengeMeta(*sess.TaskID)
+	if err != nil {
+		return "读取题卡失败", true
+	}
+	cps, _ := s.m.pg.ListCheckpoints(*sess.TaskID)
+	cpOut := []map[string]any{}
+	for _, cp := range cps {
+		kind := probeKind(cp.Probe)
+		cpOut = append(cpOut, map[string]any{"id": cp.ID, "title": cp.Title, "probe_kind": kind})
+	}
+	files, _ := s.m.pg.ListChallengeFiles(*sess.TaskID, "material")
+	attachments := []map[string]any{}
+	for _, f := range files {
+		attachments = append(attachments, map[string]any{"name": f.Filename, "size_bytes": f.SizeBytes})
+	}
+	scopes, _ := s.m.pg.ListTaskScopes(*sess.TaskID)
+	scopeOut := []map[string]any{}
+	for _, sc := range scopes {
+		scopeOut = append(scopeOut, scopeLine(sc))
+	}
+	name := task.Name
+	if name == "" {
+		name = task.Description
+	}
+	return jsonText(map[string]any{
+		"task_id": task.ID, "name": name, "goal": task.Goal, "mode": mode,
+		"category": card.Category, "difficulty": card.Difficulty,
+		"connection_info": card.ConnectionInfo, "notes": card.Notes,
+		"checkpoints": cpOut, "attachments": attachments, "scope": scopeOut,
+		"guidance": agentGuidance,
+	}), false
+}
+
+// probeKind 只取 probe 的 kind，不回传 spec 原文（可能含 expected_sha256）。
+func probeKind(raw json.RawMessage) string {
+	var v struct {
+		Type string `json:"type"`
+		Kind string `json:"kind"`
+	}
+	_ = json.Unmarshal(raw, &v)
+	if v.Type != "" {
+		return v.Type
+	}
+	return v.Kind
+}
+
+func scopeLine(sc db.TaskScope) map[string]any {
+	out := map[string]any{"kind": sc.Kind, "reason": sc.Reason}
+	switch sc.Kind {
+	case "company":
+		out["value"] = sc.CompanyName
+	case "root_domain", "subdomain":
+		out["value"] = sc.Domain
+	case "ip", "cidr":
+		out["value"] = sc.Net
+	default:
+		out["value"] = sc.Value
+	}
+	return out
+}
+
+func (s *Server) agentListScope(sess db.AgentSession) (string, bool) {
+	if sess.TaskID == nil || *sess.TaskID <= 0 {
+		return "本会话未绑定题目", true
+	}
+	scopes, err := s.m.pg.ListTaskScopes(*sess.TaskID)
+	if err != nil {
+		return "读取 scope 失败", true
+	}
+	out := []map[string]any{}
+	for _, sc := range scopes {
+		out = append(out, scopeLine(sc))
+	}
+	return jsonText(map[string]any{"items": out,
+		"note": "未登记任何 scope 时只允许 127.0.0.1/localhost"}), false
+}
+
+// agentAttachment 只允许 brief 中列出的 material 附件；role=answer 永不外发。
+func (s *Server) agentAttachment(sess db.AgentSession, name string) (string, bool) {
+	if sess.TaskID == nil || *sess.TaskID <= 0 {
+		return "本会话未绑定题目", true
+	}
+	files, err := s.m.pg.ListChallengeFiles(*sess.TaskID, "material")
+	if err != nil {
+		return "读取附件失败", true
+	}
+	var target *db.ChallengeFile
+	for _, f := range files {
+		if f.Filename == name {
+			target = f
+			break
+		}
+	}
+	if target == nil {
+		return "附件不在白名单内: " + name, true
+	}
+	// StoredPath 来自 DB；拒绝含 .. 的相对回退，避免异常行把读取引到目录外。
+	cleanPath := filepath.Clean(target.StoredPath)
+	if strings.Contains(strings.ReplaceAll(cleanPath, "\\", "/"), "..") {
+		return "附件路径非法", true
+	}
+	fh, err := os.Open(cleanPath)
+	if err != nil {
+		return "附件不可读", true
+	}
+	defer fh.Close()
+	const maxAttachment = 64 << 20
+	data, err := io.ReadAll(io.LimitReader(fh, maxAttachment))
+	if err != nil {
+		return "附件读取失败", true
+	}
+	return jsonText(map[string]any{"name": target.Filename, "mime": target.Mime,
+		"size_bytes": len(data), "base64": base64.StdEncoding.EncodeToString(data)}), false
 }

@@ -642,3 +642,27 @@ ORDER BY t.id LIMIT $`+limPos+` OFFSET $`+offPos, pageArgs...)
 	}
 	return out, total, rows.Err()
 }
+
+// ListTaskScopes 按任务列出 scope 行（含 company 名称），供 MCP 工具与
+// 管理界面回显。只读。
+func (d *DB) ListTaskScopes(taskID int64) ([]TaskScope, error) {
+	rows, err := d.Query(`SELECT ts.id, ts.task_id, ts.kind, ts.company_id,
+		COALESCE(c.name,''), COALESCE(ts.domain,''), COALESCE(ts.net::text,''),
+		COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,'')
+		FROM task_scope ts LEFT JOIN companies c ON c.id = ts.company_id
+		WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TaskScope{}
+	for rows.Next() {
+		var r TaskScope
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.Kind, &r.CompanyID, &r.CompanyName,
+			&r.Domain, &r.Net, &r.Value, &r.Source, &r.Reason); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

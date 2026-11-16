@@ -1,6 +1,11 @@
 package server
 
 import (
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -112,4 +117,114 @@ func TestAgentTokenRevokeAndExpiry(t *testing.T) {
 		t.Fatal("过期令牌应失效")
 	}
 	_ = fmt.Sprint()
+}
+
+// callTool 走 /mcp 的 tools/call，返回 (text, isError)。
+func callAgentTool(t *testing.T, s *Server, tok, name, args string) (string, bool) {
+	t.Helper()
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
+	code, resp := agentMCPPost(t, s, body, "Bearer "+tok)
+	if code != 200 {
+		t.Fatalf("tools/call %s: %d %v", name, code, resp)
+	}
+	res, _ := resp["result"].(map[string]any)
+	content, _ := res["content"].([]any)
+	if len(content) == 0 {
+		t.Fatalf("%s 无 content: %v", name, resp)
+	}
+	first, _ := content[0].(map[string]any)
+	text, _ := first["text"].(string)
+	isErr, _ := res["isError"].(bool)
+	return text, isErr
+}
+
+func TestAgentMCPReadTools(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	const flag = "flag{mcp-read}"
+	taskIDStr := seedChallenge(t, s, seedOpts{
+		Mode: "solve",
+		Card: db.ChallengeCard{Category: "web", Difficulty: "easy",
+			FlagHash: dispatchFlagSHA(flag), FlagRegex: `flag\{[^}]+\}`, ConnectionInfo: "http://127.0.0.1:8080"},
+		Checkpoints: []db.Checkpoint{{
+			ID: "flag", Title: "提交 flag", Weight: 1,
+			Probe: probeJSON(map[string]any{"id": "flag", "type": "flag_match",
+				"spec": map[string]any{"expected_sha256": dispatchFlagSHA(flag)}}),
+		}},
+	})
+	taskID, _ := strconv.ParseInt(taskIDStr, 10, 64)
+
+	// scope：登记一条 ip
+	if _, err := s.m.pg.Exec(`INSERT INTO task_scope(task_id, kind, net, source, reason)
+		VALUES ($1,'ip','127.0.0.1/32','manual','本地靶机')`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	// 附件：material 与 answer 各一个
+	dir := t.TempDir()
+	materialPath := filepath.Join(dir, "hint.txt")
+	if err := os.WriteFile(materialPath, []byte("material-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	answerPath := filepath.Join(dir, "solve.py")
+	if err := os.WriteFile(answerPath, []byte("print('ANSWER')"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.AddChallengeFile(db.ChallengeFile{TaskID: taskID, Filename: "hint.txt",
+		SHA256: "sha-hint-" + serverUniqueSuffix(), SizeBytes: 16, Role: "material", StoredPath: materialPath}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.AddChallengeFile(db.ChallengeFile{TaskID: taskID, Filename: "solve.py",
+		SHA256: "sha-ans-" + serverUniqueSuffix(), SizeBytes: 15, Role: "answer", StoredPath: answerPath}); err != nil {
+		t.Fatal(err)
+	}
+
+	connID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: "mcp-read-" + serverUniqueSuffix(), AdapterKind: "custom-cli", Command: "echo hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	sessID, err := s.m.pg.CreateAgentSession(connID, taskID, "cli", "读侧", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := s.issueAgentToken(sessID)
+
+	brief, isErr := callAgentTool(t, s, tok, "get_task_brief", `{}`)
+	if isErr {
+		t.Fatalf("brief 不应报错: %s", brief)
+	}
+	for _, want := range []string{"ctf test", "web", "127.0.0.1:8080", "hint.txt", "submit_flag"} {
+		if !strings.Contains(brief, want) {
+			t.Fatalf("brief 缺 %q: %s", want, brief)
+		}
+	}
+	for _, banned := range []string{flag, "expected_sha256", "flag_hash", "solve.py", "ANSWER"} {
+		if strings.Contains(brief, banned) {
+			t.Fatalf("brief 泄漏 %q: %s", banned, brief)
+		}
+	}
+	if strings.Contains(brief, "verify_mode") && strings.Contains(brief, "spec") {
+		t.Fatalf("brief 不应回传 probe 原文: %s", brief)
+	}
+
+	scope, isErr := callAgentTool(t, s, tok, "list_scope", `{}`)
+	if isErr || !strings.Contains(scope, "127.0.0.1") {
+		t.Fatalf("list_scope 不符: err=%v %s", isErr, scope)
+	}
+
+	att, isErr := callAgentTool(t, s, tok, "get_attachment", `{"name":"hint.txt"}`)
+	if isErr || !strings.Contains(att, base64.StdEncoding.EncodeToString([]byte("material-content"))) {
+		t.Fatalf("附件读取不符: err=%v %s", isErr, att)
+	}
+	// answer 角色永不进 agent 上下文
+	if _, isErr := callAgentTool(t, s, tok, "get_attachment", `{"name":"solve.py"}`); !isErr {
+		t.Fatal("answer 附件必须拒绝")
+	}
+	// 名单外名字
+	if _, isErr := callAgentTool(t, s, tok, "get_attachment", `{"name":"../etc/passwd"}`); !isErr {
+		t.Fatal("名单外附件必须拒绝")
+	}
 }
