@@ -138,6 +138,11 @@ func (s *Server) ahCancelSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "会话已完成（flag 已验证），不可取消")
 		return
 	}
+	// CLI 会话：先杀进程树并撤令牌，再落 canceled（OnExit 见 canceled 即不再改状态）。
+	if sess.Kind == "cli" {
+		s.cliSup().Cancel(sess.ID)
+		s.revokeAgentToken(sess.ID)
+	}
 	if err := s.m.pg.SetAgentSessionStatus(sess.ID, "canceled", ""); err != nil {
 		writeErr(w, 500, "取消失败: "+err.Error())
 		return

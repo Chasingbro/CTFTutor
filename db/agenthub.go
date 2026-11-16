@@ -357,3 +357,11 @@ func (d *DB) AgentSessionChatHistory(sessionID int64) ([]AgentTurn, error) {
 	}
 	return out, nil
 }
+
+// MarkCLISessionsInterrupted 在服务启动时把上次进程遗留的 cli 会话处置为
+// interrupted（进程已随旧服务退出，不再有回收者）。
+func (d *DB) MarkCLISessionsInterrupted() error {
+	_, err := d.Exec(`UPDATE agent_sessions SET status='interrupted'
+		WHERE kind='cli' AND status IN ('open','awaiting_reply')`)
+	return err
+}

@@ -175,6 +175,9 @@ func Open(dsn string) (*DB, error) {
 		if err := d.MarkExtractingPacksFailed(); err != nil {
 			return fmt.Errorf("mark extracting kb packs failed: %w", err)
 		}
+		if err := d.MarkCLISessionsInterrupted(); err != nil {
+			return fmt.Errorf("mark cli sessions interrupted: %w", err)
+		}
 		if err := d.SeedCTFTemplates(); err != nil {
 			return fmt.Errorf("seed ctf templates: %w", err)
 		}

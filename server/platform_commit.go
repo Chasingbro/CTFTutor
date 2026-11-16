@@ -235,39 +235,29 @@ func sanitizeFileName(name string) string {
 
 // ---------- 环境生命周期（spec §7.4） ----------
 
-func (s *Server) pgPlatformEnvStart(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePlatform(w) {
-		return
-	}
-	pc, ok := s.platformChallengeForManager(w, r)
-	if !ok {
-		return
-	}
+// startPlatformEnvironment 启动平台题环境并轮询到 access_ready、回写账本与
+// scope；HTTP 与 CLI 派发共用（CLI 派发在环境未 running 时调用）。
+func (s *Server) startPlatformEnvironment(ctx context.Context, pc db.PlatformChallenge) (ctf2.Environment, error) {
 	if pc.AdapterKey != "ctf2" {
-		writeErr(w, 422, "该适配器不支持靶机生命周期")
-		return
+		return ctf2.Environment{}, errLifecycleUnsupported
 	}
 	client, _, err := s.platformClient(pc.AccountID)
 	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
+		return ctf2.Environment{}, err
 	}
-	ctx := r.Context()
 	var env ctf2.Environment
 	if err := s.platformGateway().Do(ctx, pc.AccountID, "user_post_environment_start", func() error {
 		var e error
 		env, e = client.EnvStart(ctx, pc.PracticeGroundID, pc.ChallengeID)
 		return e
 	}); err != nil {
-		writeErr(w, 502, "启动环境失败: "+platformErrCode(err))
-		return
+		return env, err
 	}
 	// 轮询到 access_ready（最多 ~20s）。
 	for i := 0; i < 10 && !env.AccessReady; i++ {
 		select {
 		case <-ctx.Done():
-			writeErr(w, 499, "请求已取消")
-			return
+			return env, ctx.Err()
 		case <-time.After(2 * time.Second):
 		}
 		var next ctf2.Environment
@@ -276,21 +266,38 @@ func (s *Server) pgPlatformEnvStart(w http.ResponseWriter, r *http.Request) {
 			next, e = client.EnvGet(ctx, pc.PracticeGroundID, pc.ChallengeID)
 			return e
 		}); err != nil {
-			writeErr(w, 502, "读取环境失败: "+platformErrCode(err))
-			return
+			return env, err
 		}
 		env = next
 	}
 	expires := strings.TrimSpace(env.ExpiresAt)
 	if err := s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.URLStrings(), &expires); err != nil {
-		writeErr(w, 500, "保存环境失败: "+err.Error())
-		return
+		return env, err
 	}
 	if env.AccessReady && pc.LocalTaskID > 0 {
 		if err := s.applyPlatformConnection(pc, env); err != nil {
-			writeErr(w, 409, err.Error())
+			return env, err
+		}
+	}
+	return env, nil
+}
+
+func (s *Server) pgPlatformEnvStart(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	pc, ok := s.platformChallengeForManager(w, r)
+	if !ok {
+		return
+	}
+	env, err := s.startPlatformEnvironment(r.Context(), pc)
+	if err != nil {
+		if errors.Is(err, errLifecycleUnsupported) {
+			writeErr(w, 422, err.Error())
 			return
 		}
+		writeErr(w, 502, "启动环境失败: "+platformErrCode(err))
+		return
 	}
 	writeJSON(w, 200, map[string]any{"environment": env})
 }

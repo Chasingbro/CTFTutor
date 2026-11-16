@@ -7,8 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/probe"
@@ -240,4 +244,101 @@ func TestAgentHubDispatchRejectsNonSolveAndNoAccess(t *testing.T) {
 	if code != 400 {
 		t.Fatalf("pentest dispatch must 400, got %d %v", code, out)
 	}
+}
+
+// writeCLIHelper 生成一个打印 stream-json 行的小 Go 程序，返回可执行命令模板。
+func writeCLIHelper(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(file, []byte("package main\n\nfunc main() {\n"+body+"\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return "go run " + filepath.ToSlash(file)
+}
+
+func TestAHDispatchCLIFullFlow(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("agent_platforms.enabled", "1")
+	taskID := seedDispatchChallenge(t, s, "flag{cli-test}")
+	taskIDNum, _ := strconv.ParseInt(taskID, 10, 64)
+
+	// 输出两行合法 stream-json 后退出。
+	cmd := writeCLIHelper(t, `println(`+"`"+`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"done"}}}`+"`"+`)
+	println(`+"`"+`{"type":"result","subtype":"success","result":"done"}`+"`"+`)`)
+	connID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: "cli-flow-" + serverUniqueSuffix(), AdapterKind: "custom-cli", Command: cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+
+	code, out := do("POST", "/api/agenthub/dispatch", map[string]any{
+		"connection_id": connID, "task_id": taskIDNum})
+	if code != 200 {
+		t.Fatalf("dispatch: %d %v", code, out)
+	}
+	sessID := int64(out["session_id"].(float64))
+	if out["session_status"] != "running" {
+		t.Fatalf("应同步返回 running: %v", out)
+	}
+	// 轮询会话终态（进程退出 → failed/done）；turns 里应有 assistant 的 done。
+	deadline := time.Now().Add(60 * time.Second)
+	var st string
+	for time.Now().Before(deadline) {
+		if sess, err := s.m.pg.AgentSessionByID(sessID); err == nil {
+			st = sess.Status
+			if st != "open" && st != "awaiting_reply" {
+				break
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if st == "open" || st == "awaiting_reply" || st == "" {
+		t.Fatalf("会话未进入终态: %s", st)
+	}
+	turns, _ := s.m.pg.ListAgentTurns(sessID, 0, 100)
+	found := false
+	for _, tr := range turns {
+		if tr.Role == "assistant" && strings.Contains(tr.Content, "done") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("turns 缺 assistant 文本: %+v", turns)
+	}
+}
+
+func TestAHDispatchCLICancel(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("agent_platforms.enabled", "1")
+	taskID := seedDispatchChallenge(t, s, "flag{cli-cancel}")
+	taskIDNum, _ := strconv.ParseInt(taskID, 10, 64)
+
+	// 长跑进程：模板不含引号，避免 ParseCommand 拒绝。
+	cmd := writeCLIHelper(t, `time.Sleep(60 * time.Second)`)
+	connID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: "cli-cancel-" + serverUniqueSuffix(), AdapterKind: "custom-cli", Command: cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	code, out := do("POST", "/api/agenthub/dispatch", map[string]any{
+		"connection_id": connID, "task_id": taskIDNum})
+	if code != 200 {
+		t.Fatalf("dispatch: %d %v", code, out)
+	}
+	sessID := int64(out["session_id"].(float64))
+	time.Sleep(1500 * time.Millisecond)
+	if code, out := do("POST", fmt.Sprintf("/api/agenthub/sessions/%d/cancel", sessID), nil); code != 200 {
+		t.Fatalf("cancel: %d %v", code, out)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if sess, err := s.m.pg.AgentSessionByID(sessID); err == nil && sess.Status == "canceled" {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	t.Fatal("取消后会话未变 canceled")
 }
