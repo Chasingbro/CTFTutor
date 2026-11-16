@@ -48,5 +48,10 @@ INSERT INTO users(username, display_name, pass_hash, role, level)
 VALUES ('ARTEX', 'ARTEX', '', 'owner', 'intermediate')
 ON CONFLICT (username) DO NOTHING`)
 	}
+	// 显式插入 id=1 不会推进 users_id_seq；全新库上首个 CreateUser 会拿到
+	// id=1 撞 users_pkey。把序列抬到当前最大 id。
+	if _, err := conn.Exec(`SELECT setval(pg_get_serial_sequence('users','id')::regclass, GREATEST((SELECT COALESCE(MAX(id), 1) FROM users), 1))`); err != nil {
+		os.Exit(m.Run())
+	}
 	os.Exit(m.Run())
 }

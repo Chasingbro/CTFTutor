@@ -500,6 +500,11 @@ func TestSideRestoredWorkerRuntimePublishesNewCheckpoint(t *testing.T) {
 	if err := f.m.pg.SetPaused(id, true); err != nil {
 		t.Fatal(err)
 	}
+	// 启动恢复只拉起「曾真正运行过」的任务（shouldRestoreRuntime）：
+	// created 且 first_run_at=0 的未派发任务不会注册 runtime。
+	if _, err := f.m.StampTaskFirstRun(task.ID); err != nil {
+		t.Fatal(err)
+	}
 	iid, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "restored worker"}, 1, "paused", "planner", nil)
 	if err != nil {
 		t.Fatal(err)
