@@ -4,17 +4,14 @@
 
 ## 当前阶段
 
-**2026-11-16 智能体编排与拉题主流程化：15 Task 全部实现，待用户验收**（[设计稿](../docs/plans/2026-11-16-agent-orchestration.md) +
-[实现计划](../docs/plans/2026-11-16-agent-orchestration-impl.md)，分支 `feat/agent-orchestration`）。
-- 已交付：adapter_kind 五值（CLI/API 混合）+ 管理页 CLI 表单；`/mcp` 手写 JSON-RPC + 会话级令牌
-  + 七工具（submit_flag 唯一裁决）；spawn supervisor（Windows 进程树）、stream-json 解析、CLI 派发
-  全链路（环境前置/取消/孤儿处置）；LLM 一句话找题（白名单防幻觉）；拆分按钮 + 四步拉题弹窗；会话视图
-  （阶段条/工具徽标/取消）。
-- 验证：`db`/`server`/`agenthub/...` 在独立库全绿；前端 tsc + biome 0 新增错误；headless Edge 实点
-  （CLI 表单、拆分按钮菜单、四步弹窗、会话阶段条/取消）。
-- **未完成（需用户侧动作）**：① claude 真机 e2e —— dev 后端 9787 仍是旧构建（无 `/mcp`），需重启；
-  且 headless claude 会消耗订阅额度。② 拉题真机链路 —— dev 平台账号 token 已过期。
-- 待填问卷：`feedback/2026-11-16-agent-orchestration.{md,html}`；平台适配层合并决策仍待拍板。
+**2026-11-16 智能体编排 + 平台适配层：已合入 master（merge 38f3f8e）**
+- 分支 `feat/agent-orchestration`（含 `feat/platform-adapter-framework` 全部历史）已 `--no-ff` 合并 master；
+  未 push、未删除特性分支。
+- 验证：`db`/`server`/`agenthub/...` 独立库全绿；前端 tsc + biome 0 新增；headless Edge 实点通过；
+  claude 真机派发闭环（`POST /mcp` initialize→tools/list→tools/call→submit_flag matched→done）。
+- 真机校准：stream-json `assistant` 消息形态、工具入参通用脱敏（Bearer/flag{...}）；dev 库历史 turns 已打码。
+- 仍待实测：pi headless（R1）、拉题真链路（平台账号 token 过期）。问卷：
+  `feedback/2026-11-16-agent-orchestration.{md,html}`、`feedback/2026-11-16-platform-adapter-framework.{md,html}`。
 
 **2026-11-16 平台适配层框架：P0–P2 交付，NSSCTF 与真实 CTFd 均已实测**（[设计稿](../docs/plans/2026-11-16-platform-adapter-framework.md) +
 [实现计划](../docs/plans/2026-11-16-platform-adapter-framework-impl.md) + [实测记录](../docs/checkpoints/2026-11-16-nssctf-probe.md)）。
