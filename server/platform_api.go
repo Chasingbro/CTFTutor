@@ -10,10 +10,10 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/artex/platform/align"
 	"github.com/Autumn-27/artex/platform/credential"
 	"github.com/Autumn-27/artex/platform/ctf2"
-	"github.com/Autumn-27/artex/platform/ctf2adapt"
 	"github.com/Autumn-27/artex/platform/gateway"
 )
 
@@ -343,6 +343,10 @@ func (s *Server) pgTestPlatformAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if s.adapterKeyFor(acct) != "ctf2" {
+		writeErr(w, 422, "该适配器不支持 agent 探活")
+		return
+	}
 	ctx := r.Context()
 	var scopes, tools []string
 	quota := "{}"
@@ -434,7 +438,7 @@ func (s *Server) pgPlatformPracticeList(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "账号 id 无效")
 		return
 	}
-	client, _, err := s.platformClient(id)
+	cli, _, err := s.platformClientFor(id)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -443,16 +447,16 @@ func (s *Server) pgPlatformPracticeList(w http.ResponseWriter, r *http.Request) 
 	if limit < 1 || limit > 100 {
 		limit = 100
 	}
-	var pl ctf2.PracticeList
+	var cols []platform.Collection
 	if err := s.platformGateway().Do(r.Context(), id, "user_get_practice_list", func() error {
 		var e error
-		pl, e = client.PracticeList(r.Context(), limit, r.URL.Query().Get("search"))
+		cols, e = cli.ListCollections(r.Context(), limit, r.URL.Query().Get("search"))
 		return e
 	}); err != nil {
 		writeErr(w, 502, "拉取练习场失败: "+platformErrCode(err))
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": pl.Items, "total": pl.Total})
+	writeJSON(w, 200, map[string]any{"items": cols, "total": len(cols)})
 }
 
 func (s *Server) pgPlatformChallengeList(w http.ResponseWriter, r *http.Request) {
@@ -469,7 +473,7 @@ func (s *Server) pgPlatformChallengeList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ground := r.PathValue("ground")
-	client, _, err := s.platformClient(id)
+	cli, _, err := s.platformClientFor(id)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -479,15 +483,16 @@ func (s *Server) pgPlatformChallengeList(w http.ResponseWriter, r *http.Request)
 	if limit < 1 || limit > 100 {
 		limit = 100
 	}
-	cq := ctf2.ChallengeQuery{
+	cq := platform.ChallengeQuery{
 		Page: atoiDefault(q.Get("page"), 1), Limit: limit,
 		UnsolvedOnly: q.Get("unsolved_only") == "true" || q.Get("unsolved_only") == "1",
 		Category:     q.Get("category"), Difficulty: q.Get("difficulty"),
+		Search: q.Get("search"),
 	}
-	var page ctf2.ChallengePage
+	var page platform.ChallengePage
 	if err := s.platformGateway().Do(r.Context(), id, "user_get_practice_challenges", func() error {
 		var e error
-		page, e = client.PracticeChallenges(r.Context(), ground, cq)
+		page, e = cli.ListChallenges(r.Context(), ground, cq)
 		return e
 	}); err != nil {
 		writeErr(w, 502, "拉取题目列表失败: "+platformErrCode(err))
@@ -521,28 +526,28 @@ func (s *Server) pgPlatformPullPreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "account_id / ground / challenge_ids 不能为空")
 		return
 	}
-	client, _, err := s.platformClient(req.AccountID)
+	cli, _, err := s.platformClientFor(req.AccountID)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
 	items := []map[string]any{}
 	for _, cid := range req.ChallengeIDs {
-		var ch ctf2.Challenge
+		var neutral platform.Challenge
 		if err := s.platformGateway().Do(r.Context(), req.AccountID, "user_get_practice_challenge", func() error {
 			var e error
-			ch, e = client.ChallengeDetail(r.Context(), req.Ground, cid)
+			neutral, e = cli.ChallengeDetail(r.Context(), req.Ground, cid)
 			return e
 		}); err != nil {
 			writeErr(w, 502, "拉取题目失败: "+platformErrCode(err))
 			return
 		}
-		raw, err := json.Marshal(ch)
-		if err != nil {
-			writeErr(w, 500, "序列化题目失败")
-			return
+		raw := neutral.Raw
+		if len(raw) == 0 {
+			if b, err := json.Marshal(neutral); err == nil {
+				raw = b
+			}
 		}
-		neutral := ctf2adapt.ToChallenge(ch, req.Ground)
 		res := align.Evaluate(neutral)
 		remoteKey := db.RemoteKey("ctf2", req.AccountID, "practice", req.Ground, cid)
 		if ov, ok := req.Overrides[remoteKey]; ok {
@@ -554,7 +559,7 @@ func (s *Server) pgPlatformPullPreview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		items = append(items, map[string]any{
-			"remote_key": remoteKey, "title": ch.Name, "alignment": res,
+			"remote_key": remoteKey, "title": neutral.Name, "alignment": res,
 			"status": pc.AlignmentStatus, "local_task_id": pc.LocalTaskID,
 			"submission_type": res.SubmissionType, "suite_mode": res.SuiteMode,
 		})

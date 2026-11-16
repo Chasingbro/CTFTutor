@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/artex/platform/ctf2"
 )
 
@@ -132,6 +133,9 @@ func (s *Server) downloadPlatformAttachments(ctx context.Context, taskID int64, 
 	if len(files) == 0 {
 		return nil
 	}
+	if pc.AdapterKey != "ctf2" {
+		return fmt.Errorf("%w: 该适配器不支持 ctf2 签名 URL 下载", platform.ErrCapabilityUnsupported)
+	}
 	client, _, err := s.platformClient(pc.AccountID)
 	if err != nil {
 		return err
@@ -202,6 +206,10 @@ func (s *Server) pgPlatformEnvStart(w http.ResponseWriter, r *http.Request) {
 	}
 	pc, ok := s.platformChallengeForManager(w, r)
 	if !ok {
+		return
+	}
+	if pc.AdapterKey != "ctf2" {
+		writeErr(w, 422, "该适配器不支持靶机生命周期")
 		return
 	}
 	client, _, err := s.platformClient(pc.AccountID)
@@ -350,6 +358,10 @@ func (s *Server) pgPlatformEnvExtend(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if pc.AdapterKey != "ctf2" {
+		writeErr(w, 422, "该适配器不支持靶机生命周期")
+		return
+	}
 	client, _, err := s.platformClient(pc.AccountID)
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -383,6 +395,10 @@ func (s *Server) pgPlatformEnvStop(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, "任务已派发，停止环境会使地址失效；请完成或软删重建")
 			return
 		}
+	}
+	if pc.AdapterKey != "ctf2" {
+		writeErr(w, 422, "该适配器不支持靶机生命周期")
+		return
 	}
 	client, _, err := s.platformClient(pc.AccountID)
 	if err != nil {

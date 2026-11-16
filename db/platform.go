@@ -16,6 +16,7 @@ const (
 // PlatformAccount 是 platform_accounts 的一行；凭据字段永不序列化。
 type PlatformAccount struct {
 	ID            int64     `json:"id"`
+	Platform      string    `json:"platform"`
 	Label         string    `json:"label"`
 	IdentityKind  string    `json:"identity_kind"`
 	CredentialEnc string    `json:"-"`
@@ -72,9 +73,9 @@ func (d *DB) CreatePlatformAccount(label, kind, enc, ref string, createdBy int64
 
 func (d *DB) PlatformAccountByID(id int64) (PlatformAccount, error) {
 	var a PlatformAccount
-	err := d.QueryRow(`SELECT id,label,identity_kind,credential_enc,credential_ref,status,last_error_code,created_at
+	err := d.QueryRow(`SELECT id,platform,label,identity_kind,credential_enc,credential_ref,status,last_error_code,created_at
 		FROM platform_accounts WHERE id=$1`, id).
-		Scan(&a.ID, &a.Label, &a.IdentityKind, &a.CredentialEnc, &a.CredentialRef, &a.Status, &a.LastErrorCode, &a.CreatedAt)
+		Scan(&a.ID, &a.Platform, &a.Label, &a.IdentityKind, &a.CredentialEnc, &a.CredentialRef, &a.Status, &a.LastErrorCode, &a.CreatedAt)
 	return a, err
 }
 
@@ -86,6 +87,7 @@ func (d *DB) PlatformAccountCount() (int, error) {
 
 type PlatformAccountRow struct {
 	ID            int64  `json:"id"`
+	Platform      string `json:"platform"`
 	Label         string `json:"label"`
 	IdentityKind  string `json:"identity_kind"`
 	Status        string `json:"status"`
@@ -93,7 +95,7 @@ type PlatformAccountRow struct {
 }
 
 func (d *DB) ListPlatformAccounts() ([]PlatformAccountRow, error) {
-	rows, err := d.Query(`SELECT id,label,identity_kind,status,last_error_code FROM platform_accounts ORDER BY id`)
+	rows, err := d.Query(`SELECT id,platform,label,identity_kind,status,last_error_code FROM platform_accounts ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +103,7 @@ func (d *DB) ListPlatformAccounts() ([]PlatformAccountRow, error) {
 	out := []PlatformAccountRow{}
 	for rows.Next() {
 		var r PlatformAccountRow
-		if err := rows.Scan(&r.ID, &r.Label, &r.IdentityKind, &r.Status, &r.LastErrorCode); err != nil {
+		if err := rows.Scan(&r.ID, &r.Platform, &r.Label, &r.IdentityKind, &r.Status, &r.LastErrorCode); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

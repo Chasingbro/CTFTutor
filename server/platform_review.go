@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/artex/platform/ctf2"
 )
 
@@ -131,16 +132,16 @@ func (s *Server) pgPlatformApprove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	client, _, err := s.platformClient(pc.AccountID)
+	cli, _, err := s.platformClientFor(pc.AccountID)
 	if err != nil {
 		_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: "account_unavailable"})
 		writeErr(w, 400, err.Error())
 		return
 	}
-	var res ctf2.SubmitResult
+	var res platform.SubmitResult
 	err = s.platformGateway().Do(r.Context(), pc.AccountID, "user_post_submit", func() error {
 		var e error
-		res, e = client.SubmitFlag(r.Context(), pc.PracticeGroundID, pc.ChallengeID, flag, sub.SubFlagID)
+		res, e = cli.SubmitFlag(r.Context(), pc.PracticeGroundID, pc.ChallengeID, flag, sub.SubFlagID)
 		return e
 	})
 	flag = "" // 明文不再使用
@@ -235,15 +236,15 @@ func (s *Server) pgPlatformReconcile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "平台题映射缺失")
 		return
 	}
-	client, _, err := s.platformClient(pc.AccountID)
+	cli, _, err := s.platformClientFor(pc.AccountID)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	var ch ctf2.Challenge
+	var ch platform.Challenge
 	if err := s.platformGateway().Do(r.Context(), pc.AccountID, "user_get_practice_challenge", func() error {
 		var e error
-		ch, e = client.ChallengeDetail(r.Context(), pc.PracticeGroundID, pc.ChallengeID)
+		ch, e = cli.ChallengeDetail(r.Context(), pc.PracticeGroundID, pc.ChallengeID)
 		return e
 	}); err != nil {
 		writeErr(w, 502, "重读题目失败，保持 unknown: "+platformErrCode(err))
