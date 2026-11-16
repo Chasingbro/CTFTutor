@@ -19,6 +19,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { http } from "@/lib/api";
+import { useAgentHubStore } from "@/stores/agent-hub/agent-hub-store";
 
 interface AgentHubSessionRow {
   id: number;
@@ -56,6 +57,7 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
   const [connId, setConnId] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [available, setAvailable] = React.useState(true);
+  const openDrawer = useAgentHubStore((st) => st.openDrawer);
 
   const load = React.useCallback(async () => {
     if (!visible) return;
@@ -133,9 +135,18 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge variant="outline" className="text-xs">
+                    {s.kind === "cli" ? "CLI · " : ""}
                     {sessionStatusText(s.status)}
                   </Badge>
                   {s.flag_matched ? <Badge className="bg-green-600 text-xs">✓ flag</Badge> : null}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => openDrawer({ view: "session", connectionId: s.connection_id, sessionId: s.id })}
+                  >
+                    查看
+                  </Button>
                 </div>
               </div>
             ))}
