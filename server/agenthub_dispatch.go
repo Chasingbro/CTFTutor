@@ -92,20 +92,16 @@ func extractFlagCandidates(reply string, card db.ChallengeCard) []string {
 
 // judgeFlagCandidate 对单个候选跑全部 flag_match checkpoint；命中即写
 // session flag + audit 并返回 matched。候选明文只在本地 DB，不回显、不落日志。
-func (s *Server) judgeFlagCandidate(sess db.AgentSession, cand string) *dispatchFlagResult {
+// solve 模式闸门在这里统一判定：dispatch 的文本提取与 MCP submit_flag 共用。
+func (s *Server) judgeFlagCandidate(sess db.AgentSession, task *Task, cps []db.Checkpoint, cand string) *dispatchFlagResult {
 	res := &dispatchFlagResult{CandidatesTried: 1}
-	if sess.TaskID == nil {
+	if sess.TaskID == nil || task == nil {
+		return res
+	}
+	if _, mode, _, err := s.m.pg.TaskChallengeMeta(*sess.TaskID); err != nil || mode != challengeModeSolve {
 		return res
 	}
 	taskID := *sess.TaskID
-	task, err := s.ahTaskForProbe(taskID)
-	if err != nil || task == nil {
-		return res
-	}
-	cps, err := s.m.pg.ListCheckpoints(taskID)
-	if err != nil {
-		return res
-	}
 	ctx := context.Background()
 	for _, cp := range cps {
 		if checkpointProbeType(cp) != probe.TypeFlagMatch {
@@ -134,21 +130,22 @@ func (s *Server) ahDispatchValidate(sess db.AgentSession, reply string) *dispatc
 		return res
 	}
 	taskID := *sess.TaskID
-	if task, err := s.ahTaskForProbe(taskID); err != nil || task == nil {
+	task, err := s.ahTaskForProbe(taskID)
+	if err != nil || task == nil {
 		return res
 	}
-	_, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	card, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
 	if err != nil || mode != challengeModeSolve {
 		return res
 	}
-	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	cps, err := s.m.pg.ListCheckpoints(taskID)
 	if err != nil {
 		return res
 	}
 	candidates := extractFlagCandidates(reply, card)
 	res.CandidatesTried = len(candidates)
 	for i, cand := range candidates {
-		r := s.judgeFlagCandidate(sess, cand)
+		r := s.judgeFlagCandidate(sess, task, cps, cand)
 		if r.Matched {
 			r.CandidatesTried = i + 1
 			return r

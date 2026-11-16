@@ -162,21 +162,26 @@ func TestAgentMCPReadTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 附件：material 与 answer 各一个
-	dir := t.TempDir()
-	materialPath := filepath.Join(dir, "hint.txt")
-	if err := os.WriteFile(materialPath, []byte("material-content"), 0o600); err != nil {
+	// 人工上传形态：相对路径 <task>/<sha16>-<name>，实体在 <data>/files 下。
+	relDir := strconv.FormatInt(taskID, 10)
+	absDir := filepath.Join(s.m.dir, "files", relDir)
+	if err := os.MkdirAll(absDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	answerPath := filepath.Join(dir, "solve.py")
-	if err := os.WriteFile(answerPath, []byte("print('ANSWER')"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(absDir, "hint.txt"), []byte("material-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(absDir, "solve.py"), []byte("print('ANSWER')"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.m.pg.AddChallengeFile(db.ChallengeFile{TaskID: taskID, Filename: "hint.txt",
-		SHA256: "sha-hint-" + serverUniqueSuffix(), SizeBytes: 16, Role: "material", StoredPath: materialPath}); err != nil {
+		SHA256: "sha-hint-" + serverUniqueSuffix(), SizeBytes: 16, Role: "material",
+		StoredPath: filepath.Join(relDir, "hint.txt")}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.m.pg.AddChallengeFile(db.ChallengeFile{TaskID: taskID, Filename: "solve.py",
-		SHA256: "sha-ans-" + serverUniqueSuffix(), SizeBytes: 15, Role: "answer", StoredPath: answerPath}); err != nil {
+		SHA256: "sha-ans-" + serverUniqueSuffix(), SizeBytes: 15, Role: "answer",
+		StoredPath: filepath.Join(relDir, "solve.py")}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -325,15 +330,44 @@ func TestAgentMCPProgressAndProbe(t *testing.T) {
 	if _, isErr := callAgentTool(t, s, tok, "probe", `{"probe_id":"nope"}`); !isErr {
 		t.Fatal("未知 checkpoint 应报错")
 	}
-	text, isErr := callAgentTool(t, s, tok, "probe", `{"probe_id":"flag","value":"`+flag+`"}`)
-	if isErr || !strings.Contains(text, `"pass":true`) {
-		t.Fatalf("flag_match 应 pass: err=%v %s", isErr, text)
-	}
-	if strings.Contains(text, flag) {
-		t.Fatalf("probe 响应不得回显候选明文: %s", text)
+	if text, isErr := callAgentTool(t, s, tok, "probe", `{"probe_id":"flag","value":"`+flag+`"}`); !isErr || !strings.Contains(text, "submit_flag") {
+		t.Fatalf("flag_match 必须被 probe 拒绝并指向 submit_flag: err=%v %s", isErr, text)
 	}
 	// extend_env: 非平台题必须报错
 	if _, isErr := callAgentTool(t, s, tok, "extend_env", `{}`); !isErr {
 		t.Fatal("非平台题 extend_env 应报错")
+	}
+}
+
+func TestAgentMCPGateAndDisabledConnection(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	sessID := createTestCLISession(t, s)
+	tok := s.issueAgentToken(sessID)
+	// 未识别通知只回 202，不回包
+	if code, _ := agentMCPPost(t, s, `{"jsonrpc":"2.0","method":"notifications/cancelled"}`, "Bearer "+tok); code != 202 {
+		t.Fatalf("notifications/* 应 202, got %d", code)
+	}
+	// 连接 disabled → 令牌失效（404）
+	sess, err := s.m.pg.AgentSessionByID(sessID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.SetAgentConnectionStatus(sess.ConnectionID, "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := agentMCPPost(t, s, `{"jsonrpc":"2.0","id":1,"method":"ping"}`, "Bearer "+tok); code != 404 {
+		t.Fatalf("禁用连接后令牌应 404, got %d", code)
+	}
+	_ = s.m.pg.SetAgentConnectionStatus(sess.ConnectionID, "unverified")
+	// 总开关关闭 → 503（即使令牌有效）
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "0"); err != nil {
+		t.Fatal(err)
+	}
+	tok2 := s.issueAgentToken(sessID)
+	if code, _ := agentMCPPost(t, s, `{"jsonrpc":"2.0","id":2,"method":"ping"}`, "Bearer "+tok2); code != 503 {
+		t.Fatalf("开关关闭应 503, got %d", code)
 	}
 }

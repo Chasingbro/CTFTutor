@@ -385,10 +385,14 @@ func parseAccessHosts(accessURLs []ctf2.AccessURL) (string, []scopeHost, error) 
 	return mainURL, hosts, nil
 }
 
+// errLifecycleUnsupported 表示适配器没有靶机生命周期能力（哨兵错误，供
+// HTTP 422 与 MCP 错误文案共用；不要靠字符串比较分支）。
+var errLifecycleUnsupported = errors.New("该适配器不支持靶机生命周期")
+
 // extendPlatformEnvironment 续期平台题环境并回写账本；HTTP 与 MCP 共用。
 func (s *Server) extendPlatformEnvironment(ctx context.Context, pc db.PlatformChallenge) (ctf2.Environment, error) {
 	if pc.AdapterKey != "ctf2" {
-		return ctf2.Environment{}, errors.New("该适配器不支持靶机生命周期")
+		return ctf2.Environment{}, errLifecycleUnsupported
 	}
 	client, _, err := s.platformClient(pc.AccountID)
 	if err != nil {
@@ -417,7 +421,7 @@ func (s *Server) pgPlatformEnvExtend(w http.ResponseWriter, r *http.Request) {
 	}
 	env, err := s.extendPlatformEnvironment(r.Context(), pc)
 	if err != nil {
-		if err.Error() == "该适配器不支持靶机生命周期" {
+		if errors.Is(err, errLifecycleUnsupported) {
 			writeErr(w, 422, err.Error())
 			return
 		}

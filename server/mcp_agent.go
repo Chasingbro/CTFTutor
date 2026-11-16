@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/probe"
 )
 
 // ---------- 会话级 MCP 令牌（P2） ----------
@@ -30,15 +32,23 @@ type agentTokenEntry struct {
 }
 
 // issueAgentToken 生成 32B 随机令牌（hex），登记到内存表。
+// 同一会话只保留一条有效令牌；顺带清扫已过期条目（表随会话增长，不扫会单调膨胀）。
 func (s *Server) issueAgentToken(sessionID int64) string {
 	buf := make([]byte, 32)
 	_, _ = rand.Read(buf)
 	tok := hex.EncodeToString(buf)
+	now := time.Now()
+	s.revokeAgentToken(sessionID)
 	s.agentTokensMu.Lock()
 	if s.agentTokens == nil {
 		s.agentTokens = map[string]agentTokenEntry{}
 	}
-	s.agentTokens[tok] = agentTokenEntry{sessionID: sessionID, expires: time.Now().Add(agentTokenTTL)}
+	for k, e := range s.agentTokens {
+		if now.After(e.expires) {
+			delete(s.agentTokens, k)
+		}
+	}
+	s.agentTokens[tok] = agentTokenEntry{sessionID: sessionID, expires: now.Add(agentTokenTTL)}
 	s.agentTokensMu.Unlock()
 	return tok
 }
@@ -72,10 +82,15 @@ func (s *Server) consumeAgentToken(tok string) (int64, bool) {
 	}
 	switch sess.Status {
 	case "open", "awaiting_reply":
-		return sess.ID, true
 	default:
 		return 0, false
 	}
+	// 连接被停用时，在途会话的令牌也必须立即失效（否则禁用智能体停不住它）。
+	conn, err := s.m.pg.AgentConnectionByID(sess.ConnectionID)
+	if err != nil || conn.Status == "disabled" {
+		return 0, false
+	}
+	return sess.ID, true
 }
 
 // agentMCPToolDefs 返回七工具 schema（实现在 Task 6/7）。
@@ -104,7 +119,15 @@ func agentMCPToolDefs() []map[string]any {
 
 // agentMCP 是入站 MCP 端点：会话令牌 → JSON-RPC 子集。端点已在 requireAuth
 // 按精确路径豁免（见 auth.go）。
+//
+// 角色假设：cli 会话只能由 owner 创建（ahDispatch/ahCreateSession 都走
+// requireOwner），所以 probe 的 observed/error 按管理者视图返回是安全的。
+// 将来若向教练/学员开放 CLI 派题，必须在这里按角色裁剪 observed。
 func (s *Server) agentMCP(w http.ResponseWriter, r *http.Request) {
+	if !s.agentHubEnabled() {
+		writeErr(w, 503, "agent 平台接入未启用")
+		return
+	}
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	if tok == "" {
 		writeErr(w, 401, "缺少会话令牌")
@@ -121,11 +144,12 @@ func (s *Server) agentMCP(w http.ResponseWriter, r *http.Request) {
 		Method  string          `json:"method"`
 		Params  json.RawMessage `json:"params"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&req); err != nil {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
-	if req.Method == "notifications/initialized" {
+	// JSON-RPC 通知没有响应体；未识别的通知同样只回 202。
+	if strings.HasPrefix(req.Method, "notifications/") {
 		w.WriteHeader(202)
 		return
 	}
@@ -309,12 +333,11 @@ func (s *Server) agentAttachment(sess db.AgentSession, name string) (string, boo
 	if target == nil {
 		return "附件不在白名单内: " + name, true
 	}
-	// StoredPath 来自 DB；拒绝含 .. 的相对回退，避免异常行把读取引到目录外。
-	cleanPath := filepath.Clean(target.StoredPath)
-	if strings.Contains(strings.ReplaceAll(cleanPath, "\\", "/"), "..") {
+	fullPath, err := s.resolveChallengeFilePath(target.StoredPath)
+	if err != nil {
 		return "附件路径非法", true
 	}
-	fh, err := os.Open(cleanPath)
+	fh, err := os.Open(fullPath)
 	if err != nil {
 		return "附件不可读", true
 	}
@@ -324,8 +347,29 @@ func (s *Server) agentAttachment(sess db.AgentSession, name string) (string, boo
 	if err != nil {
 		return "附件读取失败", true
 	}
+	if int64(len(data)) >= maxAttachment {
+		return "附件超过 64MB 上限，无法通过 MCP 传输", true
+	}
 	return jsonText(map[string]any{"name": target.Filename, "mime": target.Mime,
 		"size_bytes": len(data), "base64": base64.StdEncoding.EncodeToString(data)}), false
+}
+
+// resolveChallengeFilePath 与 HTTP 附件下载同源：相对路径以 <data>/files 为根，
+// 绝对路径（平台导入写入）必须仍落在该根内。任何逃逸都拒绝。
+func (s *Server) resolveChallengeFilePath(stored string) (string, error) {
+	root, err := filepath.Abs(filepath.Join(s.m.dir, "files"))
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Clean(stored)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(root, p)
+	}
+	rel, err := filepath.Rel(root, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", errors.New("附件路径越出数据目录")
+	}
+	return p, nil
 }
 
 // agentSubmitFlag 是 flag 唯一裁决通道：候选只进本地探针，响应不回显明文。
@@ -343,7 +387,15 @@ func (s *Server) agentSubmitFlag(sess db.AgentSession, args json.RawMessage) (st
 	if sess.TaskID == nil || *sess.TaskID <= 0 {
 		return "本会话未绑定题目", true
 	}
-	res := s.judgeFlagCandidate(sess, cand)
+	task, err := s.ahTaskForProbe(*sess.TaskID)
+	if err != nil || task == nil {
+		return "任务不存在", true
+	}
+	cps, err := s.m.pg.ListCheckpoints(*sess.TaskID)
+	if err != nil {
+		return "读取 checkpoint 失败", true
+	}
+	res := s.judgeFlagCandidate(sess, task, cps, cand)
 	if res.Matched {
 		_ = s.m.pg.SetAgentSessionStatus(sess.ID, "done", "")
 		return `{"verdict":"matched"}`, false
@@ -378,6 +430,9 @@ func (s *Server) agentProbe(sess db.AgentSession, args json.RawMessage) (string,
 	if cp == nil {
 		return "checkpoint 不存在: " + in.ProbeID, true
 	}
+	if checkpointProbeType(*cp) == probe.TypeFlagMatch {
+		return "flag_match 只能用 submit_flag 提交（唯一裁决通道）", true
+	}
 	task, err := s.ahTaskForProbe(taskID)
 	if err != nil || task == nil {
 		return "任务不存在", true
@@ -399,8 +454,8 @@ func (s *Server) agentReportProgress(sess db.AgentSession, args json.RawMessage)
 		return "phase 必填", true
 	}
 	note := strings.TrimSpace(in.Note)
-	if len(note) > 1000 {
-		note = note[:1000]
+	if runes := []rune(note); len(runes) > 1000 {
+		note = string(runes[:1000])
 	}
 	events, _ := json.Marshal([]map[string]any{{"name": "progress", "input": strings.TrimSpace(in.Phase)}})
 	if _, err := s.m.pg.InsertAgentTurn(sess.ID, "system", note, events, 0); err != nil {
