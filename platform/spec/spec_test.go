@@ -38,7 +38,7 @@ const minimalCTFd = `{
   "unsupported": ["list_collections", "container_lifecycle", "scoreboard"],
   "pagination": {"mode": "none"},
   "limits": {"min_interval_ms": 500, "max_page_size": 100},
-  "evidence": {"list_challenges": "GET /api/v1/challenges", "challenge_detail": "GET /api/v1/challenges/<id> 返回题面与附件", "submit_flag": "POST /api/v1/challenges/attempt"}
+  "evidence": {"list_challenges": "GET /api/v1/challenges", "challenge_detail": "GET /api/v1/challenges/<id> 返回题面与附件", "submit_flag": "POST /api/v1/challenges/attempt", "attachments": "题面 data.files 直接给出附件下载 URL，按直链下载"}
 }`
 
 func TestParseMinimalCTFdIsClean(t *testing.T) {

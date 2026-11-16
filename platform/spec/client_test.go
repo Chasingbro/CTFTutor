@@ -44,7 +44,8 @@ const ctfdLikeSpec = `{
   "limits": {"min_interval_ms": 0, "max_page_size": 100},
   "evidence": {"list_challenges": "GET /api/v1/challenges 列出全部题目",
                "challenge_detail": "GET /api/v1/challenges/<id> 返回题面",
-               "submit_flag": "POST /api/v1/challenges/attempt 提交 flag"}
+               "submit_flag": "POST /api/v1/challenges/attempt 提交 flag",
+               "attachments": "题面 data.files 直接给出附件下载 URL，按直链下载即可"}
 }`
 
 func newTestClient(t *testing.T, handler http.HandlerFunc) (*Client, *httptest.Server) {

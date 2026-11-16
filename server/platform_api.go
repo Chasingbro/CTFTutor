@@ -562,10 +562,15 @@ func (s *Server) pgPlatformPullPreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "account_id / ground / challenge_ids 不能为空")
 		return
 	}
-	cli, _, err := s.platformClientFor(req.AccountID)
+	cli, acct, err := s.platformClientFor(req.AccountID)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	adapterKey := s.adapterKeyFor(acct)
+	sourceKind := "practice"
+	if adapterKey != "ctf2" {
+		sourceKind = "collection"
 	}
 	items := []map[string]any{}
 	for _, cid := range req.ChallengeIDs {
@@ -585,11 +590,11 @@ func (s *Server) pgPlatformPullPreview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		res := align.Evaluate(neutral)
-		remoteKey := db.RemoteKey("ctf2", req.AccountID, "practice", req.Ground, cid)
+		remoteKey := db.RemoteKey(adapterKey, req.AccountID, sourceKind, req.Ground, cid)
 		if ov, ok := req.Overrides[remoteKey]; ok {
 			res = align.ApplyOverride(res, ov)
 		}
-		pc, err := s.m.pg.UpsertPlatformChallenge("ctf2", req.AccountID, "practice", req.Ground, neutral, res, raw)
+		pc, err := s.m.pg.UpsertPlatformChallenge(adapterKey, req.AccountID, sourceKind, req.Ground, neutral, res, raw)
 		if err != nil {
 			writeErr(w, 500, "写对齐账本失败: "+err.Error())
 			return

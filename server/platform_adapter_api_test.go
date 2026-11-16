@@ -104,3 +104,29 @@ func TestProbeRejectsPrivateBaseURL(t *testing.T) {
 		t.Fatalf("私网 base_url 应 400，got %d %v", code, out)
 	}
 }
+
+// 带 account_id 的体检不得覆盖 base_url（review finding 1）。
+func TestProbeRejectsBaseURLOverrideWithAccount(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("platform.enabled", "1")
+	_ = s.m.pg.SetSetting("platform.adapters_enabled", "1")
+
+	raw, _ := spec.PresetFiles()
+	id, err := s.m.pg.CreatePlatformAdapter("probe-acct-"+serverUniqueSuffix(), "体检", "custom", "custom", raw["ctfd"], 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM platform_adapters WHERE id=$1`, id) })
+
+	acctID, err := s.m.pg.CreatePlatformAccount("probe-"+serverUniqueSuffix(), "api_token", "", "env:NOPE", id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM platform_accounts WHERE id=$1`, acctID) })
+
+	code, out := do("POST", "/api/platform/adapters/"+strconv.FormatInt(id, 10)+"/probe",
+		map[string]any{"account_id": acctID, "base_url": "http://attacker.example"})
+	if code != 422 {
+		t.Fatalf("带 account_id 覆盖 base_url 必须 422，got %d %v", code, out)
+	}
+}

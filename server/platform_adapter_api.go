@@ -75,6 +75,10 @@ func (s *Server) pgCreatePlatformAdapter(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 422, "key 必填")
 		return
 	}
+	if !spec.ValidKey(req.Key) {
+		writeErr(w, 422, "key 只能是小写字母/数字/连字符，长度 2–41")
+		return
+	}
 	if req.Kind == "" {
 		req.Kind = "custom"
 	}
@@ -95,7 +99,9 @@ func (s *Server) pgCreatePlatformAdapter(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 422, err.Error())
 		return
 	}
-	_ = s.m.pg.InsertPlatformAudit("adapter_created", v.ID, "adapter", id, `{"key":"`+req.Key+`"}`)
+	if detail, err := json.Marshal(map[string]string{"key": req.Key}); err == nil {
+		_ = s.m.pg.InsertPlatformAudit("adapter_created", v.ID, "adapter", id, string(detail))
+	}
 	writeJSON(w, 200, map[string]any{"id": id})
 }
 
@@ -136,7 +142,9 @@ func (s *Server) pgUpdatePlatformAdapter(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	v, _ := viewerFrom(r)
-	_ = s.m.pg.InsertPlatformAudit("adapter_updated", v.ID, "adapter", id, `{"key":"`+ad.Key+`"}`)
+	if detail, err := json.Marshal(map[string]string{"key": ad.Key}); err == nil {
+		_ = s.m.pg.InsertPlatformAudit("adapter_updated", v.ID, "adapter", id, string(detail))
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -172,7 +180,9 @@ func (s *Server) pgDeletePlatformAdapter(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	v, _ := viewerFrom(r)
-	_ = s.m.pg.InsertPlatformAudit("adapter_deleted", v.ID, "adapter", id, `{"key":"`+ad.Key+`"}`)
+	if detail, err := json.Marshal(map[string]string{"key": ad.Key}); err == nil {
+		_ = s.m.pg.InsertPlatformAudit("adapter_deleted", v.ID, "adapter", id, string(detail))
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -225,6 +235,12 @@ func (s *Server) pgPlatformAdapterProbe(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "请求体不是合法 JSON")
 		return
 	}
+	if body.AccountID > 0 && strings.TrimSpace(body.BaseURL) != "" {
+		// 用存量账号凭据体检时，目标地址必须来自适配器配置，
+		// 否则等于把解出来的 token 送向调用方指定的任意主机。
+		writeErr(w, 422, "带 account_id 体检时 base_url 取自适配器配置，不接受覆盖")
+		return
+	}
 	creds := body.Credentials
 	if body.AccountID > 0 {
 		acct, err := s.m.pg.PlatformAccountByID(body.AccountID)
@@ -237,7 +253,7 @@ func (s *Server) pgPlatformAdapterProbe(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	cli, err := s.specClientForAdapter(ad, creds, body.BaseURL)
+	cli, err := s.specClientForAdapter(ad, creds, body.BaseURL, body.AccountID)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

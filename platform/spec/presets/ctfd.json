@@ -52,6 +52,7 @@
   "evidence": {
     "list_challenges": "CTFd 官方 REST 文档 GET /api/v1/challenges：返回 {success, data[], meta.pagination}",
     "challenge_detail": "GET /api/v1/challenges/<id>：返回 data.name/category/description/value/files",
-    "submit_flag": "POST /api/v1/challenges/attempt，body {challenge_id, submission}；data.status ∈ correct/incorrect/already_solved"
+    "submit_flag": "POST /api/v1/challenges/attempt，body {challenge_id, submission}；data.status ∈ correct/incorrect/already_solved",
+    "attachments": "CTFd 题面 data.files 直接给出文件列表与下载 URL，按题目详情里的地址直链下载"
   }
 }

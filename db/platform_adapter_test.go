@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/platform"
+	"github.com/Autumn-27/artex/platform/align"
 	"github.com/Autumn-27/artex/platform/spec"
 )
 
@@ -16,6 +18,34 @@ const customSpecV1 = `{
   "unsupported": ["list_collections", "container_lifecycle", "scoreboard"],
   "evidence": {"list_challenges": "自建平台文档 §2：GET /api/c 返回 data 数组"}
 }`
+
+// 账本必须记住适配器（review finding 2：不能硬编码 ctf2）。
+func TestUpsertWritesAdapterKeyIntoPlatformColumn(t *testing.T) {
+	d := openTestDB(t)
+	t.Cleanup(func() { d.Close() })
+
+	acctID, err := d.CreatePlatformAccount("upsert-"+uniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM platform_accounts WHERE id=$1`, acctID) })
+
+	ch := platform.Challenge{ID: "7", Name: "x"}
+	res := align.Result{Fields: map[string]align.Field{}, Status: "aligned", SuiteMode: "single", SubmissionType: "flag"}
+	pc, err := d.UpsertPlatformChallenge("ctfd", acctID, "collection", "c-1", ch, res, []byte(`{"id":"7"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM platform_challenges WHERE id=$1`, pc.ID) })
+
+	var platformCol string
+	if err := d.QueryRow(`SELECT platform FROM platform_challenges WHERE id=$1`, pc.ID).Scan(&platformCol); err != nil {
+		t.Fatal(err)
+	}
+	if platformCol != "ctfd" || pc.AdapterKey != "ctfd" {
+		t.Fatalf("platform 列/AdapterKey 未写对: %q %q", platformCol, pc.AdapterKey)
+	}
+}
 
 func TestSeedPlatformAdaptersIsIdempotent(t *testing.T) {
 	d := openTestDB(t)

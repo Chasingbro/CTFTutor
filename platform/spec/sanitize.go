@@ -49,5 +49,10 @@ func SanitizeDraft(raw []byte) (*Spec, []string, error) {
 			notes = append(notes, cap+" 无证据，已降级为 unsupported")
 		}
 	}
+	if s.Attachments != nil && utf8.RuneCountInString(strings.TrimSpace(s.Evidence["attachments"])) < 20 {
+		s.Attachments = nil
+		s.Unsupported = append(s.Unsupported, "attachments")
+		notes = append(notes, "attachments 无证据，已降级为 unsupported")
+	}
 	return s, notes, nil
 }

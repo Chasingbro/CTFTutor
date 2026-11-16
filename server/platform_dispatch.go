@@ -47,6 +47,6 @@ func (s *Server) platformClientFor(accountID int64) (platform.PlatformClient, db
 	if err != nil {
 		return nil, a, err
 	}
-	cli, err := s.specClientForAdapter(ad, creds, "")
+	cli, err := s.specClientForAdapter(ad, creds, "", a.ID)
 	return cli, a, err
 }

@@ -101,10 +101,10 @@ func (d *DB) UpsertPlatformChallenge(adapterKey string, accountID int64, sourceK
 		return existing, nil
 	}
 	var id int64
-	err = d.QueryRow(`INSERT INTO platform_challenges(account_id, practice_ground_id, challenge_id, remote_key,
+	err = d.QueryRow(`INSERT INTO platform_challenges(account_id, platform, practice_ground_id, challenge_id, remote_key,
 		raw_payload, payload_sha256, alignment, suite_mode, submission_type, alignment_status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-		accountID, collectionID, ch.ID, remoteKey, raw, hash, alignJSON, res.SuiteMode, res.SubmissionType, res.Status).Scan(&id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+		accountID, adapterKey, collectionID, ch.ID, remoteKey, raw, hash, alignJSON, res.SuiteMode, res.SubmissionType, res.Status).Scan(&id)
 	if err != nil {
 		return PlatformChallenge{}, err
 	}

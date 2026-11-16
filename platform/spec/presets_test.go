@@ -16,9 +16,6 @@ func TestPresetsAllValid(t *testing.T) {
 		}
 		// 证据闸门已由 Validate 覆盖；这里再断言 supported 能力逐条有 evidence。
 		for _, cap := range s.CapabilitiesList() {
-			if cap == "attachments" {
-				continue
-			}
 			if len([]rune(s.Evidence[cap])) < 20 {
 				t.Errorf("预设 %s 的能力 %s 缺 evidence", s.Key, cap)
 			}

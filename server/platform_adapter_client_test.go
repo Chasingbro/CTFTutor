@@ -82,11 +82,11 @@ func TestSpecClientForAdapterRejectsDisabled(t *testing.T) {
 	s := newPlatformTestServer(t)
 	raw, _ := spec.PresetFiles()
 	ad := db.PlatformAdapter{Key: "ctfd", Spec: raw["ctfd"], Status: "disabled"}
-	if _, err := s.specClientForAdapter(ad, map[string]string{"api_token": "t"}, "https://ctf.example"); err == nil {
+	if _, err := s.specClientForAdapter(ad, map[string]string{"api_token": "t"}, "https://ctf.example", 0); err == nil {
 		t.Fatal("disabled 适配器不得构造客户端")
 	}
 	ad.Status = "ok"
-	if _, err := s.specClientForAdapter(ad, map[string]string{"api_token": "t"}, "https://ctf.example"); err != nil {
+	if _, err := s.specClientForAdapter(ad, map[string]string{"api_token": "t"}, "https://ctf.example", 0); err != nil {
 		t.Fatalf("正常路径应成功: %v", err)
 	}
 }
@@ -95,7 +95,7 @@ func TestSpecClientForAdapterRejectsPrivateBaseURL(t *testing.T) {
 	s := newPlatformTestServer(t)
 	raw, _ := spec.PresetFiles()
 	ad := db.PlatformAdapter{Key: "ctfd", Spec: raw["ctfd"], Status: "ok"}
-	if _, err := s.specClientForAdapter(ad, map[string]string{"api_token": "t"}, "http://127.0.0.1:9787"); err == nil {
+	if _, err := s.specClientForAdapter(ad, map[string]string{"api_token": "t"}, "http://127.0.0.1:9787", 0); err == nil {
 		t.Fatal("私网 base_url 必须被 ValidateBaseURL 拒绝")
 	}
 }

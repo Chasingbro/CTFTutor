@@ -335,15 +335,23 @@ func (s *Spec) Validate() []error {
 		add("limits.max_page_size: 必须在 1..200")
 	}
 
-	// 证据闸门：没有文档原文摘录的能力不允许上线。
+	// 证据闸门：没有文档原文摘录的能力不允许上线（attachments 与其他能力同等对待）。
 	for cap := range s.CapabilitiesOps {
 		if utf8.RuneCountInString(strings.TrimSpace(s.Evidence[cap])) < 20 {
 			add("evidence.%s: 缺文档原文摘录（≥20 字符），该能力将被降级为 unsupported", cap)
 		}
 	}
+	if s.Attachments != nil && strings.TrimSpace(s.Attachments.Mode) != "" {
+		if utf8.RuneCountInString(strings.TrimSpace(s.Evidence["attachments"])) < 20 {
+			add("evidence.attachments: 缺文档原文摘录（≥20 字符），该能力将被降级为 unsupported")
+		}
+	}
 
 	return errs
 }
+
+// ValidKey 供 server 侧在落库前校验适配器 key 形态。
+func ValidKey(key string) bool { return keyRe.MatchString(strings.TrimSpace(key)) }
 
 func isKnownCapability(name string) bool {
 	for _, c := range Capabilities {

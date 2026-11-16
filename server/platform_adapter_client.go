@@ -47,7 +47,7 @@ func platformAllowLocalBase() bool {
 }
 
 // specClientForAdapter 用适配器行 + 解密后的凭据构造 spec.Client；不落库、不写日志。
-func (s *Server) specClientForAdapter(ad db.PlatformAdapter, creds map[string]string, baseURL string) (platform.PlatformClient, error) {
+func (s *Server) specClientForAdapter(ad db.PlatformAdapter, creds map[string]string, baseURL string, accountID int64) (platform.PlatformClient, error) {
 	if ad.Status == "disabled" {
 		return nil, fmt.Errorf("适配器 %s 已停用", ad.Key)
 	}
@@ -64,5 +64,5 @@ func (s *Server) specClientForAdapter(ad db.PlatformAdapter, creds map[string]st
 	if errs := sp.Validate(); len(errs) != 0 {
 		return nil, errs[0]
 	}
-	return spec.New(sp, creds, s.platformGateway(), ad.ID, nil), nil
+	return spec.New(sp, creds, s.platformGateway(), accountID, nil), nil
 }

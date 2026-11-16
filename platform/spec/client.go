@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -480,7 +482,20 @@ func (c *Client) OpenAttachment(ctx context.Context, ref platform.AttachmentRef)
 			return nil, platform.AttachmentMeta{}, err
 		}
 	}
-	resp, err := c.hc.Do(req)
+	if err := c.checkAttachmentTarget(target); err != nil {
+		return nil, platform.AttachmentMeta{}, err
+	}
+	var resp *http.Response
+	fetch := func() error {
+		r, e := c.hc.Do(req)
+		resp = r
+		return e
+	}
+	if c.gw != nil {
+		err = c.gw.Do(ctx, c.accountID, "spec.attachments", fetch)
+	} else {
+		err = fetch()
+	}
 	if err != nil {
 		return nil, platform.AttachmentMeta{}, err
 	}
@@ -518,11 +533,14 @@ func (c *Client) DryRun(ctx context.Context) (platform.ProbeReport, error) {
 	step := platform.ProbeStep{Capability: target, Method: op.Method, URL: op.URL, HTTPStatus: status,
 		RawSnippet: platform.Snippet(raw, 2048, c.creds)}
 	if err != nil {
-		step.Err = err.Error()
+		// 有些平台会把 token 回显在错误体里：错误文案同样要脱敏。
+		step.Err = platform.Snippet([]byte(err.Error()), 500, c.creds)
 	} else if extracted, xerr := c.extractAll(op, raw); xerr != nil {
-		step.Err = xerr.Error()
+		step.Err = platform.Snippet([]byte(xerr.Error()), 500, c.creds)
 	} else {
-		step.Extracted = extracted
+		if red, ok := redactAny(extracted, c.creds).(map[string]any); ok {
+			step.Extracted = red
+		}
 	}
 	rep.Steps = append(rep.Steps, step)
 	rep.OK = step.Err == ""
@@ -645,6 +663,56 @@ func toInt(v any) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// redactAny 递归脱敏提取值里的凭据片段（extracted 也会原样回给前端）。
+func redactAny(v any, creds map[string]string) any {
+	switch vv := v.(type) {
+	case string:
+		return platform.Snippet([]byte(vv), 0, creds)
+	case []any:
+		out := make([]any, len(vv))
+		for i := range vv {
+			out[i] = redactAny(vv[i], creds)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(vv))
+		for k, val := range vv {
+			out[k] = redactAny(val, creds)
+		}
+		return out
+	}
+	return v
+}
+
+// checkAttachmentTarget 拒绝把下载请求打到私网/回环——除非平台本身就是本机 endpoint。
+func (c *Client) checkAttachmentTarget(target string) error {
+	u, err := url.Parse(target)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("附件 URL 不合法")
+	}
+	baseHost := ""
+	if b, err := url.Parse(c.spec.BaseURL); err == nil {
+		baseHost = b.Hostname()
+	}
+	if hostIsLocal(u.Hostname()) && !hostIsLocal(baseHost) {
+		return fmt.Errorf("附件 URL 指向私网/回环地址，已拒绝")
+	}
+	return nil
+}
+
+func hostIsLocal(host string) bool {
+	if host == "" {
+		return false
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return isPrivateIP(ip) || ip.IsLinkLocalUnicast()
+	}
+	return false
 }
 
 func sha256Hex(data []byte) string {
