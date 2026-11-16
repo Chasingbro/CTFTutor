@@ -266,6 +266,7 @@ func registerPlatformAdapterRoutes(mux *http.ServeMux, s *Server) {
 	mux.HandleFunc("GET /api/platform/adapters", s.pgListPlatformAdapters)
 	mux.HandleFunc("POST /api/platform/adapters", s.pgCreatePlatformAdapter)
 	mux.HandleFunc("POST /api/platform/adapters/validate", s.pgValidatePlatformAdapter)
+	mux.HandleFunc("POST /api/platform/adapters/suggest", s.pgSuggestPlatformAdapter)
 	mux.HandleFunc("GET /api/platform/adapters/{id}", s.pgGetPlatformAdapter)
 	mux.HandleFunc("PUT /api/platform/adapters/{id}", s.pgUpdatePlatformAdapter)
 	mux.HandleFunc("DELETE /api/platform/adapters/{id}", s.pgDeletePlatformAdapter)
