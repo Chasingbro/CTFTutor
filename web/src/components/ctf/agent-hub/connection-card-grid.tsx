@@ -20,6 +20,10 @@ export interface AgentConnection {
   model: string;
   credential_hint: string;
   is_local_endpoint: boolean;
+  command: string;
+  workdir: string;
+  timeout_ms: number;
+  bypass_perms: boolean;
   status: string;
   last_error_code: string;
 }
@@ -35,7 +39,13 @@ const KIND_LABELS: Record<string, string> = {
   "openai-chat": "OpenAI 兼容",
   anthropic: "Anthropic",
   "http-template": "规则模板",
+  "claude-cli": "本机 claude（CLI）",
+  "custom-cli": "自定义命令（CLI）",
 };
+
+function isCLIKind(kind: string): boolean {
+  return kind === "claude-cli" || kind === "custom-cli";
+}
 
 interface ConnectionCardGridProps {
   onChanged: () => void;
@@ -114,7 +124,12 @@ export function ConnectionCardGrid({ onChanged, onEdit, onOpenSessions, onDispat
             <CardContent className="flex flex-col gap-2 p-4">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="truncate font-semibold text-sm">{conn.label}</div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate font-semibold text-sm">{conn.label}</span>
+                    <Badge variant="outline" className="shrink-0 px-1.5 py-0 font-normal text-[10px]">
+                      {isCLIKind(conn.adapter_kind) ? "CLI" : "API"}
+                    </Badge>
+                  </div>
                   <div className="truncate text-muted-foreground text-xs">
                     {KIND_LABELS[conn.adapter_kind] ?? conn.adapter_kind}
                     {conn.model ? ` · ${conn.model}` : ""}
@@ -125,9 +140,18 @@ export function ConnectionCardGrid({ onChanged, onEdit, onOpenSessions, onDispat
                 </Badge>
               </div>
               <div className="truncate text-muted-foreground text-xs">
-                {conn.base_url}
-                {conn.credential_hint ? ` · 凭据 **${conn.credential_hint}` : " · 凭据 ref"}
-                {conn.is_local_endpoint ? " · 本地端点" : ""}
+                {isCLIKind(conn.adapter_kind) ? (
+                  <>
+                    <span className="font-mono">{conn.command || "（未配置命令）"}</span>
+                    {conn.workdir ? ` · ${conn.workdir}` : ""}
+                  </>
+                ) : (
+                  <>
+                    {conn.base_url}
+                    {conn.credential_hint ? ` · 凭据 **${conn.credential_hint}` : " · 凭据 ref"}
+                    {conn.is_local_endpoint ? " · 本地端点" : ""}
+                  </>
+                )}
               </div>
               {conn.status === "error" && conn.last_error_code ? (
                 <div className="truncate text-destructive text-xs">最近错误：{conn.last_error_code}</div>
