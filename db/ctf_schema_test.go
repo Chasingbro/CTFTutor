@@ -216,7 +216,47 @@ func TestKBReviewRoundTrip(t *testing.T) {
 	}
 }
 
-// TestCTFTrackTemplatesSeeded 验证 A8：6 个赛道模板入库且幂等。
+// TestPlatformAdaptersSchema 覆盖平台适配层的建表与约束（2026-11-16）。
+func TestPlatformAdaptersSchema(t *testing.T) {
+	d := openTestDB(t)
+	t.Cleanup(func() { d.Close() }) // 先注册，最后执行：保证下面的删行 cleanup 在关连接之前跑
+
+	if _, err := d.Exec(`INSERT INTO platform_adapters (key, label, kind, provenance, spec)
+		VALUES ('tpl-test', 'tpl', 'custom', 'custom', '{"spec_version":1}'::jsonb)`); err != nil {
+		t.Fatalf("插入合法行失败: %v", err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM platform_adapters WHERE key = 'tpl-test'`) })
+
+	if _, err := d.Exec(`INSERT INTO platform_adapters (key, label, kind, provenance, spec)
+		VALUES ('tpl-bad', 'x', 'weird', 'custom', '{}'::jsonb)`); err == nil {
+		t.Fatal("kind 的 CHECK 未生效")
+	}
+	// provenance 有 DEFAULT 'custom'：省略该列必须成功（DEFAULT 丢了会在这里红）。
+	if _, err := d.Exec(`INSERT INTO platform_adapters (key, label, kind, spec)
+		VALUES ('tpl-default', 'x', 'custom', '{}'::jsonb)`); err != nil {
+		t.Fatalf("provenance 缺省值丢失: %v", err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM platform_adapters WHERE key = 'tpl-default'`) })
+}
+
+// TestPlatformAccountsAcceptsNewIdentityKinds 验证 platform 非空放宽与新认证方式枚举。
+func TestPlatformAccountsAcceptsNewIdentityKinds(t *testing.T) {
+	d := openTestDB(t)
+	t.Cleanup(func() { d.Close() })
+
+	for _, kind := range []string{"agent", "pat", "api_token", "cookie", "signed_key"} {
+		if _, err := d.Exec(`INSERT INTO platform_accounts (platform, label, identity_kind, credential_ref)
+			VALUES ('ctfd', 'k-' || $1, $1, 'env:NOPE')`, kind); err != nil {
+			t.Fatalf("identity_kind=%s 被拒: %v", kind, err)
+		}
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM platform_accounts WHERE platform = 'ctfd'`) })
+
+	if _, err := d.Exec(`INSERT INTO platform_accounts (platform, label, identity_kind, credential_ref)
+		VALUES ('', 'empty', 'agent', 'env:NOPE')`); err == nil {
+		t.Fatal("platform 空串必须被 CHECK 拒绝")
+	}
+}
 func TestCTFTrackTemplatesSeeded(t *testing.T) {
 	d := openTestDB(t)
 	defer d.Close()

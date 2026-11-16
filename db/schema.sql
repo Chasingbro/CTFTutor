@@ -1641,11 +1641,37 @@ CREATE INDEX IF NOT EXISTS idx_kb_steps_pack ON kb_steps(pack_id, step_no);
 -- CTF2 平台接入（D2 spec §5，2026-11-14）
 -- 7 张表：账号/账本/出站调用/提交/MCP grant/入站调用/审计。
 -- =====================================================================
+-- 平台适配器：一份 spec = 一个平台怎么调（设计稿 §5.1）。
+-- preset 由 go:embed 内置并在启动时幂等 upsert；custom 由用户生成、可改可删。
+CREATE TABLE IF NOT EXISTS platform_adapters (
+    id              BIGSERIAL PRIMARY KEY,
+    key             TEXT NOT NULL UNIQUE,
+    label           TEXT NOT NULL,
+    kind            TEXT NOT NULL CHECK (kind IN ('preset','custom')),
+    provenance      TEXT NOT NULL DEFAULT 'custom'
+                    CHECK (provenance IN ('official','opensource','reverse-engineered','custom')),
+    spec            JSONB NOT NULL,
+    capabilities    TEXT[] NOT NULL DEFAULT '{}',
+    unsupported     TEXT[] NOT NULL DEFAULT '{}',
+    status          TEXT NOT NULL DEFAULT 'unverified'
+                    CHECK (status IN ('unverified','ok','error','disabled')),
+    last_error_code TEXT NOT NULL DEFAULT '',
+    last_probe_at   TIMESTAMPTZ,
+    created_by      BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_platform_adapters_kind ON platform_adapters(kind);
+DROP TRIGGER IF EXISTS trg_platform_adapters_upd ON platform_adapters;
+CREATE TRIGGER trg_platform_adapters_upd BEFORE UPDATE ON platform_adapters
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
 CREATE TABLE IF NOT EXISTS platform_accounts (
     id             BIGSERIAL PRIMARY KEY,
-    platform       TEXT NOT NULL DEFAULT 'ctf2' CHECK (platform IN ('ctf2')),
+    platform       TEXT NOT NULL DEFAULT 'ctf2' CHECK (platform <> ''),
+    adapter_id     BIGINT REFERENCES platform_adapters(id),
     label          TEXT NOT NULL,
-    identity_kind  TEXT NOT NULL CHECK (identity_kind IN ('agent','pat')),
+    identity_kind  TEXT NOT NULL CHECK (identity_kind IN ('agent','pat','api_token','cookie','signed_key')),
     credential_enc TEXT NOT NULL DEFAULT '',
     credential_ref TEXT NOT NULL DEFAULT '',
     key_version    INT NOT NULL DEFAULT 1,
@@ -1669,7 +1695,7 @@ CREATE TABLE IF NOT EXISTS platform_challenges (
     id             BIGSERIAL PRIMARY KEY,
     account_id     BIGINT NOT NULL REFERENCES platform_accounts(id) ON DELETE CASCADE,
     platform       TEXT NOT NULL DEFAULT 'ctf2',
-    source_kind    TEXT NOT NULL DEFAULT 'practice' CHECK (source_kind IN ('practice')),
+    source_kind    TEXT NOT NULL DEFAULT 'practice' CHECK (source_kind IN ('practice','collection','arena_attempt','exercise')),
     practice_ground_id TEXT NOT NULL,
     challenge_id   TEXT NOT NULL,
     remote_key     TEXT NOT NULL UNIQUE,
@@ -1768,9 +1794,9 @@ CREATE INDEX IF NOT EXISTS idx_mcp_grant_calls_grant ON mcp_grant_calls(grant_id
 
 CREATE TABLE IF NOT EXISTS platform_audit (
     id             BIGSERIAL PRIMARY KEY,
-    event          TEXT NOT NULL CHECK (event IN ('flag_revealed','submission_result','submission_retry','manual_mark_submitted','manual_mark_failed','grant_revoked','account_disabled','circuit_break')),
+    event          TEXT NOT NULL CHECK (event IN ('flag_revealed','submission_result','submission_retry','manual_mark_submitted','manual_mark_failed','grant_revoked','account_disabled','circuit_break','agenthub_connection_disabled','agenthub_dispatch_created','agenthub_flag_matched','adapter_created','adapter_updated','adapter_deleted','adapter_probed','adapter_disabled')),
     actor_user_id  BIGINT REFERENCES users(id) ON DELETE SET NULL,
-    ref_type       TEXT NOT NULL CHECK (ref_type IN ('submission','account','grant','challenge')),
+    ref_type       TEXT NOT NULL CHECK (ref_type IN ('submission','account','grant','challenge','connection','agent_session','adapter')),
     ref_id         BIGINT NOT NULL,
     detail         JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -1805,7 +1831,74 @@ BEGIN
 END $$;
 
 -- =====================================================================
--- 线上 Agent 平台接入枢纽（AgentPlatformHub，2026-11-15）
+-- 平台适配层框架（PlatformAdapterFramework，2026-11-16）
+-- platform_adapters 建表见平台账号段之前；这里是既有约束的条件重建。
+-- 每个 DO 块都以「新值是否已存在」为幂等判据，重启重跑安全。
+-- =====================================================================
+ALTER TABLE platform_accounts ADD COLUMN IF NOT EXISTS adapter_id BIGINT REFERENCES platform_adapters(id);
+
+-- platform 的取值从 IN ('ctf2') 放宽为非空：CHECK 不能跨表引用 platform_adapters.key，
+-- key 的有效性由 adapter_id 外键 + 应用层校验保证（设计稿 §5.2）。
+DO $$
+DECLARE cur text;
+BEGIN
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conname = 'platform_accounts_platform_check';
+    IF cur IS NOT NULL AND cur NOT LIKE '%<> ''''%' THEN
+        ALTER TABLE platform_accounts DROP CONSTRAINT platform_accounts_platform_check;
+        ALTER TABLE platform_accounts ADD CONSTRAINT platform_accounts_platform_check
+            CHECK (platform <> '');
+    END IF;
+END $$;
+
+DO $$
+DECLARE cur text;
+BEGIN
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conname = 'platform_accounts_identity_kind_check';
+    IF cur IS NOT NULL AND cur NOT LIKE '%signed_key%' THEN
+        ALTER TABLE platform_accounts DROP CONSTRAINT platform_accounts_identity_kind_check;
+        ALTER TABLE platform_accounts ADD CONSTRAINT platform_accounts_identity_kind_check
+            CHECK (identity_kind IN ('agent','pat','api_token','cookie','signed_key'));
+    END IF;
+END $$;
+
+DO $$
+DECLARE cur text;
+BEGIN
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conname = 'platform_challenges_source_kind_check';
+    IF cur IS NOT NULL AND cur NOT LIKE '%arena_attempt%' THEN
+        ALTER TABLE platform_challenges DROP CONSTRAINT platform_challenges_source_kind_check;
+        ALTER TABLE platform_challenges ADD CONSTRAINT platform_challenges_source_kind_check
+            CHECK (source_kind IN ('practice','collection','arena_attempt','exercise'));
+    END IF;
+END $$;
+
+-- 适配器审计事件与引用类型；与上面的 agenthub 块相互独立，各自以自己的新值为幂等判据。
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='platform_audit'::regclass
+          AND conname='platform_audit_event_check'
+          AND pg_get_constraintdef(oid) NOT LIKE '%adapter_probed%'
+    ) THEN
+        ALTER TABLE platform_audit DROP CONSTRAINT platform_audit_event_check;
+        ALTER TABLE platform_audit ADD CONSTRAINT platform_audit_event_check
+            CHECK (event IN ('flag_revealed','submission_result','submission_retry','manual_mark_submitted','manual_mark_failed','grant_revoked','account_disabled','circuit_break','agenthub_connection_disabled','agenthub_dispatch_created','agenthub_flag_matched','adapter_created','adapter_updated','adapter_deleted','adapter_probed','adapter_disabled'));
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='platform_audit'::regclass
+          AND conname='platform_audit_ref_type_check'
+          AND pg_get_constraintdef(oid) NOT LIKE '%adapter%'
+    ) THEN
+        ALTER TABLE platform_audit DROP CONSTRAINT platform_audit_ref_type_check;
+        ALTER TABLE platform_audit ADD CONSTRAINT platform_audit_ref_type_check
+            CHECK (ref_type IN ('submission','account','grant','challenge','connection','agent_session','adapter'));
+    END IF;
+END $$;
 -- 4 张表：连接（卡片）/会话/回合镜像/出站调用流水。
 -- 凭据复用 platform/credential 同一 master.key；flag 裁决仍走本地探针。
 -- =====================================================================
