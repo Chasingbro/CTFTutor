@@ -209,9 +209,9 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 	})
 }
 
-// requireOwner 仅允许 owner 角色调用；已认证但非 owner 返回 403。
+// ownerOnly 仅允许 owner 角色调用；已认证但非 owner 返回 403。
 // 必须挂在 requireAuth 内层使用（路由级别），否则拿不到 viewer。
-func (s *Server) requireOwner(h http.HandlerFunc) http.HandlerFunc {
+func (s *Server) ownerOnly(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, ok := viewerFrom(r)
 		if !ok {
