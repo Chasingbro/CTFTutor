@@ -396,8 +396,11 @@ func (s *Server) pgUpdatePlatformAccount(w http.ResponseWriter, r *http.Request)
 			writeErr(w, 500, "凭据加密失败: "+err.Error())
 			return
 		}
-		// 新凭据写回后重置体检状态，避免旧的 http_401 一直挂着。
-		_ = s.m.pg.SetPlatformAccountCheck(id, "unverified", nil, nil, "{}", "")
+		// 新凭据写回后重置体检状态，避免旧的 http_401 一直挂着；disabled 保持不变。
+		_, _ = s.m.pg.Exec(`UPDATE platform_accounts
+			SET status = CASE WHEN status='disabled' THEN 'disabled' ELSE 'unverified' END,
+			    last_error_code = ''
+			WHERE id=$1`, id)
 	}
 	if strings.TrimSpace(req.Token) != "" {
 		box, err := s.platformBox()

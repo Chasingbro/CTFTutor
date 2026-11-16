@@ -9,6 +9,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Autumn-27/artex/platform/gateway"
 )
 
 func (s *Server) loadSubmissionForManager(w http.ResponseWriter, r *http.Request) (db.PlatformSubmission, bool) {
@@ -165,17 +166,19 @@ func (s *Server) pgPlatformApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var ae *ctf2.APIError
-	if errors.As(err, &ae) {
+	// ctf2 与 spec 适配器的错误都实现 gateway.StatusError：统一按状态码分流。
+	var se gateway.StatusError
+	if errors.As(err, &se) {
+		code := platformErrCode(err)
 		switch {
-		case ae.HTTPStatus == 401 || ae.HTTPStatus == 403:
-			_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: platformErrCode(err)})
+		case se.HTTPStatus() == 401 || se.HTTPStatus() == 403:
+			_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: code})
 			writeErr(w, 409, "平台拒绝凭据/权限，请检查账号后重试")
-		case ae.HTTPStatus == 400:
-			_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: platformErrCode(err)})
-			writeErr(w, 400, "平台拒绝该提交（字段错误），可修正后重试: "+platformErrCode(err))
+		case se.HTTPStatus() == 400:
+			_ = s.m.pg.ApplySubmitOutcome(sub.ID, db.SubmitOutcome{State: db.SubStateApproved, ErrorCode: code})
+			writeErr(w, 400, "平台拒绝该提交（字段错误），可修正后重试: "+code)
 		default:
-			s.applyRetryOutcome(w, r, sub, platformErrCode(err), ae.RetryAfterMs)
+			s.applyRetryOutcome(w, r, sub, code, se.RetryAfterMs())
 		}
 		return
 	}
