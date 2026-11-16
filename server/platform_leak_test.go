@@ -1,0 +1,67 @@
+package server
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Autumn-27/artex/platform"
+)
+
+// TestPlatformRunsHasNoURLColumn 是防未来的自己：任何人给 platform_runs 加
+// URL/请求体明文列都会立刻红（签名式认证的 query 含 sign，入库即泄漏）。
+func TestPlatformRunsHasNoURLColumn(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	rows, err := s.m.pg.Query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'platform_runs'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		switch strings.ToLower(name) {
+		case "url", "request_url", "query", "query_string", "raw_url", "body", "request_body":
+			t.Fatalf("platform_runs 不得新增 URL/请求体明文列: %s", name)
+		}
+	}
+}
+
+// TestAdapterAPIResponsesNeverContainCredentials 覆盖「凭据明文不出现在任何响应里」。
+func TestAdapterAPIResponsesNeverContainCredentials(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("platform.enabled", "1")
+	_ = s.m.pg.SetSetting("platform.adapters_enabled", "1")
+
+	// 用 credential_ref 建账号：这条路径不需要 master.key（测试进程的 keyDir 是临时目录，
+	// 而库里可能已有别的账号），但它同样能验证「响应不回显凭据指向」。
+	const marker = "LEAKTEST_TOKEN_REF"
+	code, out := do("POST", "/api/platform/accounts", map[string]any{
+		"label": "leak-" + serverUniqueSuffix(), "identity_kind": "api_token", "credential_ref": "env:" + marker,
+	})
+	if code != 200 {
+		t.Fatalf("创建账号失败: %d %v", code, out)
+	}
+	id := int64(out["id"].(float64))
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM platform_accounts WHERE id=$1`, id) })
+
+	for _, path := range []string{"/api/platform/accounts", "/api/platform/adapters"} {
+		code, body := do("GET", path, nil)
+		if code != 200 {
+			t.Fatalf("%s: %d %v", path, code, body)
+		}
+		raw := strings.TrimSpace(string(mustJSON(body)))
+		if strings.Contains(raw, marker) {
+			t.Fatalf("%s 泄漏凭据指向", path)
+		}
+	}
+}
+
+func TestSnippetRedactsEveryCredentialValue(t *testing.T) {
+	raw := []byte(`{"a":"SECRET-ONE","b":"SECRET-TWO","nested":{"c":"SECRET-ONE"}}`)
+	got := platform.Snippet(raw, 4096, map[string]string{"x": "SECRET-ONE", "y": "SECRET-TWO"})
+	if strings.Contains(got, "SECRET-ONE") || strings.Contains(got, "SECRET-TWO") {
+		t.Fatalf("脱敏不彻底: %q", got)
+	}
+}
