@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -83,14 +84,13 @@ func agentMCPToolDefs() []map[string]any {
 		return map[string]any{"type": "object", "properties": props, "required": required}
 	}
 	str := map[string]any{"type": "string"}
-	num := map[string]any{"type": "integer"}
 	return []map[string]any{
 		{"name": "get_task_brief", "description": "读取当前指派的题卡摘要、checkpoint 列表、scope 与附件名（不含 expected flag）。",
 			"inputSchema": obj(map[string]any{})},
 		{"name": "list_scope", "description": "列出本任务登记的允许出站目标（host/CIDR 与用途）。",
 			"inputSchema": obj(map[string]any{})},
-		{"name": "probe", "description": "执行确定性探针（如 port_open、flag_match）；scope 强制取本任务登记值。",
-			"inputSchema": obj(map[string]any{"kind": str, "target": str, "port": num}, "kind")},
+		{"name": "probe", "description": "运行本题一个 checkpoint 的确定性探针；scope 强制取本任务登记值，flag 类结论必须走这里或 submit_flag。",
+			"inputSchema": obj(map[string]any{"probe_id": str, "value": str}, "probe_id")},
 		{"name": "submit_flag", "description": "提交 flag 候选；裁决只由本平台探针完成，返回 matched/rejected/error。",
 			"inputSchema": obj(map[string]any{"flag": str}, "flag")},
 		{"name": "report_progress", "description": "上报当前解题阶段与一句话说明，供会话视图展示。",
@@ -189,6 +189,14 @@ func (s *Server) agentMCPCallTool(sess db.AgentSession, name string, args json.R
 			return "name 必填", true
 		}
 		return s.agentAttachment(sess, strings.TrimSpace(in.Name))
+	case "submit_flag":
+		return s.agentSubmitFlag(sess, args)
+	case "probe":
+		return s.agentProbe(sess, args)
+	case "report_progress":
+		return s.agentReportProgress(sess, args)
+	case "extend_env":
+		return s.agentExtendEnv(sess)
 	default:
 		return "未知工具: " + name, true
 	}
@@ -318,4 +326,100 @@ func (s *Server) agentAttachment(sess db.AgentSession, name string) (string, boo
 	}
 	return jsonText(map[string]any{"name": target.Filename, "mime": target.Mime,
 		"size_bytes": len(data), "base64": base64.StdEncoding.EncodeToString(data)}), false
+}
+
+// agentSubmitFlag 是 flag 唯一裁决通道：候选只进本地探针，响应不回显明文。
+func (s *Server) agentSubmitFlag(sess db.AgentSession, args json.RawMessage) (string, bool) {
+	var in struct {
+		Flag string `json:"flag"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil {
+		return "参数格式错误", true
+	}
+	cand := strings.TrimSpace(in.Flag)
+	if cand == "" || len(cand) > 512 {
+		return "flag 必填且不超过 512 字符", true
+	}
+	if sess.TaskID == nil || *sess.TaskID <= 0 {
+		return "本会话未绑定题目", true
+	}
+	res := s.judgeFlagCandidate(sess, cand)
+	if res.Matched {
+		_ = s.m.pg.SetAgentSessionStatus(sess.ID, "done", "")
+		return `{"verdict":"matched"}`, false
+	}
+	return `{"verdict":"rejected"}`, false
+}
+
+// agentProbe 复用 runCheckpoint（其内部强制注入本任务 task_scope）。
+func (s *Server) agentProbe(sess db.AgentSession, args json.RawMessage) (string, bool) {
+	var in struct {
+		ProbeID string `json:"probe_id"`
+		Value   string `json:"value"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil || strings.TrimSpace(in.ProbeID) == "" {
+		return "probe_id 必填", true
+	}
+	if sess.TaskID == nil || *sess.TaskID <= 0 {
+		return "本会话未绑定题目", true
+	}
+	taskID := *sess.TaskID
+	cps, err := s.m.pg.ListCheckpoints(taskID)
+	if err != nil {
+		return "读取 checkpoint 失败", true
+	}
+	var cp *db.Checkpoint
+	for i := range cps {
+		if cps[i].ID == in.ProbeID {
+			cp = &cps[i]
+			break
+		}
+	}
+	if cp == nil {
+		return "checkpoint 不存在: " + in.ProbeID, true
+	}
+	task, err := s.ahTaskForProbe(taskID)
+	if err != nil || task == nil {
+		return "任务不存在", true
+	}
+	run, err := s.runCheckpoint(context.Background(), task, cp, strings.TrimSpace(in.Value))
+	if err != nil {
+		return "探针执行失败", true
+	}
+	return jsonText(map[string]any{"probe_id": in.ProbeID, "pass": run.Pass,
+		"elapsed_ms": run.ElapsedMs, "observed": run.Observed, "error": run.Error}), false
+}
+
+func (s *Server) agentReportProgress(sess db.AgentSession, args json.RawMessage) (string, bool) {
+	var in struct {
+		Phase string `json:"phase"`
+		Note  string `json:"note"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil || strings.TrimSpace(in.Phase) == "" {
+		return "phase 必填", true
+	}
+	note := strings.TrimSpace(in.Note)
+	if len(note) > 1000 {
+		note = note[:1000]
+	}
+	events, _ := json.Marshal([]map[string]any{{"name": "progress", "input": strings.TrimSpace(in.Phase)}})
+	if _, err := s.m.pg.InsertAgentTurn(sess.ID, "system", note, events, 0); err != nil {
+		return "写入进展失败", true
+	}
+	return `{"ok":true}`, false
+}
+
+func (s *Server) agentExtendEnv(sess db.AgentSession) (string, bool) {
+	if sess.TaskID == nil || *sess.TaskID <= 0 {
+		return "本会话未绑定题目", true
+	}
+	pc, ok, err := s.m.pg.PlatformChallengeByTask(*sess.TaskID)
+	if err != nil || !ok {
+		return "本题不是平台题，无法续期", true
+	}
+	env, err := s.extendPlatformEnvironment(context.Background(), pc)
+	if err != nil {
+		return "续期失败: " + platformErrCode(err), true
+	}
+	return jsonText(map[string]any{"expires_at": strings.TrimSpace(env.ExpiresAt), "status": env.Status}), false
 }

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -384,6 +385,28 @@ func parseAccessHosts(accessURLs []ctf2.AccessURL) (string, []scopeHost, error) 
 	return mainURL, hosts, nil
 }
 
+// extendPlatformEnvironment 续期平台题环境并回写账本；HTTP 与 MCP 共用。
+func (s *Server) extendPlatformEnvironment(ctx context.Context, pc db.PlatformChallenge) (ctf2.Environment, error) {
+	if pc.AdapterKey != "ctf2" {
+		return ctf2.Environment{}, errors.New("该适配器不支持靶机生命周期")
+	}
+	client, _, err := s.platformClient(pc.AccountID)
+	if err != nil {
+		return ctf2.Environment{}, err
+	}
+	var env ctf2.Environment
+	if err := s.platformGateway().Do(ctx, pc.AccountID, "user_post_environment_extend", func() error {
+		var e error
+		env, e = client.EnvExtend(ctx, pc.PracticeGroundID, pc.ChallengeID)
+		return e
+	}); err != nil {
+		return ctf2.Environment{}, err
+	}
+	expires := strings.TrimSpace(env.ExpiresAt)
+	_ = s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.URLStrings(), &expires)
+	return env, nil
+}
+
 func (s *Server) pgPlatformEnvExtend(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatform(w) {
 		return
@@ -392,26 +415,15 @@ func (s *Server) pgPlatformEnvExtend(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if pc.AdapterKey != "ctf2" {
-		writeErr(w, 422, "该适配器不支持靶机生命周期")
-		return
-	}
-	client, _, err := s.platformClient(pc.AccountID)
+	env, err := s.extendPlatformEnvironment(r.Context(), pc)
 	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	var env ctf2.Environment
-	if err := s.platformGateway().Do(r.Context(), pc.AccountID, "user_post_environment_extend", func() error {
-		var e error
-		env, e = client.EnvExtend(r.Context(), pc.PracticeGroundID, pc.ChallengeID)
-		return e
-	}); err != nil {
+		if err.Error() == "该适配器不支持靶机生命周期" {
+			writeErr(w, 422, err.Error())
+			return
+		}
 		writeErr(w, 502, "续期失败: "+platformErrCode(err))
 		return
 	}
-	expires := strings.TrimSpace(env.ExpiresAt)
-	_ = s.m.pg.UpdatePlatformEnvironment(pc.ID, env.EnvironmentID, env.Status, env.URLStrings(), &expires)
 	writeJSON(w, 200, map[string]any{"environment": env})
 }
 

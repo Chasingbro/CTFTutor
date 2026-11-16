@@ -90,14 +90,51 @@ func extractFlagCandidates(reply string, card db.ChallengeCard) []string {
 	return out
 }
 
+// judgeFlagCandidate 对单个候选跑全部 flag_match checkpoint；命中即写
+// session flag + audit 并返回 matched。候选明文只在本地 DB，不回显、不落日志。
+func (s *Server) judgeFlagCandidate(sess db.AgentSession, cand string) *dispatchFlagResult {
+	res := &dispatchFlagResult{CandidatesTried: 1}
+	if sess.TaskID == nil {
+		return res
+	}
+	taskID := *sess.TaskID
+	task, err := s.ahTaskForProbe(taskID)
+	if err != nil || task == nil {
+		return res
+	}
+	cps, err := s.m.pg.ListCheckpoints(taskID)
+	if err != nil {
+		return res
+	}
+	ctx := context.Background()
+	for _, cp := range cps {
+		if checkpointProbeType(cp) != probe.TypeFlagMatch {
+			continue
+		}
+		run, err := s.runCheckpoint(ctx, task, &cp, cand)
+		if err == nil && run.Pass {
+			_ = s.m.pg.SetAgentSessionFlagMatch(sess.ID, cand, run.ResultID)
+			res.Matched = true
+			res.ProbeID = cp.ID
+			res.ProbeResultID = run.ResultID
+			auditDetail, _ := json.Marshal(map[string]any{"task_id": taskID, "probe_id": cp.ID})
+			_ = s.m.pg.InsertPlatformAudit("agenthub_flag_matched", 0, "agent_session", sess.ID, string(auditDetail))
+			return res
+		}
+	}
+	return res
+}
+
 // ahDispatchValidate 对 dispatch 会话的回复做提取与探针裁决。
 // 任一 flag_match checkpoint 通过即写 session flag 并返回 matched。
 // 其余类型 checkpoint 不在此处运行（外部 agent 无本地产物）。
 func (s *Server) ahDispatchValidate(sess db.AgentSession, reply string) *dispatchFlagResult {
 	res := &dispatchFlagResult{}
+	if sess.TaskID == nil {
+		return res
+	}
 	taskID := *sess.TaskID
-	task, err := s.ahTaskForProbe(taskID)
-	if err != nil || task == nil {
+	if task, err := s.ahTaskForProbe(taskID); err != nil || task == nil {
 		return res
 	}
 	_, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
@@ -110,29 +147,11 @@ func (s *Server) ahDispatchValidate(sess db.AgentSession, reply string) *dispatc
 	}
 	candidates := extractFlagCandidates(reply, card)
 	res.CandidatesTried = len(candidates)
-	if len(candidates) == 0 {
-		return res
-	}
-	cps, err := s.m.pg.ListCheckpoints(taskID)
-	if err != nil {
-		return res
-	}
-	ctx := context.Background()
-	for _, cp := range cps {
-		if checkpointProbeType(cp) != probe.TypeFlagMatch {
-			continue
-		}
-		for _, cand := range candidates {
-			run, err := s.runCheckpoint(ctx, task, &cp, cand)
-			if err == nil && run.Pass {
-				_ = s.m.pg.SetAgentSessionFlagMatch(sess.ID, cand, run.ResultID)
-				res.Matched = true
-				res.ProbeID = cp.ID
-				res.ProbeResultID = run.ResultID
-				auditDetail, _ := json.Marshal(map[string]any{"task_id": taskID, "probe_id": cp.ID})
-				_ = s.m.pg.InsertPlatformAudit("agenthub_flag_matched", 0, "agent_session", sess.ID, string(auditDetail))
-				return res
-			}
+	for i, cand := range candidates {
+		r := s.judgeFlagCandidate(sess, cand)
+		if r.Matched {
+			r.CandidatesTried = i + 1
+			return r
 		}
 	}
 	return res

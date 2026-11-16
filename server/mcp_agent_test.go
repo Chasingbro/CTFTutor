@@ -228,3 +228,112 @@ func TestAgentMCPReadTools(t *testing.T) {
 		t.Fatal("名单外附件必须拒绝")
 	}
 }
+
+func TestAgentMCPSubmitFlag(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	const flag = "flag{mcp-test}"
+	taskIDStr := seedChallenge(t, s, seedOpts{
+		Mode: "solve",
+		Card: db.ChallengeCard{Category: "web", FlagHash: dispatchFlagSHA(flag), FlagRegex: `flag\{[^}]+\}`},
+		Checkpoints: []db.Checkpoint{{
+			ID: "flag", Title: "提交 flag", Weight: 1,
+			Probe: probeJSON(map[string]any{"id": "flag", "type": "flag_match",
+				"spec": map[string]any{"expected_sha256": dispatchFlagSHA(flag)}}),
+		}},
+	})
+	taskID, _ := strconv.ParseInt(taskIDStr, 10, 64)
+	connID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: "mcp-sub-" + serverUniqueSuffix(), AdapterKind: "custom-cli", Command: "echo hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	sessID, err := s.m.pg.CreateAgentSession(connID, taskID, "cli", "裁决", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := s.issueAgentToken(sessID)
+
+	text, isErr := callAgentTool(t, s, tok, "submit_flag", `{"flag":"flag{wrong}"}`)
+	if isErr || !strings.Contains(text, "rejected") {
+		t.Fatalf("错 flag 应 rejected: err=%v %s", isErr, text)
+	}
+	if st := s.ahSessionStatus(sessID); st != "open" {
+		t.Fatalf("错 flag 后会话应 open, got %s", st)
+	}
+	text, isErr = callAgentTool(t, s, tok, "submit_flag", `{"flag":"`+flag+`"}`)
+	if isErr || !strings.Contains(text, "matched") {
+		t.Fatalf("正 flag 应 matched: err=%v %s", isErr, text)
+	}
+	if strings.Contains(text, flag) {
+		t.Fatalf("响应不得回显候选明文: %s", text)
+	}
+	if st := s.ahSessionStatus(sessID); st != "done" {
+		t.Fatalf("matched 后会话应 done, got %s", st)
+	}
+	// done 后令牌失效
+	if code, _ := agentMCPPost(t, s, `{"jsonrpc":"2.0","id":1,"method":"ping"}`, "Bearer "+tok); code != 404 {
+		t.Fatalf("done 后令牌应 404, got %d", code)
+	}
+	// 空 flag
+	tok2 := s.issueAgentToken(sessID)
+	_ = s.m.pg.SetAgentSessionStatus(sessID, "open", "")
+	if _, isErr := callAgentTool(t, s, tok2, "submit_flag", `{"flag":"  "}`); !isErr {
+		t.Fatal("空 flag 应报错")
+	}
+}
+
+func TestAgentMCPProgressAndProbe(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	const flag = "flag{probe-test}"
+	taskIDStr := seedChallenge(t, s, seedOpts{
+		Mode: "solve",
+		Card: db.ChallengeCard{Category: "web", FlagHash: dispatchFlagSHA(flag)},
+		Checkpoints: []db.Checkpoint{{
+			ID: "flag", Title: "提交 flag", Weight: 1,
+			Probe: probeJSON(map[string]any{"id": "flag", "type": "flag_match",
+				"spec": map[string]any{"expected_sha256": dispatchFlagSHA(flag)}}),
+		}},
+	})
+	taskID, _ := strconv.ParseInt(taskIDStr, 10, 64)
+	connID, _ := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: "mcp-prog-" + serverUniqueSuffix(), AdapterKind: "custom-cli", Command: "echo hi"})
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	sessID, _ := s.m.pg.CreateAgentSession(connID, taskID, "cli", "进展", "", 0)
+	tok := s.issueAgentToken(sessID)
+
+	if text, isErr := callAgentTool(t, s, tok, "report_progress", `{"phase":"recon","note":"扫描端口"}`); isErr {
+		t.Fatalf("report_progress 失败: %s", text)
+	}
+	turns, _ := s.m.pg.ListAgentTurns(sessID, 0, 50)
+	found := false
+	for _, tr := range turns {
+		if tr.Role == "system" && strings.Contains(tr.Content, "扫描端口") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("进展未落成 system 回合")
+	}
+	// probe: 未知 checkpoint 报错；flag_match 走探针但不回显明文
+	if _, isErr := callAgentTool(t, s, tok, "probe", `{"probe_id":"nope"}`); !isErr {
+		t.Fatal("未知 checkpoint 应报错")
+	}
+	text, isErr := callAgentTool(t, s, tok, "probe", `{"probe_id":"flag","value":"`+flag+`"}`)
+	if isErr || !strings.Contains(text, `"pass":true`) {
+		t.Fatalf("flag_match 应 pass: err=%v %s", isErr, text)
+	}
+	if strings.Contains(text, flag) {
+		t.Fatalf("probe 响应不得回显候选明文: %s", text)
+	}
+	// extend_env: 非平台题必须报错
+	if _, isErr := callAgentTool(t, s, tok, "extend_env", `{}`); !isErr {
+		t.Fatal("非平台题 extend_env 应报错")
+	}
+}
