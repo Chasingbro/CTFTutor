@@ -47,3 +47,11 @@ problem 关键字段：`id`、`title`、`type_label`、`content`、`rating`、`a
 
 - GZCTF `POST /api/tokens` 的 `[RequireAdmin]` 对选手态的影响：未实测（需要自建实例 + 管理员）。
 - BUUCTF 验证码形态、ctfshow 可达性：未做任何登录尝试（合规边界）。
+
+## 附：本机 CTFd 端到端（Task 19）状态
+
+- `docker pull ctfd/ctfd:latest` 在本机连续 7 分钟停在 `Pulling fs layer`（dockerd 未走 7897 代理），
+  已停止拉取，容器未创建。
+- 替代验证：`platform/spec/presets_e2e_test.go` 用**内嵌 ctfd 预设**对 httptest 假 CTFd 跑通
+  「列表 → 详情 → 提交 → 附件（带 Token 头）」全链路，证明预设与解释器可用；
+  真实 CTFd 的字段差异仍待有镜像后补测（需要给 Docker Desktop 配代理或手动 pull 一次）。
