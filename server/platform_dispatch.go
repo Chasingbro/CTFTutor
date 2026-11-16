@@ -5,7 +5,6 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/ctf2"
 	"github.com/Autumn-27/artex/platform/ctf2adapt"
 )
 
@@ -18,28 +17,36 @@ func (s *Server) adapterKeyFor(a db.PlatformAccount) string {
 	return a.Platform
 }
 
-// clientForAdapterKey 按 adapter key 包装客户端。P0 只有 ctf2；
-// P1 的 Task 13 在此接上 spec.Client 并替换形参。
-func (s *Server) clientForAdapterKey(key string, c *ctf2.Client) (platform.PlatformClient, error) {
-	if key == "" {
-		key = "ctf2"
-	}
-	if key != "ctf2" {
-		return nil, fmt.Errorf("%w: 适配器 %s 尚未启用", platform.ErrCapabilityUnsupported, key)
-	}
-	if c == nil {
-		return nil, fmt.Errorf("%w: ctf2 客户端未就绪", platform.ErrCapabilityUnsupported)
-	}
-	return ctf2adapt.New(c), nil
-}
-
-// platformClientFor 是 s.platformClient 的中立化版本：同一套凭据解析，
-// 出站数据路径一律走它；同时返回账号供调用方做适配器能力判定。
-func (s *Server) platformClientFor(accountID int64) (platform.PlatformClient, db.PlatformAccount, error) {
+// ctf2ClientFor 是 ctf2 专用路径：凭据解析与 typed 客户端构造沿用 D2 原逻辑。
+func (s *Server) ctf2ClientFor(accountID int64) (platform.PlatformClient, db.PlatformAccount, error) {
 	c, a, err := s.platformClient(accountID)
 	if err != nil {
 		return nil, a, err
 	}
-	cli, err := s.clientForAdapterKey(s.adapterKeyFor(a), c)
+	return ctf2adapt.New(c), a, nil
+}
+
+// platformClientFor 是出站数据路径的唯一入口：按账号所属 adapter 分派。
+func (s *Server) platformClientFor(accountID int64) (platform.PlatformClient, db.PlatformAccount, error) {
+	a, err := s.m.pg.PlatformAccountByID(accountID)
+	if err != nil {
+		return nil, a, err
+	}
+	if a.Status == "disabled" {
+		return nil, a, errPlatformDisabled
+	}
+	key := s.adapterKeyFor(a)
+	if key == "ctf2" {
+		return s.ctf2ClientFor(accountID)
+	}
+	ad, err := s.m.pg.PlatformAdapterByKey(key)
+	if err != nil {
+		return nil, a, fmt.Errorf("适配器 %s 不可用: %w", key, err)
+	}
+	creds, err := s.credsForAccount(a)
+	if err != nil {
+		return nil, a, err
+	}
+	cli, err := s.specClientForAdapter(ad, creds, "")
 	return cli, a, err
 }

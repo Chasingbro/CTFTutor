@@ -17,6 +17,7 @@ const (
 type PlatformAccount struct {
 	ID            int64     `json:"id"`
 	Platform      string    `json:"platform"`
+	AdapterID     int64     `json:"adapter_id"`
 	Label         string    `json:"label"`
 	IdentityKind  string    `json:"identity_kind"`
 	CredentialEnc string    `json:"-"`
@@ -64,18 +65,21 @@ type PlatformSubmission struct {
 	LastErrorCode     string `json:"last_error_code"`
 }
 
-func (d *DB) CreatePlatformAccount(label, kind, enc, ref string, createdBy int64) (int64, error) {
+func (d *DB) CreatePlatformAccount(label, kind, enc, ref string, adapterID, createdBy int64) (int64, error) {
 	var id int64
-	err := d.QueryRow(`INSERT INTO platform_accounts(label, identity_kind, credential_enc, credential_ref, created_by)
-		VALUES ($1,$2,$3,$4,NULLIF($5,0)) RETURNING id`, label, kind, enc, ref, createdBy).Scan(&id)
+	// platform 列由适配器反查得到（ctf2 兜底），保证与 adapter_id 一致。
+	err := d.QueryRow(`INSERT INTO platform_accounts(label, identity_kind, credential_enc, credential_ref, adapter_id, platform, created_by)
+		VALUES ($1,$2,$3,$4,NULLIF($5,0),
+		        COALESCE((SELECT key FROM platform_adapters WHERE id=NULLIF($5,0)), 'ctf2'),
+		        NULLIF($6,0)) RETURNING id`, label, kind, enc, ref, adapterID, createdBy).Scan(&id)
 	return id, err
 }
 
 func (d *DB) PlatformAccountByID(id int64) (PlatformAccount, error) {
 	var a PlatformAccount
-	err := d.QueryRow(`SELECT id,platform,label,identity_kind,credential_enc,credential_ref,status,last_error_code,created_at
+	err := d.QueryRow(`SELECT id,platform,COALESCE(adapter_id,0),label,identity_kind,credential_enc,credential_ref,status,last_error_code,created_at
 		FROM platform_accounts WHERE id=$1`, id).
-		Scan(&a.ID, &a.Platform, &a.Label, &a.IdentityKind, &a.CredentialEnc, &a.CredentialRef, &a.Status, &a.LastErrorCode, &a.CreatedAt)
+		Scan(&a.ID, &a.Platform, &a.AdapterID, &a.Label, &a.IdentityKind, &a.CredentialEnc, &a.CredentialRef, &a.Status, &a.LastErrorCode, &a.CreatedAt)
 	return a, err
 }
 

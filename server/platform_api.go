@@ -15,6 +15,7 @@ import (
 	"github.com/Autumn-27/artex/platform/credential"
 	"github.com/Autumn-27/artex/platform/ctf2"
 	"github.com/Autumn-27/artex/platform/gateway"
+	"github.com/Autumn-27/artex/platform/spec"
 )
 
 // ---------- 功能开关（settings 直读 + 环境变量覆盖，spec §15） ----------
@@ -107,12 +108,13 @@ func (s *Server) platformBaseURL() string {
 func (s *Server) platformToken(a db.PlatformAccount) (string, error) {
 	var tok string
 	if strings.TrimSpace(a.CredentialEnc) != "" {
-		box, err := s.platformBox()
+		creds, err := s.credsForAccount(a)
 		if err != nil {
 			return "", err
 		}
-		if tok, err = box.Decrypt(a.CredentialEnc); err != nil {
-			return "", err
+		tok = strings.TrimSpace(creds["api_token"])
+		if tok == "" {
+			return "", errPlatformNoCredential
 		}
 	} else {
 		ref := strings.TrimSpace(a.CredentialRef)
@@ -220,10 +222,12 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		Label         string `json:"label"`
-		IdentityKind  string `json:"identity_kind"`
-		Token         string `json:"token"`
-		CredentialRef string `json:"credential_ref"`
+		Label         string            `json:"label"`
+		AdapterKey    string            `json:"adapter_key"`
+		IdentityKind  string            `json:"identity_kind"`
+		Token         string            `json:"token"`
+		Credentials   map[string]string `json:"credentials"`
+		CredentialRef string            `json:"credential_ref"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "请求格式错误")
@@ -234,34 +238,66 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "label 不能为空")
 		return
 	}
-	if req.IdentityKind != "agent" && req.IdentityKind != "pat" {
-		writeErr(w, 400, "identity_kind 只能是 agent/pat")
+	if req.AdapterKey == "" {
+		req.AdapterKey = "ctf2"
+	}
+	if req.IdentityKind == "" {
+		req.IdentityKind = "agent"
+	}
+	switch req.IdentityKind {
+	case "agent", "pat", "api_token", "cookie", "signed_key":
+	default:
+		writeErr(w, 400, "identity_kind 不支持: "+req.IdentityKind)
+		return
+	}
+	ad, err := s.m.pg.PlatformAdapterByKey(req.AdapterKey)
+	if err != nil {
+		writeErr(w, 422, "未知适配器: "+req.AdapterKey)
 		return
 	}
 	enc, ref := "", strings.TrimSpace(req.CredentialRef)
 	if ref == "" {
-		if strings.TrimSpace(req.Token) == "" {
-			writeErr(w, 400, "token 与 credential_ref 至少提供一个")
-			return
-		}
-		box, err := s.platformBox()
-		if err != nil {
-			writeErr(w, 500, "凭据加密失败: "+err.Error())
-			return
-		}
-		enc, err = box.Encrypt(strings.TrimSpace(req.Token))
-		if err != nil {
-			writeErr(w, 500, "凭据加密失败: "+err.Error())
+		creds := req.Credentials
+		if len(creds) == 0 && strings.TrimSpace(req.Token) != "" {
+			// 存量单 token 入口：保持原存储形态（密文解出来就是 token），
+			// D2 的既有账号与测试依赖这个格式。
+			box, err := s.platformBox()
+			if err != nil {
+				writeErr(w, 500, "凭据加密失败: "+err.Error())
+				return
+			}
+			if enc, err = box.Encrypt(strings.TrimSpace(req.Token)); err != nil {
+				writeErr(w, 500, "凭据加密失败: "+err.Error())
+				return
+			}
+		} else if len(creds) > 0 {
+			if sp, perr := spec.Parse(ad.Spec); perr == nil {
+				for _, f := range sp.Auth.CredentialFields {
+					if f.RequiredWhen != "" {
+						continue // 条件必填由认证器在使用时校验
+					}
+					if strings.TrimSpace(creds[f.Name]) == "" {
+						writeErr(w, 422, "缺少凭据字段: "+f.Name)
+						return
+					}
+				}
+			}
+			if enc, err = s.encodeCredentials(creds); err != nil {
+				writeErr(w, 500, "凭据加密失败: "+err.Error())
+				return
+			}
+		} else {
+			writeErr(w, 400, "credentials 与 credential_ref 至少提供一个")
 			return
 		}
 	}
 	v, _ := viewerFrom(r)
-	id, err := s.m.pg.CreatePlatformAccount(req.Label, req.IdentityKind, enc, ref, v.ID)
+	id, err := s.m.pg.CreatePlatformAccount(req.Label, req.IdentityKind, enc, ref, ad.ID, v.ID)
 	if err != nil {
 		writeErr(w, 400, "创建失败: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"id": id, "configured": true})
+	writeJSON(w, 200, map[string]any{"id": id, "adapter_key": req.AdapterKey, "configured": true})
 }
 
 func (s *Server) pgUpdatePlatformAccount(w http.ResponseWriter, r *http.Request) {
@@ -592,6 +628,7 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mcp/grants", s.pgCreateMCPGrant)
 	mux.HandleFunc("POST /api/mcp/grants/{id}/revoke", s.pgRevokeMCPGrant)
 	mux.HandleFunc("POST /api/platform/mcp", s.pgPlatformMCP)
+	registerPlatformAdapterRoutes(mux, s)
 }
 
 // 平台模块错误（不来自平台 API 的本地错误）。
