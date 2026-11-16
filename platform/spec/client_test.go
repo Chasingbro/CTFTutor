@@ -164,3 +164,28 @@ func TestVarsNeverContainSecret(t *testing.T) {
 }
 
 var _ = json.Marshal
+
+// NSSCTF Arena 协议：current 返回单个 attempt 对象，字段嵌在 problem 下。
+func TestSingleObjectItemsAndNestedItemMap(t *testing.T) {
+	cli, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":200,"data":{"attempt":{"id":100,
+			"problem":{"title":"x","type_label":"Web","rating":1500}}}}`))
+	})
+	op := cli.spec.CapabilitiesOps["list_challenges"]
+	op.URL = "{{base_url}}/api/v1/challenges"
+	op.Envelope = &Envelope{OKPath: "$.code == 200"}
+	op.Extract = map[string]string{"items": "$.data.attempt"}
+	op.ItemMap = map[string]string{"id": "id", "name": "problem.title", "category": "problem.type_label", "points": "problem.rating"}
+
+	page, err := cli.ListChallenges(context.Background(), "", platform.ChallengeQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("单对象必须包成单元素列表: %+v", page.Items)
+	}
+	got := page.Items[0]
+	if got.ID != "100" || got.Name != "x" || got.Category != "Web" || got.Points != 1500 {
+		t.Fatalf("嵌套 item_map 映射错误: %+v", got)
+	}
+}

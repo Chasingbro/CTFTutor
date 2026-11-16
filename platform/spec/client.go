@@ -238,9 +238,10 @@ func (c *Client) envelopeRoot(op *Op, payload []byte) (any, error) {
 	}
 	if op.Envelope != nil {
 		if op.Envelope.OKPath != "" {
-			v, found := tpl.JSONPathGet(obj, op.Envelope.OKPath)
-			if !found {
-				return nil, fmt.Errorf("envelope.ok_path 取不到: %s", op.Envelope.OKPath)
+			// ok_path 同时支持纯 JSONPath 与比较式（如 NSSCTF 的 "$.code == 200"）。
+			v, err := tpl.Extract(obj, op.Envelope.OKPath)
+			if err != nil {
+				return nil, fmt.Errorf("envelope.ok_path 提取失败: %w", err)
 			}
 			if !truthy(v) {
 				return nil, &APIError{HTTPStatusVal: 200, Code: "platform_rejected",
@@ -556,7 +557,7 @@ func (c *Client) extractAll(op *Op, payload []byte) (map[string]any, error) {
 }
 
 func collectionsFrom(v any, itemMap map[string]string) []platform.Collection {
-	arr, ok := v.([]any)
+	arr, ok := asItemList(v)
 	if !ok {
 		return nil
 	}
@@ -575,7 +576,7 @@ func collectionsFrom(v any, itemMap map[string]string) []platform.Collection {
 }
 
 func challengesFrom(v any, collectionID string, itemMap map[string]string) []platform.Challenge {
-	arr, ok := v.([]any)
+	arr, ok := asItemList(v)
 	if !ok {
 		return nil
 	}
@@ -629,12 +630,38 @@ func pickAny(m map[string]any, neutral string, im map[string]string) any {
 	if s, ok := im[neutral]; ok && s != "" {
 		src = s
 	}
-	return m[src]
+	if v, ok := m[src]; ok {
+		return v
+	}
+	// 嵌套字段（如 NSSCTF 的 problem.title）用相对 JSONPath 取值。
+	if strings.Contains(src, ".") || strings.Contains(src, "[") {
+		if v, ok := tpl.JSONPathGet(m, "$."+src); ok {
+			return v
+		}
+	}
+	return nil
+}
+
+// asItemList 接受数组或单对象：有些协议（NSSCTF Arena）一次只返回一条记录。
+func asItemList(v any) ([]any, bool) {
+	switch vv := v.(type) {
+	case []any:
+		return vv, true
+	case map[string]any:
+		if len(vv) == 0 {
+			return nil, true
+		}
+		return []any{vv}, true
+	}
+	return nil, false
 }
 
 func attachmentsFrom(v any) []platform.AttachmentRef {
-	arr, ok := v.([]any)
-	if !ok {
+	arr, ok := asItemList(v)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	if m, isMap := v.(map[string]any); isMap && len(m) == 0 {
 		return nil
 	}
 	out := make([]platform.AttachmentRef, 0, len(arr))

@@ -3,50 +3,92 @@
   "key": "nssctf-arena",
   "label": "NSSCTF Arena（官方 agent 通道）",
   "provenance": "official",
-  "base_url": "",
+  "base_url": "https://www.nssctf.cn/api",
   "auth": {
-    "mode": "custom-header",
-    "header": "Authentication",
-    "credential_fields": [{ "name": "agent_token", "label": "Agent Token", "secret": true }]
+    "mode": "bearer",
+    "header": "Authorization",
+    "credential_fields": [
+      {
+        "name": "agent_token",
+        "label": "Agent Token",
+        "secret": true
+      }
+    ]
   },
   "capabilities": {
-    "list_collections": {
-      "method": "GET",
-      "url": "{{base_url}}/api/arena/list",
-      "extract": { "items": "$.data" },
-      "item_map": { "id": "id", "name": "title" }
-    },
+    "list_collections": null,
     "list_challenges": {
       "method": "GET",
-      "url": "{{base_url}}/api/arena/{{collection_id}}/problems",
-      "extract": { "items": "$.data" },
-      "item_map": { "id": "id", "name": "title", "category": "category", "points": "score" }
+      "url": "{{base_url}}/skill/agent/arena/current/",
+      "envelope": {
+        "ok_path": "$.code == 200"
+      },
+      "extract": {
+        "items": "$.data.attempt"
+      },
+      "item_map": {
+        "id": "id",
+        "name": "problem.title",
+        "category": "problem.type_label",
+        "points": "problem.rating"
+      }
     },
     "challenge_detail": {
       "method": "GET",
-      "url": "{{base_url}}/api/problem/get",
-      "query": { "id": "{{challenge_id}}" },
-      "extract": { "id": "$.data.id", "name": "$.data.title", "description": "$.data.content",
-                   "category": "$.data.category", "points": "$.data.score" }
+      "url": "{{base_url}}/skill/agent/arena/attempt/{{challenge_id}}/",
+      "envelope": {
+        "ok_path": "$.code == 200"
+      },
+      "extract": {
+        "id": "$.data.id",
+        "name": "$.data.problem.title",
+        "description": "$.data.problem.content",
+        "category": "$.data.problem.type_label",
+        "points": "$.data.problem.rating",
+        "attachments": "$.data.problem.annex"
+      }
     },
-    "attachments": null,
+    "attachments": {
+      "mode": "direct_url",
+      "auth": "none",
+      "op": null
+    },
     "submit_flag": {
       "method": "POST",
-      "url": "{{base_url}}/api/problem/submit",
-      "headers": { "Content-Type": "application/json" },
-      "body": "{\"id\": {{challenge_id_json}}, \"flag\": {{flag_json}}}",
-      "extract": { "accepted": "$.code == 200", "message": "$.msg" },
-      "error_map": { "401": "credential_invalid", "429": "rate_limited" }
+      "url": "{{base_url}}/skill/agent/arena/attempt/{{challenge_id}}/submit/",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"flag\": {{flag_json}}}",
+      "envelope": {
+        "ok_path": "$.code == 200"
+      },
+      "extract": {
+        "accepted": "$.data.correct"
+      },
+      "error_map": {
+        "401": "credential_invalid",
+        "429": "rate_limited"
+      }
     }
   },
-  "unsupported": ["attachments", "container_lifecycle", "scoreboard"],
-  "pagination": { "mode": "none" },
-  "limits": { "min_interval_ms": 500, "max_page_size": 100 },
-  "terms_note": "NSSCTF 明示允许 agent 接入（Skill Hub / 开放 API）；token 需在平台自助生成或申请，具体入口见 Task 20 实测记录。",
+  "unsupported": [
+    "list_collections",
+    "container_lifecycle",
+    "scoreboard"
+  ],
+  "pagination": {
+    "mode": "none"
+  },
+  "limits": {
+    "min_interval_ms": 500,
+    "max_page_size": 100
+  },
+  "terms_note": "NSSCTF 官方 Agent Arena 协议（Authorization: Bearer nss_agent_*）：无题目列表接口，list_challenges 读的是「当前进行中的 attempt」；领题用 POST /skill/agent/arena/next/（会改变状态，本适配器不代提交，需在平台侧或 agent 侧领取）。",
   "evidence": {
-    "list_collections": "NSSCTF 开放 API 文档（/user/range/api）：Arena 列表返回 {code,data[]}，含 id/title",
-    "list_challenges": "Arena 题目按场次组织：/api/arena/{arena_id}/problems 返回题目数组（id/title/category/score）",
-    "challenge_detail": "GET /api/problem/get?id=<id> 返回题面（data.title/content/category/score）",
-    "submit_flag": "POST /api/problem/submit，body {id, flag}，响应 code=200 表示提交被接受"
+    "list_challenges": "NSSCTF Agent Arena API 文档：GET /skill/agent/arena/current/ 返回 {code,data:{attempt,agent}}，attempt 为 null 表示当前无题",
+    "challenge_detail": "GET /skill/agent/arena/attempt/{attempt_id}/ 返回 attempt 与 problem（title/content/type_label/rating/annex）",
+    "attachments": "problem.annex 给出 {name,size,url}，url 为后端控制有效期的附件直链",
+    "submit_flag": "POST /skill/agent/arena/attempt/{attempt_id}/submit/，body {flag}，响应 data.correct 表示提交是否正确"
   }
 }
