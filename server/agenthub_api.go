@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/Autumn-27/artex/agenthub"
@@ -165,6 +167,47 @@ type agentHubConnReq struct {
 	CredentialRef   string          `json:"credential_ref"`
 	IsLocalEndpoint bool            `json:"is_local_endpoint"`
 	Template        json.RawMessage `json:"template"`
+	Command         string          `json:"command"`
+	Workdir         string          `json:"workdir"`
+	EnvJSON         string          `json:"env_json"`
+	TimeoutMs       int             `json:"timeout_ms"`
+	BypassPerms     *bool           `json:"bypass_perms"`
+}
+
+// isCLIKind 是 Task 3 落地前的过渡判定；届时换成 cli.IsCLIKind。
+func isCLIKind(kind string) bool {
+	return kind == agenthub.KindClaudeCLI || kind == agenthub.KindCustomCLI
+}
+
+// validateCLIConnReq 校验 CLI 型连接：command 空格分词后 argv 直构（不经
+// shell），所以引号与带空格参数一律拒绝；可执行性在注册期就验（LookPath）。
+func validateCLIConnReq(command, envJSON string, timeoutMs int) error {
+	cmd := strings.TrimSpace(command)
+	if cmd == "" {
+		return errors.New("CLI 型必须填 command")
+	}
+	if strings.ContainsAny(cmd, "\"'") {
+		return errors.New("command 不支持引号参数（空格分词、argv 直构）")
+	}
+	fields := strings.Fields(cmd)
+	if _, err := exec.LookPath(fields[0]); err != nil {
+		return fmt.Errorf("命令不可执行: %s", fields[0])
+	}
+	if strings.TrimSpace(envJSON) != "" {
+		var env map[string]string
+		if err := json.Unmarshal([]byte(envJSON), &env); err != nil {
+			return errors.New("env_json 必须是字符串键值对象")
+		}
+		for k, v := range env {
+			if len(v) > 512 {
+				return fmt.Errorf("env_json 值过长: %s", k)
+			}
+		}
+	}
+	if timeoutMs < 0 || timeoutMs > 86400000 {
+		return errors.New("timeout_ms 超出范围（0–86400000）")
+	}
+	return nil
 }
 
 func (s *Server) ahCreateConnection(w http.ResponseWriter, r *http.Request) {
@@ -181,8 +224,28 @@ func (s *Server) ahCreateConnection(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "label 不能为空")
 		return
 	}
-	if !agenthub.KnownKind(req.AdapterKind) {
-		writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template")
+	cli := isCLIKind(req.AdapterKind)
+	if !agenthub.KnownKind(req.AdapterKind) && !cli {
+		writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template/claude-cli/custom-cli")
+		return
+	}
+	if cli {
+		if err := validateCLIConnReq(req.Command, req.EnvJSON, req.TimeoutMs); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		v, _ := viewerFrom(r)
+		timeout := req.TimeoutMs
+		id, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+			Label: label, AdapterKind: req.AdapterKind, Command: strings.TrimSpace(req.Command),
+			Workdir: strings.TrimSpace(req.Workdir), EnvJSON: strings.TrimSpace(req.EnvJSON),
+			TimeoutMs: &timeout, BypassPerms: req.BypassPerms, CreatedBy: v.ID,
+		})
+		if err != nil {
+			writeErr(w, 400, "创建失败: "+err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"id": id})
 		return
 	}
 	if err := validateAgentHubBaseURL(req.BaseURL, req.IsLocalEndpoint); err != nil {
@@ -255,11 +318,42 @@ func (s *Server) ahUpdateConnection(w http.ResponseWriter, r *http.Request) {
 		label = strings.TrimSpace(req.Label)
 	}
 	if req.AdapterKind != "" {
-		if !agenthub.KnownKind(req.AdapterKind) {
-			writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template")
+		if !agenthub.KnownKind(req.AdapterKind) && !isCLIKind(req.AdapterKind) {
+			writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template/claude-cli/custom-cli")
 			return
 		}
 		kind = req.AdapterKind
+	}
+	if isCLIKind(kind) {
+		command, workdir, envJSON := old.Command, old.Workdir, old.EnvJSON
+		if strings.TrimSpace(req.Command) != "" {
+			command = strings.TrimSpace(req.Command)
+		}
+		if strings.TrimSpace(req.Workdir) != "" {
+			workdir = strings.TrimSpace(req.Workdir)
+		}
+		if strings.TrimSpace(req.EnvJSON) != "" {
+			envJSON = strings.TrimSpace(req.EnvJSON)
+		}
+		timeout := old.TimeoutMs
+		var timeoutPtr *int
+		if req.TimeoutMs != 0 {
+			timeout = req.TimeoutMs
+			timeoutPtr = &req.TimeoutMs
+		}
+		if err := validateCLIConnReq(command, envJSON, timeout); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := s.m.pg.UpdateAgentConnection(id, db.AgentConnUpsert{
+			Label: label, AdapterKind: kind, Command: command, Workdir: workdir,
+			EnvJSON: envJSON, TimeoutMs: timeoutPtr, BypassPerms: req.BypassPerms,
+		}); err != nil {
+			writeErr(w, 400, "保存失败: "+err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"id": id, "ok": true})
+		return
 	}
 	if strings.TrimSpace(req.BaseURL) != "" {
 		baseURL = strings.TrimSpace(req.BaseURL)

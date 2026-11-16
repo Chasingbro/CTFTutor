@@ -223,3 +223,109 @@ func TestAgentHubCredentialRefResolution(t *testing.T) {
 		t.Fatalf("env ref not resolved: %q", conn.CredentialPlain)
 	}
 }
+
+// CLI 型智能体连接注册校验（Task 2）：command 必填/拒引号/LookPath；
+// env_json 必须是字符串映射对象；timeout_ms 有界；API 型凭据校验不变。
+func TestAHConnectionCLICreateValidation(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	create := func(body map[string]any) (int, map[string]any) {
+		return do("POST", "/api/agenthub/connections", body)
+	}
+	label := func() string { return "cli-api-" + serverUniqueSuffix() }
+
+	// 合法：CLI 型只需 command（shell 内置也允许，go 是必然存在的可执行）
+	code, out := create(map[string]any{"label": label(), "adapter_kind": "claude-cli",
+		"command": "go version", "bypass_perms": true, "timeout_ms": 600000})
+	if code != 200 {
+		t.Fatalf("CLI 创建应成功: %d %v", code, out)
+	}
+	id := int64(out["id"].(float64))
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, id) })
+
+	// 缺 command
+	if code, _ := create(map[string]any{"label": label(), "adapter_kind": "claude-cli"}); code != 400 {
+		t.Fatalf("缺 command 应 400, got %d", code)
+	}
+	// 引号参数拒绝
+	if code, _ := create(map[string]any{"label": label(), "adapter_kind": "custom-cli", "command": `echo "a b"`}); code != 400 {
+		t.Fatalf("引号参数应 400, got %d", code)
+	}
+	// 不可执行命令
+	if code, _ := create(map[string]any{"label": label(), "adapter_kind": "custom-cli", "command": "definitely-not-a-cmd-xyz --run"}); code != 400 {
+		t.Fatalf("LookPath 失败应 400, got %d", code)
+	}
+	// 未知 kind
+	if code, _ := create(map[string]any{"label": label(), "adapter_kind": "pi-cli"}); code != 400 {
+		t.Fatalf("未知 kind 应 400, got %d", code)
+	}
+	// env_json 非对象
+	if code, _ := create(map[string]any{"label": label(), "adapter_kind": "claude-cli", "command": "go version", "env_json": `["x"]`}); code != 400 {
+		t.Fatalf("env_json 数组应 400, got %d", code)
+	}
+	// env_json 非字符串值
+	if code, _ := create(map[string]any{"label": label(), "adapter_kind": "claude-cli", "command": "go version", "env_json": `{"A":1}`}); code != 400 {
+		t.Fatalf("env_json 非字符串值应 400, got %d", code)
+	}
+	// timeout 越界
+	if code, _ := create(map[string]any{"label": label(), "adapter_kind": "claude-cli", "command": "go version", "timeout_ms": 86400001}); code != 400 {
+		t.Fatalf("timeout 越界应 400, got %d", code)
+	}
+	// API 型现状回归：无凭据仍 400
+	if code, _ := create(map[string]any{"label": label(), "adapter_kind": "openai-chat", "base_url": "https://x.example"}); code != 400 {
+		t.Fatalf("API 型无凭据应 400, got %d", code)
+	}
+	// 列表回传 CLI 字段
+	code, list := do("GET", "/api/agenthub/connections", nil)
+	if code != 200 {
+		t.Fatalf("list: %d", code)
+	}
+	found := false
+	for _, item := range list["items"].([]any) {
+		row := item.(map[string]any)
+		if int64(row["id"].(float64)) == id {
+			found = true
+			if row["command"] != "go version" || row["bypass_perms"] != true || row["timeout_ms"].(float64) != 600000 {
+				t.Fatalf("列表字段不符: %v", row)
+			}
+			if _, ok := row["env_json"]; ok {
+				t.Fatal("env_json 不得回传")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("列表缺少新建连接")
+	}
+}
+
+// CLI 型连接编辑：command 可更新，未传 bypass_perms 保留原值。
+func TestAHConnectionCLIUpdate(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	code, out := do("POST", "/api/agenthub/connections", map[string]any{
+		"label": "cli-upd-" + serverUniqueSuffix(), "adapter_kind": "custom-cli",
+		"command": "go version", "bypass_perms": false, "timeout_ms": 1000,
+	})
+	if code != 200 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	id := int64(out["id"].(float64))
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, id) })
+	code, out = do("PUT", fmt.Sprintf("/api/agenthub/connections/%d", id), map[string]any{
+		"label": "cli-upd2", "adapter_kind": "custom-cli", "command": "go env",
+	})
+	if code != 200 {
+		t.Fatalf("update: %d %v", code, out)
+	}
+	c, err := s.m.pg.AgentConnectionByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Command != "go env" || c.TimeoutMs != 1000 || c.BypassPerms {
+		t.Fatalf("更新语义不符: %+v", c)
+	}
+}
