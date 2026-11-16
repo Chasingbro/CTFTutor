@@ -1,10 +1,12 @@
 package server
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/platform"
+	"github.com/Autumn-27/artex/platform/spec"
 )
 
 // TestPlatformRunsHasNoURLColumn 是防未来的自己：任何人给 platform_runs 加
@@ -63,5 +65,18 @@ func TestSnippetRedactsEveryCredentialValue(t *testing.T) {
 	got := platform.Snippet(raw, 4096, map[string]string{"x": "SECRET-ONE", "y": "SECRET-TWO"})
 	if strings.Contains(got, "SECRET-ONE") || strings.Contains(got, "SECRET-TWO") {
 		t.Fatalf("脱敏不彻底: %q", got)
+	}
+}
+
+// spec 适配器的 APIError 必须映射成自己的错误码，而不是 transport_error。
+func TestPlatformErrCodeUnderstandsSpecAPIError(t *testing.T) {
+	if got := platformErrCode(&spec.APIError{HTTPStatusVal: 401, Code: "credential_invalid"}); got != "credential_invalid" {
+		t.Fatalf("got %q", got)
+	}
+	if got := platformErrCode(&spec.APIError{HTTPStatusVal: 503, RetryableVal: true}); got != "http_503" {
+		t.Fatalf("got %q", got)
+	}
+	if got := platformErrCode(errors.New("boom")); got != "transport_error" {
+		t.Fatalf("got %q", got)
 	}
 }
