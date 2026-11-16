@@ -178,6 +178,9 @@ func Open(dsn string) (*DB, error) {
 		if err := d.SeedCTFTemplates(); err != nil {
 			return fmt.Errorf("seed ctf templates: %w", err)
 		}
+		if err := d.EnsurePlatformAdapterPresets(); err != nil {
+			return fmt.Errorf("seed platform adapters: %w", err)
+		}
 		return nil
 	})
 	if err != nil {

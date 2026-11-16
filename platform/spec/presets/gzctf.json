@@ -1,0 +1,47 @@
+{
+  "spec_version": 1,
+  "key": "gzctf",
+  "label": "GZCTF（开源，自托管）",
+  "provenance": "opensource",
+  "base_url": "",
+  "auth": {
+    "mode": "bearer",
+    "header": "Authorization",
+    "credential_fields": [{ "name": "api_token", "label": "API Token", "secret": true }]
+  },
+  "capabilities": {
+    "list_collections": {
+      "method": "GET",
+      "url": "{{base_url}}/api/v1",
+      "envelope": { "data_path": "$.data" },
+      "extract": { "items": "$" },
+      "item_map": { "id": "id", "name": "title" }
+    },
+    "list_challenges": {
+      "method": "GET",
+      "url": "{{base_url}}/api/v1/game/{{collection_id}}/challenges",
+      "envelope": { "data_path": "$.data" },
+      "extract": { "items": "$" },
+      "item_map": { "id": "id", "name": "title", "category": "category", "points": "originalScore" }
+    },
+    "challenge_detail": null,
+    "attachments": null,
+    "submit_flag": {
+      "method": "POST",
+      "url": "{{base_url}}/api/v1/game/{{collection_id}}/submit",
+      "headers": { "Content-Type": "application/json" },
+      "body": "{\"challengeId\": {{challenge_id_json}}, \"flag\": {{flag_json}}}",
+      "extract": { "accepted": "$.status == 'FlagSubmitted'", "message": "$.status" },
+      "error_map": { "401": "credential_invalid", "429": "rate_limited" }
+    }
+  },
+  "unsupported": ["challenge_detail", "attachments", "container_lifecycle", "scoreboard"],
+  "pagination": { "mode": "none" },
+  "limits": { "min_interval_ms": 500, "max_page_size": 100 },
+  "terms_note": "GZCTF 为 AGPL 开源平台；token 需实例管理员签发（POST /api/tokens 带 [RequireAdmin]，选手态自签不可用）。",
+  "evidence": {
+    "list_collections": "GZCTF 官方 OpenAPI：GET /api/v1 返回比赛列表（GameInfo[]），字段含 id/title",
+    "list_challenges": "GET /api/v1/game/{id}/challenges 返回该场比赛的题目数组，字段含 id/title/category/score",
+    "submit_flag": "POST /api/v1/game/{id}/submit，body {challengeId, flag}，响应 status 为 FlagSubmitted 等枚举"
+  }
+}

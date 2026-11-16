@@ -1,0 +1,57 @@
+{
+  "spec_version": 1,
+  "key": "ctfd",
+  "label": "CTFd（开源，自托管）",
+  "provenance": "opensource",
+  "base_url": "",
+  "auth": {
+    "mode": "token-prefix",
+    "header": "Authorization",
+    "prefix": "Token",
+    "credential_fields": [{ "name": "api_token", "label": "API Token", "secret": true }]
+  },
+  "capabilities": {
+    "list_collections": null,
+    "list_challenges": {
+      "method": "GET",
+      "url": "{{base_url}}/api/v1/challenges",
+      "query": { "page": "{{page}}", "limit": "{{limit}}", "category": "{{category}}" },
+      "envelope": { "ok_path": "$.success" },
+      "extract": {
+        "items": "$.data",
+        "total": "$.meta.pagination.total",
+        "page": "$.meta.pagination.page",
+        "page_size": "$.meta.pagination.results"
+      },
+      "item_map": { "id": "id", "name": "name", "category": "category", "points": "value", "is_solved": "solved_by" }
+    },
+    "challenge_detail": {
+      "method": "GET",
+      "url": "{{base_url}}/api/v1/challenges/{{challenge_id}}",
+      "envelope": { "ok_path": "$.success", "data_path": "$.data" },
+      "extract": {
+        "id": "$.id", "name": "$.name", "category": "$.category",
+        "description": "$.description", "points": "$.value", "attachments": "$.files"
+      }
+    },
+    "attachments": { "mode": "direct_url", "auth": "inherit", "op": null },
+    "submit_flag": {
+      "method": "POST",
+      "url": "{{base_url}}/api/v1/challenges/attempt",
+      "headers": { "Content-Type": "application/json" },
+      "body": "{\"challenge_id\": {{challenge_id_json}}, \"submission\": {{flag_json}}}",
+      "envelope": { "ok_path": "$.success" },
+      "extract": { "accepted": "$.data.status == 'correct'", "message": "$.data.message" },
+      "error_map": { "401": "credential_invalid", "429": "rate_limited" }
+    }
+  },
+  "unsupported": ["list_collections", "container_lifecycle", "scoreboard"],
+  "pagination": { "mode": "page", "page_size_key": "limit", "max_pages": 20 },
+  "limits": { "min_interval_ms": 300, "max_page_size": 100 },
+  "terms_note": "CTFd 为 AGPL 开源平台，自托管实例的接入由实例管理员授权。",
+  "evidence": {
+    "list_challenges": "CTFd 官方 REST 文档 GET /api/v1/challenges：返回 {success, data[], meta.pagination}",
+    "challenge_detail": "GET /api/v1/challenges/<id>：返回 data.name/category/description/value/files",
+    "submit_flag": "POST /api/v1/challenges/attempt，body {challenge_id, submission}；data.status ∈ correct/incorrect/already_solved"
+  }
+}

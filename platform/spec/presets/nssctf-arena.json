@@ -1,0 +1,52 @@
+{
+  "spec_version": 1,
+  "key": "nssctf-arena",
+  "label": "NSSCTF Arena（官方 agent 通道）",
+  "provenance": "official",
+  "base_url": "",
+  "auth": {
+    "mode": "custom-header",
+    "header": "Authentication",
+    "credential_fields": [{ "name": "agent_token", "label": "Agent Token", "secret": true }]
+  },
+  "capabilities": {
+    "list_collections": {
+      "method": "GET",
+      "url": "{{base_url}}/api/arena/list",
+      "extract": { "items": "$.data" },
+      "item_map": { "id": "id", "name": "title" }
+    },
+    "list_challenges": {
+      "method": "GET",
+      "url": "{{base_url}}/api/arena/{{collection_id}}/problems",
+      "extract": { "items": "$.data" },
+      "item_map": { "id": "id", "name": "title", "category": "category", "points": "score" }
+    },
+    "challenge_detail": {
+      "method": "GET",
+      "url": "{{base_url}}/api/problem/get",
+      "query": { "id": "{{challenge_id}}" },
+      "extract": { "id": "$.data.id", "name": "$.data.title", "description": "$.data.content",
+                   "category": "$.data.category", "points": "$.data.score" }
+    },
+    "attachments": null,
+    "submit_flag": {
+      "method": "POST",
+      "url": "{{base_url}}/api/problem/submit",
+      "headers": { "Content-Type": "application/json" },
+      "body": "{\"id\": {{challenge_id_json}}, \"flag\": {{flag_json}}}",
+      "extract": { "accepted": "$.code == 200", "message": "$.msg" },
+      "error_map": { "401": "credential_invalid", "429": "rate_limited" }
+    }
+  },
+  "unsupported": ["attachments", "container_lifecycle", "scoreboard"],
+  "pagination": { "mode": "none" },
+  "limits": { "min_interval_ms": 500, "max_page_size": 100 },
+  "terms_note": "NSSCTF 明示允许 agent 接入（Skill Hub / 开放 API）；token 需在平台自助生成或申请，具体入口见 Task 20 实测记录。",
+  "evidence": {
+    "list_collections": "NSSCTF 开放 API 文档（/user/range/api）：Arena 列表返回 {code,data[]}，含 id/title",
+    "list_challenges": "Arena 题目按场次组织：/api/arena/{arena_id}/problems 返回题目数组（id/title/category/score）",
+    "challenge_detail": "GET /api/problem/get?id=<id> 返回题面（data.title/content/category/score）",
+    "submit_flag": "POST /api/problem/submit，body {id, flag}，响应 code=200 表示提交被接受"
+  }
+}
