@@ -37,6 +37,16 @@ type claudeStreamLine struct {
 	Result  string `json:"result"`
 	Subtype string `json:"subtype"`
 	IsError bool   `json:"is_error"`
+	// 无 --include-partial-messages 时（claude 2.1.218 默认）文本与工具调用
+	// 以整条 assistant 消息给出，而不是 stream_event 增量。
+	Message struct {
+		Content []struct {
+			Type  string          `json:"type"`
+			Text  string          `json:"text"`
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
+		} `json:"content"`
+	} `json:"message"`
 }
 
 // ParseClaudeLine 解析一行；第二返回值为 false 表示该行不参与聚合
@@ -51,6 +61,21 @@ func ParseClaudeLine(line []byte) (ClaudeEvent, bool, error) {
 		return ClaudeEvent{}, false, nil
 	}
 	switch l.Type {
+	case "assistant":
+		// 一条消息里可能同时有 thinking/text/tool_use；thinking 忽略，其余拆成事件。
+		for _, blk := range l.Message.Content {
+			switch blk.Type {
+			case "text":
+				if blk.Text != "" {
+					return ClaudeEvent{Type: "text", Text: blk.Text}, true, nil
+				}
+			case "tool_use":
+				if blk.Name != "" {
+					return ClaudeEvent{Type: "tool", ToolName: blk.Name, ToolInput: string(blk.Input)}, true, nil
+				}
+			}
+		}
+		return ClaudeEvent{}, false, nil
 	case "stream_event":
 		switch l.Event.Type {
 		case "content_block_delta":

@@ -61,3 +61,35 @@ func TestClaudeStreamErrorAndUnknown(t *testing.T) {
 		t.Fatalf("未知类型应忽略: ok=%v err=%v", ok, err)
 	}
 }
+
+// claude 2.1.218 默认（无 --include-partial-messages）的真实行形态。
+func TestClaudeStreamMessageFormat(t *testing.T) {
+	lines := []string{
+		`{"type":"system","subtype":"init","session_id":"s2"}`,
+		`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}`,
+		`{"is_error":false,"result":"ok","type":"result"}`,
+	}
+	acc := &TurnAccumulator{}
+	for _, l := range lines {
+		ev, ok, err := ParseClaudeLine([]byte(l))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok {
+			acc.Feed(ev)
+		}
+	}
+	recs := acc.Flush()
+	if len(recs) != 1 || recs[0].Content != "ok" {
+		t.Fatalf("message 形态聚合不符: %+v", recs)
+	}
+}
+
+func TestClaudeStreamMessageToolUse(t *testing.T) {
+	line := `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__ctftutor__submit_flag","input":{"flag":"flag{x}"}}]}}`
+	ev, ok, err := ParseClaudeLine([]byte(line))
+	if err != nil || !ok || ev.Type != "tool" || ev.ToolName == "" || !strings.Contains(ev.ToolInput, "flag{x}") {
+		t.Fatalf("tool_use 解析不符: %+v ok=%v err=%v", ev, ok, err)
+	}
+}

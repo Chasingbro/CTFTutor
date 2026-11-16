@@ -232,4 +232,13 @@ POST /api/agenthub/dispatch {task_id, agent_id}
 | 孤儿清理 | 启动横扫 | 只清扫 12h 未更新的 cli 会话 | 多实例共享 PG 时，横扫会打断另一实例正在跑的题 |
 | custom-cli 通道 | 未提 | 注入 `CTFTUTOR_MCP_URL` / `CTFTUTOR_MCP_TOKEN` 环境变量（不进 argv/日志/turns） | 否则 pi 类自定义命令拿不到 MCP 工具，注定 failed |
 
-**真机 e2e 状态**：单元/集成层全部通过（`db` / `server` / `agenthub/...` 在独立库全绿；前端 tsc + biome 0 新增错误；headless Edge 实点：CLI 表单、拆分按钮+四步弹窗、会话阶段条/工具徽标/取消按钮）。claude 真机派题依赖两件用户侧动作：重启 dev 后端（当前 9787 进程仍是旧构建，无 `/mcp`）与接受 claude 订阅额度消耗——按用户「配置/服务改动不主动重启」的偏好留待确认。
+| stream-json 解析 | 仅 `stream_event` 增量（计划样例） | 补 `assistant` 整条消息形态（claude 2.1.218 无 `--include-partial-messages` 时的默认输出）；两种形态都有测试 | 真机 Turns 为空的原因 |
+| 工具入参脱敏 | 仅按工具名（submit_flag/probe） | 兜底按内容打码：`Bearer <32+hex>` 与 `flag{...}` 在任意工具入参里都会被替换；chat 与 cli 两条落库路径共用 | 真机里 claude 用 PowerShell 直调 `/mcp`，命令文本含令牌与 flag |
+
+**真机 e2e（2026-11-16 完成）**：重启 dev 后端后：
+- `claude -p` 探活 6.4s 通过；真实派发通过 `POST /mcp` 完成 `initialize → tools/list → tools/call`，
+  `submit_flag` 探针裁决 matched、会话 `done`、进程退出后 `sess-<id>.json` 被清理。
+- 真机校准出两处差异（已修复并回写上表）：① 2.1.218 默认输出 `assistant` 消息而非 `stream_event`；
+  ② agent 会用 PowerShell 直调 MCP，命令里出现令牌/flag 明文，必须按内容兜底脱敏。
+- 已把 dev 库中两次真机会话的 turns 做了一次性打码（令牌与 smoke flag 不留明文）；冒烟题已删除。
+- 仍待实测：pi headless（R1）、拉题真链路（dev 平台账号 token 过期）。

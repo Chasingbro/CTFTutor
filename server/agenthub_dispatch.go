@@ -394,18 +394,34 @@ func cliProcessEnv(conn db.AgentConnection, tok, mcpBaseURL string) []string {
 // redactedToolInput 替换可能含 flag 明文的工具入参。
 const redactedToolInput = "[已脱敏]"
 
-// redactToolEvents 在落库前脱敏工具事件：submit_flag 的入参本身就是候选明文，
-// probe 的 value 也可能是；Output 本实现不采集，统一清空。
+// redactToolEvents 在落库前脱敏工具事件：
+//   - submit_flag / probe 的入参本身就是候选明文，整体替换；
+//   - 其余工具（Bash/PowerShell/curl 等）按内容兜底：Bearer 令牌与 flag{...}
+//     形态一律打码（agent 可能把配置里的令牌或题面 flag 写进命令）。
+// Output 本实现不采集，统一清空。
 func redactToolEvents(events []agenthub.ToolEvent) []agenthub.ToolEvent {
 	out := make([]agenthub.ToolEvent, 0, len(events))
 	for _, ev := range events {
 		if strings.Contains(ev.Name, "submit_flag") || strings.Contains(ev.Name, "probe") {
 			ev.Input = redactedToolInput
+		} else {
+			ev.Input = redactToolText(ev.Input)
 		}
 		ev.Output = ""
 		out = append(out, ev)
 	}
 	return out
+}
+
+var (
+	tokenPattern = regexp.MustCompile(`(?i)(bearer\s+)[0-9a-f]{32,}`)
+	flagPattern  = regexp.MustCompile(`(?i)flag\{[^}\s]{1,200}\}`)
+)
+
+// redactToolText 对任意工具文本做凭据/flag 兜底打码。
+func redactToolText(s string) string {
+	s = tokenPattern.ReplaceAllString(s, "${1}"+redactedToolInput)
+	return flagPattern.ReplaceAllString(s, "flag{"+strings.Trim(redactedToolInput, "[]")+"}")
 }
 
 // startCLIProcess 只负责解析命令/拼 argv/拉起进程（测试友好）。

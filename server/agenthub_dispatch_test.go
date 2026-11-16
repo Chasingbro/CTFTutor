@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agenthub"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/probe"
 )
@@ -493,4 +494,22 @@ func TestAHDisableStopsCLISession(t *testing.T) {
 		t.Fatalf("disable: %d %v", code, out)
 	}
 	waitCLIStopped(t, s, sessID, 5*time.Second)
+}
+
+func TestRedactToolText(t *testing.T) {
+	in := `curl -H "Authorization: Bearer 19d55f0cfdced4a8e921565c542808af49858b74ae79135388e71a926fc82d51" -d flag{secret-x}`
+	got := redactToolText(in)
+	if strings.Contains(got, "19d55f0cfdced4a8e921565c542808af") {
+		t.Fatalf("令牌未脱敏: %s", got)
+	}
+	if strings.Contains(got, "flag{secret-x}") {
+		t.Fatalf("flag 未脱敏: %s", got)
+	}
+	if !strings.Contains(got, "Bearer") || !strings.Contains(got, "flag{") {
+		t.Fatalf("脱敏过度: %s", got)
+	}
+	events := redactToolEvents([]agenthub.ToolEvent{{Name: "PowerShell", Input: in, Output: "out"}})
+	if events[0].Output != "" || strings.Contains(events[0].Input, "secret-x") {
+		t.Fatalf("事件脱敏不符: %+v", events[0])
+	}
 }
