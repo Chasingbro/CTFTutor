@@ -46,6 +46,7 @@ type AgentConnectionRow struct {
 }
 
 // AgentConnUpsert 是连接的创建/更新载荷；CLI 型只需 Label/AdapterKind/Command。
+// TimeoutMs/BypassPerms 用指针区分「未传」（nil=保留/取默认）与显式零值。
 type AgentConnUpsert struct {
 	Label           string
 	AdapterKind     string
@@ -59,8 +60,8 @@ type AgentConnUpsert struct {
 	Command         string
 	Workdir         string
 	EnvJSON         string
-	TimeoutMs       int
-	BypassPerms     bool
+	TimeoutMs       *int
+	BypassPerms     *bool
 	CreatedBy       int64
 }
 
@@ -71,12 +72,21 @@ func (d *DB) CreateAgentConnection(u AgentConnUpsert) (int64, error) {
 	if u.EnvJSON == "" {
 		u.EnvJSON = "{}"
 	}
+	timeoutMs := 0
+	if u.TimeoutMs != nil {
+		timeoutMs = *u.TimeoutMs
+	}
+	// 设计默认 true（headless claude 不跳权限会卡在交互确认）。
+	bypassPerms := true
+	if u.BypassPerms != nil {
+		bypassPerms = *u.BypassPerms
+	}
 	var id int64
 	err := d.QueryRow(`INSERT INTO agent_connections(label, adapter_kind, base_url, model, credential_enc, credential_ref, credential_hint,
 			is_local_endpoint, template, command, workdir, env_json, timeout_ms, bypass_perms, created_by)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULLIF($15,0)) RETURNING id`,
 		u.Label, u.AdapterKind, u.BaseURL, u.Model, u.CredentialEnc, u.CredentialRef, u.CredentialHint,
-		u.IsLocalEndpoint, u.Template, u.Command, u.Workdir, u.EnvJSON, u.TimeoutMs, u.BypassPerms, u.CreatedBy).Scan(&id)
+		u.IsLocalEndpoint, u.Template, u.Command, u.Workdir, u.EnvJSON, timeoutMs, bypassPerms, u.CreatedBy).Scan(&id)
 	return id, err
 }
 
@@ -93,10 +103,12 @@ func (d *DB) AgentConnectionByID(id int64) (AgentConnection, error) {
 }
 
 // AgentConnectionCount 供 platformBox 判断 master.key 是否可以新建
-// （agenthub 与 CTF2 账号共用同一主密钥）。
+// （agenthub 与 CTF2 账号共用同一主密钥）。只统计真有凭据的行——
+// CLI 型/seed 行没有密文，不能触发「密钥丢失」的灾难分支。
 func (d *DB) AgentConnectionCount() (int, error) {
 	var n int
-	err := d.QueryRow(`SELECT count(*) FROM agent_connections`).Scan(&n)
+	err := d.QueryRow(`SELECT count(*) FROM agent_connections
+		WHERE credential_enc <> '' OR credential_ref <> ''`).Scan(&n)
 	return n, err
 }
 
@@ -161,7 +173,8 @@ func (d *DB) UpdateAgentConnection(id int64, u AgentConnUpsert) error {
 	}
 	_, err := d.Exec(`UPDATE agent_connections SET label=$2, adapter_kind=$3, base_url=$4, model=$5,
 		credential_enc=$6, credential_ref=$7, credential_hint=$8, is_local_endpoint=$9, template=$10,
-		command=$11, workdir=$12, env_json=$13, timeout_ms=$14, bypass_perms=$15 WHERE id=$1`,
+		command=$11, workdir=$12, env_json=$13,
+		timeout_ms=COALESCE($14, timeout_ms), bypass_perms=COALESCE($15, bypass_perms) WHERE id=$1`,
 		id, u.Label, u.AdapterKind, u.BaseURL, u.Model, enc, ref, hint, u.IsLocalEndpoint, template,
 		command, workdir, envJSON, u.TimeoutMs, u.BypassPerms)
 	return err

@@ -1927,7 +1927,9 @@ CREATE TABLE IF NOT EXISTS agent_connections (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT agent_connections_credential_any_check
-        CHECK (adapter_kind IN ('claude-cli','custom-cli') OR credential_enc <> '' OR credential_ref <> '')
+        CHECK (adapter_kind IN ('claude-cli','custom-cli') OR credential_enc <> '' OR credential_ref <> ''),
+    CONSTRAINT agent_connections_cli_command_check
+        CHECK (adapter_kind NOT IN ('claude-cli','custom-cli') OR command <> '')
 );
 DROP TRIGGER IF EXISTS trg_agent_connections_upd ON agent_connections;
 CREATE TRIGGER trg_agent_connections_upd BEFORE UPDATE ON agent_connections
@@ -1940,13 +1942,14 @@ ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS env_json JSONB NOT NULL D
 ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS timeout_ms INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS bypass_perms BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS mcp_token_enc TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_connections ALTER COLUMN base_url SET DEFAULT '';
 DO $$
 DECLARE cur text;
 BEGIN
     SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
      WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_adapter_kind_check';
-    IF cur IS NOT NULL AND cur NOT LIKE '%custom-cli%' THEN
-        ALTER TABLE agent_connections DROP CONSTRAINT agent_connections_adapter_kind_check;
+    IF cur IS NULL OR cur NOT LIKE '%custom-cli%' THEN
+        EXECUTE 'ALTER TABLE agent_connections DROP CONSTRAINT IF EXISTS agent_connections_adapter_kind_check';
         ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_adapter_kind_check
             CHECK (adapter_kind IN ('openai-chat','anthropic','http-template','claude-cli','custom-cli'));
     END IF;
@@ -1966,6 +1969,12 @@ BEGIN
     IF cur IS NULL THEN
         ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_credential_any_check
             CHECK (adapter_kind IN ('claude-cli','custom-cli') OR credential_enc <> '' OR credential_ref <> '');
+    END IF;
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_cli_command_check';
+    IF cur IS NULL THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_cli_command_check
+            CHECK (adapter_kind NOT IN ('claude-cli','custom-cli') OR command <> '');
     END IF;
 END $$;
 INSERT INTO agent_connections(label, adapter_kind, base_url, command, status)

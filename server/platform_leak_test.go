@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/artex/platform/spec"
 )
@@ -56,6 +57,31 @@ func TestAdapterAPIResponsesNeverContainCredentials(t *testing.T) {
 		raw := strings.TrimSpace(string(mustJSON(body)))
 		if strings.Contains(raw, marker) {
 			t.Fatalf("%s 泄漏凭据指向", path)
+		}
+	}
+}
+
+// 智能体连接列表不得回显 env_json / mcp_token_enc / 密文（CLI 型字段上线后）。
+func TestAgentHubConnectionListHidesSecrets(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("agent_platforms.enabled", "1")
+	const envMarker = "LEAKTEST_ENV_VALUE"
+	id, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: "leak-cli-" + serverUniqueSuffix(), AdapterKind: "claude-cli", Command: "echo hi",
+		EnvJSON: `{"SECRET_TOKEN":"` + envMarker + `"}`,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, id) })
+	code, body := do("GET", "/api/agenthub/connections", nil)
+	if code != 200 {
+		t.Fatalf("list: %d %v", code, body)
+	}
+	raw := strings.TrimSpace(string(mustJSON(body)))
+	for _, needle := range []string{envMarker, "env_json", "mcp_token_enc", "credential_enc"} {
+		if strings.Contains(raw, needle) {
+			t.Fatalf("连接列表泄漏 %q: %s", needle, raw)
 		}
 	}
 }

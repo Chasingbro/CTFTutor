@@ -301,7 +301,6 @@ func (s *Server) ahUpdateConnection(w http.ResponseWriter, r *http.Request) {
 		Label: label, AdapterKind: kind, BaseURL: baseURL, Model: model,
 		CredentialEnc: enc, CredentialRef: ref, CredentialHint: hint,
 		IsLocalEndpoint: req.IsLocalEndpoint || isLocal, Template: template,
-		TimeoutMs: old.TimeoutMs, BypassPerms: old.BypassPerms,
 	}); err != nil {
 		writeErr(w, 400, "保存失败: "+err.Error())
 		return
