@@ -1,0 +1,124 @@
+package cli
+
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/Autumn-27/artex/agenthub"
+)
+
+// claude headless `--output-format stream-json --verbose` 的行事件。
+// 样例行以公开文档格式起步，Task 15 真机校准后回写这里与测试。
+
+// ClaudeEvent 是一行 stream-json 里值得聚合的信息。
+type ClaudeEvent struct {
+	Type      string
+	Text      string
+	ToolName  string
+	ToolInput string
+	Result    string
+	IsError   bool
+}
+
+type claudeStreamLine struct {
+	Type  string `json:"type"`
+	Event struct {
+		Type         string `json:"type"`
+		ContentBlock struct {
+			Type  string          `json:"type"`
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
+		} `json:"content_block"`
+		Delta struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"delta"`
+	} `json:"event"`
+	Result  string `json:"result"`
+	Subtype string `json:"subtype"`
+	IsError bool   `json:"is_error"`
+}
+
+// ParseClaudeLine 解析一行；第二返回值为 false 表示该行不参与聚合
+// （system/未知类型/坏 JSON），不是错误。
+func ParseClaudeLine(line []byte) (ClaudeEvent, bool, error) {
+	raw := strings.TrimSpace(string(line))
+	if raw == "" {
+		return ClaudeEvent{}, false, nil
+	}
+	var l claudeStreamLine
+	if err := json.Unmarshal([]byte(raw), &l); err != nil {
+		return ClaudeEvent{}, false, nil
+	}
+	switch l.Type {
+	case "stream_event":
+		switch l.Event.Type {
+		case "content_block_delta":
+			if l.Event.Delta.Type == "text_delta" && l.Event.Delta.Text != "" {
+				return ClaudeEvent{Type: "text", Text: l.Event.Delta.Text}, true, nil
+			}
+		case "content_block_start":
+			if l.Event.ContentBlock.Type == "tool_use" {
+				return ClaudeEvent{Type: "tool", ToolName: l.Event.ContentBlock.Name,
+					ToolInput: string(l.Event.ContentBlock.Input)}, true, nil
+			}
+		}
+		return ClaudeEvent{}, false, nil
+	case "result":
+		isErr := l.IsError || (l.Subtype != "" && l.Subtype != "success")
+		return ClaudeEvent{Type: "result", Result: l.Result, IsError: isErr}, true, nil
+	default:
+		return ClaudeEvent{}, false, nil
+	}
+}
+
+// TurnRecord 是要落库的一轮记录。
+type TurnRecord struct {
+	Role       string
+	Content    string
+	ToolEvents []agenthub.ToolEvent
+}
+
+// TurnAccumulator 把一行行事件聚合成回合记录；Flush 后重置。
+type TurnAccumulator struct {
+	text   strings.Builder
+	tools  []agenthub.ToolEvent
+	result string
+	isErr  bool
+}
+
+func (a *TurnAccumulator) Feed(ev ClaudeEvent) {
+	switch ev.Type {
+	case "text":
+		a.text.WriteString(ev.Text)
+	case "tool":
+		a.tools = append(a.tools, agenthub.ToolEvent{Name: ev.ToolName, Input: ev.ToolInput})
+	case "result":
+		a.result = ev.Result
+		a.isErr = ev.IsError
+	}
+}
+
+// Flush 返回本轮记录：有文本或工具事件即产出 assistant 记录；
+// 纯 result 错误在 Unerrored 为 false 时由调用方决定是否落一条 error 回合。
+func (a *TurnAccumulator) Flush() []TurnRecord {
+	content := a.text.String()
+	if content == "" && len(a.tools) == 0 {
+		a.Reset()
+		return nil
+	}
+	rec := TurnRecord{Role: "assistant", Content: content, ToolEvents: a.tools}
+	a.Reset()
+	return []TurnRecord{rec}
+}
+
+// ResultIsError 报告本轮 result 事件是否错误（Flush 前有效）。
+func (a *TurnAccumulator) ResultIsError() bool { return a.isErr }
+
+// Reset 清空累计状态。
+func (a *TurnAccumulator) Reset() {
+	a.text.Reset()
+	a.tools = nil
+	a.result = ""
+	a.isErr = false
+}
