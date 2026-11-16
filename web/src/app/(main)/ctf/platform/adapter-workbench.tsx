@@ -8,20 +8,14 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { http } from "@/lib/api";
 
-import { CredentialFields, type CredentialFieldDef } from "./credential-fields";
+import { type CredentialFieldDef, CredentialFields } from "./credential-fields";
 
 export interface AdapterSummary {
   id: number;
@@ -137,7 +131,7 @@ function buildSpec(d: Draft): Record<string, unknown> {
       continue;
     }
     const op = d.ops[c];
-    if (!op || !op.url.trim()) {
+    if (!op?.url.trim()) {
       capabilities[c] = null;
       delete evidence[c];
       continue;
@@ -201,7 +195,7 @@ function parseDraft(spec: Record<string, unknown>, summary: AdapterSummary): Dra
   for (const c of CAPS) {
     if (c === "attachments") {
       const a = caps[c] as Record<string, unknown> | null;
-      d.attachmentsMode = a && a.mode ? String(a.mode) : "none";
+      d.attachmentsMode = a?.mode ? String(a.mode) : "none";
       d.attachmentsEvidence = evidence[c] ?? "";
       continue;
     }
@@ -254,7 +248,7 @@ export function AdapterSection() {
     try {
       const res = await http<{ adapter: AdapterSummary; spec: Record<string, unknown> }>(`/platform/adapters/${a.id}`);
       setDraft(parseDraft(res.spec ?? {}, res.adapter ?? a));
-      setProbeBase(String((res.spec ?? {}).base_url ?? ""));
+      setProbeBase(String(res.spec?.base_url ?? ""));
       setOpen(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "读取适配器失败");
@@ -474,7 +468,11 @@ export function AdapterSection() {
           <div className="grid gap-2 md:grid-cols-2">
             <label className="flex flex-col gap-1">
               <span className="text-muted-foreground text-xs">key</span>
-              <Input value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value })} disabled={!!draft.id} />
+              <Input
+                value={draft.key}
+                onChange={(e) => setDraft({ ...draft, key: e.target.value })}
+                disabled={!!draft.id}
+              />
             </label>
             <label className="flex flex-col gap-1">
               <span className="text-muted-foreground text-xs">展示名</span>
@@ -538,7 +536,12 @@ export function AdapterSection() {
                   .filter(Boolean)
                   .map((s) =>
                     s.startsWith("!")
-                      ? { ...(prev.get(s.slice(1)) ?? {}), name: s.slice(1), label: prev.get(s.slice(1))?.label ?? s.slice(1), secret: true }
+                      ? {
+                          ...(prev.get(s.slice(1)) ?? {}),
+                          name: s.slice(1),
+                          label: prev.get(s.slice(1))?.label ?? s.slice(1),
+                          secret: true,
+                        }
                       : { ...(prev.get(s) ?? {}), name: s, label: prev.get(s)?.label ?? s, secret: false },
                   );
                 setDraft({ ...draft, creds: creds.length ? creds : draft.creds });
@@ -647,7 +650,10 @@ export function AdapterSection() {
           </div>
 
           {errors.length > 0 && (
-            <div className="rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-800" data-testid="adapter-errors">
+            <div
+              className="rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-800"
+              data-testid="adapter-errors"
+            >
               <div className="mb-1 font-medium">校验未通过（{errors.length}）</div>
               <ul className="list-disc pl-4">
                 {errors.map((e) => (
@@ -665,7 +671,13 @@ export function AdapterSection() {
           )}
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" onClick={() => void validate()} disabled={busy} data-testid="adapter-validate">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void validate()}
+              disabled={busy}
+              data-testid="adapter-validate"
+            >
               校验
             </Button>
             {draft.kind === "preset" ? (
@@ -673,7 +685,13 @@ export function AdapterSection() {
                 size="sm"
                 data-testid="adapter-copy"
                 onClick={() => {
-                  setDraft({ ...draft, id: null, kind: "custom", key: `${draft.key}-copy`, label: `${draft.label}（副本）` });
+                  setDraft({
+                    ...draft,
+                    id: null,
+                    kind: "custom",
+                    key: `${draft.key}-copy`,
+                    label: `${draft.label}（副本）`,
+                  });
                   setNotes(["已复制为自定义：保存后得到一份可编辑的副本，预设本身保持只读"]);
                 }}
               >
@@ -691,7 +709,13 @@ export function AdapterSection() {
               </Button>
             )}
             {draft.id !== null && (
-              <Button size="sm" variant="outline" onClick={() => void probe()} disabled={busy} data-testid="adapter-probe">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void probe()}
+                disabled={busy}
+                data-testid="adapter-probe"
+              >
                 <FlaskConical className="size-4" /> 体检
               </Button>
             )}
@@ -700,7 +724,11 @@ export function AdapterSection() {
           {draft.id !== null && (
             <div className="flex flex-col gap-2 rounded-md border p-3">
               <span className="text-xs font-medium">体检（用真实凭据打一次只读请求，结果不落库）</span>
-              <Input placeholder="base_url（如 http://127.0.0.1:8000）" value={probeBase} onChange={(e) => setProbeBase(e.target.value)} />
+              <Input
+                placeholder="base_url（如 http://127.0.0.1:8000）"
+                value={probeBase}
+                onChange={(e) => setProbeBase(e.target.value)}
+              />
               <CredentialFields fields={secretFields} value={probeCreds} onChange={setProbeCreds} />
             </div>
           )}
@@ -733,12 +761,18 @@ export function AdapterSection() {
           )}
 
           {draft.kind === "preset" && (
-            <p className="text-muted-foreground text-xs">预设只读（升级时会被内置内容覆盖）；要改请先「复制为自定义」。</p>
+            <p className="text-muted-foreground text-xs">
+              预设只读（升级时会被内置内容覆盖）；要改请先「复制为自定义」。
+            </p>
           )}
 
           {draft.kind === "custom" && draft.id !== null && (
             <div>
-              <Button size="sm" variant="destructive" onClick={() => void remove({ id: draft.id!, key: draft.key, label: draft.label } as AdapterSummary)}>
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() => void remove({ id: draft.id!, key: draft.key, label: draft.label } as AdapterSummary)}
+              >
                 删除这个适配器
               </Button>
             </div>

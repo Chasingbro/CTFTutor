@@ -12,8 +12,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { http } from "@/lib/api";
 
-import { type AdapterSummary, AdapterSection } from "./adapter-workbench";
-import { CredentialFields, type CredentialFieldDef } from "./credential-fields";
+import { AdapterSection, type AdapterSummary } from "./adapter-workbench";
+import { type CredentialFieldDef, CredentialFields } from "./credential-fields";
 
 interface MCPGrant {
   id: number;
@@ -148,7 +148,9 @@ export default function PlatformPage() {
   async function probeAccount(id: number) {
     setBusy(true);
     try {
-      const res = await http<{ status: string; error_code?: string }>(`/platform/accounts/${id}/test`, { method: "POST" });
+      const res = await http<{ status: string; error_code?: string }>(`/platform/accounts/${id}/test`, {
+        method: "POST",
+      });
       if (res.status === "ok") {
         toast.success("探活通过");
       } else {
@@ -167,7 +169,7 @@ export default function PlatformPage() {
     }
   }
 
-  async function deleteAccount(id: number, label: string) {
+  async function _deleteAccount(id: number, label: string) {
     if (!window.confirm(`删除账号「${label}」？账本非空时会被拒绝。`)) return;
     setBusy(true);
     try {

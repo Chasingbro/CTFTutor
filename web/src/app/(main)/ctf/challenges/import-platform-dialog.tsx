@@ -16,7 +16,6 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { http } from "@/lib/api";
@@ -297,7 +296,12 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
               <span className="text-muted-foreground">
                 共 {total} 题，第 {page}/{Math.max(totalPage, 1)} 页
               </span>
-              <Button size="sm" variant="outline" disabled={page <= 1 || busy !== ""} onClick={() => void loadChallenges(accountID, ground, page - 1)}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page <= 1 || busy !== ""}
+                onClick={() => void loadChallenges(accountID, ground, page - 1)}
+              >
                 上一页
               </Button>
               <Button
