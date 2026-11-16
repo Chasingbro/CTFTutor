@@ -726,14 +726,49 @@ func TestReconcileCLISessionSingleRunCompletes(t *testing.T) {
 	}
 }
 
-// 旧运行的退出回调不得覆盖新运行：同任务还有活跃 cli 会话时只结算自己。
-func TestReconcileCLISessionOlderRunKeepsTaskOpen(t *testing.T) {
+// 只有 DB 行、没有存活进程的孤儿 open 会话不得永久阻塞任务完成。
+func TestReconcileCLISessionOrphanDoesNotBlock(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	taskID := seedReconcilePlatformTask(t, s, "submitted")
-	oldID := seedReconcileCLISession(t, s, taskID, "old-run")
-	newID := seedReconcileCLISession(t, s, taskID, "new-run")
-	if newID <= oldID {
-		t.Fatalf("fixture order broken: old=%d new=%d", oldID, newID)
+	oldID := seedReconcileCLISession(t, s, taskID, "orphan-old")
+	orphanID := seedReconcileCLISession(t, s, taskID, "orphan-new")
+
+	if !reconcileSession(t, s, oldID) {
+		t.Fatal("旧会话自身的 checkpoint 仍应通过")
+	}
+	if sess, _ := s.m.pg.AgentSessionByID(oldID); sess.Status != "done" {
+		t.Fatalf("旧会话应 done, got %s", sess.Status)
+	}
+	// 孤儿行仍是 open，但它没有进程，不能再把题目按在未完成状态。
+	if sess, _ := s.m.pg.AgentSessionByID(orphanID); sess.Status != "open" {
+		t.Fatalf("fixture 应保持 open, got %s", sess.Status)
+	}
+	if task, err := s.m.pg.GetTask(taskID); err != nil || task.Status != "done" {
+		t.Fatalf("task status = %v, want done (err=%v)", task.Status, err)
+	}
+}
+
+// 旧运行的退出回调不得覆盖新运行：同任务还有存活 cli 进程时只结算自己。
+func TestReconcileCLISessionLiveRunBlocks(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedReconcilePlatformTask(t, s, "submitted")
+	oldID := seedReconcileCLISession(t, s, taskID, "live-old")
+	connID := seedCLIConnection(t, s, "live-new", writeCLIHelper(t, `time.Sleep(60 * time.Second)`))
+	liveID, err := s.m.pg.CreateAgentSession(connID, taskID, "cli", "live-new", "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.m.pg.AgentConnectionByID(connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startCLIProcess(liveID, conn, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.cliSup().Cancel(liveID) })
+	// cmd.Start 返回即已登记，Running 为真；显式断言，避免 fixture 变空跑。
+	if !s.cliSup().Running(liveID) {
+		t.Fatal("fixture 进程未启动")
 	}
 	before, err := s.m.pg.GetTask(taskID)
 	if err != nil {
@@ -747,21 +782,20 @@ func TestReconcileCLISessionOlderRunKeepsTaskOpen(t *testing.T) {
 		t.Fatalf("旧会话应 done, got %s", sess.Status)
 	}
 	if task, _ := s.m.pg.GetTask(taskID); task.Status != before.Status {
-		t.Fatalf("新运行仍活跃时任务状态不得被改写: %s -> %s", before.Status, task.Status)
+		t.Fatalf("新运行仍存活时任务状态不得被改写: %s -> %s", before.Status, task.Status)
 	}
 
-	// 新运行取消后，它的退出回调也不得补记任务完成。
-	if err := s.m.pg.SetAgentSessionStatus(newID, "canceled", ""); err != nil {
+	// 新运行取消并回收进程后，旧会话再次结算即可完成题目。
+	if err := s.m.pg.SetAgentSessionStatus(liveID, "canceled", ""); err != nil {
 		t.Fatal(err)
 	}
-	if reconcileSession(t, s, newID) {
-		t.Fatal("canceled 会话不得返回 true")
+	s.cliSup().Cancel(liveID)
+	waitCLIStopped(t, s, liveID, 30*time.Second)
+	if !reconcileSession(t, s, oldID) {
+		t.Fatal("无存活进程后旧会话应能结算")
 	}
-	if sess, _ := s.m.pg.AgentSessionByID(newID); sess.Status != "canceled" {
-		t.Fatalf("canceled 状态被覆盖: %s", sess.Status)
-	}
-	if task, _ := s.m.pg.GetTask(taskID); task.Status == "done" {
-		t.Fatal("任务不得在新运行取消后变 done")
+	if task, err := s.m.pg.GetTask(taskID); err != nil || task.Status != "done" {
+		t.Fatalf("task status = %v, want done (err=%v)", task.Status, err)
 	}
 }
 

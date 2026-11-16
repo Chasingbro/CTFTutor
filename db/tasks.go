@@ -503,6 +503,32 @@ UPDATE tasks
 	return n > 0, nil
 }
 
+// SetTerminalStatusGuardedUnlessLive is SetTerminalStatusGuarded plus one more
+// condition: the write also requires that none of liveSessionIDs is still an
+// active cli session row. Evaluating both in the same UPDATE closes the window
+// between "is another run still alive?" and "stamp the terminal state".
+// Callers pass only sessions that still have a live process; an empty (or nil)
+// slice means nothing is alive.
+func (d *DB) SetTerminalStatusGuardedUnlessLive(taskID int64, status string, liveSessionIDs []int64) (won bool, err error) {
+	if liveSessionIDs == nil {
+		liveSessionIDs = []int64{}
+	}
+	res, err := d.Exec(`
+UPDATE tasks
+   SET status = $1,
+       completed_at = COALESCE(completed_at, now())
+ WHERE id = $2 AND status NOT IN ('done','failed','timeout')
+   AND NOT EXISTS (SELECT 1 FROM agent_sessions
+                    WHERE task_id = $2 AND kind = 'cli'
+                      AND status IN ('open','awaiting_reply')
+                      AND id = ANY($3::bigint[]))`, status, taskID, liveSessionIDs)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // StampFirstRun records a task's first-real-run moment and computes its absolute
 // deadline (= now + timeoutSeconds). Idempotent: only stamps when first_run_at is
 // still NULL, so restarts / re-entries keep the original clock. timeoutSeconds<=0

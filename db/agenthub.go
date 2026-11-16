@@ -380,14 +380,27 @@ func (d *DB) CancelAgentSessionUnlessDone(id int64) (bool, error) {
 	return n > 0, err
 }
 
-// HasOtherActiveCLISession 判断同一任务上除 exceptSessionID 外是否还有活跃
-// cli 会话。旧会话的退出回调据此判断任务是否已被新的一次运行接管。
-func (d *DB) HasOtherActiveCLISession(taskID, exceptSessionID int64) (bool, error) {
-	var n int
-	err := d.QueryRow(`SELECT count(*) FROM agent_sessions
-		WHERE task_id=$1 AND id<>$2 AND kind='cli' AND status IN ('open','awaiting_reply')`,
-		taskID, exceptSessionID).Scan(&n)
-	return n > 0, err
+// ListActiveCLISessionIDs 返回同一任务上除 exceptSessionID 外的活跃 cli 会话
+// id（exceptSessionID=0 表示不排除）。旧会话的退出回调据此找出可能接管该题的
+// 其它运行；返回的是 DB 行，是否真有进程存活由调用方判定——崩溃实例会留下永远
+// open 的孤儿行，只按行判断会让题目永久无法结算。
+func (d *DB) ListActiveCLISessionIDs(taskID, exceptSessionID int64) ([]int64, error) {
+	rows, err := d.Query(`SELECT id FROM agent_sessions
+		WHERE task_id=$1 AND id<>$2 AND kind='cli' AND status IN ('open','awaiting_reply')
+		ORDER BY id`, taskID, exceptSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // SetAgentSessionStatusIfActive 只在会话仍活跃时改状态：进程退出回调与用户

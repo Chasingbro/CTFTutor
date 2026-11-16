@@ -1403,6 +1403,35 @@ func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) 
 	return true, nil
 }
 
+// SetTaskStatusGuardedUnlessLive marks a task done only when no live cli session
+// still holds it. The liveness check runs inside the same UPDATE as the terminal
+// write, so a run that starts between check and write cannot lose the race.
+// won=false with nil error means another terminal state stuck or a listed session
+// is still active.
+func (m *Manager) SetTaskStatusGuardedUnlessLive(id string, liveSessionIDs []int64) (won bool, err error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	won, err = m.pg.SetTerminalStatusGuardedUnlessLive(n, "done", liveSessionIDs)
+	if err != nil || !won {
+		return won, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = "done"
+			if state.CompletedAt == 0 {
+				state.CompletedAt = time.Now().Unix()
+			}
+		})
+	}
+	m.mu.Unlock()
+	return true, nil
+}
+
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {

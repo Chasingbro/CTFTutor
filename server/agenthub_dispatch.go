@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -480,15 +481,34 @@ func (s *Server) reconcileCLISessionCompletion(sess db.AgentSession) bool {
 	if err != nil || current.Status != "done" {
 		return false
 	}
-	// An old run must never overwrite a new run: while another cli session is
-	// still active on this task, the task terminal state belongs to that run.
-	otherActive, oerr := s.m.pg.HasOtherActiveCLISession(taskID, sess.ID)
-	if oerr != nil || otherActive {
+	// An old run must never overwrite a new run: while another cli session still
+	// has a live process on this task, the task terminal state belongs to that
+	// run. DB rows alone are not evidence — a crashed instance leaves its session
+	// open forever, so only sessions the supervisor is actually running count.
+	ids, err := s.m.pg.ListActiveCLISessionIDs(taskID, sess.ID)
+	if err != nil {
+		// Session is settled; the task stays untouched but the skip must be visible
+		// instead of silently looking like "another run is active".
+		log.Printf("[agenthub] 任务 %d 查询其它活跃会话失败，暂不改写任务终态: %v", taskID, err)
 		return true
 	}
-	// Preserve any task terminal state that won a concurrent timeout/completion.
-	_, err = s.m.SetTaskStatusGuarded(task.ID, "done")
-	return err == nil
+	live := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if s.cliSup().Running(id) {
+			live = append(live, id)
+		}
+	}
+	// Preserve any task terminal state that won a concurrent timeout/completion;
+	// the live-session guard is part of the same statement so no run can slip in
+	// between the liveness check and the write.
+	won, err := s.m.SetTaskStatusGuardedUnlessLive(task.ID, live)
+	if err != nil {
+		return false
+	}
+	if !won && len(live) > 0 {
+		log.Printf("[agenthub] 任务 %d 仍有存活 cli 会话 %v，保持未完成", taskID, live)
+	}
+	return true
 }
 
 // startCLIProcess 只负责解析命令/拼 argv/拉起进程（测试友好）。

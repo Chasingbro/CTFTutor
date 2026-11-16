@@ -344,8 +344,8 @@ func TestAgentSessionCLIKindAndInterruptedStatus(t *testing.T) {
 	}
 }
 
-// HasOtherActiveCLISession 只认同任务的其它活跃 cli 会话。
-func TestAgentSessionOtherActiveCLI(t *testing.T) {
+// ListActiveCLISessionIDs 只返回同任务的其它活跃 cli 会话 id。
+func TestAgentSessionActiveCLIIDs(t *testing.T) {
 	d := openTestDB(t)
 	t.Cleanup(func() { d.Close() })
 	connID, err := d.CreateAgentConnection(AgentConnUpsert{Label: "cli-other-" + uniqueSuffix(),
@@ -358,6 +358,7 @@ func TestAgentSessionOtherActiveCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
 	oldID, err := d.CreateAgentSession(connID, task.ID, "cli", "old", "", 0)
 	if err != nil {
 		t.Fatalf("create old session: %v", err)
@@ -371,35 +372,45 @@ func TestAgentSessionOtherActiveCLI(t *testing.T) {
 	}
 
 	// 从旧会话看：新会话活跃 → 旧回调必须让位。
-	if other, err := d.HasOtherActiveCLISession(task.ID, oldID); err != nil || !other {
-		t.Fatalf("other=%v err=%v, want true", other, err)
+	ids, err := d.ListActiveCLISessionIDs(task.ID, oldID)
+	if err != nil || len(ids) != 1 || ids[0] != newID {
+		t.Fatalf("ids=%v err=%v, want [%d]", ids, err, newID)
 	}
 	// 旧会话结束后只剩 dispatch 会话（kind 不同，不计入）。
 	if err := d.SetAgentSessionStatus(oldID, "done", ""); err != nil {
 		t.Fatal(err)
 	}
-	if other, err := d.HasOtherActiveCLISession(task.ID, newID); err != nil || other {
-		t.Fatalf("other=%v err=%v, want false", other, err)
+	ids, err = d.ListActiveCLISessionIDs(task.ID, newID)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("ids=%v err=%v, want empty", ids, err)
 	}
-	// awaiting_reply 仍算活跃。
+	// awaiting_reply 仍算活跃；except=0 不排除自己。
 	if err := d.SetAgentSessionStatus(newID, "awaiting_reply", ""); err != nil {
 		t.Fatal(err)
 	}
-	if other, err := d.HasOtherActiveCLISession(task.ID, 0); err != nil || !other {
-		t.Fatalf("awaiting_reply must count: other=%v err=%v", other, err)
+	ids, err = d.ListActiveCLISessionIDs(task.ID, 0)
+	if err != nil || len(ids) != 1 || ids[0] != newID {
+		t.Fatalf("awaiting_reply 必须计入: ids=%v err=%v", ids, err)
 	}
 	// 其它任务的会话不计入。
 	other, err := d.CreateTask("cli other task", "goal", nil, 0, 300)
 	if err != nil {
 		t.Fatalf("create other task: %v", err)
 	}
-	if _, err := d.CreateAgentSession(connID, other.ID, "cli", "unrelated", "", 0); err != nil {
+	t.Cleanup(func() { _ = d.DeleteTask(other.ID) })
+	otherSess, err := d.CreateAgentSession(connID, other.ID, "cli", "unrelated", "", 0)
+	if err != nil {
 		t.Fatalf("create unrelated session: %v", err)
 	}
-	if err := d.SetAgentSessionStatus(newID, "done", ""); err != nil {
+	ids, err = d.ListActiveCLISessionIDs(task.ID, 0)
+	if err != nil || len(ids) != 1 || ids[0] != newID {
+		t.Fatalf("cross-task session %d 不得计入: ids=%v err=%v", otherSess, ids, err)
+	}
+	// 中断的会话不再活跃。
+	if err := d.SetAgentSessionStatus(newID, "interrupted", ""); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := d.HasOtherActiveCLISession(task.ID, 0); err != nil || got {
-		t.Fatalf("cross-task session must not count: other=%v err=%v", got, err)
+	if ids, err = d.ListActiveCLISessionIDs(task.ID, 0); err != nil || len(ids) != 0 {
+		t.Fatalf("interrupted 不得计入: ids=%v err=%v", ids, err)
 	}
 }
