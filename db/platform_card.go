@@ -73,7 +73,7 @@ func (pc PlatformChallenge) alignmentResult() align.Result {
 func (pc PlatformChallenge) CardForCommit(mode string) ChallengeCard {
 	res := pc.alignmentResult()
 	card := ChallengeCard{
-		Origin:     "ctf2",
+		Origin:     pc.AdapterKey,
 		HintBudget: 5,
 		VerifyMode: "manual",
 	}

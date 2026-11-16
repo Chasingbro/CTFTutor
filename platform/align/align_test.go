@@ -3,11 +3,11 @@ package align
 import (
 	"testing"
 
-	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Autumn-27/artex/platform"
 )
 
-func challengeFixture(cat, diff string) ctf2.Challenge {
-	return ctf2.Challenge{ID: "c1", Name: "样例题", Category: ctf2.FlexString(cat), Difficulty: ctf2.FlexString(diff)}
+func challengeFixture(cat, diff string) platform.Challenge {
+	return platform.Challenge{ID: "c1", Name: "样例题", Category: cat, Difficulty: diff}
 }
 
 func TestCategoryAndPending(t *testing.T) {
@@ -43,12 +43,12 @@ func TestSuiteModes(t *testing.T) {
 	}
 	anyCh := challengeFixture("Web", "easy")
 	anyCh.FlagCompletionMode = "any"
-	anyCh.SubFlags = []ctf2.SubFlag{{ID: "a"}, {ID: "b"}}
+	anyCh.SubFlags = []platform.SubFlag{{ID: "a"}, {ID: "b"}}
 	if got := Evaluate(anyCh).SuiteMode; got != "any" {
 		t.Fatal(got)
 	}
 	dup := anyCh
-	dup.SubFlags = []ctf2.SubFlag{{ID: "a"}, {ID: "a"}}
+	dup.SubFlags = []platform.SubFlag{{ID: "a"}, {ID: "a"}}
 	if got := Evaluate(dup); got.Status != "pending" {
 		t.Fatal("duplicate sub_flag id must pend")
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/platform/align"
 	"github.com/Autumn-27/artex/platform/credential"
 	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Autumn-27/artex/platform/ctf2adapt"
 	"github.com/Autumn-27/artex/platform/gateway"
 )
 
@@ -542,12 +542,13 @@ func (s *Server) pgPlatformPullPreview(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, "序列化题目失败")
 			return
 		}
-		res := align.Evaluate(ch)
-		remoteKey := fmt.Sprintf("ctf2:%d:practice:%s:%s", req.AccountID, req.Ground, cid)
+		neutral := ctf2adapt.ToChallenge(ch, req.Ground)
+		res := align.Evaluate(neutral)
+		remoteKey := db.RemoteKey("ctf2", req.AccountID, "practice", req.Ground, cid)
 		if ov, ok := req.Overrides[remoteKey]; ok {
 			res = align.ApplyOverride(res, ov)
 		}
-		pc, err := s.m.pg.UpsertPlatformChallenge(req.AccountID, req.Ground, ch, res, raw)
+		pc, err := s.m.pg.UpsertPlatformChallenge("ctf2", req.AccountID, "practice", req.Ground, neutral, res, raw)
 		if err != nil {
 			writeErr(w, 500, "写对齐账本失败: "+err.Error())
 			return

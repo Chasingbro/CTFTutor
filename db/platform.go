@@ -29,6 +29,7 @@ type PlatformAccount struct {
 type PlatformChallenge struct {
 	ID                   int64
 	AccountID            int64
+	AdapterKey           string
 	PracticeGroundID     string
 	ChallengeID          string
 	RemoteKey            string
