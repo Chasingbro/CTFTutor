@@ -380,6 +380,16 @@ func (d *DB) CancelAgentSessionUnlessDone(id int64) (bool, error) {
 	return n > 0, err
 }
 
+// HasOtherActiveCLISession 判断同一任务上除 exceptSessionID 外是否还有活跃
+// cli 会话。旧会话的退出回调据此判断任务是否已被新的一次运行接管。
+func (d *DB) HasOtherActiveCLISession(taskID, exceptSessionID int64) (bool, error) {
+	var n int
+	err := d.QueryRow(`SELECT count(*) FROM agent_sessions
+		WHERE task_id=$1 AND id<>$2 AND kind='cli' AND status IN ('open','awaiting_reply')`,
+		taskID, exceptSessionID).Scan(&n)
+	return n > 0, err
+}
+
 // SetAgentSessionStatusIfActive 只在会话仍活跃时改状态：进程退出回调与用户
 // 取消同时发生时，不把 canceled 覆盖成 failed。
 func (d *DB) SetAgentSessionStatusIfActive(id int64, status string) error {

@@ -667,6 +667,123 @@ func TestCLIStreamPublishesBeforeExit(t *testing.T) {
 	t.Fatal("assistant message was not published before EOF/result")
 }
 
+// seedReconcilePlatformTask 建一道平台题，挂平台 checkpoint 并写入指定状态的提交账本。
+func seedReconcilePlatformTask(t *testing.T, s *Server, state string) int64 {
+	t.Helper()
+	taskID, pcID := seedPlatformTask(t, s, 1)
+	pc, ok, err := s.m.pg.PlatformChallengeByTask(taskID)
+	if err != nil || !ok {
+		t.Fatalf("platform fixture missing: ok=%v err=%v", ok, err)
+	}
+	if err := s.m.pg.ReplaceCheckpoints(taskID, []db.Checkpoint{pc.PlatformCheckpoint()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.InsertPlatformSubmission(db.PlatformSubmission{
+		TaskID: taskID, PlatformChallenge: pcID, SubFlagID: "sf1",
+		State: state, Source: "human", FlagHMAC: "fixture",
+		IdempotencyKey: "reconcile-" + serverUniqueSuffix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return taskID
+}
+
+// seedReconcileCLISession 建一个未起进程的 cli 会话（open）。
+func seedReconcileCLISession(t *testing.T, s *Server, taskID int64, label string) int64 {
+	t.Helper()
+	connID := seedCLIConnection(t, s, label, "echo hi")
+	sessID, err := s.m.pg.CreateAgentSession(connID, taskID, "cli", label, "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sessID
+}
+
+func reconcileSession(t *testing.T, s *Server, sessID int64) bool {
+	t.Helper()
+	sess, err := s.m.pg.AgentSessionByID(sessID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.reconcileCLISessionCompletion(sess)
+}
+
+func TestReconcileCLISessionSingleRunCompletes(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedReconcilePlatformTask(t, s, "submitted")
+	sessID := seedReconcileCLISession(t, s, taskID, "single-run")
+
+	if !reconcileSession(t, s, sessID) {
+		t.Fatal("submitted 账本应完成本次会话")
+	}
+	sess, err := s.m.pg.AgentSessionByID(sessID)
+	if err != nil || sess.Status != "done" {
+		t.Fatalf("session = %+v, want done (err=%v)", sess, err)
+	}
+	task, err := s.m.pg.GetTask(taskID)
+	if err != nil || task.Status != "done" {
+		t.Fatalf("task status = %v, want done (err=%v)", task.Status, err)
+	}
+}
+
+// 旧运行的退出回调不得覆盖新运行：同任务还有活跃 cli 会话时只结算自己。
+func TestReconcileCLISessionOlderRunKeepsTaskOpen(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedReconcilePlatformTask(t, s, "submitted")
+	oldID := seedReconcileCLISession(t, s, taskID, "old-run")
+	newID := seedReconcileCLISession(t, s, taskID, "new-run")
+	if newID <= oldID {
+		t.Fatalf("fixture order broken: old=%d new=%d", oldID, newID)
+	}
+	before, err := s.m.pg.GetTask(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !reconcileSession(t, s, oldID) {
+		t.Fatal("旧会话自身的 checkpoint 仍应通过")
+	}
+	if sess, _ := s.m.pg.AgentSessionByID(oldID); sess.Status != "done" {
+		t.Fatalf("旧会话应 done, got %s", sess.Status)
+	}
+	if task, _ := s.m.pg.GetTask(taskID); task.Status != before.Status {
+		t.Fatalf("新运行仍活跃时任务状态不得被改写: %s -> %s", before.Status, task.Status)
+	}
+
+	// 新运行取消后，它的退出回调也不得补记任务完成。
+	if err := s.m.pg.SetAgentSessionStatus(newID, "canceled", ""); err != nil {
+		t.Fatal(err)
+	}
+	if reconcileSession(t, s, newID) {
+		t.Fatal("canceled 会话不得返回 true")
+	}
+	if sess, _ := s.m.pg.AgentSessionByID(newID); sess.Status != "canceled" {
+		t.Fatalf("canceled 状态被覆盖: %s", sess.Status)
+	}
+	if task, _ := s.m.pg.GetTask(taskID); task.Status == "done" {
+		t.Fatal("任务不得在新运行取消后变 done")
+	}
+}
+
+func TestReconcileCLISessionCanceledStaysCanceled(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedReconcilePlatformTask(t, s, "submitted")
+	sessID := seedReconcileCLISession(t, s, taskID, "canceled-run")
+	if err := s.m.pg.SetAgentSessionStatus(sessID, "canceled", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if reconcileSession(t, s, sessID) {
+		t.Fatal("canceled 会话不得返回 true")
+	}
+	if sess, _ := s.m.pg.AgentSessionByID(sessID); sess.Status != "canceled" {
+		t.Fatalf("status = %s, want canceled", sess.Status)
+	}
+	if task, _ := s.m.pg.GetTask(taskID); task.Status == "done" {
+		t.Fatal("任务不得因 canceled 会话变 done")
+	}
+}
+
 func TestAgentSessionCancelDoesNotOverwriteDone(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	id := createTestCLISession(t, s)

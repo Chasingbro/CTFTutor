@@ -343,3 +343,63 @@ func TestAgentSessionCLIKindAndInterruptedStatus(t *testing.T) {
 		t.Fatalf("status=interrupted 应被接受: %v", err)
 	}
 }
+
+// HasOtherActiveCLISession 只认同任务的其它活跃 cli 会话。
+func TestAgentSessionOtherActiveCLI(t *testing.T) {
+	d := openTestDB(t)
+	t.Cleanup(func() { d.Close() })
+	connID, err := d.CreateAgentConnection(AgentConnUpsert{Label: "cli-other-" + uniqueSuffix(),
+		AdapterKind: "claude-cli", Command: "claude -p"})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	task, err := d.CreateTask("cli other active", "goal", nil, 0, 300)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	oldID, err := d.CreateAgentSession(connID, task.ID, "cli", "old", "", 0)
+	if err != nil {
+		t.Fatalf("create old session: %v", err)
+	}
+	newID, err := d.CreateAgentSession(connID, task.ID, "cli", "new", "", 0)
+	if err != nil {
+		t.Fatalf("create new session: %v", err)
+	}
+	if _, err := d.CreateAgentSession(connID, task.ID, "dispatch", "chat", "", 0); err != nil {
+		t.Fatalf("create dispatch session: %v", err)
+	}
+
+	// 从旧会话看：新会话活跃 → 旧回调必须让位。
+	if other, err := d.HasOtherActiveCLISession(task.ID, oldID); err != nil || !other {
+		t.Fatalf("other=%v err=%v, want true", other, err)
+	}
+	// 旧会话结束后只剩 dispatch 会话（kind 不同，不计入）。
+	if err := d.SetAgentSessionStatus(oldID, "done", ""); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := d.HasOtherActiveCLISession(task.ID, newID); err != nil || other {
+		t.Fatalf("other=%v err=%v, want false", other, err)
+	}
+	// awaiting_reply 仍算活跃。
+	if err := d.SetAgentSessionStatus(newID, "awaiting_reply", ""); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := d.HasOtherActiveCLISession(task.ID, 0); err != nil || !other {
+		t.Fatalf("awaiting_reply must count: other=%v err=%v", other, err)
+	}
+	// 其它任务的会话不计入。
+	other, err := d.CreateTask("cli other task", "goal", nil, 0, 300)
+	if err != nil {
+		t.Fatalf("create other task: %v", err)
+	}
+	if _, err := d.CreateAgentSession(connID, other.ID, "cli", "unrelated", "", 0); err != nil {
+		t.Fatalf("create unrelated session: %v", err)
+	}
+	if err := d.SetAgentSessionStatus(newID, "done", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.HasOtherActiveCLISession(task.ID, 0); err != nil || got {
+		t.Fatalf("cross-task session must not count: other=%v err=%v", got, err)
+	}
+}

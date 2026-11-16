@@ -480,6 +480,12 @@ func (s *Server) reconcileCLISessionCompletion(sess db.AgentSession) bool {
 	if err != nil || current.Status != "done" {
 		return false
 	}
+	// An old run must never overwrite a new run: while another cli session is
+	// still active on this task, the task terminal state belongs to that run.
+	otherActive, oerr := s.m.pg.HasOtherActiveCLISession(taskID, sess.ID)
+	if oerr != nil || otherActive {
+		return true
+	}
 	// Preserve any task terminal state that won a concurrent timeout/completion.
 	_, err = s.m.SetTaskStatusGuarded(task.ID, "done")
 	return err == nil
