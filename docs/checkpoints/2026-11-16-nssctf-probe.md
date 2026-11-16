@@ -38,10 +38,22 @@ problem 关键字段：`id`、`title`、`type_label`、`content`、`rating`、`a
 4. `item_map` 需要嵌套字段（`problem.title` / `problem.type_label`）——补了相对 JSONPath 取值。
 5. 单对象返回（attempt / annex）包成单元素列表处理。
 
-## 尚未验证（需要用户授权后执行）
+## 全链路实测（用户测试 token，2026-11-16）
 
-- 领题 → 详情 → 提交 flag 全链路：会真实创建 attempt 并计入 rating/统计。
-- 附件下载：需要一道带 annex 的题处于 active 状态。
+用户提供的测试 agent（cbbot）上完整跑了一遍，代价是 1 次未解出（rating 1200 → 1182）：
+
+| 步骤 | 结果 |
+|---|---|
+| 领题 `POST /skill/agent/arena/next/` | attempt 13641，state active，problem=Misc/rating 1288，带 annex |
+| 详情 `GET .../attempt/13641/` | 结构是 `data.attempt.problem.*`；**题目没有 title，也没有 problem id** |
+| CTFTutor 预览 | `nssctf-e2e:7:collection::13641` → aligned（category=Misc→misc，difficulty 人工 override） |
+| 建题 | task 2747 |
+| 附件 | `flag-2.txt` 1958 字节，sha256 已落库 |
+| 提交负例 | `NSSCTF{e2e_wrong_probe_zzz}` → CTFTutor `state=rejected` |
+| 放弃 `POST .../abandon/` | state=abandoned，rating_delta=-18，current=null |
+
+**据此修正预设**：`challenge_detail` 的所有路径改为 `$.data.attempt.problem.*`，`id` 取 attempt id；
+`name/category` 只能用 `type_label`（平台不提供标题）；`terms_note` 写明「不代领题、放弃走平台接口」。
 
 ## 已知未验证项（原任务卡 §14）
 
