@@ -207,7 +207,7 @@ func (s *Server) pgListPlatformAccounts(w http.ResponseWriter, r *http.Request) 
 	out := make([]map[string]any, 0, len(list))
 	for _, a := range list {
 		out = append(out, map[string]any{
-			"id": a.ID, "label": a.Label, "identity_kind": a.IdentityKind,
+			"id": a.ID, "label": a.Label, "platform": a.Platform, "identity_kind": a.IdentityKind,
 			"status": a.Status, "last_error_code": a.LastErrorCode, "configured": true,
 		})
 	}

@@ -130,3 +130,40 @@ func TestProbeRejectsBaseURLOverrideWithAccount(t *testing.T) {
 		t.Fatalf("带 account_id 覆盖 base_url 必须 422，got %d %v", code, out)
 	}
 }
+
+// 账号列表必须带 platform（导入弹窗据此判断该适配器有没有集合概念）。
+func TestAccountListExposesAdapterKey(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("platform.enabled", "1")
+	_ = s.m.pg.SetSetting("platform.adapters_enabled", "1")
+
+	raw, _ := spec.PresetFiles()
+	adID, err := s.m.pg.CreatePlatformAdapter("list-key-"+serverUniqueSuffix(), "列表", "custom", "custom", raw["nssctf-arena"], 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM platform_adapters WHERE id=$1`, adID) })
+	acctID, err := s.m.pg.CreatePlatformAccount("lk-"+serverUniqueSuffix(), "api_token", "", "env:NOPE", adID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM platform_accounts WHERE id=$1`, acctID) })
+
+	code, out := do("GET", "/api/platform/accounts", nil)
+	if code != 200 {
+		t.Fatalf("list: %d %v", code, out)
+	}
+	found := false
+	for _, it := range out["items"].([]any) {
+		m := it.(map[string]any)
+		if int64(m["id"].(float64)) == acctID {
+			if m["platform"] == nil || m["platform"] == "" {
+				t.Fatalf("账号未带 platform: %v", m)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("未找到新建账号")
+	}
+}
