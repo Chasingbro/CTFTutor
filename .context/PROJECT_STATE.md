@@ -4,6 +4,12 @@
 
 ## 当前阶段
 
+**2026-11-16 平台适配层框架设计稿完成，待拍板**（[docs/plans/2026-11-16-platform-adapter-framework.md](../docs/plans/2026-11-16-platform-adapter-framework.md) +
+任务卡 `tasks/2026-11-16-platform-adapter-framework/card.md`）：把 D2 的手写 ctf2 客户端泛化为数据驱动 spec，
+内置 CTFd/GZCTF/NSSCTF-Arena/NSSCTF-Balderich/ctf2 五个预设，支持「粘贴文档 + 一句话」LLM 生成草稿。
+七项设计前提已由用户拍板（见任务卡）。**未开工**；P0 是零行为变化的中立化重构，验收门为 D2 现有测试真绿。
+调研未验证项：NSSCTF token 自助生成入口、GZCTF 选手态无 token 通道的实际影响、BUUCTF 验证码形态。
+
 **2026-11-15 AgentPlatformHub P0–P4 全部完成**：线上 agent 平台接入枢纽（设计稿
 [docs/plans/2026-11-15-agent-platform-hub.md](../docs/plans/2026-11-15-agent-platform-hub.md)）。
 - 后端：4 张新表 + `agenthub/` 适配器包（openai-chat / anthropic / http-template 规则模板，
