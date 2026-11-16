@@ -13,8 +13,8 @@ func (s *Server) adaptersEnabled() bool {
 	return platformSwitch("ARTEX_PLATFORM_ADAPTERS_ENABLED", "platform.adapters_enabled", s.m.pg)
 }
 
-// requireAdapters 是适配器路由的统一门槛：平台开关关或适配器开关关都按 404 处理，
-// 不向未启用的人暴露「这里有个功能」。
+// requireAdapters 是适配器路由的统一门槛：平台开关关回 503（与 D2 一致），
+// 适配器开关关回 404（不向未启用的人暴露「这里有个功能」）。
 func (s *Server) requireAdapters(w http.ResponseWriter) bool {
 	if !s.requirePlatform(w) {
 		return false
@@ -246,6 +246,10 @@ func (s *Server) pgPlatformAdapterProbe(w http.ResponseWriter, r *http.Request) 
 		acct, err := s.m.pg.PlatformAccountByID(body.AccountID)
 		if err != nil {
 			writeErr(w, 404, "账号不存在")
+			return
+		}
+		if acct.AdapterID != 0 && acct.AdapterID != ad.ID {
+			writeErr(w, 422, "账号不属于该适配器，不能跨适配器使用其凭据")
 			return
 		}
 		if creds, err = s.credsForAccount(acct); err != nil {

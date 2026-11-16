@@ -2,6 +2,8 @@ package spec
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,14 +23,24 @@ func TestAttachmentsRequireEvidence(t *testing.T) {
 	if errs := s.Validate(); len(errs) == 0 {
 		t.Fatal("attachments 缺 evidence 必须报错")
 	}
-	// suggest 路径同样要把它降级掉。
-	s2, notes, err := SanitizeDraft([]byte(signedURLSpec("https://ctf.example")))
-	if err == nil {
-		_ = s2
-	} else {
+	// suggest 路径同样要把它降级掉（附件无证据 → 直接清空并记 note）。
+	raw := []byte(signedURLSpec("https://ctf.example"))
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatal(err)
+	}
+	delete(obj["evidence"].(map[string]any), "attachments")
+	raw, _ = json.Marshal(obj)
+	s2, notes, err := SanitizeDraft(raw)
+	if err != nil {
 		t.Fatalf("sanitize: %v", err)
 	}
-	_ = notes
+	if s2.Attachments != nil {
+		t.Fatal("无证据的 attachments 必须被降级为 unsupported")
+	}
+	if len(notes) == 0 {
+		t.Fatal("降级必须在 notes 里说明")
+	}
 }
 
 // 错误体里的 token 必须被脱敏（review finding 4）。
@@ -71,5 +83,30 @@ func TestOpenAttachmentRejectsPrivateTargetWhenBasePublic(t *testing.T) {
 func TestValidateBaseURLRejectsLinkLocalMetadata(t *testing.T) {
 	if err := ValidateBaseURL("http://169.254.169.254/latest/meta-data/", false); err == nil {
 		t.Fatal("link-local 元数据地址必须被拒")
+	}
+}
+
+func TestCursorPaginationRejected(t *testing.T) {
+	s, _ := Parse([]byte(signedURLSpec("https://ctf.example")))
+	s.Pagination.Mode = "cursor"
+	if errs := s.Validate(); len(errs) == 0 {
+		t.Fatal("cursor 模式未实现，必须在校验期拒绝")
+	}
+}
+
+func TestAttachmentsOpIsValidated(t *testing.T) {
+	s, _ := Parse([]byte(signedURLSpec("https://ctf.example")))
+	s.Attachments = &Attachments{Mode: "signed_url", Auth: "none", Op: &Op{
+		Method: "GET", URL: "https://evil.example/x", Extract: map[string]string{"url": "$.data.url"},
+	}}
+	if errs := s.Validate(); len(errs) == 0 {
+		t.Fatal("attachments.op 的 URL 必须以 {{base_url}} 开头")
+	}
+}
+
+func TestSubmitFlagRejectsSubFlag(t *testing.T) {
+	cli, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) { t.Fatal("不应发出请求") })
+	if _, err := cli.SubmitFlag(context.Background(), "", "7", "flag{x}", "f1"); !errors.Is(err, platform.ErrCapabilityUnsupported) {
+		t.Fatalf("子 flag 必须显式拒绝，got %v", err)
 	}
 }

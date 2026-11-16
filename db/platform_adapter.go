@@ -159,6 +159,17 @@ func (d *DB) SetPlatformAdapterProbe(id int64, ok bool, errCode string) error {
 	return err
 }
 
+func (d *DB) CountPlatformChallengesByAccount(accountID int64) (int, error) {
+	var n int
+	err := d.QueryRow(`SELECT count(*) FROM platform_challenges WHERE account_id=$1`, accountID).Scan(&n)
+	return n, err
+}
+
+func (d *DB) DeletePlatformAccount(id int64) error {
+	_, err := d.Exec(`DELETE FROM platform_accounts WHERE id=$1`, id)
+	return err
+}
+
 func (d *DB) CountAccountsByAdapter(adapterID int64) (int, error) {
 	var n int
 	err := d.QueryRow(`SELECT count(*) FROM platform_accounts WHERE adapter_id=$1`, adapterID).Scan(&n)

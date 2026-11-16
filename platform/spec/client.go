@@ -399,6 +399,10 @@ func (c *Client) ChallengeDetail(ctx context.Context, collectionID, challengeID 
 }
 
 func (c *Client) SubmitFlag(ctx context.Context, collectionID, challengeID, flag, subFlagID string) (platform.SubmitResult, error) {
+	if strings.TrimSpace(subFlagID) != "" {
+		// spec 的提交模板里没有子 flag 变量：宁可显式拒绝，也不静默按单 flag 提交。
+		return platform.SubmitResult{}, fmt.Errorf("%w: spec 适配器暂不支持子 flag 提交", platform.ErrCapabilityUnsupported)
+	}
 	op, err := c.op("submit_flag")
 	if err != nil {
 		return platform.SubmitResult{}, err
@@ -613,6 +617,10 @@ func challengeFromMap(m map[string]any, collectionID string, itemMaps ...map[str
 	if b, ok := pickAny(m, "is_solved", im).(bool); ok {
 		ch.IsSolved = b
 	}
+	if mode := pickKey(m, "flag_completion_mode", im); mode != "" {
+		ch.FlagCompletionMode = mode
+	}
+	ch.SubFlags = subFlagsFrom(pickAny(m, "sub_flags", im))
 	ch.Attachments = attachmentsFrom(pickAny(m, "attachments", im))
 	return ch
 }
@@ -673,6 +681,25 @@ func attachmentsFrom(v any) []platform.AttachmentRef {
 		var ref platform.AttachmentRef
 		if err := json.Unmarshal(b, &ref); err == nil {
 			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+func subFlagsFrom(v any) []platform.SubFlag {
+	arr, ok := asItemList(v)
+	if !ok {
+		return nil
+	}
+	out := make([]platform.SubFlag, 0, len(arr))
+	for _, it := range arr {
+		b, err := json.Marshal(it)
+		if err != nil {
+			continue
+		}
+		var sf platform.SubFlag
+		if err := json.Unmarshal(b, &sf); err == nil && sf.ID != "" {
+			out = append(out, sf)
 		}
 	}
 	return out

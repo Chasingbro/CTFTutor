@@ -101,13 +101,17 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
     setBusy("load");
     // 适配器不支持 list_collections 时整步跳过（判据只看 unsupported，不按平台名硬编码）。
     const acct = accounts.find((a) => String(a.id) === id);
+    const adapterKey = acct?.platform ?? "ctf2";
+    // ctf2 走内置 typed client，练习场始终存在；其余适配器按 unsupported 判定。
     let need = true;
-    try {
-      const ares = await http<{ items: { key: string; unsupported: string[] }[] }>("/platform/adapters");
-      const ad = (ares.items ?? []).find((x) => x.key === (acct?.platform ?? "ctf2"));
-      need = !(ad?.unsupported ?? []).includes("list_collections");
-    } catch {
-      need = true;
+    if (adapterKey !== "ctf2") {
+      try {
+        const ares = await http<{ items: { key: string; unsupported: string[] }[] }>("/platform/adapters");
+        const ad = (ares.items ?? []).find((x) => x.key === adapterKey);
+        need = !(ad?.unsupported ?? []).includes("list_collections");
+      } catch {
+        need = true;
+      }
     }
     setNeedCollection(need);
     if (!need) {

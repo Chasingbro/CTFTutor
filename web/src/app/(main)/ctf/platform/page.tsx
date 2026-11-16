@@ -167,6 +167,20 @@ export default function PlatformPage() {
     }
   }
 
+  async function deleteAccount(id: number, label: string) {
+    if (!window.confirm(`删除账号「${label}」？账本非空时会被拒绝。`)) return;
+    setBusy(true);
+    try {
+      await http(`/platform/accounts/${id}`, { method: "DELETE" });
+      toast.success("账号已删除");
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function disableAccount(id: number) {
     setBusy(true);
     try {

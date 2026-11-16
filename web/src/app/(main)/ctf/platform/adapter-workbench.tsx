@@ -91,6 +91,8 @@ interface Draft {
   ops: Record<string, OpDraft | null>;
   attachmentsMode: string;
   attachmentsEvidence: string;
+  // 原始 spec：表单没覆盖的字段（body/envelope/item_map/pagination/sign…）原样往返。
+  base: Record<string, unknown> | null;
 }
 
 function emptyDraft(): Draft {
@@ -110,58 +112,78 @@ function emptyDraft(): Draft {
     ops,
     attachmentsMode: "none",
     attachmentsEvidence: "",
+    base: null,
   };
 }
 
 function buildSpec(d: Draft): Record<string, unknown> {
+  const base = d.base ? (JSON.parse(JSON.stringify(d.base)) as Record<string, unknown>) : {};
+  const baseAuth = (base.auth ?? {}) as Record<string, unknown>;
+  const baseCaps = (base.capabilities ?? {}) as Record<string, unknown>;
   const capabilities: Record<string, unknown> = {};
-  const evidence: Record<string, string> = {};
+  const evidence: Record<string, string> = { ...((base.evidence ?? {}) as Record<string, string>) };
+
   for (const c of CAPS) {
     if (c === "attachments") {
-      capabilities[c] = d.attachmentsMode === "none" ? null : { mode: d.attachmentsMode, auth: "inherit", op: null };
-      if (d.attachmentsMode !== "none" && d.attachmentsEvidence.trim()) {
-        evidence[c] = d.attachmentsEvidence.trim();
+      if (d.attachmentsMode === "none") {
+        capabilities[c] = null;
+        delete evidence[c];
+      } else {
+        const prev = (baseCaps[c] ?? {}) as Record<string, unknown>;
+        capabilities[c] = { ...prev, mode: d.attachmentsMode };
+        if (d.attachmentsEvidence.trim()) evidence[c] = d.attachmentsEvidence.trim();
+        else delete evidence[c];
       }
       continue;
     }
     const op = d.ops[c];
     if (!op || !op.url.trim()) {
       capabilities[c] = null;
+      delete evidence[c];
       continue;
     }
-    let extract: Record<string, string> = {};
+    const prev = (baseCaps[c] ?? {}) as Record<string, unknown>;
+    const next: Record<string, unknown> = { ...prev, method: op.method || "GET", url: op.url.trim() };
     if (op.extract.trim()) {
       try {
-        extract = JSON.parse(op.extract) as Record<string, string>;
+        next.extract = JSON.parse(op.extract);
       } catch {
         throw new Error(`${CAP_LABELS[c]} 的 extract 不是合法 JSON`);
       }
+    } else {
+      delete next.extract;
     }
-    capabilities[c] = { method: op.method || "GET", url: op.url.trim(), extract };
+    capabilities[c] = next;
     if (op.evidence.trim()) evidence[c] = op.evidence.trim();
+    else delete evidence[c];
   }
+
+  const extras = ((base.unsupported ?? []) as string[]).filter((x) => !(CAPS as readonly string[]).includes(x));
+  const unsupported = [...extras, ...CAPS.filter((c) => capabilities[c] === null)];
+
   return {
+    ...base,
     spec_version: 1,
     key: d.key.trim(),
     label: d.label.trim(),
     provenance: d.provenance,
     base_url: d.base_url.trim(),
     auth: {
+      ...baseAuth,
       mode: d.authMode,
       header: d.header.trim(),
       prefix: d.prefix.trim(),
       credential_fields: d.creds.filter((f) => f.name.trim()),
     },
     capabilities,
-    unsupported: CAPS.filter((c) => capabilities[c] === null),
-    pagination: { mode: "none" },
-    limits: { min_interval_ms: 500, max_page_size: 100 },
+    unsupported,
     evidence,
   };
 }
 
 function parseDraft(spec: Record<string, unknown>, summary: AdapterSummary): Draft {
   const d = emptyDraft();
+  d.base = JSON.parse(JSON.stringify(spec));
   d.id = summary.id;
   d.kind = summary.kind;
   d.key = String(spec.key ?? "");

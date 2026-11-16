@@ -260,13 +260,9 @@ func (s *Spec) Validate() []error {
 		add("auth.mode: 未知值 %q", s.Auth.Mode)
 	}
 
-	for name, op := range s.CapabilitiesOps {
-		prefix := "capabilities." + name
-		if !varNameRe.MatchString(name) && name != "" {
-			add("%s: 能力名不合法", prefix)
-		}
+	validateOpAt := func(prefix string, op *Op) {
 		if op == nil {
-			continue
+			return
 		}
 		switch op.Method {
 		case "GET", "POST", "PUT", "DELETE":
@@ -313,6 +309,16 @@ func (s *Spec) Validate() []error {
 			}
 		}
 	}
+	for name, op := range s.CapabilitiesOps {
+		if !varNameRe.MatchString(name) && name != "" {
+			add("capabilities.%s: 能力名不合法", name)
+		}
+		validateOpAt("capabilities."+name, op)
+	}
+	// 附件换链 Op 与能力 Op 同等校验（否则可通过它把带认证的请求发到任意地址）。
+	if s.Attachments != nil {
+		validateOpAt("capabilities.attachments.op", s.Attachments.Op)
+	}
 
 	for _, u := range s.Unsupported {
 		if !isKnownCapability(u) {
@@ -321,7 +327,11 @@ func (s *Spec) Validate() []error {
 	}
 
 	switch s.Pagination.Mode {
-	case "", "none", "page", "offset", "cursor":
+	case "", "none", "page":
+	case "offset":
+		// v1 用 page 参数表达 offset 语义，行为等价但不单独发 offset 参数。
+	case "cursor":
+		add("pagination.mode: cursor 模式尚未实现，请改用 page/none")
 	default:
 		add("pagination.mode: 未知值 %q", s.Pagination.Mode)
 	}

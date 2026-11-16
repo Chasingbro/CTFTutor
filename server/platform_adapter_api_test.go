@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/platform"
+	"github.com/Autumn-27/artex/platform/align"
 	"github.com/Autumn-27/artex/platform/spec"
 )
 
@@ -165,5 +167,59 @@ func TestAccountListExposesAdapterKey(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("未找到新建账号")
+	}
+}
+
+// 账号与适配器必须匹配，不能拿 A 适配器的账号凭据去体检 B 适配器。
+func TestProbeRejectsAccountFromOtherAdapter(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("platform.enabled", "1")
+	_ = s.m.pg.SetSetting("platform.adapters_enabled", "1")
+
+	raw, _ := spec.PresetFiles()
+	aID, err := s.m.pg.CreatePlatformAdapter("pa-"+serverUniqueSuffix(), "A", "custom", "custom", raw["ctfd"], 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bID, err := s.m.pg.CreatePlatformAdapter("pb-"+serverUniqueSuffix(), "B", "custom", "custom", raw["ctfd"], 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM platform_adapters WHERE id IN ($1,$2)`, aID, bID) })
+	acctID, err := s.m.pg.CreatePlatformAccount("pa-acct-"+serverUniqueSuffix(), "api_token", "", "env:NOPE", aID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM platform_accounts WHERE id=$1`, acctID) })
+
+	code, out := do("POST", "/api/platform/adapters/"+strconv.FormatInt(bID, 10)+"/probe", map[string]any{"account_id": acctID})
+	if code != 422 {
+		t.Fatalf("跨适配器体检必须 422，got %d %v", code, out)
+	}
+}
+
+// 账本非空时删账号要 409，避免级联删掉对齐记录。
+func TestDeleteAccountBlockedByLedger(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("platform.enabled", "1")
+
+	acctID, err := s.m.pg.CreatePlatformAccount("del-"+serverUniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := s.m.pg.UpsertPlatformChallenge("ctf2", acctID, "practice", "g", platform.Challenge{ID: "1"}, align.Result{
+		Fields: map[string]align.Field{}, Status: "aligned", SuiteMode: "single", SubmissionType: "flag",
+	}, []byte(`{"id":"1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM platform_challenges WHERE id=$1`, pc.ID) })
+
+	if code, _ := do("DELETE", "/api/platform/accounts/"+strconv.FormatInt(acctID, 10), nil); code != 409 {
+		t.Fatalf("账本非空应 409，got %d", code)
+	}
+	_, _ = s.m.pg.Exec(`DELETE FROM platform_challenges WHERE id=$1`, pc.ID)
+	if code, _ := do("DELETE", "/api/platform/accounts/"+strconv.FormatInt(acctID, 10), nil); code != 200 {
+		t.Fatalf("清空账本后应 200，got %d", code)
 	}
 }
