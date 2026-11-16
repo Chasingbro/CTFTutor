@@ -4,6 +4,17 @@
 
 ## 当前阶段
 
+**2026-11-16 智能体编排与拉题主流程化：设计稿 + 实现计划成稿，待用户确认后执行**（[设计稿](../docs/plans/2026-11-16-agent-orchestration.md) +
+[实现计划](../docs/plans/2026-11-16-agent-orchestration-impl.md)，15 Task / P1–P5）。
+- 用户已拍板：混合智能体列表（CLI 型 spawn 外部智能体解题 + API 型会话式）、MCP 工具接入
+  （CTFTutor 内建 `/mcp`，`submit_flag` 仍唯一走探针裁决）、拉题入口拆分按钮 + 内嵌弹窗
+  （人工选定 / LLM 一句话找题，防幻觉三措施）。
+- 计划期四项收敛已回写设计稿：adapter_kind 五值（不加 kind 大类列，pi 走 custom-cli）、
+  MCP 复用手写 JSON-RPC（零新依赖）、找题走 globalProvider、API 型接引擎裁定 fallback
+  （转 llm_profiles 会把加密凭据落明文列，违反凭据纪律）。
+- 尚未开工。前置：用户确认两份文档（重点是设计稿 §9「CLI 智能体自身出站不受代码强制」知情项）。
+  平台适配层分支 `feat/platform-adapter-framework`（39 commits）合并决策仍待用户拍板。
+
 **2026-11-16 平台适配层框架：P0–P2 交付，NSSCTF 与真实 CTFd 均已实测**（[设计稿](../docs/plans/2026-11-16-platform-adapter-framework.md) +
 [实现计划](../docs/plans/2026-11-16-platform-adapter-framework-impl.md) + [实测记录](../docs/checkpoints/2026-11-16-nssctf-probe.md)）。
 - 交付：`platform/tpl`、`platform/spec`（Parse/Validate 证据闸门、四型认证器、Op 解释器、附件两模式、DryRun）、

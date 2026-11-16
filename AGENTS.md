@@ -29,7 +29,7 @@
 |---|---|---|
 | 契约 | `AGENTS.md`（本文件） | 规则、命令、导航 |
 | **改造计划书** | [CTF-Tutor-计划书.md](CTF-Tutor-计划书.md) | **唯一设计依据**：术语对照、结构对齐、双模式、七项新增、分阶段落地 |
-| **实施计划集** | [docs/plans/](docs/plans/)（导航见 [docs/index.md](docs/index.md)） | 教学模式、CTF2 接入（D2）、AgentPlatformHub、平台适配层框架（2026-11-16 待拍板）四份设计稿 |
+| **实施计划集** | [docs/plans/](docs/plans/)（导航见 [docs/index.md](docs/index.md)） | 教学模式、CTF2 接入（D2）、AgentPlatformHub、平台适配层框架、智能体编排五份设计稿 |
 | **架构与实现落点** | [docs/architecture.md](docs/architecture.md) | 包职责、能力→落点对照表、验证命令与测试库隔离规则 |
 | 部署手册 | [docs/deploy.md](docs/deploy.md) | 本机 Docker 构建、compose 与 `start.sh` 两套栈的差异、排障 |
 | 闭环方法论 | [CTF教学闭环落地路线图.html](CTF教学闭环落地路线图.html) | 上游方法论（五层架构 L0–L4 / P0–P5 / hint ladder / CCI） |
