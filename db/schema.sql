@@ -2044,3 +2044,33 @@ CREATE TABLE IF NOT EXISTS agent_connection_runs (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_agent_connection_runs_conn ON agent_connection_runs(connection_id, created_at DESC);
+
+-- =====================================================================
+-- N. 统一建题工作区：题目草稿（2026-11-16）
+-- 草稿在用户确认前只属于 owner；task_id 一旦写入即冻结（revision 不再前进）。
+-- 输入 JSON 的结构由前端/服务层解释，DB 只保证归属与版本单调。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS challenge_drafts (
+    id            TEXT PRIMARY KEY,
+    owner_id      BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    input         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    revision      BIGINT NOT NULL DEFAULT 1,
+    connection_id BIGINT REFERENCES agent_connections(id) ON DELETE SET NULL,
+    task_id       BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (revision >= 1)
+);
+CREATE INDEX IF NOT EXISTS idx_challenge_drafts_owner ON challenge_drafts(owner_id, updated_at DESC);
+DROP TRIGGER IF EXISTS trg_challenge_drafts_upd ON challenge_drafts;
+CREATE TRIGGER trg_challenge_drafts_upd BEFORE UPDATE ON challenge_drafts
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS challenge_draft_messages (
+    id         BIGSERIAL PRIMARY KEY,
+    draft_id   TEXT NOT NULL REFERENCES challenge_drafts(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL CHECK (role IN ('user','assistant')),
+    content    TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_challenge_draft_messages_draft ON challenge_draft_messages(draft_id, id);
