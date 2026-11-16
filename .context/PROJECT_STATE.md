@@ -4,15 +4,17 @@
 
 ## 当前阶段
 
-**2026-11-16 平台适配层框架：后端与前端主体落地，等待补测与验收**（[设计稿](../docs/plans/2026-11-16-platform-adapter-framework.md) +
-[实现计划](../docs/plans/2026-11-16-platform-adapter-framework-impl.md) + [NSSCTF 实测记录](../docs/checkpoints/2026-11-16-nssctf-probe.md)）。
-- 已交付：`platform/tpl` 共享引擎、`platform/spec`（Parse/Validate 证据闸门、四型认证器、spec.Client
-  解释器、附件两模式、DryRun）、`platform/ctf2adapt`、`platform_adapters` 表 + 五个预设、适配器
-  CRUD/validate/probe/suggest 路由、账号多字段凭据、前端适配器工作台与动态凭据表单。
-- 验证：P0 零行为变化（server/db 全量在全新库真绿）；NSSCTF Arena 按官方 agent 协议实测探活通过。
-- 未完成：CTFd 本机端到端（镜像拉取中）；NSSCTF 领题→提交全链路（会真实计入 rating，需用户授权）；
-  GZCTF 未实测；前端点击级验收被 in-app 浏览器可见性挡住。
-- 已知环境问题：`npm run check` 因 biome schema 2.5.1 与 CLI 2.6.7 不匹配跑不起来，前端门暂用 `tsc --noEmit`。
+**2026-11-16 平台适配层框架：P0–P2 交付，NSSCTF 与真实 CTFd 均已实测**（[设计稿](../docs/plans/2026-11-16-platform-adapter-framework.md) +
+[实现计划](../docs/plans/2026-11-16-platform-adapter-framework-impl.md) + [实测记录](../docs/checkpoints/2026-11-16-nssctf-probe.md)）。
+- 交付：`platform/tpl`、`platform/spec`（Parse/Validate 证据闸门、四型认证器、Op 解释器、附件两模式、DryRun）、
+  `platform/ctf2adapt`、`platform_adapters` 表 + 五预设、适配器 CRUD/validate/probe/suggest、账号多字段凭据
+  （创建/轮换/删除）、前端适配器工作台（预设卡/分节表单/校验/体检对照/复制为自定义）与导入弹窗按适配器跳过集合步。
+- 实测：NSSCTF Arena 官方 agent 协议探活通过（只读，未领题）；本机真实 CTFd 跑通
+  体检 → 拉题 → 建题 → 提交正负例 → 附件 sha256 一致。
+- 质量：合规审查 3 轮（BLOCK→FIX→FIX）全部闭环；`go test ./server ./db ./platform/...` 在全新库真绿
+  （`TestActivityPageSessions` 在全量并行下偶发死锁，单跑稳定，属既有 flaky）；`tsc --noEmit` 干净。
+- 待办：合并到 master（待确认）；NSSCTF 领题→提交全链路（会动 rating，待授权）；GZCTF 未实测（无实例）；
+  `npm run check` 因 biome schema 2.5.1 vs CLI 2.6.7 不可用（既有环境问题）。
 
 **2026-11-15 AgentPlatformHub P0–P4 全部完成**：线上 agent 平台接入枢纽（设计稿
 [docs/plans/2026-11-15-agent-platform-hub.md](../docs/plans/2026-11-15-agent-platform-hub.md)）。
