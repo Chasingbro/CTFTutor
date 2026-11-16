@@ -371,6 +371,15 @@ func (d *DB) MarkCLISessionsInterrupted() error {
 	return err
 }
 
+func (d *DB) CancelAgentSessionUnlessDone(id int64) (bool, error) {
+	result, err := d.Exec(`UPDATE agent_sessions SET status='canceled' WHERE id=$1 AND status <> 'done'`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
 // SetAgentSessionStatusIfActive 只在会话仍活跃时改状态：进程退出回调与用户
 // 取消同时发生时，不把 canceled 覆盖成 failed。
 func (d *DB) SetAgentSessionStatusIfActive(id int64, status string) error {

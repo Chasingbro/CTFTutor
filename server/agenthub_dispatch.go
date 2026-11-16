@@ -398,6 +398,7 @@ const redactedToolInput = "[已脱敏]"
 //   - submit_flag / probe 的入参本身就是候选明文，整体替换；
 //   - 其余工具（Bash/PowerShell/curl 等）按内容兜底：Bearer 令牌与 flag{...}
 //     形态一律打码（agent 可能把配置里的令牌或题面 flag 写进命令）。
+//
 // Output 本实现不采集，统一清空。
 func redactToolEvents(events []agenthub.ToolEvent) []agenthub.ToolEvent {
 	out := make([]agenthub.ToolEvent, 0, len(events))
@@ -422,6 +423,66 @@ var (
 func redactToolText(s string) string {
 	s = tokenPattern.ReplaceAllString(s, "${1}"+redactedToolInput)
 	return flagPattern.ReplaceAllString(s, "flag{"+strings.Trim(redactedToolInput, "[]")+"}")
+}
+
+// reconcileCLISessionCompletion 只重验本地平台账本与已验证的 flag 候选。
+// 文件、predicate、port_open 在退出时不自动执行；任一不支持的 checkpoint
+// 都阻止任务完成，避免 CLI 产物或退出事件触发新的文件读取、命令或网络访问。
+func (s *Server) reconcileCLISessionCompletion(sess db.AgentSession) bool {
+	if sess.Kind != "cli" || sess.TaskID == nil ||
+		(sess.Status != "open" && sess.Status != "awaiting_reply" && sess.Status != "done") {
+		return false
+	}
+	taskID := *sess.TaskID
+	_, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil || mode != challengeModeSolve {
+		return false
+	}
+	cps, err := s.m.pg.ListCheckpoints(taskID)
+	if err != nil || len(cps) == 0 {
+		return false
+	}
+	// Preflight the entire set before running anything. A nonempty verified
+	// candidate prevents flag_match from falling back to spec.value or a file.
+	for _, cp := range cps {
+		switch checkpointProbeType(cp) {
+		case probe.TypePlatformSubmission:
+		case probe.TypeFlagMatch:
+			if sess.FlagProbeID == nil || *sess.FlagProbeID <= 0 || sess.FlagCandidate == "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	task, err := s.ahTaskForProbe(taskID)
+	if err != nil || task == nil {
+		return false
+	}
+	allPass := true
+	for i := range cps {
+		candidate := ""
+		if checkpointProbeType(cps[i]) == probe.TypeFlagMatch {
+			candidate = sess.FlagCandidate
+		}
+		run, err := s.runCheckpoint(context.Background(), task, &cps[i], candidate)
+		if err != nil || !run.Pass {
+			allPass = false
+		}
+	}
+	if !allPass {
+		return false
+	}
+	if err := s.m.pg.SetAgentSessionStatusIfActive(sess.ID, "done"); err != nil {
+		return false
+	}
+	current, err := s.m.pg.AgentSessionByID(sess.ID)
+	if err != nil || current.Status != "done" {
+		return false
+	}
+	// Preserve any task terminal state that won a concurrent timeout/completion.
+	_, err = s.m.SetTaskStatusGuarded(task.ID, "done")
+	return err == nil
 }
 
 // startCLIProcess 只负责解析命令/拼 argv/拉起进程（测试友好）。
@@ -472,6 +533,9 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 			if gerr != nil {
 				return
 			}
+			if s.reconcileCLISessionCompletion(sess) {
+				return
+			}
 			switch sess.Status {
 			case "done", "canceled", "interrupted":
 				return // 裁决/取消路径已定终态
@@ -479,7 +543,7 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 			if exitErr != nil {
 				_, _ = s.m.pg.InsertAgentTurn(sessID, "system", "CLI 进程异常退出", nil, 0)
 			} else {
-				_, _ = s.m.pg.InsertAgentTurn(sessID, "system", "CLI 进程退出但未提交有效 flag", nil, 0)
+				_, _ = s.m.pg.InsertAgentTurn(sessID, "system", "CLI 进程退出但未确认全部 checkpoint 通过", nil, 0)
 			}
 			_ = s.m.pg.SetAgentSessionStatusIfActive(sessID, "failed")
 		},
@@ -513,7 +577,7 @@ func (s *Server) readCLIStream(sessID int64, stdout io.Reader) {
 			continue
 		}
 		acc.Feed(ev)
-		if ev.Type == "result" {
+		if ev.Type == "result" || ev.Type == "message" || ev.Type == "text" || ev.Type == "tool" {
 			flush()
 		}
 	}

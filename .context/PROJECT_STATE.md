@@ -4,6 +4,12 @@
 
 ## 当前阶段
 
+**最新案例修复与产品收口计划**：[设计稿](../docs/plans/2026-11-16-unified-challenge-workspace.md)与[13 任务实施计划](../docs/plans/2026-11-16-unified-challenge-workspace-impl.md)已出，尚未开始实施产品流程改造。
+- 修复 CLI 收尾忽略 platform_submission 的问题：仅重验安全本地 checkpoint，全部通过才同步会话与任务完成；不改写历史案例。
+- 补取消/完成条件更新、多内容块解析、逐条消息落库；拉题弹窗改响应式宽度，智能体卡片压为图标操作。
+- 浏览器隔离数据验证：桌面对话框宽 1024px、无水平溢出；智能体卡片高 56px、图标有可访问名称和提示。
+- 下一轮：统一新建四步、文字/图片填题助手、题库/执行合并、移除独立派题入口、隐藏渗透导航；本轮未实现这些产品改造。
+
 **2026-11-16 智能体编排 + 平台适配层：已合入 master（merge 38f3f8e）**
 - 分支 `feat/agent-orchestration`（含 `feat/platform-adapter-framework` 全部历史）已 `--no-ff` 合并 master；
   未 push、未删除特性分支。

@@ -17,6 +17,9 @@
 | [plans/2026-11-16-agent-orchestration-impl.md](plans/2026-11-16-agent-orchestration-impl.md) | 计划 | 上述设计稿的可执行实现计划：15 个 Task、P1 模型与管理页 → P2 MCP 七工具 → P3 CLI 驱动链 → P4 拉题主流程 → P5 真机 e2e |
 | [checkpoints/2026-11-16-nssctf-probe.md](checkpoints/2026-11-16-nssctf-probe.md) | 验证记录 | NSSCTF Agent Arena 官方协议实测：token 认证通过、探活 ok=true、领题/提交流程与待授权项 |
 
+| [plans/2026-11-16-unified-challenge-workspace.md](plans/2026-11-16-unified-challenge-workspace.md) | 计划 | 最新案例驱动的状态修复、统一建题四步、文字/图片填题助手、题库与执行视图合并、精简导航 |
+| [plans/2026-11-16-unified-challenge-workspace-impl.md](plans/2026-11-16-unified-challenge-workspace-impl.md) | 实施计划 | 13 个任务：草稿/幂等建题、文字图片助手、执行区与导航收口；3 批验收 |
+
 ## playbooks/
 
 面向"我要做什么"的操作手册，入口见 [playbooks/README.md](playbooks/README.md)。

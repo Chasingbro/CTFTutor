@@ -316,7 +316,7 @@ export function ImportAgentDialog({
         if (!v) reset();
       }}
     >
-      <DialogContent className="max-h-[85vh] max-w-4xl overflow-y-auto">
+      <DialogContent className="max-h-[90dvh] w-[calc(100vw-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-5xl">
         <DialogHeader>
           <DialogTitle>从 CTF 平台拉题</DialogTitle>
           <DialogDescription>
