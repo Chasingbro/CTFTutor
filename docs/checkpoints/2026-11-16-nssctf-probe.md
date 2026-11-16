@@ -84,3 +84,21 @@ problem 关键字段：`id`、`title`、`type_label`、`content`、`rating`、`a
 3. `Validate` 的 base_url 只查形态（http/https + host）；私网放行改由运行期
    `ARTEX_PLATFORM_ALLOW_LOCAL_BASE` 控制，否则自托管/本机实例根本无法保存。
 4. 提交需要 `confirm: true`（既有 D2 人工确认闸门），子 flag 在 spec 适配器上显式拒绝而不是静默按单 flag 提交。
+
+## 附：GZCTF 未验证项的源码级结论（2026-11-16）
+
+Docker Hub 直连与 4 个公共镜像源均拿不到 `gzctf/gzctf`；改用源码构建设试：
+`dotnet build`（.NET 10 SDK）在 ImageSharp 4.1.3 处失败——
+**该组件要求商业许可**（`SixLabors.ImageSharp.targets: No Six Labors license found`），
+仓库 `PROPRIETARY_COMPONENTS.md` 亦声明含专有组件。因此本机无法起 GZCTF 实例，属许可阻塞而非配置问题。
+
+改读官方源码得到两条可直接落地的事实：
+
+1. `Controllers/ApiTokenController.cs` 的 `[RequireAdmin]` 确证：**选手态不能自签 API token**，
+   只有管理员能签发——原任务卡的开放问题①（GZCTF token 自助入口）到此有定论。
+2. `Controllers/GameController.cs`：`GET /api/game?count=&skip=` 返回 `ArrayResponse<BasicGameInfoModel>`（data[] 含 id/title）；
+   `POST /api/game/{id}` 是 **JoinGame**（需要 team/division），题目与提交都绑定「组队 + 入赛」语义。
+
+据此把 `gzctf` 预设从「猜的四能力」改为**只保留赛列表**（list_collections），
+其余能力显式 `unsupported`，并在 `terms_note` 写明组队模型与管理员签发 token 的限制。
+
