@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -354,7 +355,7 @@ func (c *Client) ListChallenges(ctx context.Context, collectionID string, q plat
 		if err != nil {
 			return platform.ChallengePage{}, err
 		}
-		items := challengesFrom(ex["items"], collectionID, op.ItemMap)
+		items := c.challengesFrom(ex["items"], collectionID, op.ItemMap)
 		out.Items = append(out.Items, items...)
 		if n, ok := toInt(ex["total"]); ok {
 			out.Total = n
@@ -390,9 +391,14 @@ func (c *Client) ChallengeDetail(ctx context.Context, collectionID, challengeID 
 	if err != nil {
 		return platform.Challenge{}, err
 	}
-	ch := challengeFromMap(ex, collectionID)
+	ch := c.challengeFromMap(ex, collectionID)
 	if ch.ID == "" {
 		ch.ID = challengeID
+	}
+	// 平台常把附件写成相对路径字符串（CTFd）；把解析后的绝对 URL 写回 raw，
+	// 账本与后续导入附件都读这份结构化结果。
+	if len(ch.Attachments) > 0 {
+		ex["attachments"] = ch.Attachments
 	}
 	ch.Raw, _ = json.Marshal(ex)
 	return ch, nil
@@ -579,7 +585,7 @@ func collectionsFrom(v any, itemMap map[string]string) []platform.Collection {
 	return out
 }
 
-func challengesFrom(v any, collectionID string, itemMap map[string]string) []platform.Challenge {
+func (c *Client) challengesFrom(v any, collectionID string, itemMap map[string]string) []platform.Challenge {
 	arr, ok := asItemList(v)
 	if !ok {
 		return nil
@@ -590,12 +596,16 @@ func challengesFrom(v any, collectionID string, itemMap map[string]string) []pla
 		if !ok {
 			continue
 		}
-		out = append(out, challengeFromMap(m, collectionID, itemMap))
+		out = append(out, c.challengeFromMap(m, collectionID, itemMap))
 	}
 	return out
 }
 
-func challengeFromMap(m map[string]any, collectionID string, itemMaps ...map[string]string) platform.Challenge {
+func (c *Client) challengeFromMap(m map[string]any, collectionID string, itemMaps ...map[string]string) platform.Challenge {
+	baseURL := ""
+	if c != nil {
+		baseURL = c.spec.BaseURL
+	}
 	im := map[string]string{}
 	if len(itemMaps) > 0 && itemMaps[0] != nil {
 		im = itemMaps[0]
@@ -621,7 +631,7 @@ func challengeFromMap(m map[string]any, collectionID string, itemMaps ...map[str
 		ch.FlagCompletionMode = mode
 	}
 	ch.SubFlags = subFlagsFrom(pickAny(m, "sub_flags", im))
-	ch.Attachments = attachmentsFrom(pickAny(m, "attachments", im))
+	ch.Attachments = attachmentsFrom(pickAny(m, "attachments", im), baseURL)
 	return ch
 }
 
@@ -664,7 +674,8 @@ func asItemList(v any) ([]any, bool) {
 	return nil, false
 }
 
-func attachmentsFrom(v any) []platform.AttachmentRef {
+// attachmentsFrom 兼容两种真实形态：对象数组（{id,name,url}）与字符串数组（CTFd 的文件路径）。
+func attachmentsFrom(v any, baseURL string) []platform.AttachmentRef {
 	arr, ok := asItemList(v)
 	if !ok || len(arr) == 0 {
 		return nil
@@ -674,6 +685,17 @@ func attachmentsFrom(v any) []platform.AttachmentRef {
 	}
 	out := make([]platform.AttachmentRef, 0, len(arr))
 	for _, it := range arr {
+		if s, isStr := it.(string); isStr {
+			u := strings.TrimSpace(s)
+			if u == "" {
+				continue
+			}
+			if strings.HasPrefix(u, "/") && baseURL != "" {
+				u = strings.TrimRight(baseURL, "/") + u
+			}
+			out = append(out, platform.AttachmentRef{URL: u, Name: path.Base(strings.SplitN(u, "?", 2)[0])})
+			continue
+		}
 		b, err := json.Marshal(it)
 		if err != nil {
 			continue

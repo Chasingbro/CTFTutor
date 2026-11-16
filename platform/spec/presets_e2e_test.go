@@ -28,9 +28,9 @@ func TestEmbeddedCTFdPresetEndToEnd(t *testing.T) {
 		switch {
 		case r.URL.Path == "/api/v1/challenges":
 			sawToken = r.Header.Get("Authorization")
+			// 真实 CTFd 3.7 的列表响应只有 success+data，没有 meta.pagination。
 			_, _ = w.Write([]byte(`{"success":true,
-				"data":[{"id":11,"name":"baby-web","category":"web","value":100,"solved_by":3}],
-				"meta":{"pagination":{"page":1,"total":1,"results":1}}}`))
+				"data":[{"id":11,"name":"baby-web","category":"web","value":100,"solved_by_me":false}]}`))
 		case r.URL.Path == "/api/v1/challenges/11":
 			_, _ = w.Write([]byte(`{"success":true,"data":{"id":11,"name":"baby-web","category":"web",
 				"description":"找 flag","value":100,

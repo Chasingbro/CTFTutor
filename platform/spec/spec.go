@@ -201,9 +201,11 @@ func (s *Spec) Validate() []error {
 	default:
 		add("provenance: 未知值 %q", s.Provenance)
 	}
-	// base_url 允许暂空（预设先去标识、用户填实例地址）；非空时必须是合法外部地址。
+	// base_url 允许暂空（预设留空、用户填实例地址）。这里只查 URL 形态；
+	// 私网/回环是否放行是运行期策略，由 specClientForAdapter 按
+	// ARTEX_PLATFORM_ALLOW_LOCAL_BASE 决定（自托管实例常在内网）。
 	if strings.TrimSpace(s.BaseURL) != "" {
-		if err := ValidateBaseURL(s.BaseURL, false); err != nil {
+		if err := validateBaseURLShape(s.BaseURL); err != nil {
 			add("base_url: %v", err)
 		}
 	}
@@ -379,6 +381,21 @@ func isNeutralField(name string) bool {
 		return true
 	}
 	return false
+}
+
+// validateBaseURLShape 只校验形态（scheme + host），不涉及私网策略。
+func validateBaseURLShape(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("不是合法 URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("scheme 只允许 http/https，got %q", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return errors.New("缺少主机名")
+	}
+	return nil
 }
 
 // ValidateBaseURL 是出站平台地址的统一校验：scheme 必须 http/https，

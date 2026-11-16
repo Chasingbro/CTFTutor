@@ -110,3 +110,16 @@ func TestSubmitFlagRejectsSubFlag(t *testing.T) {
 		t.Fatalf("子 flag 必须显式拒绝，got %v", err)
 	}
 }
+
+// Validate 只查形态：私网 base_url 允许保存（自托管实例），能否出站由运行期策略决定。
+func TestValidateAllowsPrivateBaseURLShape(t *testing.T) {
+	s, _ := Parse([]byte(signedURLSpec("http://127.0.0.1:8000")))
+	s.BaseURL = "http://127.0.0.1:8000"
+	if errs := s.Validate(); len(errs) != 0 {
+		t.Fatalf("私网 base_url 应通过形态校验: %v", errs)
+	}
+	s.BaseURL = "ftp://x"
+	if errs := s.Validate(); len(errs) == 0 {
+		t.Fatal("非 http(s) 仍必须被拒")
+	}
+}
