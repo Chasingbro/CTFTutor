@@ -73,6 +73,18 @@ export default function CtfChallengesPage() {
   const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "created", "desc");
   const [importOpen, setImportOpen] = React.useState(false);
   const [splitOpen, setSplitOpen] = React.useState(false);
+  // hover 关闭延迟：菜单被 portal 到 body，指针从按钮到菜单必然经过按钮外区域。
+  const splitTimer = React.useRef<number | null>(null);
+  const cancelSplitClose = () => {
+    if (splitTimer.current !== null) {
+      window.clearTimeout(splitTimer.current);
+      splitTimer.current = null;
+    }
+  };
+  const closeSplitSoon = () => {
+    cancelSplitClose();
+    splitTimer.current = window.setTimeout(() => setSplitOpen(false), 180);
+  };
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -183,13 +195,16 @@ export default function CtfChallengesPage() {
                   size="icon"
                   className="-ml-px rounded-l-none border-l-0"
                   aria-label="更多新建方式"
-                  onMouseEnter={() => setSplitOpen(true)}
-                  onMouseLeave={() => setSplitOpen(false)}
+                  onMouseEnter={() => {
+                    cancelSplitClose();
+                    setSplitOpen(true);
+                  }}
+                  onMouseLeave={closeSplitSoon}
                 >
                   <ChevronDown className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" onMouseLeave={() => setSplitOpen(false)}>
+              <DropdownMenuContent align="end" onMouseEnter={cancelSplitClose} onMouseLeave={closeSplitSoon}>
                 <DropdownMenuItem onSelect={() => setImportOpen(true)}>
                   <CloudDownload /> 从 CTF 平台拉题
                 </DropdownMenuItem>

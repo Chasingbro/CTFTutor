@@ -225,5 +225,11 @@ POST /api/agenthub/dispatch {task_id, agent_id}
 | 认证/禁用旁路 | 未提 | `/mcp` 受 `agent_platforms.enabled` 总开关约束；连接 disabled 时令牌即废；签发前撤销同会话旧令牌并清扫过期条目 | 独立安全审查的 Important 项（I2/I3/I5） |
 | 附件工具 | 直接读 StoredPath | 与 HTTP 附件下载同源：相对路径以 `<data>/files` 为根、绝对路径必须仍在根内（`filepath.Rel` 校验）；>64MB 直接报错 | 上传附件存相对路径，原实现只对平台导入生效 |
 | spawn 工作目录 | 未约束 | 默认 `<data>/agent-work/sess-<id>`，禁止等于 `taskProbeDir` | 否则 agent 写文件即可让 file_exists/output_matches 类 checkpoint 变绿 |
+| MCP 回连地址 | 未提 | `mcpBaseURL()`：`ARTEX_MCP_BASE_URL` 仅接受回环地址，否则由监听地址归一（`:8787`/`0.0.0.0`/`[::]` → 127.0.0.1）；`main` 把 `-addr` 写入 `ARTEX_HTTP_ADDR` 供推导 | 硬编码 9787 会让非 9787 实例的 CLI 全程连错端口 |
+| CLI 收尾 | OnExit 由 Wait 驱动 | 用 `os.Pipe`（不用 `StdoutPipe`）：Wait 只管父进程退出并触发 OnExit；读端独立 drain，不依赖 EOF | agent 留下 `nc -l` 等孙进程继承 stdout 时，EOF 永不出现会让会话/令牌/进程永久悬空 |
+| 工具事件脱敏 | 未提 | 落库前 `redactToolEvents`：`submit_flag`/`probe` 入参替换为「已脱敏」、Output 清空；chat 与 cli 两条落库路径同用 | 否则候选 flag 会以工具入参形式长期留在 `agent_session_turns` |
+| CLI 与进程收容 | matched 仅落库 | matched 后 Cancel 进程树；禁用连接先取消该连接全部活跃 CLI 会话；OnExit 收尾用条件 UPDATE，不覆盖 canceled | 「禁用智能体」必须同时停掉在跑的进程，否则只废令牌停不住它 |
+| 孤儿清理 | 启动横扫 | 只清扫 12h 未更新的 cli 会话 | 多实例共享 PG 时，横扫会打断另一实例正在跑的题 |
+| custom-cli 通道 | 未提 | 注入 `CTFTUTOR_MCP_URL` / `CTFTUTOR_MCP_TOKEN` 环境变量（不进 argv/日志/turns） | 否则 pi 类自定义命令拿不到 MCP 工具，注定 failed |
 
 **真机 e2e 状态**：单元/集成层全部通过（`db` / `server` / `agenthub/...` 在独立库全绿；前端 tsc + biome 0 新增错误；headless Edge 实点：CLI 表单、拆分按钮+四步弹窗、会话阶段条/工具徽标/取消按钮）。claude 真机派题依赖两件用户侧动作：重启 dev 后端（当前 9787 进程仍是旧构建，无 `/mcp`）与接受 claude 订阅额度消耗——按用户「配置/服务改动不主动重启」的偏好留待确认。

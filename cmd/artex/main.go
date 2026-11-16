@@ -60,7 +60,9 @@ func run() int {
 
 	// 让 server 能推导出 CLI 智能体回连 MCP 的基址（-addr 不一定是客户端可达地址，
 	// 由 server.mcpBaseURL 归一）。
-	_ = os.Setenv("ARTEX_HTTP_ADDR", *addr)
+	if os.Getenv("ARTEX_HTTP_ADDR") == "" {
+		_ = os.Setenv("ARTEX_HTTP_ADDR", *addr)
+	}
 
 	// hand the build version to the server package so GET /api/health can report it
 	// to the frontend top bar.

@@ -465,7 +465,7 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 			} else {
 				_, _ = s.m.pg.InsertAgentTurn(sessID, "system", "CLI 进程退出但未提交有效 flag", nil, 0)
 			}
-			_ = s.m.pg.SetAgentSessionStatus(sessID, "failed", "")
+			_ = s.m.pg.SetAgentSessionStatusIfActive(sessID, "failed")
 		},
 	})
 	if err != nil {
@@ -502,8 +502,6 @@ func (s *Server) readCLIStream(sessID int64, stdout io.Reader) {
 		}
 	}
 	flush()
-	// Wait 必须在读尽之后：先 Wait 会关掉管道截断尾部事件。
-	_ = s.cliSup().Done(sessID)
 }
 
 // ahDispatchCLI 派发到 CLI 智能体：环境前置 → 建会话 → 令牌/配置 → spawn →

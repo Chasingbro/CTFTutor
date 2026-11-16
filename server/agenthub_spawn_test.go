@@ -25,11 +25,12 @@ func TestCliSupervisorEchoAndCancel(t *testing.T) {
 	if !strings.Contains(string(b), "hi") {
 		t.Fatalf("输出不符: %q", b)
 	}
-	if err := sup.Done(1); err != nil {
-		t.Fatalf("done: %v", err)
+	// 自然退出：Wait goroutine 收尾并摘表（等待片刻，避免与调度竞态）。
+	for i := 0; i < 50 && sup.Running(1); i++ {
+		time.Sleep(100 * time.Millisecond)
 	}
 	if sup.Running(1) {
-		t.Fatal("Done 后进程表应已摘除")
+		t.Fatal("进程退出后应已摘表")
 	}
 	done := make(chan error, 1)
 	if _, err := sup.Start(2, SpawnConfig{Argv: sleepCmd, Timeout: time.Minute,
@@ -39,7 +40,6 @@ func TestCliSupervisorEchoAndCancel(t *testing.T) {
 	if !sup.Cancel(2) {
 		t.Fatal("cancel 应生效")
 	}
-	_ = sup.Done(2) // 被杀进程由读端（此处为调用方）收尾
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
@@ -53,7 +53,6 @@ func TestCliSupervisorEchoAndCancel(t *testing.T) {
 		t.Fatal("重复 sessID 应报错")
 	}
 	sup.Cancel(3)
-	_ = sup.Done(3)
 }
 
 func TestWriteAgentMCPConfig(t *testing.T) {
@@ -77,8 +76,10 @@ func TestWriteAgentMCPConfig(t *testing.T) {
 
 func TestMCPBaseURLResolution(t *testing.T) {
 	cases := []struct{ name, base, addr, want string }{
-		{"显式基址优先", "http://10.0.0.5:9000/", "0.0.0.0:8787", "http://10.0.0.5:9000"},
-		{"空监听地址落默认", "", "", "http://127.0.0.1:9787"},
+		// 覆盖值只接受回环：非回环被忽略，回落到监听地址。
+		{"非回环覆盖被忽略", "http://10.0.0.5:9000/", "0.0.0.0:8787", "http://127.0.0.1:8787"},
+		{"回环覆盖生效", "http://localhost:9999/", ":8787", "http://localhost:9999"},
+		{"空监听地址落默认", "", "", "http://127.0.0.1:8787"},
 		{"仅端口", "", ":8787", "http://127.0.0.1:8787"},
 		{"通配 IPv4", "", "0.0.0.0:8787", "http://127.0.0.1:8787"},
 		{"通配 IPv6", "", "[::]:8787", "http://127.0.0.1:8787"},

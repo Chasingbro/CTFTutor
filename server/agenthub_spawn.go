@@ -31,6 +31,7 @@ type cliProc struct {
 	cmd    *exec.Cmd
 	done   chan struct{}
 	onExit func(error)
+	once   sync.Once
 }
 
 type cliSupervisor struct {
@@ -53,8 +54,11 @@ func (s *Server) cliSup() *cliSupervisor {
 }
 
 // Start 拉起一个 CLI 智能体进程并返回 stdout 流。同一会话已在跑时拒绝。
-// 不在 Start 里起 Wait goroutine：调用方必须读尽 stdout 后再调 Done，
-// 否则 Wait 先关管道会截断尾部事件。
+//
+// 管道用 os.Pipe 而不是 cmd.StdoutPipe：后者的读端由 Wait 关闭，进程退出瞬间
+// 缓冲里的尾部事件会被截断；os.Pipe 的读端由调用方独立 drain，Wait 只负责
+// 回收父进程。收尾也不依赖 EOF——CTF 场景里 agent 常留下 `nc -l` 之类的
+// 后台孙进程继承 stdout，EOF 可能永远不来。
 func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error) {
 	if len(cfg.Argv) == 0 {
 		return nil, fmt.Errorf("argv 不能为空")
@@ -76,21 +80,41 @@ func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error
 	if cfg.Stdin != "" {
 		cmd.Stdin = strings.NewReader(cfg.Stdin)
 	}
-	stdout, err := cmd.StdoutPipe()
+	pr, pw, err := os.Pipe()
 	if err != nil {
 		sup.mu.Unlock()
 		return nil, err
 	}
-	cmd.Stderr = cmd.Stdout
+	cmd.Stdout = pw
+	cmd.Stderr = pw
 	if err := cmd.Start(); err != nil {
 		sup.mu.Unlock()
+		_ = pr.Close()
+		_ = pw.Close()
 		return nil, err
 	}
+	// 父进程立刻放开写端，只留子进程（及其子孙）持有；否则读端永远等不到 EOF。
+	_ = pw.Close()
 	p := &cliProc{cmd: cmd, done: make(chan struct{}), onExit: cfg.OnExit}
 	sup.procs[sessID] = p
 	sup.mu.Unlock()
 
-	// 超时 watchdog：到点杀整棵进程树（收尾仍由读端 EOF 后的 Done 负责）。
+	// Wait 只在父进程退出时返回（不受孙进程持有 stdout 影响），收尾幂等。
+	go func() {
+		err := cmd.Wait()
+		p.once.Do(func() {
+			close(p.done)
+			sup.mu.Lock()
+			if sup.procs[sessID] == p {
+				delete(sup.procs, sessID)
+			}
+			sup.mu.Unlock()
+			if p.onExit != nil {
+				p.onExit(err)
+			}
+		})
+	}()
+	// 超时 watchdog：到点杀整棵进程树。
 	go func() {
 		select {
 		case <-time.After(timeout):
@@ -98,27 +122,7 @@ func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error
 		case <-p.done:
 		}
 	}()
-	return stdout, nil
-}
-
-// Done 收尾一个已退出（或被取消）的会话进程：Wait 回收、摘表、回调 OnExit。
-// 读端必须在 scanner 结束后调用，此时管道已无剩余字节。
-func (sup *cliSupervisor) Done(sessID int64) error {
-	sup.mu.Lock()
-	p, ok := sup.procs[sessID]
-	sup.mu.Unlock()
-	if !ok {
-		return nil
-	}
-	err := p.cmd.Wait()
-	close(p.done)
-	sup.mu.Lock()
-	delete(sup.procs, sessID)
-	sup.mu.Unlock()
-	if p.onExit != nil {
-		p.onExit(err)
-	}
-	return err
+	return pr, nil
 }
 
 // Cancel 终止会话进程（Windows 杀整棵树）；不存在返回 false。

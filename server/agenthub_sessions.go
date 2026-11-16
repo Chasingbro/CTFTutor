@@ -254,7 +254,7 @@ func (s *Server) ahTurn(ctx context.Context, sess db.AgentSession, text string, 
 	}
 	var toolEvents []byte
 	if len(out.ToolEvents) > 0 {
-		toolEvents, _ = json.Marshal(out.ToolEvents)
+		toolEvents, _ = json.Marshal(redactToolEvents(out.ToolEvents))
 	}
 	// 外部平台返回的回复里也可能带本机凭据等敏感串，统一过 transcript 脱敏
 	// 口径没有 task 上下文；这里只做凭据自隐（连接自己的 credential 永不回显）。

@@ -4213,25 +4213,37 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 // ARTEX_MCP_BASE_URL 显式覆盖；否则把监听地址归一成客户端可达的回环地址
 // （通配监听 0.0.0.0/[::] 不能直接给客户端用）。
 func (s *Server) mcpBaseURL() string {
+	// 覆盖值只接受回环地址：CLI 子进程会把会话令牌发给这个地址，
+	// 误配/注入成外部 host 等于把令牌送出去。
 	if v := strings.TrimSpace(os.Getenv("ARTEX_MCP_BASE_URL")); v != "" {
-		return strings.TrimRight(v, "/")
+		if u, err := url.Parse(strings.TrimRight(v, "/")); err == nil {
+			switch u.Hostname() {
+			case "127.0.0.1", "localhost", "::1":
+				return strings.TrimRight(v, "/")
+			}
+		}
+		log.Printf("[agenthub] ARTEX_MCP_BASE_URL 不是回环地址，已忽略")
 	}
 	addr := strings.TrimSpace(os.Getenv("ARTEX_HTTP_ADDR"))
 	if addr == "" {
-		return "http://127.0.0.1:9787"
+		return "http://127.0.0.1:8787"
 	}
 	if strings.Contains(addr, "://") {
 		return strings.TrimRight(addr, "/")
 	}
-	host, port := addr, ""
-	if i := strings.LastIndex(addr, ":"); i >= 0 {
-		host, port = addr[:i], addr[i+1:]
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		// 无端口/裸 IPv6 都是无效监听址，回退默认端口而不是拼出非法 URL。
+		host, port = "", "8787"
+		if strings.HasPrefix(addr, ":") {
+			port = strings.TrimPrefix(addr, ":")
+		}
 	}
 	switch host {
-	case "", "0.0.0.0", "::", "[::]":
-		return "http://127.0.0.1:" + port
+	case "", "0.0.0.0", "::":
+		host = "127.0.0.1"
 	}
-	return "http://" + addr
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 // --- utils ---

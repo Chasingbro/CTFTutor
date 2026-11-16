@@ -370,3 +370,11 @@ func (d *DB) MarkCLISessionsInterrupted() error {
 		AND updated_at < now() - interval '12 hours'`)
 	return err
 }
+
+// SetAgentSessionStatusIfActive 只在会话仍活跃时改状态：进程退出回调与用户
+// 取消同时发生时，不把 canceled 覆盖成 failed。
+func (d *DB) SetAgentSessionStatusIfActive(id int64, status string) error {
+	_, err := d.Exec(`UPDATE agent_sessions SET status=$2
+		WHERE id=$1 AND status IN ('open','awaiting_reply')`, id, status)
+	return err
+}
