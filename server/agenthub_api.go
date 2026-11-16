@@ -11,8 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agenthub"
+	"github.com/Autumn-27/artex/agenthub/cli"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/platform/gateway"
 )
@@ -174,11 +176,6 @@ type agentHubConnReq struct {
 	BypassPerms     *bool           `json:"bypass_perms"`
 }
 
-// isCLIKind 是 Task 3 落地前的过渡判定；届时换成 cli.IsCLIKind。
-func isCLIKind(kind string) bool {
-	return kind == agenthub.KindClaudeCLI || kind == agenthub.KindCustomCLI
-}
-
 // validateCLIConnReq 校验 CLI 型连接：command 空格分词后 argv 直构（不经
 // shell），所以引号与带空格参数一律拒绝；可执行性在注册期就验（LookPath）。
 func validateCLIConnReq(command, envJSON string, timeoutMs int) error {
@@ -224,12 +221,12 @@ func (s *Server) ahCreateConnection(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "label 不能为空")
 		return
 	}
-	cli := isCLIKind(req.AdapterKind)
-	if !agenthub.KnownKind(req.AdapterKind) && !cli {
+	isCLI := cli.IsCLIKind(req.AdapterKind)
+	if !agenthub.KnownKind(req.AdapterKind) && !isCLI {
 		writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template/claude-cli/custom-cli")
 		return
 	}
-	if cli {
+	if isCLI {
 		if err := validateCLIConnReq(req.Command, req.EnvJSON, req.TimeoutMs); err != nil {
 			writeErr(w, 400, err.Error())
 			return
@@ -318,13 +315,13 @@ func (s *Server) ahUpdateConnection(w http.ResponseWriter, r *http.Request) {
 		label = strings.TrimSpace(req.Label)
 	}
 	if req.AdapterKind != "" {
-		if !agenthub.KnownKind(req.AdapterKind) && !isCLIKind(req.AdapterKind) {
+		if !agenthub.KnownKind(req.AdapterKind) && !cli.IsCLIKind(req.AdapterKind) {
 			writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template/claude-cli/custom-cli")
 			return
 		}
 		kind = req.AdapterKind
 	}
-	if isCLIKind(kind) {
+	if cli.IsCLIKind(kind) {
 		command, workdir, envJSON := old.Command, old.Workdir, old.EnvJSON
 		if strings.TrimSpace(req.Command) != "" {
 			command = strings.TrimSpace(req.Command)
@@ -402,7 +399,8 @@ func (s *Server) ahUpdateConnection(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"id": id, "ok": true})
 }
 
-// ahTestConnection 探活：经 gateway 熔断调 adapter.Test，结果回写状态。
+// ahTestConnection 探活：CLI 型 spawn 一次自测；API 型经 gateway 熔断调
+// adapter.Test。结果都回写连接状态。
 func (s *Server) ahTestConnection(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
 		return
@@ -410,6 +408,33 @@ func (s *Server) ahTestConnection(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathInt(r, "id")
 	if !ok {
 		writeErr(w, 400, "连接 id 无效")
+		return
+	}
+	raw, err := s.m.pg.AgentConnectionByID(id)
+	if err != nil {
+		writeErr(w, 404, "连接不存在")
+		return
+	}
+	if raw.Status == "disabled" {
+		writeErr(w, 400, "连接已禁用")
+		return
+	}
+	if cli.IsCLIKind(raw.AdapterKind) {
+		argv, err := cli.ParseCommand(raw.Command)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := cli.RunSelfTest(r.Context(), argv, 90*time.Second); err != nil {
+			_ = s.m.pg.SetAgentConnectionCheck(id, "error", "cli_selftest")
+			writeJSON(w, 200, map[string]any{"status": "error", "error_code": "cli_selftest"})
+			return
+		}
+		if err := s.m.pg.SetAgentConnectionCheck(id, "ok", ""); err != nil {
+			writeErr(w, 500, "保存探活结果失败: "+err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"status": "ok"})
 		return
 	}
 	conn, _, err := s.agentHubConn(id)

@@ -329,3 +329,29 @@ func TestAHConnectionCLIUpdate(t *testing.T) {
 		t.Fatalf("更新语义不符: %+v", c)
 	}
 }
+
+// CLI 探活分流：成功回 ok；命令非零退出回 cli_selftest（不依赖真 claude）。
+func TestAHConnectionCLITestEndpoint(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(cmd string) int64 {
+		code, out := do("POST", "/api/agenthub/connections", map[string]any{
+			"label": "cli-test-" + serverUniqueSuffix(), "adapter_kind": "custom-cli", "command": cmd})
+		if code != 200 {
+			t.Fatalf("create %q: %d %v", cmd, code, out)
+		}
+		id := int64(out["id"].(float64))
+		t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, id) })
+		return id
+	}
+	okID := mk("go version")
+	if code, out := do("POST", fmt.Sprintf("/api/agenthub/connections/%d/test", okID), nil); code != 200 || out["status"] != "ok" {
+		t.Fatalf("探活应 ok: %d %v", code, out)
+	}
+	badID := mk("go") // 无子命令时 go 打印帮助并非零退出
+	if code, out := do("POST", fmt.Sprintf("/api/agenthub/connections/%d/test", badID), nil); code != 200 || out["status"] != "error" || out["error_code"] != "cli_selftest" {
+		t.Fatalf("探活应 cli_selftest: %d %v", code, out)
+	}
+}
