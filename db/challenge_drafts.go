@@ -154,6 +154,18 @@ func (d *DB) ListChallengeDraftMessages(draftID string, ownerID int64) ([]Challe
 	return out, rows.Err()
 }
 
+// LockChallengeDraft 在事务内按 owner 锁定草稿行，供提交路径串行化并发请求：
+// 拿到 FOR UPDATE 之后读到的 task_id / committed_at 才是最终判定依据。
+// 越权与不存在一律 ErrDraftNotFound，不泄漏他人草稿的存在性。
+func (d *DB) LockChallengeDraft(tx *sql.Tx, id string, ownerID int64) (ChallengeDraft, error) {
+	draft, err := d.scanChallengeDraft(tx.QueryRow(`SELECT `+challengeDraftColumns+`
+		FROM challenge_drafts WHERE id=$1 AND owner_id=$2 FOR UPDATE`, id, ownerID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChallengeDraft{}, ErrDraftNotFound
+	}
+	return draft, err
+}
+
 // SetChallengeDraftTask 由建题事务调用：草稿只能被提交一次。committed_at 与
 // task_id 同写，之后即使任务被删除（task_id 置空）也不再可写。
 func (d *DB) SetChallengeDraftTask(id string, ownerID, taskID int64) error {

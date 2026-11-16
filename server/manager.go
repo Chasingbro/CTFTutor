@@ -897,12 +897,19 @@ func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.Task
 	if err != nil {
 		return nil, err
 	}
+	return m.RegisterCreatedTask(pt), nil
+}
+
+// RegisterCreatedTask 把一个已经落库的任务挂进 manager 的活表，注册路径与
+// CreateTaskWithOptions 完全一致。提供给不在 manager 事务里建的创建路径
+// （目前是草稿原子提交），避免用 LoadExisting 重载全部任务。
+func (m *Manager) RegisterCreatedTask(pt *pgdb.Task) *Task {
 	t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
 	m.mu.Lock()
 	m.tasks[t.ID] = t
 	m.active = t.ID
 	m.mu.Unlock()
-	return t, nil
+	return t
 }
 
 // RenameTaskCategory persists a category name and refreshes every live task DTO

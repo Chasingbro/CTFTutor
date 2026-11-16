@@ -405,4 +405,5 @@ func (s *Server) registerChallengeDraftRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/ctf/drafts/{id}", s.getChallengeDraft)
 	mux.HandleFunc("PUT /api/ctf/drafts/{id}", s.updateChallengeDraft)
 	mux.HandleFunc("POST /api/ctf/drafts/{id}/preview", s.previewChallengeDraft)
+	mux.HandleFunc("POST /api/ctf/drafts/{id}/commit", s.commitChallengeDraft)
 }
