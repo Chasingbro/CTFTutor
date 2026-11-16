@@ -48,10 +48,27 @@ problem 关键字段：`id`、`title`、`type_label`、`content`、`rating`、`a
 - GZCTF `POST /api/tokens` 的 `[RequireAdmin]` 对选手态的影响：未实测（需要自建实例 + 管理员）。
 - BUUCTF 验证码形态、ctfshow 可达性：未做任何登录尝试（合规边界）。
 
-## 附：本机 CTFd 端到端（Task 19）状态
+## 附：本机真实 CTFd 端到端（Task 19）结果
 
-- `docker pull ctfd/ctfd:latest` 在本机连续 7 分钟停在 `Pulling fs layer`（dockerd 未走 7897 代理），
-  已停止拉取，容器未创建。
-- 替代验证：`platform/spec/presets_e2e_test.go` 用**内嵌 ctfd 预设**对 httptest 假 CTFd 跑通
-  「列表 → 详情 → 提交 → 附件（带 Token 头）」全链路，证明预设与解释器可用；
-  真实 CTFd 的字段差异仍待有镜像后补测（需要给 Docker Desktop 配代理或手动 pull 一次）。
+环境：Docker Hub 直连拉取停滞，改用镜像源 `docker.1ms.run/ctfd/ctfd` 成功（本地 tag 为 ctfd/ctfd:latest）；
+容器 `ctfd-e2e` 跑在 `127.0.0.1:8000`，SQLite + 管理员 API Token。
+
+**全链路通过：**
+
+| 步骤 | 结果 |
+|---|---|
+| 体检 | `ok=true`，`list_challenges` HTTP 200，提取出真实题目字段 |
+| 拉题预览 | `ctfd-e2e:6:collection::1` 对齐为 `aligned`（category=web；difficulty 由人工 override 补） |
+| 建题 | task 2745 创建成功 |
+| 提交负例 | `flag{wrong}` → `state=rejected`（CTFd 返回 correct:false） |
+| 提交正例 | `flag{e2e_ok}` → `state=submitted` |
+| 附件 | challenge #2 上传 `a.txt` → commit 后 `challenge_files` 记录 sha256=`dfd8…dca4`、16 字节，与本地一致 |
+
+**据此修正的预设/实现（真实响应与文档不符处）：**
+1. CTFd 3.7 的 `GET /api/v1/challenges` 只返回 `{success,data}`，**没有 `meta.pagination`** →
+   预设删掉 total/page 提取，item_map 的 `is_solved` 改用 `solved_by_me`。
+2. `data.files` 是**字符串 URL 数组**（相对路径 `/files/<hash>/<name>`）→ 客户端把字符串解析成带绝对 URL 的
+   `AttachmentRef` 并写回 raw，导入附件按此下载。
+3. `Validate` 的 base_url 只查形态（http/https + host）；私网放行改由运行期
+   `ARTEX_PLATFORM_ALLOW_LOCAL_BASE` 控制，否则自托管/本机实例根本无法保存。
+4. 提交需要 `confirm: true`（既有 D2 人工确认闸门），子 flag 在 spec 适配器上显式拒绝而不是静默按单 flag 提交。
