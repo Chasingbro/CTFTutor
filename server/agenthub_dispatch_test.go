@@ -799,6 +799,69 @@ func TestReconcileCLISessionLiveRunBlocks(t *testing.T) {
 	}
 }
 
+// 旧运行已结算并留下完整证据、新运行自身没有证据：新运行退出时不得把题目永久
+// 挂在未完成，必须靠兄弟会话的证据收尾；但新运行存活期间终态仍属于它。
+func TestCLIExitUsesSiblingEvidenceToSettleTask(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	const flag = "flag{sibling-evidence}"
+	taskID := mustParseInt64(seedChallenge(t, s, seedOpts{Mode: "solve"}))
+	cps := []db.Checkpoint{{ID: "flag", Title: "flag", Probe: probeJSON(map[string]any{
+		"id": "flag", "type": probe.TypeFlagMatch, "spec": map[string]any{"expected_sha256": dispatchFlagSHA(flag)},
+	})}}
+	if err := s.m.pg.ReplaceCheckpoints(taskID, cps); err != nil {
+		t.Fatal(err)
+	}
+	oldID := seedReconcileCLISession(t, s, taskID, "sibling-old")
+	oldSess, err := s.m.pg.AgentSessionByID(oldID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.ahTaskForProbe(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.judgeFlagCandidate(oldSess, task, cps, flag).Matched {
+		t.Fatal("兄弟会话证据 fixture 未通过探针")
+	}
+	if got, _ := s.m.pg.GetTask(taskID); got.Status == "done" {
+		t.Fatal("fixture: 证据只写入旧会话，不得提前结算任务")
+	}
+
+	connID := seedCLIConnection(t, s, "sibling-new", writeCLIHelper(t, `time.Sleep(3 * time.Second)`))
+	newID, err := s.m.pg.CreateAgentSession(connID, taskID, "cli", "sibling-new", "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.m.pg.AgentConnectionByID(connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startCLIProcess(newID, conn, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !s.cliSup().Running(newID) {
+		t.Fatal("fixture 进程未启动")
+	}
+	if got, _ := s.m.pg.GetTask(taskID); got.Status == "done" {
+		t.Fatal("新运行存活期间不得改写任务终态")
+	}
+
+	waitCLIStopped(t, s, newID, 60*time.Second)
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if got, _ := s.m.pg.GetTask(taskID); got.Status == "done" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got, _ := s.m.pg.GetTask(taskID); got.Status != "done" {
+		t.Fatalf("兄弟会话证据应在新运行退出后结算任务: %s", got.Status)
+	}
+	if sess, _ := s.m.pg.AgentSessionByID(newID); sess.Status != "failed" {
+		t.Fatalf("新运行自身无证据，应记 failed: %s", sess.Status)
+	}
+}
+
 func TestReconcileCLISessionCanceledStaysCanceled(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	taskID := seedReconcilePlatformTask(t, s, "submitted")

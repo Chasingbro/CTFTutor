@@ -27,6 +27,7 @@ type AgentConnection struct {
 	LastErrorCode   string     `json:"last_error_code"`
 	LastCheckAt     *time.Time `json:"last_check_at"`
 	CreatedAt       time.Time  `json:"created_at"`
+	CreatedBy       int64      `json:"created_by"`
 }
 
 type AgentConnectionRow struct {
@@ -94,11 +95,11 @@ func (d *DB) AgentConnectionByID(id int64) (AgentConnection, error) {
 	var c AgentConnection
 	err := d.QueryRow(`SELECT id,label,adapter_kind,base_url,model,credential_enc,credential_ref,credential_hint,
 		is_local_endpoint,template,command,workdir,env_json,timeout_ms,bypass_perms,mcp_token_enc,
-		status,last_error_code,last_check_at,created_at
+		status,last_error_code,last_check_at,created_at,COALESCE(created_by,0)
 		FROM agent_connections WHERE id=$1`, id).
 		Scan(&c.ID, &c.Label, &c.AdapterKind, &c.BaseURL, &c.Model, &c.CredentialEnc, &c.CredentialRef, &c.CredentialHint,
 			&c.IsLocalEndpoint, &c.Template, &c.Command, &c.Workdir, &c.EnvJSON, &c.TimeoutMs, &c.BypassPerms, &c.MCPTokenEnc,
-			&c.Status, &c.LastErrorCode, &c.LastCheckAt, &c.CreatedAt)
+			&c.Status, &c.LastErrorCode, &c.LastCheckAt, &c.CreatedAt, &c.CreatedBy)
 	return c, err
 }
 
@@ -399,6 +400,29 @@ func (d *DB) ListActiveCLISessionIDs(taskID, exceptSessionID int64) ([]int64, er
 			return nil, err
 		}
 		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ListDoneCLISessionsWithEvidence 返回任务上已结算（done）的 cli 会话行，供上层
+// 复验它们的 checkpoint 证据。done 只说明该运行自己收尾，是否仍有完整证据必须
+// 由调用方按当前 checkpoint 集合重验。
+func (d *DB) ListDoneCLISessionsWithEvidence(taskID int64) ([]AgentSession, error) {
+	rows, err := d.Query(`SELECT id,connection_id,task_id,kind,title,external_key,status,flag_candidate,flag_probe_id,
+		COALESCE(created_by,0),created_at,updated_at
+		FROM agent_sessions WHERE task_id=$1 AND kind='cli' AND status='done' ORDER BY id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AgentSession{}
+	for rows.Next() {
+		var s AgentSession
+		if err := rows.Scan(&s.ID, &s.ConnectionID, &s.TaskID, &s.Kind, &s.Title, &s.ExternalKey,
+			&s.Status, &s.FlagCandidate, &s.FlagProbeID, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
 	}
 	return out, rows.Err()
 }

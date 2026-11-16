@@ -2062,6 +2062,7 @@ CREATE TABLE IF NOT EXISTS challenge_drafts (
     CHECK (revision >= 1)
 );
 CREATE INDEX IF NOT EXISTS idx_challenge_drafts_owner ON challenge_drafts(owner_id, updated_at DESC);
+ALTER TABLE challenge_drafts ADD COLUMN IF NOT EXISTS committed_at TIMESTAMPTZ;
 DROP TRIGGER IF EXISTS trg_challenge_drafts_upd ON challenge_drafts;
 CREATE TRIGGER trg_challenge_drafts_upd BEFORE UPDATE ON challenge_drafts
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

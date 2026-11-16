@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-// 草稿在用户确认前只属于 owner；一旦写入 task_id 即冻结。
+// 草稿在用户确认前只属于 owner；一旦建题即冻结（committed_at 不可回退，
+// 任务删除也不会让草稿复活）。
 // 越权与不存在一律返回 ErrDraftNotFound，不泄漏他人草稿的存在性。
 var (
 	ErrDraftNotFound         = errors.New("challenge draft not found")
@@ -27,6 +28,7 @@ type ChallengeDraft struct {
 	Revision     int64           `json:"revision"`
 	ConnectionID *int64          `json:"connection_id"`
 	TaskID       *int64          `json:"task_id"`
+	CommittedAt  *time.Time      `json:"committed_at"`
 	CreatedAt    time.Time       `json:"created_at"`
 	UpdatedAt    time.Time       `json:"updated_at"`
 }
@@ -39,7 +41,7 @@ type ChallengeDraftMessage struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-const challengeDraftColumns = `id,owner_id,input,revision,connection_id,task_id,created_at,updated_at`
+const challengeDraftColumns = `id,owner_id,input,revision,connection_id,task_id,committed_at,created_at,updated_at`
 
 // NewDraftID 生成 16 字节随机 hex 主键。crypto/rand.Read 在 Go 1.24+ 不再返回
 // 错误（熵源异常时直接 panic），因此这里没有 error 返回值。
@@ -66,7 +68,7 @@ func (d *DB) ChallengeDraftForOwner(id string, ownerID int64) (ChallengeDraft, e
 	return draft, err
 }
 
-// UpdateChallengeDraft 用单个条件 UPDATE 完成「归属 + 版本 + 未建题」三重校验，
+// UpdateChallengeDraft 用单个条件 UPDATE 完成「归属 + 版本 + 未提交」三重校验，
 // 成功后 revision 单调加一；connectionID 为 nil 表示清空关联。
 func (d *DB) UpdateChallengeDraft(id string, ownerID, revision int64, input json.RawMessage, connectionID *int64) (ChallengeDraft, error) {
 	if len(bytes.TrimSpace(input)) == 0 {
@@ -74,7 +76,7 @@ func (d *DB) UpdateChallengeDraft(id string, ownerID, revision int64, input json
 	}
 	draft, err := d.scanChallengeDraft(d.QueryRow(`UPDATE challenge_drafts
 		SET input=$4, connection_id=$5, revision=revision+1
-		WHERE id=$1 AND owner_id=$2 AND revision=$3 AND task_id IS NULL
+		WHERE id=$1 AND owner_id=$2 AND revision=$3 AND task_id IS NULL AND committed_at IS NULL
 		RETURNING `+challengeDraftColumns, id, ownerID, revision, input, connectionID))
 	if err == nil {
 		return draft, nil
@@ -86,7 +88,7 @@ func (d *DB) UpdateChallengeDraft(id string, ownerID, revision int64, input json
 }
 
 // draftUpdateMiss 把条件 UPDATE 未命中翻译成可区分的业务错误：先按 owner 重读，
-// 无行 → 不存在（含他人草稿）；已建题 → ErrDraftCommitted；否则是版本过期。
+// 无行 → 不存在（含他人草稿）；已提交 → ErrDraftCommitted；否则是版本过期。
 func (d *DB) draftUpdateMiss(id string, ownerID int64) error {
 	cur, err := d.ChallengeDraftForOwner(id, ownerID)
 	if errors.Is(err, ErrDraftNotFound) {
@@ -95,7 +97,7 @@ func (d *DB) draftUpdateMiss(id string, ownerID int64) error {
 	if err != nil {
 		return err
 	}
-	if cur.TaskID != nil {
+	if cur.CommittedAt != nil {
 		return ErrDraftCommitted
 	}
 	return ErrDraftRevisionConflict
@@ -103,7 +105,7 @@ func (d *DB) draftUpdateMiss(id string, ownerID int64) error {
 
 func (d *DB) scanChallengeDraft(row *sql.Row) (ChallengeDraft, error) {
 	var c ChallengeDraft
-	err := row.Scan(&c.ID, &c.OwnerID, &c.Input, &c.Revision, &c.ConnectionID, &c.TaskID,
+	err := row.Scan(&c.ID, &c.OwnerID, &c.Input, &c.Revision, &c.ConnectionID, &c.TaskID, &c.CommittedAt,
 		&c.CreatedAt, &c.UpdatedAt)
 	return c, err
 }
@@ -152,10 +154,11 @@ func (d *DB) ListChallengeDraftMessages(draftID string, ownerID int64) ([]Challe
 	return out, rows.Err()
 }
 
-// SetChallengeDraftTask 由建题事务调用：只有未建题的草稿能被绑定一次。
+// SetChallengeDraftTask 由建题事务调用：草稿只能被提交一次。committed_at 与
+// task_id 同写，之后即使任务被删除（task_id 置空）也不再可写。
 func (d *DB) SetChallengeDraftTask(id string, ownerID, taskID int64) error {
-	res, err := d.Exec(`UPDATE challenge_drafts SET task_id=$3
-		WHERE id=$1 AND owner_id=$2 AND task_id IS NULL`, id, ownerID, taskID)
+	res, err := d.Exec(`UPDATE challenge_drafts SET task_id=$3, committed_at=COALESCE(committed_at, now())
+		WHERE id=$1 AND owner_id=$2 AND committed_at IS NULL`, id, ownerID, taskID)
 	if err != nil {
 		return err
 	}

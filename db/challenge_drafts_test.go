@@ -191,8 +191,27 @@ func TestChallengeDraftCommittedLocksUpdate(t *testing.T) {
 	if _, err := d.UpdateChallengeDraft(created.ID, ownerA, bound.Revision, json.RawMessage(`{"title":"改不动"}`), nil); !errors.Is(err, ErrDraftCommitted) {
 		t.Fatalf("已建题再更新 err=%v, want ErrDraftCommitted", err)
 	}
+	if bound.CommittedAt == nil {
+		t.Fatal("建题后 committed_at 必须落库")
+	}
 	if err := d.SetChallengeDraftTask(created.ID, ownerA, task.ID+1); !errors.Is(err, ErrDraftCommitted) {
 		t.Fatalf("重复绑定 err=%v, want ErrDraftCommitted", err)
+	}
+
+	// 删除任务会把 task_id 置空（FK SET NULL），但提交本身不可逆：committed_at
+	// 仍在，草稿不得因此复活。
+	if err := d.DeleteTask(task.ID); err != nil {
+		t.Fatalf("delete task: %v", err)
+	}
+	orphan, err := d.ChallengeDraftForOwner(created.ID, ownerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if orphan.TaskID != nil {
+		t.Fatalf("任务删除后 task_id 应被置空: %v", *orphan.TaskID)
+	}
+	if _, err := d.UpdateChallengeDraft(created.ID, ownerA, orphan.Revision, json.RawMessage(`{"title":"复活"}`), nil); !errors.Is(err, ErrDraftCommitted) {
+		t.Fatalf("任务删除后更新 err=%v, want ErrDraftCommitted", err)
 	}
 }
 

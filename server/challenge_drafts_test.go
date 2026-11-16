@@ -303,15 +303,12 @@ func TestChallengeDraftPreviewTargetAuthorization(t *testing.T) {
 		t.Fatalf("loopback preview must not warn: %v", preview["warnings"])
 	}
 
-	// 禁用的连接只产生警告，不阻塞预览。
+	// 禁用连接不能成为新绑定（400）；已绑定的连接被禁用后，预览须以阻塞项报出。
 	connID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
 		Label:       fmt.Sprintf("disabled-draft-conn-%d", time.Now().UnixNano()),
 		AdapterKind: "custom-cli", Command: "true",
 	})
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.m.pg.SetAgentConnectionStatus(connID, "disabled"); err != nil {
 		t.Fatal(err)
 	}
 	code, updated := do("PUT", "/api/ctf/drafts/"+loopID, map[string]any{
@@ -322,6 +319,9 @@ func TestChallengeDraftPreviewTargetAuthorization(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("bind connection = %d %v", code, updated)
 	}
+	if err := s.m.pg.SetAgentConnectionStatus(connID, "disabled"); err != nil {
+		t.Fatal(err)
+	}
 	code, preview = do("POST", "/api/ctf/drafts/"+loopID+"/preview", map[string]any{"revision": 2})
 	if code != 200 {
 		t.Fatalf("disabled connection preview = %d %v", code, preview)
@@ -330,11 +330,11 @@ func TestChallengeDraftPreviewTargetAuthorization(t *testing.T) {
 	if available, _ := conn["available"].(bool); available {
 		t.Fatalf("disabled connection must be unavailable: %v", conn)
 	}
-	if !hasDraftIssue(draftIssues(t, preview, "warnings"), "connection_unavailable") {
-		t.Fatalf("disabled connection missing warning: %v", preview["warnings"])
+	if !hasDraftIssue(draftIssues(t, preview, "blocking_errors"), "connection_unavailable") {
+		t.Fatalf("disabled connection must block: %v", preview["blocking_errors"])
 	}
-	if len(draftIssues(t, preview, "blocking_errors")) != 0 {
-		t.Fatalf("disabled connection must not block: %v", preview["blocking_errors"])
+	if hasDraftIssue(draftIssues(t, preview, "warnings"), "connection_unavailable") {
+		t.Fatalf("disabled connection must not stay a warning: %v", preview["warnings"])
 	}
 
 	// connection_id 省略时保留已绑定连接，只有显式 null 才清空。
@@ -355,6 +355,100 @@ func TestChallengeDraftPreviewTargetAuthorization(t *testing.T) {
 	}
 	if updated["connection_id"] != nil {
 		t.Fatalf("connection_id not cleared: %v", updated["connection_id"])
+	}
+}
+
+// 连接归属：教练只能绑定自己创建的连接；owner 不受限。不存在或已禁用的连接
+// 一律不能成为新绑定；历史遗留的越权/禁用绑定在预览里是阻塞项。
+func TestChallengeDraftConnectionBindingOwnership(t *testing.T) {
+	s, do := newCTFTestServer(t)
+
+	connID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: fmt.Sprintf("owner-conn-%d", time.Now().UnixNano()),
+		AdapterKind: "custom-cli", Command: "true", CreatedBy: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+
+	coach, err := s.m.pg.CreateUser(db.User{
+		Username: fmt.Sprintf("draft_coach_%d", time.Now().UnixNano()),
+		PassHash: "x", Role: db.RoleCoach,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM users WHERE id=$1`, coach.ID) })
+	coachTok, err := signJWTFor(s.jwtKey, coach)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	input := map[string]any{
+		"name": "教练题", "description": "题面", "mode": "solve", "category": "web",
+	}
+	code, created := draftCall(t, s, coachTok, "POST", "/api/ctf/drafts", draftBody(t, input))
+	if code != 201 {
+		t.Fatalf("coach create draft = %d %v", code, created)
+	}
+	id, _ := created["id"].(string)
+	path := "/api/ctf/drafts/" + id
+
+	code, out := draftCall(t, s, coachTok, "PUT", path, draftBody(t, map[string]any{
+		"revision": 1, "input": input, "connection_id": connID,
+	}))
+	if code != 403 {
+		t.Fatalf("coach bind owner connection = %d %v, want 403", code, out)
+	}
+	if _, got := draftCall(t, s, coachTok, "GET", path, ""); got["connection_id"] != nil {
+		t.Fatalf("拒绝的绑定不得落库: %v", got["connection_id"])
+	}
+
+	// 历史遗留的越权绑定（绕过 API 写入）在预览里必须阻塞。
+	if _, err := s.m.pg.UpdateChallengeDraft(id, coach.ID, 1, json.RawMessage(draftBody(t, input)), &connID); err != nil {
+		t.Fatal(err)
+	}
+	code, preview := draftCall(t, s, coachTok, "POST", path+"/preview", draftBody(t, map[string]any{"revision": 2}))
+	if code != 200 {
+		t.Fatalf("coach preview = %d %v", code, preview)
+	}
+	if !hasDraftIssue(draftIssues(t, preview, "blocking_errors"), "connection_unavailable") {
+		t.Fatalf("foreign connection binding must block preview: %v", preview["blocking_errors"])
+	}
+
+	// owner 可以绑定该连接；不存在的连接与禁用连接都是 400。
+	_, own := do("POST", "/api/ctf/drafts", input)
+	ownID, _ := own["id"].(string)
+	ownPath := "/api/ctf/drafts/" + ownID
+	code, out = do("PUT", ownPath, map[string]any{
+		"revision": 1, "input": input, "connection_id": connID,
+	})
+	if code != 200 {
+		t.Fatalf("owner bind connection = %d %v", code, out)
+	}
+	code, out = do("PUT", ownPath, map[string]any{
+		"revision": 2, "input": input, "connection_id": 99999999,
+	})
+	if code != 400 {
+		t.Fatalf("missing connection = %d %v, want 400", code, out)
+	}
+	disabledID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: fmt.Sprintf("disabled-conn-%d", time.Now().UnixNano()),
+		AdapterKind: "custom-cli", Command: "true", CreatedBy: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, disabledID) })
+	if err := s.m.pg.SetAgentConnectionStatus(disabledID, "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	code, out = do("PUT", ownPath, map[string]any{
+		"revision": 2, "input": input, "connection_id": disabledID,
+	})
+	if code != 400 {
+		t.Fatalf("disabled connection bind = %d %v, want 400", code, out)
 	}
 }
 

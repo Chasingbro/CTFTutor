@@ -281,8 +281,18 @@ func (s *Server) updateChallengeDraft(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "connection_id 无效")
 			return
 		}
-		if _, err := s.m.pg.AgentConnectionByID(parsed); err != nil {
+		conn, err := s.m.pg.AgentConnectionByID(parsed)
+		if err != nil {
 			writeErr(w, 400, "智能体连接不存在")
+			return
+		}
+		// 连接可能带本机命令与凭据：非 owner 只能绑定自己创建的连接。
+		if !v.isOwner() && conn.CreatedBy != v.ID {
+			writeErr(w, 403, "无权绑定他人创建的智能体连接")
+			return
+		}
+		if conn.Status == "disabled" {
+			writeErr(w, 400, "连接已禁用，无法绑定")
 			return
 		}
 		connID = &parsed
@@ -354,19 +364,20 @@ func (s *Server) previewChallengeDraft(w http.ResponseWriter, r *http.Request) {
 	if draft.ConnectionID != nil {
 		conn := draftPreviewConnection{ID: *draft.ConnectionID}
 		c, cerr := s.m.pg.AgentConnectionByID(*draft.ConnectionID)
-		if cerr != nil {
-			warnings = append(warnings, DraftIssue{
+		switch {
+		case cerr != nil:
+			blocking = append(blocking, DraftIssue{
 				Field: "connection_id", Code: "connection_unavailable",
 				Message: "绑定的智能体连接不存在，请重新选择",
 			})
-		} else {
+		default:
 			conn.Label = c.Label
 			conn.AdapterKind = c.AdapterKind
-			conn.Available = c.Status != "disabled"
+			conn.Available = c.Status != "disabled" && (v.isOwner() || c.CreatedBy == v.ID)
 			if !conn.Available {
-				warnings = append(warnings, DraftIssue{
+				blocking = append(blocking, DraftIssue{
 					Field: "connection_id", Code: "connection_unavailable",
-					Message: "绑定的智能体连接已禁用，指派前需恢复",
+					Message: "绑定的智能体连接不可用（已禁用或不属于你），指派前需重新绑定",
 				})
 			}
 		}

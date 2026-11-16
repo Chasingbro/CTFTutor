@@ -505,8 +505,10 @@ UPDATE tasks
 
 // SetTerminalStatusGuardedUnlessLive is SetTerminalStatusGuarded plus one more
 // condition: the write also requires that none of liveSessionIDs is still an
-// active cli session row. Evaluating both in the same UPDATE closes the window
-// between "is another run still alive?" and "stamp the terminal state".
+// active cli session row. Evaluating both in the same UPDATE narrows the window
+// between "is another run still alive?" and "stamp the terminal state" to one
+// statement; a session inserted concurrently after that statement's snapshot is
+// invisible to it, so the window is narrowed, not eliminated.
 // Callers pass only sessions that still have a live process; an empty (or nil)
 // slice means nothing is alive.
 func (d *DB) SetTerminalStatusGuardedUnlessLive(taskID int64, status string, liveSessionIDs []int64) (won bool, err error) {
