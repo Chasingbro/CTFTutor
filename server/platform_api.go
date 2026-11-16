@@ -697,6 +697,7 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	// 无集合概念的适配器不能拼出 ".../practice//challenges"（Go mux 会清洗重复斜杠→404）。
 	mux.HandleFunc("GET /api/platform/accounts/{id}/challenges", s.pgPlatformChallengeList)
 	mux.HandleFunc("POST /api/platform/pull/preview", s.pgPlatformPullPreview)
+	mux.HandleFunc("POST /api/platform/challenges/suggest", s.pgPlatformChallengeSuggest)
 	mux.HandleFunc("POST /api/platform/pull/commit", s.pgPlatformPullCommit)
 	mux.HandleFunc("GET /api/tasks/{id}/platform", s.pgPlatformTaskSummary)
 	mux.HandleFunc("POST /api/platform/challenges/{id}/environment/start", s.pgPlatformEnvStart)
