@@ -128,3 +128,20 @@ func RawToString(raw json.RawMessage) string {
 	}
 	return s
 }
+
+// Snippet 截断响应片段并脱敏：creds 里出现过的非空值全部替换成 ***。
+// 体检结果会原样回给前端，凭据绝不能随着响应回显（有些平台会把 token 回在 body 里）。
+func Snippet(raw []byte, max int, creds map[string]string) string {
+	s := string(raw)
+	for _, v := range creds {
+		v = strings.TrimSpace(v)
+		if len(v) >= 4 {
+			s = strings.ReplaceAll(s, v, "***")
+		}
+	}
+	runes := []rune(s)
+	if max > 0 && len(runes) > max {
+		return string(runes[:max]) + "…"
+	}
+	return s
+}
