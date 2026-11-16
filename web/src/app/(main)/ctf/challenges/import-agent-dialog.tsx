@@ -311,6 +311,7 @@ export function ImportAgentDialog({
     <Dialog
       open={open}
       onOpenChange={(v) => {
+        if (!v && busy !== "") return;
         onOpenChange(v);
         if (!v) reset();
       }}
@@ -561,6 +562,17 @@ export function ImportAgentDialog({
                 <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => void runPreview()}>
                   应用 override 并重新预览
                 </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy !== ""}
+                  onClick={() => {
+                    setPreviews((prev) => prev.filter((p) => p.status === "aligned"));
+                    setStep(3);
+                  }}
+                >
+                  跳过 pending 项并继续
+                </Button>
               </div>
             ) : null}
           </div>
@@ -607,7 +619,7 @@ export function ImportAgentDialog({
         ) : null}
 
         <DialogFooter className="flex-wrap gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy !== ""}>
             关闭
           </Button>
           {step > 0 ? (

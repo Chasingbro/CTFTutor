@@ -184,6 +184,7 @@ export default function CtfChallengesPage() {
                   className="-ml-px rounded-l-none border-l-0"
                   aria-label="更多新建方式"
                   onMouseEnter={() => setSplitOpen(true)}
+                  onMouseLeave={() => setSplitOpen(false)}
                 >
                   <ChevronDown className="size-4" />
                 </Button>

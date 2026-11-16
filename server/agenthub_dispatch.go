@@ -375,6 +375,39 @@ func hasArg(argv []string, flag string) bool {
 	return false
 }
 
+// cliProcessEnv 拼 CLI 子进程环境：连接自定义 env + MCP 通道。
+// MCP 的 URL 与令牌只走环境变量，不进 argv、不进日志、不进 turns。
+func cliProcessEnv(conn db.AgentConnection, tok, mcpBaseURL string) []string {
+	env := []string{}
+	if strings.TrimSpace(conn.EnvJSON) != "" {
+		var m map[string]string
+		if json.Unmarshal([]byte(conn.EnvJSON), &m) == nil {
+			for k, v := range m {
+				env = append(env, k+"="+v)
+			}
+		}
+	}
+	env = append(env, "CTFTUTOR_MCP_URL="+mcpBaseURL+"/mcp", "CTFTUTOR_MCP_TOKEN="+tok)
+	return env
+}
+
+// redactedToolInput 替换可能含 flag 明文的工具入参。
+const redactedToolInput = "[已脱敏]"
+
+// redactToolEvents 在落库前脱敏工具事件：submit_flag 的入参本身就是候选明文，
+// probe 的 value 也可能是；Output 本实现不采集，统一清空。
+func redactToolEvents(events []agenthub.ToolEvent) []agenthub.ToolEvent {
+	out := make([]agenthub.ToolEvent, 0, len(events))
+	for _, ev := range events {
+		if strings.Contains(ev.Name, "submit_flag") || strings.Contains(ev.Name, "probe") {
+			ev.Input = redactedToolInput
+		}
+		ev.Output = ""
+		out = append(out, ev)
+	}
+	return out
+}
+
 // startCLIProcess 只负责解析命令/拼 argv/拉起进程（测试友好）。
 func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt string) error {
 	argv, err := cli.ParseCommand(conn.Command)
@@ -382,9 +415,10 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 		return err
 	}
 	tok := s.issueAgentToken(sessID)
+	mcpBase := s.mcpBaseURL()
 	var cleanup = func() {}
 	if conn.AdapterKind == agenthub.KindClaudeCLI {
-		cfgPath, clean, cerr := writeAgentMCPConfig(s.dataDir, sessID, tok)
+		cfgPath, clean, cerr := writeAgentMCPConfig(mcpBase, s.dataDir, sessID, tok)
 		if cerr != nil {
 			s.revokeAgentToken(sessID)
 			return cerr
@@ -397,15 +431,7 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 			argv = append(argv, "--dangerously-skip-permissions")
 		}
 	}
-	env := []string{}
-	if strings.TrimSpace(conn.EnvJSON) != "" {
-		var m map[string]string
-		if json.Unmarshal([]byte(conn.EnvJSON), &m) == nil {
-			for k, v := range m {
-				env = append(env, k+"="+v)
-			}
-		}
-	}
+	env := cliProcessEnv(conn, tok, mcpBase)
 	workdir := strings.TrimSpace(conn.Workdir)
 	if workdir == "" {
 		// 工作目录绝不能是 taskProbeDir（checkpoint 探针按该目录找 agent 产物），
@@ -426,7 +452,6 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 		OnExit: func(exitErr error) {
 			cleanup()
 			s.revokeAgentToken(sessID)
-			s.cliSup().Finish(sessID)
 			sess, gerr := s.m.pg.AgentSessionByID(sessID)
 			if gerr != nil {
 				return
@@ -452,14 +477,14 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 	return nil
 }
 
-// readCLIStream 逐行解析 stream-json 并落 assistant 回合。
+// readCLIStream 逐行解析 stream-json 并落 assistant 回合；读尽后收尾进程。
 func (s *Server) readCLIStream(sessID int64, stdout io.Reader) {
 	acc := &cli.TurnAccumulator{}
 	flush := func() {
 		for _, rec := range acc.Flush() {
 			var events []byte
 			if len(rec.ToolEvents) > 0 {
-				events, _ = json.Marshal(rec.ToolEvents)
+				events, _ = json.Marshal(redactToolEvents(rec.ToolEvents))
 			}
 			_, _ = s.m.pg.InsertAgentTurn(sessID, rec.Role, rec.Content, events, 0)
 		}
@@ -477,6 +502,8 @@ func (s *Server) readCLIStream(sessID int64, stdout io.Reader) {
 		}
 	}
 	flush()
+	// Wait 必须在读尽之后：先 Wait 会关掉管道截断尾部事件。
+	_ = s.cliSup().Done(sessID)
 }
 
 // ahDispatchCLI 派发到 CLI 智能体：环境前置 → 建会话 → 令牌/配置 → spawn →

@@ -398,6 +398,8 @@ func (s *Server) agentSubmitFlag(sess db.AgentSession, args json.RawMessage) (st
 	res := s.judgeFlagCandidate(sess, task, cps, cand)
 	if res.Matched {
 		_ = s.m.pg.SetAgentSessionStatus(sess.ID, "done", "")
+		// 裁决已定，CLI 进程无需再跑：杀掉进程树收容（OnExit 见 done 直接返回）。
+		s.cliSup().Cancel(sess.ID)
 		return `{"verdict":"matched"}`, false
 	}
 	return `{"verdict":"rejected"}`, false

@@ -28,8 +28,9 @@ type SpawnConfig struct {
 }
 
 type cliProc struct {
-	cmd  *exec.Cmd
-	done chan struct{}
+	cmd    *exec.Cmd
+	done   chan struct{}
+	onExit func(error)
 }
 
 type cliSupervisor struct {
@@ -52,6 +53,8 @@ func (s *Server) cliSup() *cliSupervisor {
 }
 
 // Start 拉起一个 CLI 智能体进程并返回 stdout 流。同一会话已在跑时拒绝。
+// 不在 Start 里起 Wait goroutine：调用方必须读尽 stdout 后再调 Done，
+// 否则 Wait 先关管道会截断尾部事件。
 func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error) {
 	if len(cfg.Argv) == 0 {
 		return nil, fmt.Errorf("argv 不能为空")
@@ -83,15 +86,11 @@ func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error
 		sup.mu.Unlock()
 		return nil, err
 	}
-	p := &cliProc{cmd: cmd, done: make(chan struct{})}
+	p := &cliProc{cmd: cmd, done: make(chan struct{}), onExit: cfg.OnExit}
 	sup.procs[sessID] = p
 	sup.mu.Unlock()
 
-	procDone := make(chan error, 1)
-	go func() {
-		procDone <- cmd.Wait()
-	}()
-	// 超时 watchdog：到点杀整棵进程树。
+	// 超时 watchdog：到点杀整棵进程树（收尾仍由读端 EOF 后的 Done 负责）。
 	go func() {
 		select {
 		case <-time.After(timeout):
@@ -99,18 +98,27 @@ func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error
 		case <-p.done:
 		}
 	}()
-	// 退出收尾：清理进程表并回调（onExit 里不得再调 Start，避免锁序问题）。
-	go func() {
-		err := <-procDone
-		close(p.done)
-		sup.mu.Lock()
-		delete(sup.procs, sessID)
-		sup.mu.Unlock()
-		if cfg.OnExit != nil {
-			cfg.OnExit(err)
-		}
-	}()
 	return stdout, nil
+}
+
+// Done 收尾一个已退出（或被取消）的会话进程：Wait 回收、摘表、回调 OnExit。
+// 读端必须在 scanner 结束后调用，此时管道已无剩余字节。
+func (sup *cliSupervisor) Done(sessID int64) error {
+	sup.mu.Lock()
+	p, ok := sup.procs[sessID]
+	sup.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	err := p.cmd.Wait()
+	close(p.done)
+	sup.mu.Lock()
+	delete(sup.procs, sessID)
+	sup.mu.Unlock()
+	if p.onExit != nil {
+		p.onExit(err)
+	}
+	return err
 }
 
 // Cancel 终止会话进程（Windows 杀整棵树）；不存在返回 false。
@@ -130,13 +138,6 @@ func (sup *cliSupervisor) Cancel(sessID int64) bool {
 	return true
 }
 
-// Finish 仅清理进程表项（进程已自然退出时调用）。
-func (sup *cliSupervisor) Finish(sessID int64) {
-	sup.mu.Lock()
-	delete(sup.procs, sessID)
-	sup.mu.Unlock()
-}
-
 // Running 报告会话是否有在跑的进程。
 func (sup *cliSupervisor) Running(sessID int64) bool {
 	sup.mu.Lock()
@@ -146,8 +147,9 @@ func (sup *cliSupervisor) Running(sessID int64) bool {
 }
 
 // writeAgentMCPConfig 写 claude 的 --mcp-config 临时文件（0600），返回清理函数。
-// 令牌只存在这个文件和进程内，不落库、不写日志。
-func writeAgentMCPConfig(dataDir string, sessID int64, token string) (string, func(), error) {
+// baseURL 是本机 MCP 端点基址（不含 /mcp）；令牌只存在这个文件和进程内，
+// 不落库、不写日志。
+func writeAgentMCPConfig(baseURL, dataDir string, sessID int64, token string) (string, func(), error) {
 	dir := filepath.Join(dataDir, "agent-mcp")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, err
@@ -156,7 +158,7 @@ func writeAgentMCPConfig(dataDir string, sessID int64, token string) (string, fu
 		"mcpServers": map[string]any{
 			"ctftutor": map[string]any{
 				"type": "http",
-				"url":  "http://127.0.0.1:9787/mcp",
+				"url":  baseURL + "/mcp",
 				"headers": map[string]string{
 					"Authorization": "Bearer " + token,
 				},

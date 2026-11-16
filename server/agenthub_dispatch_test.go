@@ -247,11 +247,14 @@ func TestAgentHubDispatchRejectsNonSolveAndNoAccess(t *testing.T) {
 }
 
 // writeCLIHelper 生成一个打印 stream-json 行的小 Go 程序，返回可执行命令模板。
+// 模板固定引入 os/time（空白引用，避免 body 不带 import 也能用 time.Sleep）；
+// 命令行不能含引号，body 里的字符串一律用反引号字面量。
 func writeCLIHelper(t *testing.T, body string) string {
 	t.Helper()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "main.go")
-	if err := os.WriteFile(file, []byte("package main\n\nfunc main() {\n"+body+"\n}\n"), 0o600); err != nil {
+	src := "package main\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc main() {\n\t_, _ = os.Getenv, time.Sleep\n" + body + "\n}\n"
+	if err := os.WriteFile(file, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return "go run " + filepath.ToSlash(file)
@@ -341,4 +344,153 @@ func TestAHDispatchCLICancel(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 	}
 	t.Fatal("取消后会话未变 canceled")
+}
+
+// seedCLIConnection 建一个 custom-cli 连接，返回连接 id。
+func seedCLIConnection(t *testing.T, s *Server, label, cmd string) int64 {
+	t.Helper()
+	connID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: label + "-" + serverUniqueSuffix(), AdapterKind: "custom-cli", Command: cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	return connID
+}
+
+// dispatchCLIAndSession 派发一道 CLI 题，返回会话 id。
+func dispatchCLIAndSession(t *testing.T, s *Server, do func(string, string, any) (int, map[string]any), connID int64, taskIDNum int64) int64 {
+	t.Helper()
+	code, out := do("POST", "/api/agenthub/dispatch", map[string]any{
+		"connection_id": connID, "task_id": taskIDNum})
+	if code != 200 {
+		t.Fatalf("dispatch: %d %v", code, out)
+	}
+	return int64(out["session_id"].(float64))
+}
+
+// waitCLIStopped 轮询直到进程被收容；超时即失败。
+func waitCLIStopped(t *testing.T, s *Server, sessID int64, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		if !s.cliSup().Running(sessID) {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("会话 %d 的 CLI 进程在 %s 内未被收容", sessID, within)
+}
+
+func TestCLITurnsRedactFlagInput(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("agent_platforms.enabled", "1")
+	taskID := seedDispatchChallenge(t, s, "flag{cli-redact}")
+	taskIDNum, _ := strconv.ParseInt(taskID, 10, 64)
+
+	secret := "flag{secret-x}"
+	toolLine := `{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"mcp__ctftutor__submit_flag","input":{"flag":"` + secret + `"}}}}`
+	resultLine := `{"type":"result","subtype":"success","result":"done"}`
+	cmd := writeCLIHelper(t, "println(`"+toolLine+"`)\nprintln(`"+resultLine+"`)")
+	connID := seedCLIConnection(t, s, "cli-redact", cmd)
+	sessID := dispatchCLIAndSession(t, s, do, connID, taskIDNum)
+
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		sess, err := s.m.pg.AgentSessionByID(sessID)
+		if err == nil && sess.Status != "open" && sess.Status != "awaiting_reply" {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	turns, err := s.m.pg.ListAgentTurns(sessID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawSubmit := false
+	for _, tr := range turns {
+		raw := string(tr.ToolEvents)
+		if strings.Contains(raw, "submit_flag") {
+			sawSubmit = true
+		}
+		if strings.Contains(raw, secret) {
+			t.Fatalf("tool_events 泄漏候选明文: %s", raw)
+		}
+	}
+	if !sawSubmit {
+		t.Fatalf("未落 submit_flag 工具事件，无法验证脱敏: %+v", turns)
+	}
+}
+
+func TestCLIEnvIncludesMCPToken(t *testing.T) {
+	conn := db.AgentConnection{EnvJSON: `{"FOO":"bar"}`}
+	joined := strings.Join(cliProcessEnv(conn, "tok-xyz", "http://127.0.0.1:9999"), "\n")
+	for _, want := range []string{"FOO=bar", "CTFTUTOR_MCP_TOKEN=tok-xyz", "CTFTUTOR_MCP_URL=http://127.0.0.1:9999/mcp"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("env 缺 %q: %s", want, joined)
+		}
+	}
+}
+
+func TestAHDispatchCLIMatchedStopsProcess(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("agent_platforms.enabled", "1")
+	flag := "flag{cli-matched-" + serverUniqueSuffix() + "}"
+	taskID := seedDispatchChallenge(t, s, flag)
+	taskIDNum, _ := strconv.ParseInt(taskID, 10, 64)
+
+	connID := seedCLIConnection(t, s, "cli-matched", writeCLIHelper(t, `time.Sleep(60 * time.Second)`))
+	sessID := dispatchCLIAndSession(t, s, do, connID, taskIDNum)
+
+	// 模拟 CLI 走到 submit_flag：直接以会话令牌提交正确 flag。
+	tok := s.issueAgentToken(sessID)
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"submit_flag","arguments":{"flag":` +
+		mustJSONString(flag) + `}}}`
+	code, resp := agentMCPPost(t, s, body, "Bearer "+tok)
+	if code != 200 {
+		t.Fatalf("submit_flag: %d %v", code, resp)
+	}
+	rawResp, _ := json.Marshal(resp)
+	if strings.Contains(string(rawResp), flag) {
+		t.Fatalf("submit_flag 响应回显了候选明文: %s", rawResp)
+	}
+	res, _ := resp["result"].(map[string]any)
+	if content, ok := res["content"].([]any); ok && len(content) > 0 {
+		first, _ := content[0].(map[string]any)
+		if txt, _ := first["text"].(string); !strings.Contains(txt, "matched") {
+			t.Fatalf("裁决应 matched: %v", resp)
+		}
+	} else {
+		t.Fatalf("submit_flag 响应结构异常: %v", resp)
+	}
+
+	// matched 后应立刻收容进程并进入 done。
+	waitCLIStopped(t, s, sessID, 5*time.Second)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if sess, err := s.m.pg.AgentSessionByID(sessID); err == nil && sess.Status == "done" {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	sess, _ := s.m.pg.AgentSessionByID(sessID)
+	t.Fatalf("会话未进入 done: %+v", sess)
+}
+
+func TestAHDisableStopsCLISession(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("agent_platforms.enabled", "1")
+	taskID := seedDispatchChallenge(t, s, "flag{cli-disable}")
+	taskIDNum, _ := strconv.ParseInt(taskID, 10, 64)
+
+	connID := seedCLIConnection(t, s, "cli-disable", writeCLIHelper(t, `time.Sleep(60 * time.Second)`))
+	sessID := dispatchCLIAndSession(t, s, do, connID, taskIDNum)
+	if !s.cliSup().Running(sessID) {
+		t.Fatal("派发后应登记在跑的进程")
+	}
+	if code, out := do("POST", fmt.Sprintf("/api/agenthub/connections/%d/disable", connID), nil); code != 200 {
+		t.Fatalf("disable: %d %v", code, out)
+	}
+	waitCLIStopped(t, s, sessID, 5*time.Second)
 }

@@ -125,6 +125,8 @@ export function SessionView({ connectionId, initialSessionId, onBack }: SessionV
   const progressTurns = turns.filter(isProgressTurn);
   const bubbleTurns = turns.filter((t) => !isProgressTurn(t));
   const cancellable = status === "open" || status === "awaiting_reply";
+  const activeKind = sessions.find((s) => s.id === activeId)?.kind;
+  const isCLI = activeKind === "cli";
 
   const newSession = async () => {
     try {
@@ -248,24 +250,30 @@ export function SessionView({ connectionId, initialSessionId, onBack }: SessionV
               ) : null}
             </div>
           </ScrollArea>
-          <div className="flex gap-2">
+          <div className="flex items-center gap-2">
             {cancellable ? (
               <Button size="sm" variant="outline" onClick={() => void cancel()} title="取消会话（CLI 会杀进程树）">
                 <Square /> 取消
               </Button>
             ) : null}
-            <Input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && !sending) void send();
-              }}
-              placeholder={status === "awaiting_reply" ? "等待回复中…" : "输入消息，Enter 发送"}
-              disabled={sending || status === "awaiting_reply" || status === "canceled"}
-            />
-            <Button size="icon" disabled={sending || !input.trim() || status === "canceled"} onClick={send}>
-              {sending ? <Loader2 className="animate-spin" /> : <Send />}
-            </Button>
+            {isCLI ? (
+              <span className="text-muted-foreground text-xs">CLI 会话为一次性派发，不支持追问</span>
+            ) : (
+              <>
+                <Input
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && !sending) void send();
+                  }}
+                  placeholder={status === "awaiting_reply" ? "等待回复中…" : "输入消息，Enter 发送"}
+                  disabled={sending || status === "awaiting_reply" || status === "canceled"}
+                />
+                <Button size="icon" disabled={sending || !input.trim() || status === "canceled"} onClick={send}>
+                  {sending ? <Loader2 className="animate-spin" /> : <Send />}
+                </Button>
+              </>
+            )}
           </div>
         </>
       ) : (

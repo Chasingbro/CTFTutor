@@ -138,14 +138,15 @@ func (s *Server) ahCancelSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "会话已完成（flag 已验证），不可取消")
 		return
 	}
-	// CLI 会话：先杀进程树并撤令牌，再落 canceled（OnExit 见 canceled 即不再改状态）。
-	if sess.Kind == "cli" {
-		s.cliSup().Cancel(sess.ID)
-		s.revokeAgentToken(sess.ID)
-	}
+	// CLI 会话：先落 canceled 再杀进程树。OnExit 在进程退出后读状态决定是否改
+	// failed，顺序反了会把 canceled 覆盖掉。
 	if err := s.m.pg.SetAgentSessionStatus(sess.ID, "canceled", ""); err != nil {
 		writeErr(w, 500, "取消失败: "+err.Error())
 		return
+	}
+	if sess.Kind == "cli" {
+		s.revokeAgentToken(sess.ID)
+		s.cliSup().Cancel(sess.ID)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -160,6 +161,10 @@ func (s *Server) ahSendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, ok := s.ahSessionForRequest(w, r)
 	if !ok {
+		return
+	}
+	if sess.Kind == "cli" {
+		writeErr(w, 409, "CLI 会话不支持追加消息")
 		return
 	}
 	if sess.Status == "canceled" {

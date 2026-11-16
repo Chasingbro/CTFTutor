@@ -358,10 +358,15 @@ func (d *DB) AgentSessionChatHistory(sessionID int64) ([]AgentTurn, error) {
 	return out, nil
 }
 
-// MarkCLISessionsInterrupted 在服务启动时把上次进程遗留的 cli 会话处置为
+// MarkCLISessionsInterrupted 在服务启动时把崩溃实例遗留的 cli 会话处置为
 // interrupted（进程已随旧服务退出，不再有回收者）。
+//
+// 多实例可能共享同一个 PG：只按「cli + 活跃」清扫会误杀另一实例正在跑的题。
+// 这里加 12 小时未更新的门槛——代价是崩溃实例的会话最多在 UI 上多显示 12 小时
+// 「进行中」，换来不打断别的实例正在解的题。
 func (d *DB) MarkCLISessionsInterrupted() error {
 	_, err := d.Exec(`UPDATE agent_sessions SET status='interrupted'
-		WHERE kind='cli' AND status IN ('open','awaiting_reply')`)
+		WHERE kind='cli' AND status IN ('open','awaiting_reply')
+		AND updated_at < now() - interval '12 hours'`)
 	return err
 }

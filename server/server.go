@@ -4209,6 +4209,31 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"removed": 0})
 }
 
+// mcpBaseURL 返回 CLI 智能体连回本机 MCP 端点的基址（不含 /mcp）。
+// ARTEX_MCP_BASE_URL 显式覆盖；否则把监听地址归一成客户端可达的回环地址
+// （通配监听 0.0.0.0/[::] 不能直接给客户端用）。
+func (s *Server) mcpBaseURL() string {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_MCP_BASE_URL")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	addr := strings.TrimSpace(os.Getenv("ARTEX_HTTP_ADDR"))
+	if addr == "" {
+		return "http://127.0.0.1:9787"
+	}
+	if strings.Contains(addr, "://") {
+		return strings.TrimRight(addr, "/")
+	}
+	host, port := addr, ""
+	if i := strings.LastIndex(addr, ":"); i >= 0 {
+		host, port = addr[:i], addr[i+1:]
+	}
+	switch host {
+	case "", "0.0.0.0", "::", "[::]":
+		return "http://127.0.0.1:" + port
+	}
+	return "http://" + addr
+}
+
 // --- utils ---
 
 func cors(next http.Handler) http.Handler {

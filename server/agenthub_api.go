@@ -473,6 +473,17 @@ func (s *Server) ahDisableConnection(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "连接 id 无效")
 		return
 	}
+	// 先收容在跑的 CLI 会话：只改库状态停不住已经 spawn 的进程，
+	// 也会让它的令牌继续可用（consumeAgentToken 的 disabled 检查在写库后才生效）。
+	if rows, lerr := s.m.pg.ListAgentSessionsByConnection(id); lerr == nil {
+		for _, row := range rows {
+			if row.Kind != "cli" || (row.Status != "open" && row.Status != "awaiting_reply") {
+				continue
+			}
+			s.cliSup().Cancel(row.ID)
+			s.revokeAgentToken(row.ID)
+		}
+	}
 	if err := s.m.pg.SetAgentConnectionStatus(id, "disabled"); err != nil {
 		writeErr(w, 500, "禁用失败: "+err.Error())
 		return
