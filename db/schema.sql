@@ -1905,34 +1905,81 @@ END $$;
 CREATE TABLE IF NOT EXISTS agent_connections (
     id               BIGSERIAL PRIMARY KEY,
     label            TEXT NOT NULL UNIQUE,
-    adapter_kind     TEXT NOT NULL CHECK (adapter_kind IN ('openai-chat','anthropic','http-template')),
-    base_url         TEXT NOT NULL,
+    adapter_kind     TEXT NOT NULL CHECK (adapter_kind IN ('openai-chat','anthropic','http-template','claude-cli','custom-cli')),
+    base_url         TEXT NOT NULL DEFAULT '',
     model            TEXT NOT NULL DEFAULT '',
     credential_enc   TEXT NOT NULL DEFAULT '',
     credential_ref   TEXT NOT NULL DEFAULT '',
     credential_hint  TEXT NOT NULL DEFAULT '',
     is_local_endpoint BOOLEAN NOT NULL DEFAULT false,
     template         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    -- CLI 型智能体（claude-cli/custom-cli）字段；API 型保持空值。
+    command          TEXT NOT NULL DEFAULT '',
+    workdir          TEXT NOT NULL DEFAULT '',
+    env_json         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    timeout_ms       INTEGER NOT NULL DEFAULT 0,
+    bypass_perms     BOOLEAN NOT NULL DEFAULT true,
+    mcp_token_enc    TEXT NOT NULL DEFAULT '',
     status           TEXT NOT NULL DEFAULT 'unverified' CHECK (status IN ('unverified','ok','error','disabled')),
     last_error_code  TEXT NOT NULL DEFAULT '',
     last_check_at    TIMESTAMPTZ,
     created_by       BIGINT REFERENCES users(id) ON DELETE SET NULL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CHECK (credential_enc <> '' OR credential_ref <> '')
+    CONSTRAINT agent_connections_credential_any_check
+        CHECK (adapter_kind IN ('claude-cli','custom-cli') OR credential_enc <> '' OR credential_ref <> '')
 );
 DROP TRIGGER IF EXISTS trg_agent_connections_upd ON agent_connections;
 CREATE TRIGGER trg_agent_connections_upd BEFORE UPDATE ON agent_connections
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+-- 既有库迁移：CLI 型智能体（ADAPTER 五值 + 命令列 + 凭据豁免）。
+ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS command TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS workdir TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS env_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS timeout_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS bypass_perms BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS mcp_token_enc TEXT NOT NULL DEFAULT '';
+DO $$
+DECLARE cur text;
+BEGIN
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_adapter_kind_check';
+    IF cur IS NOT NULL AND cur NOT LIKE '%custom-cli%' THEN
+        ALTER TABLE agent_connections DROP CONSTRAINT agent_connections_adapter_kind_check;
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_adapter_kind_check
+            CHECK (adapter_kind IN ('openai-chat','anthropic','http-template','claude-cli','custom-cli'));
+    END IF;
+END $$;
+DO $$
+DECLARE cur text;
+BEGIN
+    -- 旧库的凭据 CHECK 是匿名约束（autoname=agent_connections_check），
+    -- 与新的具名约束并存时必须先摘掉旧的那条，否则 CLI 行仍被拒绝。
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_check';
+    IF cur IS NOT NULL THEN
+        ALTER TABLE agent_connections DROP CONSTRAINT agent_connections_check;
+    END IF;
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_credential_any_check';
+    IF cur IS NULL THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_credential_any_check
+            CHECK (adapter_kind IN ('claude-cli','custom-cli') OR credential_enc <> '' OR credential_ref <> '');
+    END IF;
+END $$;
+INSERT INTO agent_connections(label, adapter_kind, base_url, command, status)
+    VALUES ('claude-cli','claude-cli','','claude -p --output-format stream-json --verbose','unverified')
+    ON CONFLICT (label) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS agent_sessions (
     id             BIGSERIAL PRIMARY KEY,
     connection_id  BIGINT NOT NULL REFERENCES agent_connections(id) ON DELETE CASCADE,
     task_id        BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
-    kind           TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat','dispatch')),
+    kind           TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat','dispatch','cli')),
     title          TEXT NOT NULL DEFAULT '',
     external_key   TEXT NOT NULL DEFAULT '',
-    status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','awaiting_reply','done','failed','canceled')),
+    status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','awaiting_reply','done','failed','canceled','interrupted')),
     flag_candidate TEXT NOT NULL DEFAULT '',
     flag_probe_id  BIGINT,
     created_by     BIGINT REFERENCES users(id) ON DELETE SET NULL,
@@ -1944,6 +1991,26 @@ CREATE INDEX IF NOT EXISTS idx_agent_sessions_task ON agent_sessions(task_id);
 DROP TRIGGER IF EXISTS trg_agent_sessions_upd ON agent_sessions;
 CREATE TRIGGER trg_agent_sessions_upd BEFORE UPDATE ON agent_sessions
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 既有库迁移：CLI 会话 kind 与 interrupted 状态。
+DO $$
+DECLARE cur text;
+BEGIN
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conrelid='agent_sessions'::regclass AND conname='agent_sessions_kind_check';
+    IF cur IS NOT NULL AND cur NOT LIKE '%cli%' THEN
+        ALTER TABLE agent_sessions DROP CONSTRAINT agent_sessions_kind_check;
+        ALTER TABLE agent_sessions ADD CONSTRAINT agent_sessions_kind_check
+            CHECK (kind IN ('chat','dispatch','cli'));
+    END IF;
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conrelid='agent_sessions'::regclass AND conname='agent_sessions_status_check';
+    IF cur IS NOT NULL AND cur NOT LIKE '%interrupted%' THEN
+        ALTER TABLE agent_sessions DROP CONSTRAINT agent_sessions_status_check;
+        ALTER TABLE agent_sessions ADD CONSTRAINT agent_sessions_status_check
+            CHECK (status IN ('open','awaiting_reply','done','failed','canceled','interrupted'));
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS agent_session_turns (
     id         BIGSERIAL PRIMARY KEY,

@@ -217,8 +217,11 @@ func (s *Server) ahCreateConnection(w http.ResponseWriter, r *http.Request) {
 		template = string(req.Template)
 	}
 	v, _ := viewerFrom(r)
-	id, err := s.m.pg.CreateAgentConnection(label, req.AdapterKind, strings.TrimSpace(req.BaseURL),
-		strings.TrimSpace(req.Model), enc, ref, hint, req.IsLocalEndpoint, template, v.ID)
+	id, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: label, AdapterKind: req.AdapterKind, BaseURL: strings.TrimSpace(req.BaseURL),
+		Model: strings.TrimSpace(req.Model), CredentialEnc: enc, CredentialRef: ref, CredentialHint: hint,
+		IsLocalEndpoint: req.IsLocalEndpoint, Template: template, CreatedBy: v.ID,
+	})
 	if err != nil {
 		writeErr(w, 400, "创建失败: "+err.Error())
 		return
@@ -294,7 +297,12 @@ func (s *Server) ahUpdateConnection(w http.ResponseWriter, r *http.Request) {
 	if len(req.Template) > 0 {
 		template = string(req.Template)
 	}
-	if err := s.m.pg.UpdateAgentConnection(id, label, kind, baseURL, model, enc, ref, hint, req.IsLocalEndpoint || isLocal, template); err != nil {
+	if err := s.m.pg.UpdateAgentConnection(id, db.AgentConnUpsert{
+		Label: label, AdapterKind: kind, BaseURL: baseURL, Model: model,
+		CredentialEnc: enc, CredentialRef: ref, CredentialHint: hint,
+		IsLocalEndpoint: req.IsLocalEndpoint || isLocal, Template: template,
+		TimeoutMs: old.TimeoutMs, BypassPerms: old.BypassPerms,
+	}); err != nil {
 		writeErr(w, 400, "保存失败: "+err.Error())
 		return
 	}

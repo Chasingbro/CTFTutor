@@ -22,8 +22,8 @@ func TestAgentConnectionCRUDRoundtrip(t *testing.T) {
 	d := openTestDB(t)
 	defer d.Close()
 	label := "hub-" + uniqueSuffix()
-	id, err := d.CreateAgentConnection(label, "openai-chat", "https://api.example.com/v1", "m1",
-		"v1:ciphertext", "", "6789", false, "", 0)
+	id, err := d.CreateAgentConnection(AgentConnUpsert{Label: label, AdapterKind: "openai-chat",
+		BaseURL: "https://api.example.com/v1", Model: "m1", CredentialEnc: "v1:ciphertext", CredentialHint: "6789"})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -51,7 +51,8 @@ func TestAgentConnectionCRUDRoundtrip(t *testing.T) {
 		t.Fatal("connection missing from list")
 	}
 	// 更新：只改 label/model，凭据保留
-	if err := d.UpdateAgentConnection(id, label+"-2", "openai-chat", "https://api.example.com/v2", "m2", "", "", "", false, ""); err != nil {
+	if err := d.UpdateAgentConnection(id, AgentConnUpsert{Label: label + "-2", AdapterKind: "openai-chat",
+		BaseURL: "https://api.example.com/v2", Model: "m2"}); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 	c, err = d.AgentConnectionByID(id)
@@ -89,10 +90,12 @@ func TestAgentConnectionLabelUnique(t *testing.T) {
 	d := openTestDB(t)
 	defer d.Close()
 	label := "hub-uq-" + uniqueSuffix()
-	if _, err := d.CreateAgentConnection(label, "openai-chat", "https://a.example.com", "m", "v1:x", "", "", false, "", 0); err != nil {
+	if _, err := d.CreateAgentConnection(AgentConnUpsert{Label: label, AdapterKind: "openai-chat",
+		BaseURL: "https://a.example.com", Model: "m", CredentialEnc: "v1:x"}); err != nil {
 		t.Fatalf("first create: %v", err)
 	}
-	if _, err := d.CreateAgentConnection(label, "anthropic", "https://b.example.com", "m", "v1:y", "", "", false, "", 0); err == nil || !strings.Contains(err.Error(), "duplicate") {
+	if _, err := d.CreateAgentConnection(AgentConnUpsert{Label: label, AdapterKind: "anthropic",
+		BaseURL: "https://b.example.com", Model: "m", CredentialEnc: "v1:y"}); err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatalf("duplicate label must fail, got %v", err)
 	}
 }
@@ -100,7 +103,8 @@ func TestAgentConnectionLabelUnique(t *testing.T) {
 func TestAgentConnectionRequiresCredential(t *testing.T) {
 	d := openTestDB(t)
 	defer d.Close()
-	if _, err := d.CreateAgentConnection("hub-nocred-"+uniqueSuffix(), "openai-chat", "https://a.example.com", "m", "", "", "", false, "", 0); err == nil {
+	if _, err := d.CreateAgentConnection(AgentConnUpsert{Label: "hub-nocred-" + uniqueSuffix(),
+		AdapterKind: "openai-chat", BaseURL: "https://a.example.com", Model: "m"}); err == nil {
 		t.Fatal("connection without credential must be rejected by CHECK")
 	}
 }
@@ -112,7 +116,9 @@ func TestAgentSessionAndTurnsBasic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	connID, err := d.CreateAgentConnection("hub-sess-"+uniqueSuffix(), "openai-chat", "https://a.example.com", "m", "v1:x", "", "abcd", false, "", 0)
+	connID, err := d.CreateAgentConnection(AgentConnUpsert{Label: "hub-sess-" + uniqueSuffix(),
+		AdapterKind: "openai-chat", BaseURL: "https://a.example.com", Model: "m",
+		CredentialEnc: "v1:x", CredentialHint: "abcd"})
 	if err != nil {
 		t.Fatalf("create conn: %v", err)
 	}
@@ -137,5 +143,87 @@ func TestAgentSessionAndTurnsBasic(t *testing.T) {
 	}
 	if err := d.QueryRow(`SELECT count(*) FROM agent_sessions WHERE id=$1`, sessID).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("session must cascade-delete, n=%d", n)
+	}
+}
+
+// ---------- CLI 型智能体（Task 1） ----------
+
+func TestAgentConnectionCLIRoundtrip(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+	label := "cli-" + uniqueSuffix()
+	u := AgentConnUpsert{Label: label, AdapterKind: "claude-cli",
+		Command: "claude -p --output-format stream-json", BypassPerms: true, TimeoutMs: 600000}
+	id, err := d.CreateAgentConnection(u)
+	if err != nil {
+		t.Fatalf("CLI 型无凭据必须可创建: %v", err)
+	}
+	c, err := d.AgentConnectionByID(id)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if c.Command != u.Command || !c.BypassPerms || c.TimeoutMs != u.TimeoutMs {
+		t.Fatalf("读回不符: %+v", c)
+	}
+	rows, err := d.ListAgentConnections()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range rows {
+		if r.ID == id {
+			found = true
+			if r.Command == "" || !r.BypassPerms {
+				t.Fatalf("列表 Row 应回传 command/bypass_perms: %+v", r)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("列表里找不到新建的 CLI 连接")
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM agent_connections WHERE id=$1`, id) })
+}
+
+func TestAgentConnectionCredentialCheckExemptsCLI(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+	if _, err := d.CreateAgentConnection(AgentConnUpsert{Label: "api-nocred-" + uniqueSuffix(),
+		AdapterKind: "openai-chat", BaseURL: "https://x.example"}); err == nil {
+		t.Fatal("API 型无凭据仍应被 CHECK 拒绝")
+	}
+}
+
+func TestAgentConnectionSeedIdempotent(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+	for i := 0; i < 2; i++ {
+		if _, err := d.Exec(`INSERT INTO agent_connections(label, adapter_kind, base_url, command)
+			VALUES ('claude-cli','claude-cli','','claude -p --output-format stream-json --verbose')
+			ON CONFLICT (label) DO NOTHING`); err != nil {
+			t.Fatalf("seed 幂等失败(第 %d 次): %v", i+1, err)
+		}
+	}
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM agent_connections WHERE label='claude-cli'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("seed 行数应恒为 1, n=%d err=%v", n, err)
+	}
+}
+
+// CLI 会话 kind 与 interrupted 状态必须被 CHECK 接受（Task 10 依赖）。
+func TestAgentSessionCLIKindAndInterruptedStatus(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+	label := "cli-sess-" + uniqueSuffix()
+	connID, err := d.CreateAgentConnection(AgentConnUpsert{Label: label, AdapterKind: "claude-cli", Command: "claude -p"})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	sessID, err := d.CreateAgentSession(connID, 0, "cli", "t", "", 0)
+	if err != nil {
+		t.Fatalf("kind=cli 应被接受: %v", err)
+	}
+	if err := d.SetAgentSessionStatus(sessID, "interrupted", ""); err != nil {
+		t.Fatalf("status=interrupted 应被接受: %v", err)
 	}
 }

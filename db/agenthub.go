@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// AgentConnection 是 agent_connections 的一行；凭据字段永不序列化。
+// AgentConnection 是 agent_connections 的一行；凭据与可注入环境永不序列化。
 type AgentConnection struct {
 	ID              int64      `json:"id"`
 	Label           string     `json:"label"`
@@ -17,6 +17,12 @@ type AgentConnection struct {
 	CredentialHint  string     `json:"-"`
 	IsLocalEndpoint bool       `json:"is_local_endpoint"`
 	Template        []byte     `json:"-"`
+	Command         string     `json:"command"`
+	Workdir         string     `json:"workdir"`
+	EnvJSON         string     `json:"-"`
+	TimeoutMs       int        `json:"timeout_ms"`
+	BypassPerms     bool       `json:"bypass_perms"`
+	MCPTokenEnc     string     `json:"-"`
 	Status          string     `json:"status"`
 	LastErrorCode   string     `json:"last_error_code"`
 	LastCheckAt     *time.Time `json:"last_check_at"`
@@ -31,28 +37,58 @@ type AgentConnectionRow struct {
 	Model           string `json:"model"`
 	CredentialHint  string `json:"credential_hint"`
 	IsLocalEndpoint bool   `json:"is_local_endpoint"`
+	Command         string `json:"command"`
+	Workdir         string `json:"workdir"`
+	TimeoutMs       int    `json:"timeout_ms"`
+	BypassPerms     bool   `json:"bypass_perms"`
 	Status          string `json:"status"`
 	LastErrorCode   string `json:"last_error_code"`
 }
 
-func (d *DB) CreateAgentConnection(label, kind, baseURL, model, enc, ref, hint string, isLocal bool, template string, createdBy int64) (int64, error) {
-	if template == "" {
-		template = "{}"
+// AgentConnUpsert 是连接的创建/更新载荷；CLI 型只需 Label/AdapterKind/Command。
+type AgentConnUpsert struct {
+	Label           string
+	AdapterKind     string
+	BaseURL         string
+	Model           string
+	CredentialEnc   string
+	CredentialRef   string
+	CredentialHint  string
+	IsLocalEndpoint bool
+	Template        string
+	Command         string
+	Workdir         string
+	EnvJSON         string
+	TimeoutMs       int
+	BypassPerms     bool
+	CreatedBy       int64
+}
+
+func (d *DB) CreateAgentConnection(u AgentConnUpsert) (int64, error) {
+	if u.Template == "" {
+		u.Template = "{}"
+	}
+	if u.EnvJSON == "" {
+		u.EnvJSON = "{}"
 	}
 	var id int64
-	err := d.QueryRow(`INSERT INTO agent_connections(label, adapter_kind, base_url, model, credential_enc, credential_ref, credential_hint, is_local_endpoint, template, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,0)) RETURNING id`,
-		label, kind, baseURL, model, enc, ref, hint, isLocal, template, createdBy).Scan(&id)
+	err := d.QueryRow(`INSERT INTO agent_connections(label, adapter_kind, base_url, model, credential_enc, credential_ref, credential_hint,
+			is_local_endpoint, template, command, workdir, env_json, timeout_ms, bypass_perms, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULLIF($15,0)) RETURNING id`,
+		u.Label, u.AdapterKind, u.BaseURL, u.Model, u.CredentialEnc, u.CredentialRef, u.CredentialHint,
+		u.IsLocalEndpoint, u.Template, u.Command, u.Workdir, u.EnvJSON, u.TimeoutMs, u.BypassPerms, u.CreatedBy).Scan(&id)
 	return id, err
 }
 
 func (d *DB) AgentConnectionByID(id int64) (AgentConnection, error) {
 	var c AgentConnection
 	err := d.QueryRow(`SELECT id,label,adapter_kind,base_url,model,credential_enc,credential_ref,credential_hint,
-		is_local_endpoint,template,status,last_error_code,last_check_at,created_at
+		is_local_endpoint,template,command,workdir,env_json,timeout_ms,bypass_perms,mcp_token_enc,
+		status,last_error_code,last_check_at,created_at
 		FROM agent_connections WHERE id=$1`, id).
 		Scan(&c.ID, &c.Label, &c.AdapterKind, &c.BaseURL, &c.Model, &c.CredentialEnc, &c.CredentialRef, &c.CredentialHint,
-			&c.IsLocalEndpoint, &c.Template, &c.Status, &c.LastErrorCode, &c.LastCheckAt, &c.CreatedAt)
+			&c.IsLocalEndpoint, &c.Template, &c.Command, &c.Workdir, &c.EnvJSON, &c.TimeoutMs, &c.BypassPerms, &c.MCPTokenEnc,
+			&c.Status, &c.LastErrorCode, &c.LastCheckAt, &c.CreatedAt)
 	return c, err
 }
 
@@ -65,7 +101,8 @@ func (d *DB) AgentConnectionCount() (int, error) {
 }
 
 func (d *DB) ListAgentConnections() ([]AgentConnectionRow, error) {
-	rows, err := d.Query(`SELECT id,label,adapter_kind,base_url,model,credential_hint,is_local_endpoint,status,last_error_code
+	rows, err := d.Query(`SELECT id,label,adapter_kind,base_url,model,credential_hint,is_local_endpoint,
+		command,workdir,timeout_ms,bypass_perms,status,last_error_code
 		FROM agent_connections ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -74,7 +111,8 @@ func (d *DB) ListAgentConnections() ([]AgentConnectionRow, error) {
 	out := []AgentConnectionRow{}
 	for rows.Next() {
 		var r AgentConnectionRow
-		if err := rows.Scan(&r.ID, &r.Label, &r.AdapterKind, &r.BaseURL, &r.Model, &r.CredentialHint, &r.IsLocalEndpoint, &r.Status, &r.LastErrorCode); err != nil {
+		if err := rows.Scan(&r.ID, &r.Label, &r.AdapterKind, &r.BaseURL, &r.Model, &r.CredentialHint, &r.IsLocalEndpoint,
+			&r.Command, &r.Workdir, &r.TimeoutMs, &r.BypassPerms, &r.Status, &r.LastErrorCode); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -82,10 +120,13 @@ func (d *DB) ListAgentConnections() ([]AgentConnectionRow, error) {
 	return out, rows.Err()
 }
 
-// UpdateAgentConnection 覆盖字段；enc/ref/hint 为空串时保留旧值（由调用方
-// 先读旧行合并）。template 为空串时不改模板。
-func (d *DB) UpdateAgentConnection(id int64, label, kind, baseURL, model, enc, ref, hint string, isLocal bool, template string) error {
-	if enc == "" || ref == "" || hint == "" || template == "" {
+// UpdateAgentConnection 覆盖字段；enc/ref/hint/template/command/workdir/env_json
+// 为空串时保留旧值（由调用方先读旧行合并）。timeout_ms 与 bypass_perms 由调用方
+// 显式取值（API 层用指针区分「未传」与「显式 false」）。
+func (d *DB) UpdateAgentConnection(id int64, u AgentConnUpsert) error {
+	enc, ref, hint, template := u.CredentialEnc, u.CredentialRef, u.CredentialHint, u.Template
+	command, workdir, envJSON := u.Command, u.Workdir, u.EnvJSON
+	if enc == "" || ref == "" || hint == "" || template == "" || command == "" || workdir == "" || envJSON == "" {
 		old, err := d.AgentConnectionByID(id)
 		if err != nil {
 			return err
@@ -102,13 +143,27 @@ func (d *DB) UpdateAgentConnection(id int64, label, kind, baseURL, model, enc, r
 		if template == "" {
 			template = string(old.Template)
 		}
+		if command == "" {
+			command = old.Command
+		}
+		if workdir == "" {
+			workdir = old.Workdir
+		}
+		if envJSON == "" {
+			envJSON = old.EnvJSON
+		}
 	}
 	if template == "" {
 		template = "{}"
 	}
+	if envJSON == "" {
+		envJSON = "{}"
+	}
 	_, err := d.Exec(`UPDATE agent_connections SET label=$2, adapter_kind=$3, base_url=$4, model=$5,
-		credential_enc=$6, credential_ref=$7, credential_hint=$8, is_local_endpoint=$9, template=$10 WHERE id=$1`,
-		id, label, kind, baseURL, model, enc, ref, hint, isLocal, template)
+		credential_enc=$6, credential_ref=$7, credential_hint=$8, is_local_endpoint=$9, template=$10,
+		command=$11, workdir=$12, env_json=$13, timeout_ms=$14, bypass_perms=$15 WHERE id=$1`,
+		id, u.Label, u.AdapterKind, u.BaseURL, u.Model, enc, ref, hint, u.IsLocalEndpoint, template,
+		command, workdir, envJSON, u.TimeoutMs, u.BypassPerms)
 	return err
 }
 
