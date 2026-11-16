@@ -24,6 +24,7 @@ import { http } from "@/lib/api";
 interface Account {
   id: number;
   label: string;
+  platform?: string;
 }
 
 interface Practice {
@@ -60,6 +61,8 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
   const [practices, setPractices] = React.useState<Practice[]>([]);
   const [practiceTotal, setPracticeTotal] = React.useState(0);
   const [ground, setGround] = React.useState("");
+  const [needCollection, setNeedCollection] = React.useState(true);
+  const [chLoaded, setChLoaded] = React.useState(false);
   const [challenges, setChallenges] = React.useState<PlatformChallenge[]>([]);
   const [page, setPage] = React.useState(1);
   const [totalPage, setTotalPage] = React.useState(0);
@@ -93,8 +96,25 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
     setAccountID(id);
     setPractices([]);
     setGround("");
+    setChLoaded(false);
     reset();
     setBusy("load");
+    // 适配器不支持 list_collections 时整步跳过（判据只看 unsupported，不按平台名硬编码）。
+    const acct = accounts.find((a) => String(a.id) === id);
+    let need = true;
+    try {
+      const ares = await http<{ items: { key: string; unsupported: string[] }[] }>("/platform/adapters");
+      const ad = (ares.items ?? []).find((x) => x.key === (acct?.platform ?? "ctf2"));
+      need = !(ad?.unsupported ?? []).includes("list_collections");
+    } catch {
+      need = true;
+    }
+    setNeedCollection(need);
+    if (!need) {
+      await loadChallenges(id, "", 1);
+      setBusy("");
+      return;
+    }
     try {
       const res = await http<{ items: Practice[]; total: number }>(`/platform/accounts/${id}/practice?limit=100`);
       setPractices(res.items ?? []);
@@ -106,18 +126,19 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
     }
   }
 
-  async function loadChallenges(g: string, p: number) {
+  async function loadChallenges(acctID: string, g: string, p: number) {
     setGround(g);
     setPage(p);
     reset();
     setBusy("load");
     try {
       const res = await http<{ items: PlatformChallenge[]; total: number; total_page: number }>(
-        `/platform/accounts/${accountID}/practice/${g}/challenges?page=${p}&limit=100`,
+        `/platform/accounts/${acctID}/practice/${g}/challenges?page=${p}&limit=100`,
       );
       setChallenges(res.items ?? []);
       setTotal(res.total ?? 0);
       setTotalPage(res.total_page ?? 0);
+      setChLoaded(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "拉取题目失败");
     } finally {
@@ -127,7 +148,7 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
 
   async function runPreview() {
     const ids = Object.keys(selected).filter((k) => selected[k]);
-    if (!accountID || !ground || ids.length === 0) {
+    if (!accountID || (needCollection && !ground) || ids.length === 0) {
       toast.error("先选择练习场与至少一道题");
       return;
     }
@@ -207,8 +228,8 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
               ))}
             </SelectContent>
           </Select>
-          {practices.length > 0 ? (
-            <Select value={ground} onValueChange={(v) => void loadChallenges(v, 1)}>
+          {needCollection && practices.length > 0 ? (
+            <Select value={ground} onValueChange={(v) => void loadChallenges(accountID, v, 1)}>
               <SelectTrigger className="w-56">
                 <SelectValue placeholder="选择练习场" />
               </SelectTrigger>
@@ -220,6 +241,9 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
                 ))}
               </SelectContent>
             </Select>
+          ) : null}
+          {!needCollection ? (
+            <span className="text-muted-foreground text-xs">该适配器无集合概念，已直接列出全部题目</span>
           ) : null}
           {practiceTotal > practices.length ? (
             <span className="text-muted-foreground text-xs">
@@ -235,7 +259,7 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
           </div>
         ) : null}
 
-        {ground ? (
+        {ground || (!needCollection && chLoaded) ? (
           <div className="flex flex-col gap-2">
             <Table>
               <TableHeader>
@@ -268,14 +292,14 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
               <span className="text-muted-foreground">
                 共 {total} 题，第 {page}/{Math.max(totalPage, 1)} 页
               </span>
-              <Button size="sm" variant="outline" disabled={page <= 1 || busy !== ""} onClick={() => void loadChallenges(ground, page - 1)}>
+              <Button size="sm" variant="outline" disabled={page <= 1 || busy !== ""} onClick={() => void loadChallenges(accountID, ground, page - 1)}>
                 上一页
               </Button>
               <Button
                 size="sm"
                 variant="outline"
                 disabled={page >= totalPage || busy !== ""}
-                onClick={() => void loadChallenges(ground, page + 1)}
+                onClick={() => void loadChallenges(accountID, ground, page + 1)}
               >
                 下一页
               </Button>
