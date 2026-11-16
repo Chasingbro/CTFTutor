@@ -136,9 +136,10 @@ export function ImportPlatformDialog({ onImported }: { onImported: () => void })
     reset();
     setBusy("load");
     try {
-      const res = await http<{ items: PlatformChallenge[]; total: number; total_page: number }>(
-        `/platform/accounts/${acctID}/practice/${g}/challenges?page=${p}&limit=100`,
-      );
+      const path = g
+        ? `/platform/accounts/${acctID}/practice/${g}/challenges?page=${p}&limit=100`
+        : `/platform/accounts/${acctID}/challenges?page=${p}&limit=100`;
+      const res = await http<{ items: PlatformChallenge[]; total: number; total_page: number }>(path);
       setChallenges(res.items ?? []);
       setTotal(res.total ?? 0);
       setTotalPage(res.total_page ?? 0);

@@ -772,8 +772,21 @@ func (c *Client) checkAttachmentTarget(target string) error {
 	if b, err := url.Parse(c.spec.BaseURL); err == nil {
 		baseHost = b.Hostname()
 	}
-	if hostIsLocal(u.Hostname()) && !hostIsLocal(baseHost) {
+	if hostIsLocal(baseHost) {
+		return nil // 平台本身就在本机/内网：允许它的附件也在同一信任域
+	}
+	if hostIsLocal(u.Hostname()) {
 		return fmt.Errorf("附件 URL 指向私网/回环地址，已拒绝")
+	}
+	// 域名可能解析到私网：解析一遍再判一次（降低 DNS rebinding 之外的 SSRF 面）。
+	if ip := net.ParseIP(u.Hostname()); ip == nil {
+		if ips, err := net.LookupIP(u.Hostname()); err == nil {
+			for _, resolved := range ips {
+				if isPrivateIP(resolved) {
+					return fmt.Errorf("附件域名解析到私网地址（%s），已拒绝", resolved)
+				}
+			}
+		}
 	}
 	return nil
 }

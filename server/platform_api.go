@@ -396,6 +396,8 @@ func (s *Server) pgUpdatePlatformAccount(w http.ResponseWriter, r *http.Request)
 			writeErr(w, 500, "凭据加密失败: "+err.Error())
 			return
 		}
+		// 新凭据写回后重置体检状态，避免旧的 http_401 一直挂着。
+		_ = s.m.pg.SetPlatformAccountCheck(id, "unverified", nil, nil, "{}", "")
 	}
 	if strings.TrimSpace(req.Token) != "" {
 		box, err := s.platformBox()
@@ -689,6 +691,8 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/platform/accounts/{id}/disable", s.pgDisablePlatformAccount)
 	mux.HandleFunc("GET /api/platform/accounts/{id}/practice", s.pgPlatformPracticeList)
 	mux.HandleFunc("GET /api/platform/accounts/{id}/practice/{ground}/challenges", s.pgPlatformChallengeList)
+	// 无集合概念的适配器不能拼出 ".../practice//challenges"（Go mux 会清洗重复斜杠→404）。
+	mux.HandleFunc("GET /api/platform/accounts/{id}/challenges", s.pgPlatformChallengeList)
 	mux.HandleFunc("POST /api/platform/pull/preview", s.pgPlatformPullPreview)
 	mux.HandleFunc("POST /api/platform/pull/commit", s.pgPlatformPullCommit)
 	mux.HandleFunc("GET /api/tasks/{id}/platform", s.pgPlatformTaskSummary)

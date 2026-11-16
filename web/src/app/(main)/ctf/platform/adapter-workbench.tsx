@@ -531,14 +531,15 @@ export function AdapterSection() {
               placeholder="凭据字段名（逗号分隔，secret 用 ! 前缀，如 api_token,!secret）"
               defaultValue={draft.creds.map((f) => (f.secret ? `!${f.name}` : f.name)).join(",")}
               onBlur={(e) => {
+                const prev = new Map(draft.creds.map((f) => [f.name, f]));
                 const creds = e.target.value
                   .split(",")
                   .map((s) => s.trim())
                   .filter(Boolean)
                   .map((s) =>
                     s.startsWith("!")
-                      ? { name: s.slice(1), label: s.slice(1), secret: true }
-                      : { name: s, label: s, secret: false },
+                      ? { ...(prev.get(s.slice(1)) ?? {}), name: s.slice(1), label: prev.get(s.slice(1))?.label ?? s.slice(1), secret: true }
+                      : { ...(prev.get(s) ?? {}), name: s, label: prev.get(s)?.label ?? s, secret: false },
                   );
                 setDraft({ ...draft, creds: creds.length ? creds : draft.creds });
               }}

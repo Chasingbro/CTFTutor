@@ -248,7 +248,12 @@ func (s *Server) pgPlatformAdapterProbe(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, 404, "账号不存在")
 			return
 		}
-		if acct.AdapterID != 0 && acct.AdapterID != ad.ID {
+		if acct.AdapterID != 0 {
+			if acct.AdapterID != ad.ID {
+				writeErr(w, 422, "账号不属于该适配器，不能跨适配器使用其凭据")
+				return
+			}
+		} else if acct.Platform != "" && acct.Platform != ad.Key {
 			writeErr(w, 422, "账号不属于该适配器，不能跨适配器使用其凭据")
 			return
 		}
