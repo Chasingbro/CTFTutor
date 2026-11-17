@@ -6,48 +6,17 @@ import { Bot, Plus } from "lucide-react";
 
 import { type AgentConnection, ConnectionCardGrid } from "@/components/ctf/agent-hub/connection-card-grid";
 import { ConnectionFormDialog } from "@/components/ctf/agent-hub/connection-form-dialog";
-import { DispatchPicker } from "@/components/ctf/agent-hub/dispatch-picker";
-import { SessionView } from "@/components/ctf/agent-hub/session-view";
 import { Button } from "@/components/ui/button";
-import { useAgentHubStore } from "@/stores/agent-hub/agent-hub-store";
 
-// AgentHubPanel 是线上 Agent 平台接入枢纽的全部内容：连接卡片网格 →
-// 会话面板 / 派题选择。抽屉与 /ctf/agent-hub 页面共用本组件。
+// AgentHubPanel 只做连接管理（添加 / 编辑 / 探活 / 停用）。会话与派题入口已迁到
+// 题目详情的执行区承载解题过程，这里只管理连接。抽屉与
+// /ctf/agent-hub 页面共用本组件。
 export function AgentHubPanel() {
-  const { view, connectionId, setView, setConnectionId, setSessionId, openDrawer } = useAgentHubStore();
   const [formOpen, setFormOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<AgentConnection | null>(null);
   const [refreshKey, setRefreshKey] = React.useState(0);
 
   const bumpRefresh = React.useCallback(() => setRefreshKey((k) => k + 1), []);
-
-  if (view === "session" && connectionId) {
-    return (
-      <SessionView
-        key={`sess-${connectionId}-${refreshKey}`}
-        connectionId={connectionId}
-        initialSessionId={useAgentHubStore.getState().sessionId}
-        onBack={() => {
-          setSessionId(null);
-          setView("connections");
-        }}
-      />
-    );
-  }
-
-  if (view === "dispatch" && connectionId) {
-    return (
-      <DispatchPicker
-        key={`disp-${connectionId}-${refreshKey}`}
-        connectionId={connectionId}
-        onBack={() => setView("connections")}
-        onDispatched={(sessionId) => {
-          bumpRefresh();
-          openDrawer({ view: "session", connectionId, sessionId });
-        }}
-      />
-    );
-  }
 
   return (
     <div className="flex h-full flex-col gap-3 p-4">
@@ -57,7 +26,7 @@ export function AgentHubPanel() {
           <div>
             <div className="font-semibold text-sm">智能体</div>
             <div className="text-muted-foreground text-xs">
-              本机 CLI 智能体或线上 API 智能体：开自由会话或指派解题；flag 由本地探针裁决
+              管理本机 CLI 与线上 API 智能体；解题与查看记录请从题目详情的执行区进入。
             </div>
           </div>
         </div>
@@ -78,15 +47,6 @@ export function AgentHubPanel() {
         onEdit={(conn) => {
           setEditing(conn);
           setFormOpen(true);
-        }}
-        onOpenSessions={(id) => {
-          setConnectionId(id);
-          setSessionId(null);
-          setView("session");
-        }}
-        onDispatch={(id) => {
-          setConnectionId(id);
-          setView("dispatch");
         }}
       />
 

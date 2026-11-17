@@ -1,3 +1,8 @@
+---
+status: done
+acceptance_source: null
+---
+
 # 任务卡：智能体编排与拉题主流程化（AgentOrchestration）
 
 - 日期：2026-11-16
@@ -32,8 +37,9 @@
 - UI 实点（headless Edge + CDP）：CLI 连接表单（command 出现、base_url 隐藏、列表 CLI 徽标）；拆分按钮悬停/点击菜单 + 四步弹窗（5 个账号选项）；会话视图阶段条（recon）、工具徽标（Bash · ls -la）、取消按钮。
 - 安全审查：独立合规审查 0 Critical；Important 项（附件路径、总开关/禁用旁路、令牌吊销、solve 闸门）已修复并补测试。
 
-## 未完成（待用户动作）
+## 剩余验证与用户反馈
 
-1. **claude 真机 e2e**：需重启 dev 后端（9787 当前旧构建无 `/mcp`）并接受 headless claude 的订阅额度消耗；完成后回写设计稿 R2 真机结论。
-2. **拉题真机链路**：dev 库平台账号 token 已过期，需有效账号跑「选题 → 预览 → 建题 → 指派」。
-3. 悬置：`feat/platform-adapter-framework` 合并 master 决策。
+- claude 真机与合并已被 merge `38f3f8e` 后续证据解决，不再申请重启/合并。
+- pi headless、有效平台账号的选题→建题→指派链路仍未实测。
+- Q1、R1–R3 仍待填写，不置 accepted。
+- 证据：[脱敏旧热状态](../../changelog/2026-11-16-project-state-snapshot.md)。

@@ -39,6 +39,7 @@ import {
   StarIcon,
   TagsIcon,
   Trash2Icon,
+  TriangleAlertIcon,
   Undo2Icon,
   XIcon,
 } from "lucide-react";
@@ -50,6 +51,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TaskTemplateControls } from "@/components/task-template-controls";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -772,6 +774,16 @@ export default function TasksPage() {
 
   return (
     <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
+      <Alert className="mx-4 border-amber-500/40 bg-amber-500/10 lg:mx-6">
+        <TriangleAlertIcon className="text-amber-600 dark:text-amber-400" />
+        <AlertDescription className="text-foreground">
+          渗透测试任务入口已隐藏；CTF 题目请前往
+          <Link href="/ctf/challenges" className="mx-0.5 font-medium underline">
+            题库
+          </Link>
+          ，历史渗透任务仍可通过此页查看。
+        </AlertDescription>
+      </Alert>
       <TabsList className="mx-4 lg:mx-6">
         <TabsTrigger value="current">当前任务</TabsTrigger>
         <TabsTrigger value="archived">已归档</TabsTrigger>

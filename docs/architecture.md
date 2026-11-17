@@ -3,7 +3,7 @@
 > 状态型文档：写「现在是什么」。能力 → 文件的对照表由 [../AGENTS.md](../AGENTS.md) 下沉至此，
 > 每次实现收尾同步刷新。设计依据仍是 [CTF-Tutor-计划书](../CTF-Tutor-计划书.md) 与 [plans/](plans/) 各设计稿。
 >
-> 最后更新：2026-11-16
+> 最后更新：2026-11-17
 
 ## 包职责速览
 
@@ -34,7 +34,7 @@
 | dry-run | `agent/dryrun.go` + `agent/worker.go` | `mode='coach'` 时执行类工具转模拟，读类与写图类照常 |
 | 教练 agent | `db/db.go` 种子 + `agent/promptcatalog.go` | role=`coach`，只绑 `add_hint` / `graph_overview` |
 | 知识节点与复习 | `db/kb.go`、`db/kb_seed.go`、`server/review_api.go` | 40 个内置节点、17 条前置边 |
-| 知识包管线 | `server/kb_extract.go`、`server/kb_api.go`、`server/kb_export.go`、`scripts/kb_metrics.mjs` | 轨迹→提取→审阅发布→Obsidian/HTML 导出；pack 5–7 已发布，指标门槛见计划书 §14.2 |
+| 知识包管线 | `server/kb_extract.go`、`server/kb_api.go`、`server/kb_export.go`、`scripts/kb_metrics.mjs` | 轨迹→提取→审阅发布→Obsidian/HTML 导出；指标门槛见计划书 §14.2；本机发布记录见历史快照 |
 | writeup / 复盘 | `report/ctf.go` | 复盘严格一页四格 |
 | 两段式导入 | `server/challenge_import.go` | preview 只解析，commit 才写库 |
 | 赛道 playbook | `skills/ctf-*/SKILL.md` | 六个赛道，绑定 worker/planner/coach |
@@ -56,8 +56,16 @@
 
 ## 构建与检查命令
 
-日常三条（`./dev.sh`、`go test ./...`、`cd web && npm run check`）在
-[../AGENTS.md](../AGENTS.md) 的「常用命令」；这里是发布与专项对账用的完整集：
+以下命令从仓库根执行；先确认依赖已安装，不自动安装。开发启动见
+[../AGENTS.md](../AGENTS.md)，部署命令须另获执行授权。
+
+```bash
+npm --prefix web run check  # 仅 biome，不含类型检查
+node web/node_modules/typescript/bin/tsc --project web/tsconfig.json --noEmit --incremental false
+node scripts/check-docs.mjs  # 纯读；时效比较可追加 --base SHA
+```
+
+TypeScript CLI 不存在时记 `blocked`（依赖前置条件缺失），不能用 biome 替代类型门。
 
 ```bash
 # 知识包质量对账（pack JSON vs gold；阈值见计划书 §14.2）
@@ -77,17 +85,30 @@ Docker 验收/演示另有 `./scripts/start.sh` 一套栈，见 [deploy.md](depl
 
 ## 验证命令
 
+先在本机私下配置 `ARTEX_PG_DSN` 指向独立 test/e2e 库；不要打印连接串，不启用开发库强制放行。
+测试 Manager 会认领真实任务，禁连开发库。含数据库的包串行执行，或每包独立库。
+下面每次只运行一个包；依次对 probe、score、coach、report、db、server 复验，不能用包级 PASS 冒充用例计数。
+
 ```bash
-go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/
+# 从仓库根的专用子 shell 执行；日志仅存系统临时目录
+(
+umask 077
+log=$(mktemp "${TMPDIR:-/tmp}/ctftutor-server-test.XXXXXX") || exit 1
+trap 'rm -f -- "$log"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+go test -json -count=1 ./server/ > "$log" 2>&1
+rc=$?
+node -e 'const fs=require("node:fs");const n={pass:0,fail:0,skip:0};let bad=0;for(const l of fs.readFileSync(process.argv[1],"utf8").split(/\r?\n/)){if(!l)continue;try{const e=JSON.parse(l);if(e.Test && e.Action in n)n[e.Action]++}catch{bad++}}console.log({PASS:n.pass,FAIL:n.fail,SKIP:n.skip,nonJsonLines:bad,exit:Number(process.argv[2])})' "$log" "$rc"
+# rc 非零即失败；退出子 shell 时删除日志，不能由摘要覆盖原退出码
+exit "$rc"
+)
 ```
 
-数据库相关测试需要 `ARTEX_PG_DSN`；不可达时自动 skip。**测试必须指向独立库**（本机用容器内的
-`artex_test`）：测试 Manager 会认领真实任务，跑在开发库上会接管用户正在跑的题。
-测试入口统一走 `db.TestDSN()`，库名不含 `test`/`e2e` 时整体跳过（`ARTEX_ALLOW_DEV_DB_TESTS=1`
-可强制放行）。测试库被多次跑污染后个别用例会失败，用全新库重跑即可确认。
-
-**假绿陷阱**：`ARTEX_PG_DSN` 密码写错时 `openTestDB` 判 PG 不可达即 skip，整套 db/server
-用例会「静默全绿」。改动后先确认输出里有实际 PASS 计数，而不是 `no tests to run`。
+结束时必须删除临时日志，不展示原始日志；只发布脱敏摘要，不提交日志。必须记录测试退出码和实际 PASS/FAIL/SKIP；PASS=0 或全 SKIP 不算通过。
+不可达、认证错误或库名不含 test/e2e 均可能触发 skip，这是已知假绿陷阱。失败需保留对应 commit、平台、
+复现条件；新独立库复跑只能作为对照，不能抹去旧失败或把 flaky 写成 passed。
+门状态分 `passed/failed/skipped/not_run/blocked`；必需门缺证据仍未完成，替代验证须写清理由。
 
 ## 变更历史
 

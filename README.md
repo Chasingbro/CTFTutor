@@ -38,7 +38,7 @@ cd ..
 ./dev.sh
 ```
 
-`dev.sh` 启动后端 `:9787`、流量代理 `:9788` 和 Next dev 前端 `http://localhost:5174`。端口与同机的上游 ARTEX（8787/8788/5173）错开；同机再跑一份副本时用 `CTF_DEV_HTTP_PORT` / `CTF_DEV_PROXY_PORT` / `CTF_DEV_WEB_PORT` 换段。后端由 air 热重载，前端保存即更新。需要本机 Go 1.26.3、Node 和 Docker；数据库使用 `ctftutor-postgres` 容器（`127.0.0.1:5433`），`config.json` 指向它。
+`dev.sh` 启动后端 `:9787`、流量代理 `:9788` 和 Next dev 前端 `http://localhost:5174`。端口与同机的上游 ARTEX（8787/8788/5173）错开；同机再跑一份副本时用 `CTF_DEV_HTTP_PORT` / `CTF_DEV_PROXY_PORT` / `CTF_DEV_WEB_PORT` 换段。有 Air 时后端热重载；缺 Air 时回退 `go run`，Go 改动需经确认手动重启。前端保存触发 HMR，启动与排障见 [部署手册](docs/deploy.md#本机热更新开发)。需要本机 Go 1.26.3、Node 和 Docker；数据库使用 `ctftutor-postgres` 容器（`127.0.0.1:5433`），`config.json` 指向它。
 
 没有配置 LLM 时后端保持 `engine idle`：可以登录和浏览界面，任务不会执行。
 
@@ -75,11 +75,12 @@ upstream/   ARTEX 源码快照（只读）
 ## 测试
 
 ```bash
-go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/
-cd web && npm run check
+npm --prefix web run check  # 仅 biome
+node web/node_modules/typescript/bin/tsc --project web/tsconfig.json --noEmit --incremental false
 ```
 
-数据库相关测试需要 `ARTEX_PG_DSN`，不可达时自动跳过。测试只连库名含 `test` 或 `e2e` 的独立库（如 `artex_test`）；指向其他库时测试会整体跳过，除非显式设置 `ARTEX_ALLOW_DEV_DB_TESTS=1`。共享测试库被多次运行污染后个别用例会失败；需要可信结果时一次跑一个包，或换一个全新库。
+先确认前端依赖已安装；缺本地 TypeScript CLI 时记 blocked，不自动安装。
+Go/数据库测试按 [逐包 JSON 验证步骤](docs/architecture.md#验证命令) 执行：私下配置 `ARTEX_PG_DSN` 指向独立 test/e2e 库，禁止连开发库或启用开发库强制放行；逐包 `-json -count=1`，记录真实退出码与 PASS/FAIL/SKIP。不可达或全 SKIP 不算通过，不用管道截断掩盖失败。
 
 ## 合规边界
 
@@ -108,12 +109,7 @@ CTFTutor 的探针与流量出站都经过 `probe.AllowedTarget`，按 `task_sco
 
 ## 当前状态
 
-阶段 A–E 已实现，数据库相关测试、前端类型检查和静态导出均已跑过。仍有一项待办：
-
-- `shortest_path` 目前按 checkpoint 数给出下界，不是最短路径求解。
-
-测试入口已统一走 `db.TestDSN()`：库名不含 `test`/`e2e` 时测试整体跳过，避免误用开发库。
-真实题目的端到端验收记录和更多已知边界见 [.context/PROJECT_STATE.md](.context/PROJECT_STATE.md)。全量 `go test ./...` 还有上游遗留失败、跨包 `TempDir` 竞态，以及 Windows 本机的路径/临时目录相关失败；按包运行并用独立库可避开。
+活跃工作与下一步见 [.context/PROJECT_STATE.md](.context/PROJECT_STATE.md)，当前实现与验证入口见 [docs/architecture.md](docs/architecture.md)。历史验证与遗留边界见 [脱敏历史快照](changelog/2026-11-16-project-state-snapshot.md)，不据历史记录宣称当前全绿。
 
 ## 上游与许可
 

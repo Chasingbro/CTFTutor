@@ -21,6 +21,7 @@ These are advisor plans for a separate executor. Design documents stay in
 | 009 | Harden session identity, token transport, and user rules | P1 | M | 006 (same file) | TODO |
 | 010 | Stop KB pack PATCH from erasing fields and half-applying edits | P2 | S | — | TODO |
 | 011 | Fix four high-impact CTF page interaction bugs | P2 | S | — | DONE — detail-page error banner + `!agg` gate, import preview invalidation, no silent close after partial create, dirty-only settings save; `tsc --noEmit` exit 0, biome on changed files 0 errors (repo CRLF baseline pre-existing); browser check not run (no dev stack) |
+| [012](012-doc-keeper-agent-workflow.md) | CTFTutor 的轻量文档治理与 Agent 协作 | P1 | M | — | IN PROGRESS — P0–P3已实现并技术复验；P4真实两任务观察、用户验收、凭据传播审阅与轮换仍开放；见[治理记录](../docs/checkpoints/2026-11-16-doc-governance.md) |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) |
 REJECTED (with one-line rationale — finding fixed independently or approach abandoned).
@@ -141,3 +142,5 @@ request. Ordered by leverage.
 - **The Windows-only `TestProbeRejectsPathTraversal` failure**: `filepath.IsAbs` does
   not treat `/etc/passwd` as absolute on Windows; the traversal logic itself is sound.
   Do not "fix" the probe to satisfy the test.
+
+计划012阶段证据见[治理记录](../docs/checkpoints/2026-11-16-doc-governance.md)：技术复验不等于用户验收；未决项与产品验证边界以该记录为准。

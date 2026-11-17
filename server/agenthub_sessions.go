@@ -140,8 +140,13 @@ func (s *Server) ahCancelSession(w http.ResponseWriter, r *http.Request) {
 	}
 	// CLI 会话：先落 canceled 再杀进程树。OnExit 在进程退出后读状态决定是否改
 	// failed，顺序反了会把 canceled 覆盖掉。
-	if err := s.m.pg.SetAgentSessionStatus(sess.ID, "canceled", ""); err != nil {
+	won, err := s.m.pg.CancelAgentSessionUnlessDone(sess.ID)
+	if err != nil {
 		writeErr(w, 500, "取消失败: "+err.Error())
+		return
+	}
+	if !won {
+		writeErr(w, 409, "会话已完成，不可取消")
 		return
 	}
 	if sess.Kind == "cli" {

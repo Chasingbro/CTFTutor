@@ -25,6 +25,7 @@ import {
 
 import { KnowledgeGraph } from "@/components/ctf/kb-graph";
 import { KnowledgeSteps } from "@/components/ctf/kb-steps";
+import { TaskExecutionPanel } from "@/components/ctf/task-execution-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -34,8 +35,6 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
-import { PlatformSummaryCard } from "./platform-summary-card";
-import { AgentHubDispatchCard } from "./agent-hub-dispatch-card";
 import type {
   CtfChallengeAggregate,
   CtfChallengeCard,
@@ -46,6 +45,9 @@ import type {
   CtfKBPackDetail,
   CtfScoreResponse,
 } from "@/lib/types";
+
+import { AgentHubDispatchCard } from "./agent-hub-dispatch-card";
+import { PlatformSummaryCard } from "./platform-summary-card";
 
 const CATEGORIES = ["web", "pwn", "rev", "crypto", "forensics", "misc"];
 const DIFFICULTIES = ["easy", "medium", "hard"];
@@ -61,13 +63,16 @@ export default function CtfChallengeDetailPage() {
 
 // 静态导出（output: export）不支持动态路由，与 findings 详情页一致改用 ?id=。
 // key 让同一路由换 id 时整体重挂载：授权勾选、checkpoint 选择等一次性状态不会串题。
+const TAB_VALUES = new Set(["overview", "execution", "demo", "graph", "files", "settings"]);
+
 function CtfChallengeDetailRoute() {
   const searchParams = useSearchParams();
   const taskId = searchParams.get("id") ?? "";
-  return <CtfChallengeDetailContent key={taskId} taskId={taskId} />;
+  const tab = searchParams.get("tab") ?? "";
+  return <CtfChallengeDetailContent key={taskId} taskId={taskId} initialTab={TAB_VALUES.has(tab) ? tab : "overview"} />;
 }
 
-function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
+function CtfChallengeDetailContent({ taskId, initialTab }: { taskId: string; initialTab: string }) {
   const [agg, setAgg] = React.useState<CtfChallengeAggregate | null>(null);
   const [files, setFiles] = React.useState<CtfChallengeFile[]>([]);
   const [score, setScore] = React.useState<CtfScoreResponse | null>(null);
@@ -82,7 +87,7 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
   const [selectedCp, setSelectedCp] = React.useState("");
   const [flagInput, setFlagInput] = React.useState("");
   const [confirmL4, setConfirmL4] = React.useState(false);
-  const [tab, setTab] = React.useState("overview");
+  const [tab, setTab] = React.useState(initialTab);
   const [packs, setPacks] = React.useState<CtfKBPack[]>([]);
   const [packId, setPackId] = React.useState("");
   const [packDetail, setPackDetail] = React.useState<CtfKBPackDetail | null>(null);
@@ -373,6 +378,7 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="overview">概览</TabsTrigger>
+          <TabsTrigger value="execution">执行</TabsTrigger>
           <TabsTrigger value="demo">解题演示</TabsTrigger>
           <TabsTrigger value="graph">知识图</TabsTrigger>
           <TabsTrigger value="files">
@@ -605,8 +611,7 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
                     {review ? (
                       <p className="text-xs text-muted-foreground">
                         LLM 复核：{review.type} · {review.label}
-                        {review.evidence[0] ? `（依据轨迹第 ${review.evidence[0].seq} 行）` : ""} ——{" "}
-                        {review.advice}
+                        {review.evidence[0] ? `（依据轨迹第 ${review.evidence[0].seq} 行）` : ""} —— {review.advice}
                       </p>
                     ) : null}
                   </div>
@@ -637,6 +642,11 @@ function CtfChallengeDetailContent({ taskId }: { taskId: string }) {
               </CardContent>
             </Card>
           ) : null}
+        </TabsContent>
+
+        <TabsContent value="execution" className="flex flex-col gap-4">
+          {/* 只在选中该 tab 时挂载：面板内的回合轮询不应在其他 tab 后台跑。 */}
+          {tab === "execution" ? <TaskExecutionPanel taskId={taskId} /> : null}
         </TabsContent>
 
         <TabsContent value="demo" className="flex flex-col gap-4">

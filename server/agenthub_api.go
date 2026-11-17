@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -158,6 +159,68 @@ func (s *Server) ahListConnections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"items": list})
+}
+
+func (s *Server) ahDefaultConnection(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	v, _ := viewerFrom(r)
+	key := fmt.Sprintf("agenthub.default_connection.%d", v.ID)
+	if r.Method == http.MethodGet {
+		value, ok, err := s.m.pg.GetSetting(key)
+		if err != nil {
+			writeErr(w, 500, "读取默认连接失败")
+			return
+		}
+		if ok {
+			id, err := strconv.ParseInt(value, 10, 64)
+			if err == nil {
+				conn, err := s.m.pg.AgentConnectionByID(id)
+				if err == nil && conn.Status != "disabled" {
+					writeJSON(w, 200, map[string]any{"connection_id": id})
+					return
+				}
+			}
+		}
+		writeJSON(w, 200, map[string]any{"connection_id": nil})
+		return
+	}
+	var req struct {
+		ConnectionID *int64 `json:"connection_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if req.ConnectionID != nil {
+		if *req.ConnectionID < 0 {
+			writeErr(w, 400, "connection_id 无效")
+			return
+		}
+		if *req.ConnectionID == 0 {
+			req.ConnectionID = nil
+		} else {
+			conn, err := s.m.pg.AgentConnectionByID(*req.ConnectionID)
+			if err != nil {
+				writeErr(w, 404, "连接不存在")
+				return
+			}
+			if conn.Status == "disabled" {
+				writeErr(w, 409, "连接已禁用")
+				return
+			}
+		}
+	}
+	value := ""
+	if req.ConnectionID != nil {
+		value = strconv.FormatInt(*req.ConnectionID, 10)
+	}
+	if err := s.m.pg.SetSetting(key, value); err != nil {
+		writeErr(w, 500, "保存默认连接失败")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"connection_id": req.ConnectionID})
 }
 
 type agentHubConnReq struct {
@@ -494,6 +557,8 @@ func (s *Server) ahDisableConnection(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerAgentHubRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/agenthub/default-connection", s.ahDefaultConnection)
+	mux.HandleFunc("PUT /api/agenthub/default-connection", s.ahDefaultConnection)
 	mux.HandleFunc("GET /api/agenthub/connections", s.ahListConnections)
 	mux.HandleFunc("POST /api/agenthub/connections", s.ahCreateConnection)
 	mux.HandleFunc("PUT /api/agenthub/connections/{id}", s.ahUpdateConnection)

@@ -536,7 +536,7 @@ func TestSuggestChallengeEndpoint(t *testing.T) {
   3. 观察：`data/agent-mcp/` 临时文件存在且 0600；claude 进程经 `/mcp` 调 `get_task_brief`/`list_scope`（server 日志只有工具名与 session id，**无令牌**）；解题后 `submit_flag` 裁决 matched → 会话 done、任务完成；
   4. 取消路径：再派一道 → 会话视图点取消 → claude 进程树退出、令牌失效（`POST /mcp` 404）。
   全程截图/日志摘录（脱敏）存 `.superpowers/sdd/e2e-agent-orchestration.md`。**若 claude `--mcp-config` 参数形态与预期不符，现场校准 `BuildClaudeArgs` 并回写设计稿 R2。**
-- [ ] **Step 2: 回归与门禁** — `go test ./db/ ./server/ ./agenthub/...`（**逐包**、独立库）全绿；`cd web && npx tsc --noEmit`；`lint_docs` 0 新增错误；泄漏自查：`Grep "Bearer nss|mcp token" --glob '!*.sum'` 无令牌落盘。
+- [ ] **Step 2: 回归与门禁** — 按 [architecture 逐包 JSON 验证步骤](../architecture.md#验证命令)，私下配置独立 test/e2e 库，禁连开发库；对 db、server 及 `go list ./agenthub/...` 枚举出的包串行逐包 `go test -json -count=1 <单个包>`，保留每包退出码与测试级 PASS/FAIL/SKIP，禁止通过 `tail` 管道截断掩盖失败。从仓库根执行 `npm --prefix web run check`（仅 biome）及 `node web/node_modules/typescript/bin/tsc --project web/tsconfig.json --noEmit --incremental false`（缺依赖记 blocked，不自动安装）；`lint_docs` 0 新增错误。门状态分 passed/failed/skipped/not_run/blocked；全 SKIP、PASS=0 或必需门缺证据仍未完成；已知失败保留 commit/平台/复现条件，替代验证须说明理由。令牌落盘人工审阅只报告位置，不输出值，也不以单个正则冒充完整泄漏检查。
 - [ ] **Step 3: 文档收尾** — 按 Files 清单更新（能力落点、状态、changelog、任务卡 done、问卷生成）；设计稿 R1 补 pi 实测结论（可选：`pi` headless 一次干跑，记录参数形态）。
 - [ ] **Step 4: Commit** — 逐个 stage 本计划涉及文件后提交：
 

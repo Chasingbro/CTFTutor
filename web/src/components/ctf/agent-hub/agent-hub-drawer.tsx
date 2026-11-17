@@ -11,8 +11,8 @@ export function AgentHubDrawer() {
     <Sheet open={open} onOpenChange={(o) => (o ? null : closeDrawer())}>
       <SheetContent side="right" className="flex flex-col gap-0 p-0 sm:max-w-2xl">
         <SheetHeader className="border-b p-4">
-          <SheetTitle>Agent 平台</SheetTitle>
-          <SheetDescription>外部线上 agent 接入枢纽</SheetDescription>
+          <SheetTitle>智能体</SheetTitle>
+          <SheetDescription>管理本机 CLI 与线上 API 智能体连接；解题请在题目详情执行区进入。</SheetDescription>
         </SheetHeader>
         <div className="min-h-0 flex-1 overflow-hidden">
           <AgentHubPanel />

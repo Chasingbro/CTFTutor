@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -494,6 +495,406 @@ func TestAHDisableStopsCLISession(t *testing.T) {
 		t.Fatalf("disable: %d %v", code, out)
 	}
 	waitCLIStopped(t, s, sessID, 5*time.Second)
+}
+
+// Exercise the real OnExit callback: neither a successful process exit nor a
+// stale passing probe is evidence that all current checkpoints are satisfied.
+func TestCLIExitCheckpointCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, extra, terminal string
+		exitCode                     int
+		wantDone                     bool
+	}{
+		{name: "platform_submitted", state: "submitted", wantDone: true},
+		{name: "platform_submitted_abnormal_exit", state: "submitted", exitCode: 1, wantDone: true},
+		{name: "platform_unknown_stale_pass", state: "unknown"},
+		{name: "platform_rejected", state: "rejected"},
+		{name: "platform_intent", state: "intent"},
+		{name: "all_checkpoints_required", state: "submitted", extra: "unverified_flag"},
+		{name: "file_probe_not_run", state: "submitted", extra: "file_exists"},
+		{name: "predicate_not_run", state: "submitted", extra: "predicate"},
+		{name: "empty_checkpoints"},
+		{name: "verified_flag", extra: "verified_flag", wantDone: true},
+		{name: "canceled_preserved", state: "submitted", terminal: "canceled"},
+		{name: "interrupted_preserved", state: "submitted", terminal: "interrupted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newCTFTestServer(t)
+			var taskID int64
+			var cps []db.Checkpoint
+			if tc.state != "" {
+				var pcID int64
+				taskID, pcID = seedPlatformTask(t, s, 1)
+				pc, ok, err := s.m.pg.PlatformChallengeByTask(taskID)
+				if err != nil || !ok {
+					t.Fatal("platform fixture missing")
+				}
+				cps = append(cps, pc.PlatformCheckpoint())
+				_, err = s.m.pg.InsertPlatformSubmission(db.PlatformSubmission{
+					TaskID: taskID, PlatformChallenge: pcID, SubFlagID: "sf1",
+					State: tc.state, Source: "human", FlagHMAC: "fixture",
+					IdempotencyKey: "exit-" + serverUniqueSuffix(),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// A prior green result must not override the current local ledger.
+				if _, err := s.m.pg.RecordProbeResult(db.ProbeResult{TaskID: taskID, ProbeID: cps[0].ID, Pass: true}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				taskID = mustParseInt64(seedChallenge(t, s, seedOpts{Mode: "solve"}))
+			}
+			const flag = "flag{exit-verified}"
+			switch tc.extra {
+			case "verified_flag", "unverified_flag":
+				cps = append(cps, db.Checkpoint{ID: "flag", Title: "flag", Probe: probeJSON(map[string]any{
+					"id": "flag", "type": probe.TypeFlagMatch, "spec": map[string]any{"expected_sha256": dispatchFlagSHA(flag)},
+				})})
+			case "file_exists", "predicate":
+				cps = append(cps, db.Checkpoint{ID: "unsafe", Title: "unsafe", Probe: probeJSON(map[string]any{
+					"id": "unsafe", "type": tc.extra, "spec": map[string]any{"path": "proof.txt", "command": "exit 0"},
+				})})
+				if err := writeTestFile(t, s, fmt.Sprint(taskID), "proof.txt", "present"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.m.pg.ReplaceCheckpoints(taskID, cps); err != nil {
+				t.Fatal(err)
+			}
+			cmd := writeCLIHelper(t, fmt.Sprintf("os.Exit(%d)", tc.exitCode))
+			connID := seedCLIConnection(t, s, "exit-completion", cmd)
+			sessID, err := s.m.pg.CreateAgentSession(connID, taskID, "cli", "exit completion", "", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.extra == "verified_flag" {
+				sess, _ := s.m.pg.AgentSessionByID(sessID)
+				task, _ := s.ahTaskForProbe(taskID)
+				if !s.judgeFlagCandidate(sess, task, cps, flag).Matched {
+					t.Fatal("verified flag fixture did not match")
+				}
+			}
+			if tc.terminal != "" {
+				if err := s.m.pg.SetAgentSessionStatus(sessID, tc.terminal, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			conn, err := s.m.pg.AgentConnectionByID(connID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.startCLIProcess(sessID, conn, ""); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(30 * time.Second)
+			for time.Now().Before(deadline) {
+				sess, _ := s.m.pg.AgentSessionByID(sessID)
+				if !s.cliSup().Running(sessID) && sess.Status != "open" && sess.Status != "awaiting_reply" {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			// The supervisor removes the process just before invoking OnExit.
+			// Wait for the callback's database work, including already-done sessions.
+			for tc.wantDone && time.Now().Before(deadline) && s.m.TaskStatus(fmt.Sprint(taskID)) != "done" {
+				time.Sleep(20 * time.Millisecond)
+			}
+			sess, err := s.m.pg.AgentSessionByID(sessID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantStatus := "failed"
+			if tc.wantDone {
+				wantStatus = "done"
+			} else if tc.terminal != "" {
+				wantStatus = tc.terminal
+			}
+			if sess.Status != wantStatus {
+				t.Errorf("session status = %s, want %s", sess.Status, wantStatus)
+			}
+			task, err := s.m.pg.GetTask(taskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := task.Status == "done"; got != tc.wantDone {
+				t.Errorf("task status = %s, wantDone=%v", task.Status, tc.wantDone)
+			}
+			if tc.wantDone && (task.CompletedAt == nil || s.m.TaskStatus(fmt.Sprint(taskID)) != "done") {
+				t.Error("completion must update timestamp and Manager state")
+			}
+			if tc.extra != "verified_flag" && (sess.FlagProbeID != nil || sess.FlagCandidate != "") {
+				t.Error("non-flag completion must not manufacture flag evidence")
+			}
+			if tc.extra == "file_exists" || tc.extra == "predicate" {
+				rows, err := s.m.pg.ListProbeResults(taskID, "unsafe", 10)
+				if err != nil || len(rows) != 0 {
+					t.Error("exit must not execute file or predicate probes")
+				}
+			}
+		})
+	}
+}
+
+func TestCLIStreamPublishesBeforeExit(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	id := createTestCLISession(t, s)
+	reader, writer := io.Pipe()
+	finished := make(chan struct{})
+	go func() {
+		s.readCLIStream(id, reader)
+		close(finished)
+	}()
+	defer func() {
+		_ = writer.Close()
+		<-finished
+	}()
+	_, err := fmt.Fprintln(writer, `{"type":"assistant","message":{"content":[{"type":"text","text":"progress before process exit"}]}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		turns, err := s.m.pg.ListAgentTurns(id, 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(turns) > 0 && turns[0].Content == "progress before process exit" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("assistant message was not published before EOF/result")
+}
+
+// seedReconcilePlatformTask 建一道平台题，挂平台 checkpoint 并写入指定状态的提交账本。
+func seedReconcilePlatformTask(t *testing.T, s *Server, state string) int64 {
+	t.Helper()
+	taskID, pcID := seedPlatformTask(t, s, 1)
+	pc, ok, err := s.m.pg.PlatformChallengeByTask(taskID)
+	if err != nil || !ok {
+		t.Fatalf("platform fixture missing: ok=%v err=%v", ok, err)
+	}
+	if err := s.m.pg.ReplaceCheckpoints(taskID, []db.Checkpoint{pc.PlatformCheckpoint()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.InsertPlatformSubmission(db.PlatformSubmission{
+		TaskID: taskID, PlatformChallenge: pcID, SubFlagID: "sf1",
+		State: state, Source: "human", FlagHMAC: "fixture",
+		IdempotencyKey: "reconcile-" + serverUniqueSuffix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return taskID
+}
+
+// seedReconcileCLISession 建一个未起进程的 cli 会话（open）。
+func seedReconcileCLISession(t *testing.T, s *Server, taskID int64, label string) int64 {
+	t.Helper()
+	connID := seedCLIConnection(t, s, label, "echo hi")
+	sessID, err := s.m.pg.CreateAgentSession(connID, taskID, "cli", label, "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sessID
+}
+
+func reconcileSession(t *testing.T, s *Server, sessID int64) bool {
+	t.Helper()
+	sess, err := s.m.pg.AgentSessionByID(sessID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.reconcileCLISessionCompletion(sess)
+}
+
+func TestReconcileCLISessionSingleRunCompletes(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedReconcilePlatformTask(t, s, "submitted")
+	sessID := seedReconcileCLISession(t, s, taskID, "single-run")
+
+	if !reconcileSession(t, s, sessID) {
+		t.Fatal("submitted 账本应完成本次会话")
+	}
+	sess, err := s.m.pg.AgentSessionByID(sessID)
+	if err != nil || sess.Status != "done" {
+		t.Fatalf("session = %+v, want done (err=%v)", sess, err)
+	}
+	task, err := s.m.pg.GetTask(taskID)
+	if err != nil || task.Status != "done" {
+		t.Fatalf("task status = %v, want done (err=%v)", task.Status, err)
+	}
+}
+
+// 只有 DB 行、没有存活进程的孤儿 open 会话不得永久阻塞任务完成。
+func TestReconcileCLISessionOrphanDoesNotBlock(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedReconcilePlatformTask(t, s, "submitted")
+	oldID := seedReconcileCLISession(t, s, taskID, "orphan-old")
+	orphanID := seedReconcileCLISession(t, s, taskID, "orphan-new")
+
+	if !reconcileSession(t, s, oldID) {
+		t.Fatal("旧会话自身的 checkpoint 仍应通过")
+	}
+	if sess, _ := s.m.pg.AgentSessionByID(oldID); sess.Status != "done" {
+		t.Fatalf("旧会话应 done, got %s", sess.Status)
+	}
+	// 孤儿行仍是 open，但它没有进程，不能再把题目按在未完成状态。
+	if sess, _ := s.m.pg.AgentSessionByID(orphanID); sess.Status != "open" {
+		t.Fatalf("fixture 应保持 open, got %s", sess.Status)
+	}
+	if task, err := s.m.pg.GetTask(taskID); err != nil || task.Status != "done" {
+		t.Fatalf("task status = %v, want done (err=%v)", task.Status, err)
+	}
+}
+
+// 旧运行的退出回调不得覆盖新运行：同任务还有存活 cli 进程时只结算自己。
+func TestReconcileCLISessionLiveRunBlocks(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedReconcilePlatformTask(t, s, "submitted")
+	oldID := seedReconcileCLISession(t, s, taskID, "live-old")
+	connID := seedCLIConnection(t, s, "live-new", writeCLIHelper(t, `time.Sleep(60 * time.Second)`))
+	liveID, err := s.m.pg.CreateAgentSession(connID, taskID, "cli", "live-new", "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.m.pg.AgentConnectionByID(connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startCLIProcess(liveID, conn, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.cliSup().Cancel(liveID) })
+	// cmd.Start 返回即已登记，Running 为真；显式断言，避免 fixture 变空跑。
+	if !s.cliSup().Running(liveID) {
+		t.Fatal("fixture 进程未启动")
+	}
+	before, err := s.m.pg.GetTask(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !reconcileSession(t, s, oldID) {
+		t.Fatal("旧会话自身的 checkpoint 仍应通过")
+	}
+	if sess, _ := s.m.pg.AgentSessionByID(oldID); sess.Status != "done" {
+		t.Fatalf("旧会话应 done, got %s", sess.Status)
+	}
+	if task, _ := s.m.pg.GetTask(taskID); task.Status != before.Status {
+		t.Fatalf("新运行仍存活时任务状态不得被改写: %s -> %s", before.Status, task.Status)
+	}
+
+	// 新运行取消并回收进程后，旧会话再次结算即可完成题目。
+	if err := s.m.pg.SetAgentSessionStatus(liveID, "canceled", ""); err != nil {
+		t.Fatal(err)
+	}
+	s.cliSup().Cancel(liveID)
+	waitCLIStopped(t, s, liveID, 30*time.Second)
+	if !reconcileSession(t, s, oldID) {
+		t.Fatal("无存活进程后旧会话应能结算")
+	}
+	if task, err := s.m.pg.GetTask(taskID); err != nil || task.Status != "done" {
+		t.Fatalf("task status = %v, want done (err=%v)", task.Status, err)
+	}
+}
+
+// 旧运行已结算并留下完整证据、新运行自身没有证据：新运行退出时不得把题目永久
+// 挂在未完成，必须靠兄弟会话的证据收尾；但新运行存活期间终态仍属于它。
+func TestCLIExitUsesSiblingEvidenceToSettleTask(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	const flag = "flag{sibling-evidence}"
+	taskID := mustParseInt64(seedChallenge(t, s, seedOpts{Mode: "solve"}))
+	cps := []db.Checkpoint{{ID: "flag", Title: "flag", Probe: probeJSON(map[string]any{
+		"id": "flag", "type": probe.TypeFlagMatch, "spec": map[string]any{"expected_sha256": dispatchFlagSHA(flag)},
+	})}}
+	if err := s.m.pg.ReplaceCheckpoints(taskID, cps); err != nil {
+		t.Fatal(err)
+	}
+	oldID := seedReconcileCLISession(t, s, taskID, "sibling-old")
+	oldSess, err := s.m.pg.AgentSessionByID(oldID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.ahTaskForProbe(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.judgeFlagCandidate(oldSess, task, cps, flag).Matched {
+		t.Fatal("兄弟会话证据 fixture 未通过探针")
+	}
+	if got, _ := s.m.pg.GetTask(taskID); got.Status == "done" {
+		t.Fatal("fixture: 证据只写入旧会话，不得提前结算任务")
+	}
+
+	connID := seedCLIConnection(t, s, "sibling-new", writeCLIHelper(t, `time.Sleep(3 * time.Second)`))
+	newID, err := s.m.pg.CreateAgentSession(connID, taskID, "cli", "sibling-new", "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.m.pg.AgentConnectionByID(connID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startCLIProcess(newID, conn, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !s.cliSup().Running(newID) {
+		t.Fatal("fixture 进程未启动")
+	}
+	if got, _ := s.m.pg.GetTask(taskID); got.Status == "done" {
+		t.Fatal("新运行存活期间不得改写任务终态")
+	}
+
+	waitCLIStopped(t, s, newID, 60*time.Second)
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if got, _ := s.m.pg.GetTask(taskID); got.Status == "done" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got, _ := s.m.pg.GetTask(taskID); got.Status != "done" {
+		t.Fatalf("兄弟会话证据应在新运行退出后结算任务: %s", got.Status)
+	}
+	if sess, _ := s.m.pg.AgentSessionByID(newID); sess.Status != "failed" {
+		t.Fatalf("新运行自身无证据，应记 failed: %s", sess.Status)
+	}
+}
+
+func TestReconcileCLISessionCanceledStaysCanceled(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	taskID := seedReconcilePlatformTask(t, s, "submitted")
+	sessID := seedReconcileCLISession(t, s, taskID, "canceled-run")
+	if err := s.m.pg.SetAgentSessionStatus(sessID, "canceled", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if reconcileSession(t, s, sessID) {
+		t.Fatal("canceled 会话不得返回 true")
+	}
+	if sess, _ := s.m.pg.AgentSessionByID(sessID); sess.Status != "canceled" {
+		t.Fatalf("status = %s, want canceled", sess.Status)
+	}
+	if task, _ := s.m.pg.GetTask(taskID); task.Status == "done" {
+		t.Fatal("任务不得因 canceled 会话变 done")
+	}
+}
+
+func TestAgentSessionCancelDoesNotOverwriteDone(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	id := createTestCLISession(t, s)
+	if err := s.m.pg.SetAgentSessionStatus(id, "done", ""); err != nil {
+		t.Fatal(err)
+	}
+	won, err := s.m.pg.CancelAgentSessionUnlessDone(id)
+	if err != nil || won {
+		t.Fatalf("cancel must lose after completion: won=%v err=%v", won, err)
+	}
+	current, err := s.m.pg.AgentSessionByID(id)
+	if err != nil || current.Status != "done" {
+		t.Fatalf("completed state was overwritten: %v %v", current.Status, err)
+	}
 }
 
 func TestRedactToolText(t *testing.T) {

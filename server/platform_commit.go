@@ -2,10 +2,10 @@ package server
 
 import (
 	"context"
-	"errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -108,10 +108,28 @@ func (s *Server) pgPlatformPullCommit(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, "写 checkpoint 失败: "+err.Error())
 			return
 		}
-		if err := s.m.pg.LinkPlatformChallengeTask(pc.ID, taskID); err != nil {
+		claimed, err := s.m.pg.ClaimPlatformChallengeTask(pc.ID, taskID)
+		if err != nil {
 			rollback()
 			writeErr(w, 500, "更新账本失败: "+err.Error())
 			return
+		}
+		if !claimed {
+			// 另一入口已完成建题；先删除本请求的落败任务，再重放赢家。
+			if _, err := s.m.DeleteTask(task.ID, DeleteTaskOptions{}); err != nil {
+				rollback()
+				writeErr(w, 500, "清理并发建题失败")
+				return
+			}
+			created = created[:len(created)-1]
+			winner, err := s.m.pg.PlatformChallengeByRemoteKey(key)
+			if err != nil || winner.LocalTaskID == 0 {
+				rollback()
+				writeErr(w, 409, "平台题关联已变化，请重试")
+				return
+			}
+			results = append(results, map[string]any{"remote_key": key, "task_id": winner.LocalTaskID, "idempotent": true})
+			continue
 		}
 		results = append(results, map[string]any{"remote_key": key, "task_id": taskID})
 	}

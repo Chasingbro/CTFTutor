@@ -706,3 +706,52 @@ func TestListTasksOrderByIDDesc(t *testing.T) {
 		t.Fatalf("order=%v, want descending %v", seen, []int64{ids[2], ids[1], ids[0]})
 	}
 }
+
+// SetTerminalStatusGuardedUnlessLive 在同一语句里既守终态又排除"仍有存活进程的
+// 活跃会话"：空名单可直接赢；名单里的活跃会话让守卫落败且不改状态。
+func TestSetTerminalStatusGuardedUnlessLive(t *testing.T) {
+	d := openTestDB(t)
+	t.Cleanup(func() { d.Close() })
+	connID, err := d.CreateAgentConnection(AgentConnUpsert{Label: "live-guard-" + uniqueSuffix(),
+		AdapterKind: "claude-cli", Command: "claude -p"})
+	if err != nil {
+		t.Fatalf("create conn: %v", err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	task, err := d.CreateTask("live guard", "goal", nil, 0, 300)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	liveID, err := d.CreateAgentSession(connID, task.ID, "cli", "live", "", 0)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	// 名单里的活跃会话阻止结算。
+	won, err := d.SetTerminalStatusGuardedUnlessLive(task.ID, "done", []int64{liveID})
+	if err != nil || won {
+		t.Fatalf("won=%v err=%v, want false", won, err)
+	}
+	if got, _ := d.GetTask(task.ID); got.Status == "done" || got.CompletedAt != nil {
+		t.Fatalf("守卫落败不得改状态: %+v", got)
+	}
+
+	// 空名单（'{}'）可赢。
+	won, err = d.SetTerminalStatusGuardedUnlessLive(task.ID, "done", []int64{})
+	if err != nil || !won {
+		t.Fatalf("empty list: won=%v err=%v, want true", won, err)
+	}
+	got, err := d.GetTask(task.ID)
+	if err != nil || got.Status != "done" || got.CompletedAt == nil {
+		t.Fatalf("task=%+v err=%v, want done with completed_at", got, err)
+	}
+
+	// 已是终态后再次写入必须落败，且保留首个终态。
+	if won, err = d.SetTerminalStatusGuardedUnlessLive(task.ID, "failed", []int64{}); err != nil || won {
+		t.Fatalf("terminal rewrite: won=%v err=%v, want false", won, err)
+	}
+	if got, _ = d.GetTask(task.ID); got.Status != "done" {
+		t.Fatalf("首个终态被覆盖: %s", got.Status)
+	}
+}

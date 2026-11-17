@@ -2,7 +2,7 @@
 
 基于 **ARTEX** 二次改造的 CTF 解题与教学闭环系统。目标是把 ARTEX 的自主渗透能力重映射为「AI 解题 + 人类选手受指导解题」双模式。
 
-本文件是 agent 每次会话的入口，只放**规则与导航**；细节一律链接。
+本文件是会话入口，只放**规则与导航**；细节用链接。
 
 ## 合规边界（硬规则）
 
@@ -28,14 +28,12 @@
 | 知识类型 | 位置 | 说明 |
 |---|---|---|
 | 契约 | `AGENTS.md`（本文件） | 规则、命令、导航 |
-| **改造计划书** | [CTF-Tutor-计划书.md](CTF-Tutor-计划书.md) | **唯一设计依据**：术语对照、结构对齐、双模式、七项新增、分阶段落地 |
+| **改造计划书** | [CTF-Tutor-计划书.md](CTF-Tutor-计划书.md) | 原始总设计；后续设计按明确模块生效，完整 owner 见 docs/index |
 | **实施计划集** | [docs/plans/](docs/plans/)（导航见 [docs/index.md](docs/index.md)） | 教学模式、CTF2 接入（D2）、AgentPlatformHub、平台适配层框架、智能体编排五份设计稿 |
 | **架构与实现落点** | [docs/architecture.md](docs/architecture.md) | 包职责、能力→落点对照表、验证命令与测试库隔离规则 |
 | 部署手册 | [docs/deploy.md](docs/deploy.md) | 本机 Docker 构建、compose 与 `start.sh` 两套栈的差异、排障 |
 | 闭环方法论 | [CTF教学闭环落地路线图.html](CTF教学闭环落地路线图.html) | 上游方法论（五层架构 L0–L4 / P0–P5 / hint ladder / CCI） |
 | 上游源码 | [upstream/artex/](upstream/artex/) | ARTEX 快照，只读参考 |
-| 上游契约 | [upstream/artex/AGENTS.md](upstream/artex/AGENTS.md) | ARTEX 原始工程规则与事实锚点 |
-| 上游架构 | [upstream/artex/README.md](upstream/artex/README.md) | 双图架构、意图生命周期、部署方式 |
 | 热状态 | `.context/PROJECT_STATE.md` | 当前阶段与阻塞 |
 
 ## 目录结构
@@ -43,7 +41,7 @@
 仓库根即实现目录（与 `upstream/artex/` 同构）：`db/` `server/` `agent/` `probe/` `score/`
 `coach/` `report/` `web/` `skills/`。`upstream/artex/` 仅作 diff 参照。
 
-**关键约定**：`upstream/artex/` 是**只读参考**，不要在其中直接开发。改造代码放在仓库根或新建子目录，通过对比上游理解差异。理由：保留一份干净的上游快照，才能随时 diff 出「我们改了什么」。
+**关键约定**：只在仓库根开发；`upstream/artex/` 保持干净、只读，用于 diff 对照。
 
 ## 常用命令
 
@@ -56,8 +54,8 @@
 # 后端 air 热重载（.air.toml）；前端保存即 HMR
 ./dev.sh
 
-go test ./...            # 测试
-cd web && npm run check  # 前端类型检查与 lint
+# 测试见 docs/architecture.md
+node scripts/check-docs.mjs # 硬检查；时效 --base SHA
 ```
 
 Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与排障见
@@ -65,7 +63,7 @@ Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与�
 
 ## 改造范围速查
 
-计划书全文是权威；这里只放最容易犯错的四条：
+原始及后续模块设计共同表达产品意图，不得放宽契约边界：
 
 1. **表名与 Go 包名不改**，只在语义层重映射（`companies` → 赛事/题集，`assets` → 题目资产）。理由：存量查询、索引、前端路由零改动，回滚成本最低。
 2. **LLM 提议，确定性探针裁决**。flag 与 checkpoint 判定必须走 `probe/`，不得由 LLM 自证。现有 `prove_goal` 降级为辅助信号。
@@ -93,6 +91,14 @@ Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与�
 - **`.context/PROJECT_STATE.md`**：开始实现后建立，每轮任务收尾刷新（≤4KB）。
 - **决策反馈问卷**：`feedback/`（`YYYY-MM-DD-<主题>.md` 是事实源，同名 `.html` 是填写页）。**会话开工前先扫描该目录**，有 `状态: 待填写` 的问卷就提醒一次；R1–R3 未答的问卷视为复盘门禁未关闭。
 - 计划书版本变更时，同步更新本文件的「改造范围速查」——但只放结论，不放论证。
+
+### Agent 协作试行
+
+- 接下来两个真实任务依次选普通小修、跨文件功能；小修只补必要记录，不新增问卷或多本状态账。
+- 跨文件功能按「实现者 → 验证者 → 单一收尾者」交接；先读根契约、热状态、当前任务卡，设计按需读，不要求全读历史。
+- 两张现有/新任务卡各记一行：启动读取文档数/字节、实际改动文档数、纠正过期指令次数、用户必须行动次数；不建独立 metrics 系统，不计统一 token 单价。
+- 热状态始终≤4KB；不因历史待办重复申请重启/合并，不宣称未经验证的「全绿」；每轮只请用户处理当前最重要的一步。
+- 若两个任务仍需反复读四份以上进度文件判断同一状态，先收敛事实 owner，不追加索引、问卷或 Agent。
 
 ## 已知约束
 

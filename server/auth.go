@@ -63,11 +63,17 @@ func (v viewer) isOwner() bool { return v.Role == db.RoleOwner }
 
 // viewerFrom 取当前请求的调用者；第二返回值表示是否已鉴权。
 func viewerFrom(r *http.Request) (viewer, bool) {
-	id, ok := r.Context().Value(ctxUserID).(int64)
+	return viewerFromContext(r.Context())
+}
+
+// viewerFromContext 是 viewerFrom 的 ctx 版本：把鉴权结果交给只拿得到 context
+// 的内部函数（如建题核心），让它们能自己做角色判定而不必回到 HTTP 层。
+func viewerFromContext(ctx context.Context) (viewer, bool) {
+	id, ok := ctx.Value(ctxUserID).(int64)
 	if !ok || id <= 0 {
 		return viewer{}, false
 	}
-	role, _ := r.Context().Value(ctxRole).(string)
+	role, _ := ctx.Value(ctxRole).(string)
 	return viewer{ID: id, Role: role}, true
 }
 

@@ -1,0 +1,11 @@
+{
+  "contractFiles": ["AGENTS.md"],
+  "budgets": { "AGENTS.md": 8192 },
+  "docMapFiles": ["AGENTS.md", "README.md", "docs/index.md"],
+  "taskDirs": ["tasks"],
+  "openStatusPattern": "planned|active|blocked|待用户|待验收|未关闭|进行中",
+  "projectDocInputs": {
+    "docs/architecture.md": ["agent/", "agenthub/", "db/", "server/", "probe/", "score/", "coach/", "report/", "platform/", "web/src/"],
+    "docs/deploy.md": ["dev.sh", "start.sh", "scripts/start.sh", "Dockerfile", "docker-compose*.yml"]
+  }
+}

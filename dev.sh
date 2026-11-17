@@ -10,6 +10,27 @@ cd "$(dirname "$0")"
 HTTP_PORT="${CTF_DEV_HTTP_PORT:-9787}"
 PROXY_PORT="${CTF_DEV_PROXY_PORT:-9788}"
 WEB_PORT="${CTF_DEV_WEB_PORT:-5174}"
+
+validate_port() {
+	case "$2" in
+		''|0*|*[!0-9]*) echo "[dev] $1 必须是 1024–65535 的端口号：$2" >&2; exit 2 ;;
+	esac
+	[ "${#2}" -le 5 ] || { echo "[dev] $1 端口号超出范围" >&2; exit 2; }
+	local numeric_port
+	numeric_port=$((10#$2))
+	if [ "$numeric_port" -lt 1024 ] || [ "$numeric_port" -gt 65535 ] || [ "$numeric_port" -eq 8787 ] || [ "$numeric_port" -eq 8788 ]; then
+		echo "[dev] $1 端口无效或与 ARTEX 冲突：$2" >&2
+		exit 2
+	fi
+}
+validate_port CTF_DEV_HTTP_PORT "$HTTP_PORT"
+validate_port CTF_DEV_PROXY_PORT "$PROXY_PORT"
+validate_port CTF_DEV_WEB_PORT "$WEB_PORT"
+if [ "$HTTP_PORT" = "$PROXY_PORT" ] || [ "$HTTP_PORT" = "$WEB_PORT" ] || [ "$PROXY_PORT" = "$WEB_PORT" ]; then
+	echo "[dev] HTTP、代理和前端端口必须互不相同" >&2
+	exit 2
+fi
+
 export AUTOPENTEST_API="${AUTOPENTEST_API:-http://127.0.0.1:$HTTP_PORT}"
 export NEXT_PUBLIC_SSE_BASE="${NEXT_PUBLIC_SSE_BASE-http://127.0.0.1:$HTTP_PORT}"
 
@@ -31,32 +52,71 @@ command -v go >/dev/null 2>&1 || { echo "[dev] 未找到 go：把 C:\\Tools\\go\
 command -v node >/dev/null 2>&1 || { echo "[dev] 未找到 node" >&2; exit 1; }
 [ -d web/node_modules/next ] || { echo "[dev] 缺前端依赖：cd web && cmd //c npm ci" >&2; exit 1; }
 
-# 只保留数据库容器；应用容器 ctftutor 已封存，不参与开发。
-if docker inspect ctftutor-postgres >/dev/null 2>&1; then
-	if [ "$(docker inspect -f '{{.State.Running}}' ctftutor-postgres)" != "true" ]; then
-		echo "[dev] 启动 PostgreSQL 容器 ctftutor-postgres"
-		docker start ctftutor-postgres >/dev/null
-	fi
-	for _ in $(seq 1 30); do
-		docker exec ctftutor-postgres pg_isready -U artex -d artex >/dev/null 2>&1 && break
-		sleep 1
-	done
-else
-	echo "[dev] 警告：未找到 ctftutor-postgres；请确认 config.json 或 ARTEX_PG_DSN 指向可用 PG" >&2
-fi
-
+# Resolve the Windows PID reported by MSYS before asking Windows to stop the
+# owned process tree. Never fall back to killing an unrelated PID by number.
 BACK_PID=""
 FRONT_PID=""
-# taskkill /T 连子进程一起收，否则 air → artex、next → worker 会留在后台占端口。
+cleanup_done=0
 stop_pid() {
 	[ -n "$1" ] || return 0
-	taskkill //F //T //PID "$1" >/dev/null 2>&1 || kill "$1" 2>/dev/null || true
+	local winpid
+	winpid="$(ps -p "$1" 2>/dev/null | awk 'NR == 2 { print $4 }' | tr -d '[:space:]' || true)"
+	case "$winpid" in
+		''|*[!0-9]*) return 0 ;;
+	esac
+	taskkill //F //T //PID "$winpid" >/dev/null 2>&1 || true
 }
 cleanup() {
+	[ "$cleanup_done" -eq 0 ] || return 0
+	cleanup_done=1
 	stop_pid "$BACK_PID"
 	stop_pid "$FRONT_PID"
 }
-trap cleanup EXIT INT TERM
+handle_signal() {
+	local code="$1"
+	trap - EXIT INT TERM
+	cleanup
+	exit "$code"
+}
+trap cleanup EXIT
+trap 'handle_signal 130' INT
+trap 'handle_signal 143' TERM
+
+# All three ports must be free before starting either server. The listener query
+# is read-only and reports owners; it never terminates processes.
+for port in "$HTTP_PORT" "$PROXY_PORT" "$WEB_PORT"; do
+	if ! listeners="$(powershell.exe -NoProfile -Command "\$ErrorActionPreference='Stop'; Get-NetTCPConnection -State Listen | Where-Object { \$_.LocalPort -eq $port } | Select-Object -ExpandProperty OwningProcess -Unique" | tr -d '\r')"; then
+		echo "[dev] 无法检查端口 $port；不启动开发服务" >&2
+		exit 1
+	fi
+	if [ -n "$listeners" ]; then
+		echo "[dev] 端口 $port 已被占用，PID: $(printf '%s' "$listeners" | tr '\n' ' ')；不会终止占用者" >&2
+		exit 1
+	fi
+done
+
+# The development backend requires the project PostgreSQL instance; fail closed
+# instead of letting a server process die while the other services keep running.
+if ! docker inspect ctftutor-postgres >/dev/null 2>&1; then
+	echo "[dev] 未找到 PostgreSQL 容器 ctftutor-postgres；不启动开发服务" >&2
+	exit 1
+fi
+if [ "$(docker inspect -f '{{.State.Running}}' ctftutor-postgres)" != "true" ]; then
+	echo "[dev] 启动 PostgreSQL 容器 ctftutor-postgres"
+	docker start ctftutor-postgres >/dev/null
+fi
+pg_ready=0
+for _ in $(seq 1 30); do
+	if docker exec ctftutor-postgres pg_isready -U artex -d artex >/dev/null 2>&1; then
+		pg_ready=1
+		break
+	fi
+	sleep 1
+done
+if [ "$pg_ready" -ne 1 ]; then
+	echo "[dev] PostgreSQL 容器未就绪；不启动开发服务" >&2
+	exit 1
+fi
 
 # 后端用 air 热重载：保存 .go 自动重编译并重启，配置见 .air.toml。
 # 没装 air 就退回 go run（Go 改动需 Ctrl-C 重跑）。并发 work agent 数在「系统设置」里配置。
@@ -80,11 +140,19 @@ else
 fi
 BACK_PID=$!
 
-( cd web && exec node node_modules/next/dist/bin/next dev -p "$WEB_PORT" ) &
+( cd web && exec node node_modules/next/dist/bin/next dev --webpack -p "$WEB_PORT" ) &
 FRONT_PID=$!
 
 echo "[dev] 后端 http://127.0.0.1:$HTTP_PORT  代理 127.0.0.1:$PROXY_PORT（$BACK_HINT）"
-echo "[dev] 前端 http://localhost:$WEB_PORT  保存即热更新（Ctrl-C 退出）"
-wait -n
-echo "[dev] 有进程退出，正在停止另一个…"
+echo "[dev] 前端 http://localhost:$WEB_PORT  webpack 模式，保存即热更新（Ctrl-C 退出）"
+set +e
+wait -n "$BACK_PID" "$FRONT_PID"
+status=$?
+set -e
+if [ "$status" -eq 0 ]; then
+	echo "[dev] 有进程正常退出，正在停止另一个…"
+else
+	echo "[dev] 子进程异常退出（状态 $status），正在停止另一个…" >&2
+fi
+exit "$status"
 

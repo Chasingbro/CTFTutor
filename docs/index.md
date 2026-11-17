@@ -13,9 +13,12 @@
 | [plans/2026-11-15-agent-platform-hub.md](plans/2026-11-15-agent-platform-hub.md) | 计划 | AgentPlatformHub：线上 agent 平台接入枢纽（P0–P4 已落地） |
 | [plans/2026-11-16-platform-adapter-framework.md](plans/2026-11-16-platform-adapter-framework.md) | 计划 | CTF 平台适配层框架：国内平台接口调研 + 数据驱动 spec + 生成式接入（设计稿，已拍板） |
 | [plans/2026-11-16-platform-adapter-framework-impl.md](plans/2026-11-16-platform-adapter-framework-impl.md) | 计划 | 上述设计稿的可执行实现计划：21 个 Task、P0 中立化重构 → P1 spec 引擎与预设 → P2 生成式接入与前端 → P3 真实平台验证 |
-| [plans/2026-11-16-agent-orchestration.md](plans/2026-11-16-agent-orchestration.md) | 计划 | 智能体编排与拉题主流程化：智能体统一模型（CLI/API 混合）、内建 MCP server、拉题拆分按钮与 LLM 找题（设计稿，待整体确认） |
+| [plans/2026-11-16-agent-orchestration.md](plans/2026-11-16-agent-orchestration.md) | 计划 | 智能体编排与拉题主流程化：智能体统一模型（CLI/API 混合）、内建 MCP server、拉题拆分按钮与 LLM 找题（设计快照；交付与剩余验收见任务卡） |
 | [plans/2026-11-16-agent-orchestration-impl.md](plans/2026-11-16-agent-orchestration-impl.md) | 计划 | 上述设计稿的可执行实现计划：15 个 Task、P1 模型与管理页 → P2 MCP 七工具 → P3 CLI 驱动链 → P4 拉题主流程 → P5 真机 e2e |
 | [checkpoints/2026-11-16-nssctf-probe.md](checkpoints/2026-11-16-nssctf-probe.md) | 验证记录 | NSSCTF Agent Arena 官方协议实测：token 认证通过、探活 ok=true、领题/提交流程与待授权项 |
+| [plans/2026-11-16-unified-challenge-workspace.md](plans/2026-11-16-unified-challenge-workspace.md) | 计划 | 最新案例驱动的状态修复、统一建题四步、文字/图片填题助手、题库与执行视图合并、精简导航 |
+| [plans/2026-11-16-unified-challenge-workspace-impl.md](plans/2026-11-16-unified-challenge-workspace-impl.md) | 实施计划 | 13 个任务：草稿/幂等建题、文字图片助手、执行区与导航收口；3 批验收 |
+| [checkpoints/2026-11-17-unified-workspace-acceptance.md](checkpoints/2026-11-17-unified-workspace-acceptance.md) | 验收清单 | 手填、文字助手、图片、平台选题四条路径；状态重试、归属隔离、三档布局及反馈模板 |
 
 ## playbooks/
 
@@ -31,15 +34,28 @@
 ## 入库边界
 
 `docs/` 采用白名单模式（见仓库根 `.gitignore` 的 `# docs` 段）：
-新建文档后必须同时做两件事，否则不会进版本控制 ——
-
-1. 在 `.gitignore` 加 `!/docs/<文件名>`（子目录加 `!/docs/<目录>/`）放行；
-2. 在本表和 [../AGENTS.md](../AGENTS.md) 的「文档地图」登记。
-
-未登记的文件保持本机留存，例如作者原稿 `docs/漏洞流量证据.md`。
+白名单包含目录级放行：已放行目录中的新文件可能直接进入版本控制，导航登记不是保密边界。
+新建文档先用 `git check-ignore -v -- <path>` 核验（exit 0 为被忽略，exit 1 为未被忽略），再登记导航；本机材料不得仅凭“未登记”推断安全。
 
 ## 相关入口
 
 - 项目契约与命令：[../AGENTS.md](../AGENTS.md)
 - 架构与功能说明：[../README.md](../README.md)
 - 变更历史：[../CHANGELOG.md](../CHANGELOG.md) / [../changelog/README.md](../changelog/README.md)
+
+## 事实 owner 与阅读路由
+
+| 类型 | 唯一 owner | 阅读时机 |
+|---|---|---|
+| 硬规则 | 根 AGENTS.md | 开工 |
+| 产品意图 | 原始总计划及按模块确认的 docs/plans | 对应设计变更；不全读历史 |
+| 当前阶段 | .context/PROJECT_STATE.md | 开工与收尾；≤4096 字节 |
+| 当前实现 | docs/architecture.md | 查能力落点 |
+| 操作 | docs/deploy.md / playbooks | 执行对应操作前 |
+| 功能交付与未决项 | tasks/*/card.md | 接手对应任务；技术实测不等于用户验收 |
+| 用户回答 | feedback/*.md | 回填反馈；HTML 仅辅助 |
+| 顾问交接 | plans/README.md | 选择治理/改进任务 |
+| 历史事件 | CHANGELOG.md / changelog/ | 追溯，非当前命令入口 |
+| 验证摘要 | docs/checkpoints/ | 审核特定版本与环境 |
+
+本轮治理：[验证与未决项去向](checkpoints/2026-11-16-doc-governance.md)、[脱敏旧热状态](../changelog/2026-11-16-project-state-snapshot.md)。

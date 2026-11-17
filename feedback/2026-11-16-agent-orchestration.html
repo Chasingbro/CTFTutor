@@ -20,31 +20,32 @@
 </style>
 </head>
 <body>
+<p>历史校正：merge 38f3f8e 已合并；claude 真机闭环已有后续证据。旧待合并/待跑 claude 题失效。问卷仍待用户填写，本页提交不授权重启、额度消耗或平台统计操作。<a href="../changelog/2026-11-16-project-state-snapshot.md">脱敏历史证据</a></p>
 <h1>决策反馈：智能体编排与拉题主流程化</h1>
 <div class="meta">2026-11-16 · 关联 docs/plans/2026-11-16-agent-orchestration-impl.md · 填完点「复制反馈结果」，把文本粘贴回对话即可</div>
 
 <fieldset><legend>Q1 实现期裁定</legend>
   <div class="hint">probe 拒绝 flag_match；CLI 未裁决退出落 failed；第 4 步指派未复用 DispatchPicker；BuildClaudeArgs 去掉 prompt 参数。</div>
-  <label><input type="radio" name="q1" value="全部接受" checked> 全部接受</label>
+  <label><input type="radio" name="q1" value="全部接受"> 全部接受</label>
   <label><input type="radio" name="q1" value="逐条讨论"> 逐条讨论（在 R2 注明）</label>
 </fieldset>
 
-<fieldset><legend>Q2 claude 真机 e2e</legend>
+<fieldset disabled><legend>Q2（已失效）claude 真机 e2e</legend>
   <div class="hint">需重启 dev 后端（当前无 /mcp）并消耗 claude 订阅额度。</div>
-  <label><input type="radio" name="q2" value="现在就跑" checked> 现在就跑</label>
+  <label><input type="radio" name="q2" value="现在就跑"> 现在就跑</label>
   <label><input type="radio" name="q2" value="稍后自己跑"> 稍后自己跑</label>
   <label><input type="radio" name="q2" value="先不跑"> 先不跑</label>
 </fieldset>
 
 <fieldset><legend>Q3 拉题真机链路</legend>
   <div class="hint">dev 库平台账号 token 已过期，需要有效账号。</div>
-  <label><input type="radio" name="q3" value="有账号时告诉我" checked> 有有效账号时告诉我，我跑全链路</label>
+  <label><input type="radio" name="q3" value="有账号时告诉我"> 有有效账号时告诉我，我跑全链路</label>
   <label><input type="radio" name="q3" value="单测覆盖即可"> 暂用单测覆盖</label>
 </fieldset>
 
-<fieldset><legend>Q4 分支收尾</legend>
+<fieldset disabled><legend>Q4（已失效）分支收尾</legend>
   <div class="hint">本分支基于 feat/platform-adapter-framework（39 commits 未合并）。</div>
-  <label><input type="radio" name="q4" value="先合平台适配层再合本分支" checked> 先合平台适配层，再合本分支</label>
+  <label><input type="radio" name="q4" value="先合平台适配层再合本分支"> 先合平台适配层，再合本分支</label>
   <label><input type="radio" name="q4" value="两个分支一起合"> 两个分支一起合</label>
   <label><input type="radio" name="q4" value="暂时都不合"> 暂时都不合</label>
 </fieldset>
@@ -53,7 +54,7 @@
   <div class="hint">R1 哪里卡住了？R2 哪个概念没懂？R3 下次想多接哪步？</div>
   <label>R1<textarea id="r1" placeholder="这次哪里卡住了？"></textarea></label>
   <label>R2<textarea id="r2" placeholder="哪个概念还没完全懂？"></textarea></label>
-  <label>R3<textarea id="r3" placeholder="下次想让我多接哪一步？"></textarea></label>
+  <label>R3<textarea id="r3" placeholder="下次你希望自己接手哪一步？"></textarea></label>
 </fieldset>
 
 <button id="copy">复制反馈结果</button>
@@ -67,10 +68,9 @@ document.getElementById('copy').onclick=async()=>{
   if(!r1||!r2||!r3){document.getElementById('out').textContent='R1–R3 必答，填完再复制。';return;}
   const text=[
     '决策反馈：智能体编排与拉题主流程化（2026-11-16）',
-    'Q1 '+val('q1'),'Q2 '+val('q2'),'Q3 '+val('q3'),'Q4 '+val('q4'),
+    'Q1 '+val('q1'),'Q2 已被后续实测解决（历史题）','Q3 '+val('q3'),'Q4 已合并（历史题）',
     'R1 '+r1,'R2 '+r2,'R3 '+r3
-  ].join('
-');
+  ].join('\n');
   try{await navigator.clipboard.writeText(text);document.getElementById('out').textContent='已复制，粘贴回对话即可。';}
   catch(e){document.getElementById('out').textContent=text;}
 };
