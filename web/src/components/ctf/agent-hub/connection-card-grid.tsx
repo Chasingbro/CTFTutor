@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { BadgeCheck, Loader2, MessageSquare, Pencil, PowerOff, Send } from "lucide-react";
+import { BadgeCheck, Loader2, Pencil, PowerOff } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -50,11 +50,9 @@ function isCLIKind(kind: string): boolean {
 interface ConnectionCardGridProps {
   onChanged: () => void;
   onEdit: (conn: AgentConnection) => void;
-  onOpenSessions: (id: number) => void;
-  onDispatch: (id: number) => void;
 }
 
-export function ConnectionCardGrid({ onChanged, onEdit, onOpenSessions, onDispatch }: ConnectionCardGridProps) {
+export function ConnectionCardGrid({ onChanged, onEdit }: ConnectionCardGridProps) {
   const [items, setItems] = React.useState<AgentConnection[] | null>(null);
   const [busyId, setBusyId] = React.useState<number | null>(null);
 
@@ -143,26 +141,6 @@ export function ConnectionCardGrid({ onChanged, onEdit, onOpenSessions, onDispat
                 <div className="truncate text-destructive text-xs">最近错误：{conn.last_error_code}</div>
               ) : null}
               <div className="flex shrink-0 flex-wrap items-center gap-1">
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={`查看 ${conn.label} 的会话`}
-                  title="查看会话"
-                  disabled={conn.status === "disabled"}
-                  onClick={() => onOpenSessions(conn.id)}
-                >
-                  <MessageSquare />
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={`为 ${conn.label} 选择题目`}
-                  title="选择题目（旧入口，统一建题流程将替代）"
-                  disabled={conn.status === "disabled"}
-                  onClick={() => onDispatch(conn.id)}
-                >
-                  <Send />
-                </Button>
                 <Button
                   size="icon-sm"
                   variant="ghost"
