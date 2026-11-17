@@ -2,7 +2,7 @@
 
 ## 当前阶段
 
-统一建题/填题助手已保存在 `integration/doc-governance-unified-workspace`，整合提交 `c1186d1`，普通 merge `a47f1f2` 保留原功能分支历史；未合入 master。提交与树证据见 [治理记录](../docs/checkpoints/2026-11-16-doc-governance.md#2026-11-17-整合保存与验证交接)。
+统一建题/填题助手已合入 master（merge `216c94b`，含整合提交 `c1186d1` 与原功能分支 17 个提交历史），未 push。Task13 不据局部技术验证关闭。
 计划012 P0–P3已实现并技术复验；唯一状态见 [plans索引](../plans/README.md)。P4两真实任务观察、用户复盘、传播审阅与轮换仍开放，不将整份计划标done或accepted。
 
 ## 活跃工作
