@@ -65,7 +65,7 @@ func (d *DB) UpsertPlatformChallenge(adapterKey string, accountID int64, sourceK
 			// payload 未变：已 commit 的行只刷新 last_seen；未 commit 允许 override 更新对齐结果。
 			if existing.LocalTaskID == 0 {
 				if _, err := d.Exec(`UPDATE platform_challenges SET alignment=$2, suite_mode=$3, submission_type=$4,
-					alignment_status=$5, last_seen_at=now() WHERE id=$1`,
+					alignment_status=$5, last_seen_at=now() WHERE id=$1 AND (local_task_id IS NULL OR local_task_id=0)`,
 					existing.ID, alignJSON, res.SuiteMode, res.SubmissionType, res.Status); err != nil {
 					return PlatformChallenge{}, err
 				}
@@ -78,13 +78,25 @@ func (d *DB) UpsertPlatformChallenge(adapterKey string, accountID int64, sourceK
 		}
 		if existing.LocalTaskID == 0 {
 			// 未 commit：允许预览刷新账本。
-			_, err := d.Exec(`UPDATE platform_challenges SET raw_payload=$2, payload_sha256=$3, alignment=$4, suite_mode=$5,
-				submission_type=$6, local_task_id=NULLIF($7,0), alignment_status=$8, last_seen_at=now() WHERE id=$1`,
-				existing.ID, raw, hash, alignJSON, res.SuiteMode, res.SubmissionType, existing.LocalTaskID, res.Status)
+			updated, err := d.Exec(`UPDATE platform_challenges SET raw_payload=$2, payload_sha256=$3, alignment=$4, suite_mode=$5,
+				submission_type=$6, alignment_status=$7, last_seen_at=now()
+				WHERE id=$1 AND (local_task_id IS NULL OR local_task_id=0)`,
+				existing.ID, raw, hash, alignJSON, res.SuiteMode, res.SubmissionType, res.Status)
 			if err != nil {
 				return PlatformChallenge{}, err
 			}
-			return d.PlatformChallengeByRemoteKey(remoteKey)
+			n, err := updated.RowsAffected()
+			if err != nil {
+				return PlatformChallenge{}, err
+			}
+			if n > 0 {
+				return d.PlatformChallengeByRemoteKey(remoteKey)
+			}
+			// 等待行锁期间可能已有提交者认领；按当前关联处理冲突，不覆写题面。
+			existing, err = d.PlatformChallengeByRemoteKey(remoteKey)
+			if err != nil {
+				return PlatformChallenge{}, err
+			}
 		}
 		deleted, err := d.taskDeleted(existing.LocalTaskID)
 		if err != nil {
@@ -156,6 +168,18 @@ func remoteKeyAdapter(remoteKey string) string {
 func (d *DB) LinkPlatformChallengeTask(pcID, taskID int64) error {
 	_, err := d.Exec(`UPDATE platform_challenges SET local_task_id=$2 WHERE id=$1`, pcID, taskID)
 	return err
+}
+
+// ClaimPlatformChallengeTask 只在账本尚未关联任务时写入并返回 true；
+// 并发提交同一平台题的多个草稿只有一方认领成功。
+func (d *DB) ClaimPlatformChallengeTask(pcID, taskID int64) (bool, error) {
+	res, err := d.Exec(`UPDATE platform_challenges SET local_task_id=$2
+		WHERE id=$1 AND (local_task_id IS NULL OR local_task_id=0)`, pcID, taskID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // PlatformChallengeByTask 按本地任务反查账本（仅未软删的映射有意义）。

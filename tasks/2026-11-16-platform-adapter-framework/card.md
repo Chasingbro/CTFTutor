@@ -1,3 +1,8 @@
+---
+status: done
+acceptance_source: null
+---
+
 # 任务卡：CTF 平台适配层框架（PlatformAdapterFramework）
 
 - 日期：2026-11-16
@@ -50,3 +55,9 @@
 - NSSCTF key/agent token 的自助生成入口（文档页需登录，未实测）
 - GZCTF `POST /api/tokens` 的 `[RequireAdmin]` 对选手态自动化的实际影响（建议本机 docker 起一个实例验证）
 - BUUCTF 登录验证码形态；ctfshow.com（本机网络不可达）
+
+## 当前未决项对账
+
+技术交付不代表用户 accepted；验收来源尚无，本轮不补造。当前导航/建题入口以统一工作区后续设计与实现为准，本卡原入口说明仅是交付快照。
+- 真实外部 API 账号闭环仍需有效凭据；不得读凭据配置或替用户授权。
+- 平台适配层：NSSCTF 领题/提交（影响统计）待独立授权，GZCTF 无实例未测。

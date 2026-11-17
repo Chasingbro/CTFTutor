@@ -161,19 +161,53 @@ type TaskCreateOptions struct {
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
 // and the ordered task LLM chain in one transaction.
 func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOptions) (*Task, error) {
-	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
-		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
-	}
-	companyIDs, err := NormalizeTaskCompanyIDs(opts.CompanyIDs)
+	// 入参校验必须在开事务之前完成：超限请求不该占用连接，也不该建出半成品行。
+	opts, err := prepareTaskCreate(opts)
 	if err != nil {
 		return nil, err
 	}
-	opts.CompanyIDs = companyIDs
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	t, err := createTaskTx(tx, description, goal, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return t, err
+	}
+	return t, nil
+}
+
+// CreateTaskTx 在调用方事务内建题（不改公开创建路径的行为）。草稿提交用它把
+// 「锁草稿 → 建 task/exploration」合成一次原子提交；出错时由调用方回滚。
+func (d *DB) CreateTaskTx(tx *sql.Tx, description, goal string, opts TaskCreateOptions) (*Task, error) {
+	return createTaskTx(tx, description, goal, opts)
+}
+
+// prepareTaskCreate 做建题前的纯校验与归一化（不碰数据库），供两条创建路径共用；
+// 重复调用是幂等的。
+func prepareTaskCreate(opts TaskCreateOptions) (TaskCreateOptions, error) {
+	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
+		return opts, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
+	}
+	companyIDs, err := NormalizeTaskCompanyIDs(opts.CompanyIDs)
+	if err != nil {
+		return opts, err
+	}
+	opts.CompanyIDs = companyIDs
+	return opts, nil
+}
+
+// createTaskTx 是建题的全部事务内逻辑：校验与归一化也在此完成，因此直接调用本
+// helper 的路径同样不会写出未校验的数据。
+func createTaskTx(tx *sql.Tx, description, goal string, opts TaskCreateOptions) (*Task, error) {
+	opts, err := prepareTaskCreate(opts)
+	if err != nil {
+		return nil, err
+	}
 	var expID int64
 	if err := tx.QueryRow(`INSERT INTO explorations(description, goal) VALUES ($1,$2) RETURNING id`, description, goal).Scan(&expID); err != nil {
 		return nil, err
@@ -248,7 +282,7 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	} else {
 		t.LLMFailoverState = "ready"
 	}
-	return t, tx.Commit()
+	return t, nil
 }
 
 func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
@@ -496,6 +530,34 @@ UPDATE tasks
    SET status = $1,
        completed_at = COALESCE(completed_at, now())
  WHERE id = $2 AND status NOT IN ('done','failed','timeout')`, status, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// SetTerminalStatusGuardedUnlessLive is SetTerminalStatusGuarded plus one more
+// condition: the write also requires that none of liveSessionIDs is still an
+// active cli session row. Evaluating both in the same UPDATE narrows the window
+// between "is another run still alive?" and "stamp the terminal state" to one
+// statement; a session inserted concurrently after that statement's snapshot is
+// invisible to it, so the window is narrowed, not eliminated.
+// Callers pass only sessions that still have a live process; an empty (or nil)
+// slice means nothing is alive.
+func (d *DB) SetTerminalStatusGuardedUnlessLive(taskID int64, status string, liveSessionIDs []int64) (won bool, err error) {
+	if liveSessionIDs == nil {
+		liveSessionIDs = []int64{}
+	}
+	res, err := d.Exec(`
+UPDATE tasks
+   SET status = $1,
+       completed_at = COALESCE(completed_at, now())
+ WHERE id = $2 AND status NOT IN ('done','failed','timeout')
+   AND NOT EXISTS (SELECT 1 FROM agent_sessions
+                    WHERE task_id = $2 AND kind = 'cli'
+                      AND status IN ('open','awaiting_reply')
+                      AND id = ANY($3::bigint[]))`, status, taskID, liveSessionIDs)
 	if err != nil {
 		return false, err
 	}

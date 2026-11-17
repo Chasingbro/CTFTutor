@@ -4,19 +4,13 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { Bot, ChevronDown, CloudDownload, Flag, Loader2, RefreshCw, Search, X } from "lucide-react";
+import { Bot, Flag, Loader2, RefreshCw, Rocket, Search, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { DeleteTaskDialog } from "@/components/delete-task-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SortableHead } from "@/components/ui/sortable-head";
@@ -26,9 +20,7 @@ import { useStoredSortPreference } from "@/lib/sort-preference";
 import type { DeleteTaskOptions, Task, TaskStatus } from "@/lib/types";
 import { useAgentHubStore } from "@/stores/agent-hub/agent-hub-store";
 
-import { ImportAgentDialog } from "./import-agent-dialog";
 import { ImportChallengesDialog } from "./import-challenges-dialog";
-import { NewChallengeDialog } from "./new-challenge-dialog";
 
 /**
  * 题库页（计划书 A7 / E1）。
@@ -71,20 +63,6 @@ export default function CtfChallengesPage() {
   const [statusFilter, setStatusFilter] = React.useState(ALL);
 
   const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "created", "desc");
-  const [importOpen, setImportOpen] = React.useState(false);
-  const [splitOpen, setSplitOpen] = React.useState(false);
-  // hover 关闭延迟：菜单被 portal 到 body，指针从按钮到菜单必然经过按钮外区域。
-  const splitTimer = React.useRef<number | null>(null);
-  const cancelSplitClose = () => {
-    if (splitTimer.current !== null) {
-      window.clearTimeout(splitTimer.current);
-      splitTimer.current = null;
-    }
-  };
-  const closeSplitSoon = () => {
-    cancelSplitClose();
-    splitTimer.current = window.setTimeout(() => setSplitOpen(false), 180);
-  };
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -186,32 +164,11 @@ export default function CtfChallengesPage() {
             <Bot /> Agent 平台
           </Button>
           <ImportChallengesDialog onImported={() => void load()} />
-          <div className="flex items-center">
-            <NewChallengeDialog onCreated={() => void load()} />
-            <DropdownMenu open={splitOpen} onOpenChange={setSplitOpen}>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="-ml-px rounded-l-none border-l-0"
-                  aria-label="更多新建方式"
-                  onMouseEnter={() => {
-                    cancelSplitClose();
-                    setSplitOpen(true);
-                  }}
-                  onMouseLeave={closeSplitSoon}
-                >
-                  <ChevronDown className="size-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" onMouseEnter={cancelSplitClose} onMouseLeave={closeSplitSoon}>
-                <DropdownMenuItem onSelect={() => setImportOpen(true)}>
-                  <CloudDownload /> 从 CTF 平台拉题
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-          <ImportAgentDialog open={importOpen} onOpenChange={setImportOpen} onImported={() => void load()} />
+          <Button asChild>
+            <Link href="/ctf/challenges/new">
+              <Rocket className="size-4" /> 新建题目
+            </Link>
+          </Button>
           <Button variant="outline" size="icon" aria-label="刷新" onClick={() => void load()} disabled={loading}>
             {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           </Button>

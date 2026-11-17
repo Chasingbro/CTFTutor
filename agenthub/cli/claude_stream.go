@@ -18,6 +18,7 @@ type ClaudeEvent struct {
 	ToolInput string
 	Result    string
 	IsError   bool
+	Blocks    []ClaudeEvent
 }
 
 type claudeStreamLine struct {
@@ -62,18 +63,24 @@ func ParseClaudeLine(line []byte) (ClaudeEvent, bool, error) {
 	}
 	switch l.Type {
 	case "assistant":
-		// 一条消息里可能同时有 thinking/text/tool_use；thinking 忽略，其余拆成事件。
+		var blocks []ClaudeEvent
 		for _, blk := range l.Message.Content {
 			switch blk.Type {
 			case "text":
 				if blk.Text != "" {
-					return ClaudeEvent{Type: "text", Text: blk.Text}, true, nil
+					blocks = append(blocks, ClaudeEvent{Type: "text", Text: blk.Text})
 				}
 			case "tool_use":
 				if blk.Name != "" {
-					return ClaudeEvent{Type: "tool", ToolName: blk.Name, ToolInput: string(blk.Input)}, true, nil
+					blocks = append(blocks, ClaudeEvent{Type: "tool", ToolName: blk.Name, ToolInput: string(blk.Input)})
 				}
 			}
+		}
+		if len(blocks) == 1 {
+			return blocks[0], true, nil
+		}
+		if len(blocks) > 1 {
+			return ClaudeEvent{Type: "message", Blocks: blocks}, true, nil
 		}
 		return ClaudeEvent{}, false, nil
 	case "stream_event":
@@ -114,6 +121,10 @@ type TurnAccumulator struct {
 
 func (a *TurnAccumulator) Feed(ev ClaudeEvent) {
 	switch ev.Type {
+	case "message":
+		for _, block := range ev.Blocks {
+			a.Feed(block)
+		}
 	case "text":
 		a.text.WriteString(ev.Text)
 	case "tool":

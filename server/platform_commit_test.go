@@ -1,8 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"time"
+
 	"fmt"
+	"github.com/Autumn-27/artex/platform"
+	"github.com/Autumn-27/artex/platform/align"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -68,6 +73,186 @@ func seedAlignedPlatformChallenge(t *testing.T, s *Server, do func(string, strin
 		t.Fatalf("override preview: %d %v", code, out)
 	}
 	return acctID, key
+}
+
+// Stop the legacy writer after its ledger snapshot, before it can claim a task.
+func TestCommitConcurrentLedgerWriters(t *testing.T) {
+	for _, competitor := range []string{"draft", "legacy"} {
+		t.Run(competitor, func(t *testing.T) {
+			s, do := newCTFTestServer(t)
+			seedPlatformKey(t, s)
+			_ = s.m.pg.SetSetting("platform.enabled", "1")
+			_ = s.m.pg.SetSetting("platform.pull_enabled", "1")
+			key, pcID := seedCommittablePlatformChallenge(t, s)
+			input := validDraftInput()
+			input["platform_remote_key"] = key
+			_, draft := do("POST", "/api/ctf/drafts", input)
+			before := draftCount(t, s, "SELECT count(*) FROM tasks")
+			exps := draftCount(t, s, "SELECT count(*) FROM explorations")
+			scopes := draftCount(t, s, "SELECT count(*) FROM task_scope")
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			barrier, err := s.m.pg.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer barrier.Rollback()
+			if _, err := barrier.Exec(`SELECT pg_advisory_xact_lock(928472)`); err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.m.pg.Exec(`CREATE FUNCTION legacy_commit_barrier() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN IF current_query() LIKE '%COALESCE($2::jsonb%' THEN PERFORM pg_advisory_xact_lock(928472); END IF; RETURN NEW; END $$;
+				CREATE TRIGGER legacy_commit_barrier BEFORE UPDATE OF challenge_card ON tasks
+				FOR EACH ROW EXECUTE FUNCTION legacy_commit_barrier()`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = s.m.pg.Exec(`DROP FUNCTION legacy_commit_barrier() CASCADE`) })
+			type result struct {
+				code int
+				out  map[string]any
+			}
+			legacy := func() result {
+				c, out := do("POST", "/api/platform/pull/commit", map[string]any{"remote_keys": []string{key}, "mode": "solve"})
+				return result{c, out}
+			}
+			a, b := make(chan result, 1), make(chan result, 1)
+			go func() { a <- legacy() }()
+			waitForDraftSQL(t, ctx, s, `SELECT count(*)=1 FROM pg_locks WHERE locktype='advisory' AND objid=928472 AND NOT granted`)
+			if competitor == "draft" {
+				c, out := commitDraft(do, draft["id"].(string), 1)
+				b <- result{c, out}
+			} else {
+				go func() { b <- legacy() }()
+				waitForDraftSQL(t, ctx, s, `SELECT count(*)=2 FROM pg_locks WHERE locktype='advisory' AND objid=928472 AND NOT granted`)
+			}
+			if err := barrier.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			get := func(ch chan result) result {
+				select {
+				case r := <-ch:
+					return r
+				case <-ctx.Done():
+					t.Fatal("commit stuck")
+					return result{}
+				}
+			}
+			first, second := get(a), get(b)
+			if first.code != 200 || second.code != 200 {
+				t.Fatalf("codes=%d,%d", first.code, second.code)
+			}
+			id := first.out["items"].([]any)[0].(map[string]any)["task_id"]
+			winner := second.out["task_id"]
+			if competitor == "legacy" {
+				winner = second.out["items"].([]any)[0].(map[string]any)["task_id"]
+			}
+			pc, err := s.m.pg.PlatformChallengeByID(pcID)
+			if err != nil || id != winner || pc.LocalTaskID != int64(id.(float64)) {
+				t.Errorf("writers diverged: legacy=%v winner=%v ledger=%d err=%v", id, winner, pc.LocalTaskID, err)
+			}
+			for table, want := range map[string]int{"tasks": before + 1, "explorations": exps + 1, "task_scope": scopes} {
+				if got := draftCount(t, s, "SELECT count(*) FROM "+table); got != want {
+					t.Errorf("%s=%d want=%d", table, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestRefreshWaitsForDraftLedger(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprint(changed), func(t *testing.T) {
+			s, do := newCTFTestServer(t)
+			key, pcID := seedCommittablePlatformChallenge(t, s)
+			pc, err := s.m.pg.PlatformChallengeByID(pcID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Use the canonical key so refresh targets this exact ledger row.
+			key = db.RemoteKey("ctf2", pc.AccountID, "practice", "g9", "c9")
+			if _, err := s.m.pg.Exec(`UPDATE platform_challenges SET remote_key=$2 WHERE id=$1`, pcID, key); err != nil {
+				t.Fatal(err)
+			}
+			raw := pc.RawPayload
+			var res align.Result
+			if err := json.Unmarshal(pc.Alignment, &res); err != nil {
+				t.Fatal(err)
+			}
+			res.Status = "aligned"
+			res.SuiteMode = pc.SuiteMode
+			res.SubmissionType = pc.SubmissionType
+			_, err = s.m.pg.UpsertPlatformChallenge("ctf2", pc.AccountID, "practice", "g9", platform.Challenge{ID: "c9"}, res, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := validDraftInput()
+			input["platform_remote_key"] = key
+			_, draft := do("POST", "/api/ctf/drafts", input)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			barrier, err := s.m.pg.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer barrier.Rollback()
+			if _, err := barrier.Exec(`SELECT pg_advisory_xact_lock(928473)`); err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.m.pg.Exec(`CREATE FUNCTION refresh_draft_barrier() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN PERFORM pg_advisory_xact_lock(928473); RETURN NEW; END $$;
+				CREATE TRIGGER refresh_draft_barrier BEFORE UPDATE OF challenge_card ON tasks FOR EACH ROW EXECUTE FUNCTION refresh_draft_barrier()`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = s.m.pg.Exec(`DROP FUNCTION refresh_draft_barrier() CASCADE`) })
+			type result struct {
+				code int
+				out  map[string]any
+			}
+			committed := make(chan result, 1)
+			go func() { c, o := commitDraft(do, draft["id"].(string), 1); committed <- result{c, o} }()
+			waitForDraftSQL(t, ctx, s, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=928473 AND NOT granted)`)
+			if changed {
+				raw = []byte(`{"id":"c9","name":"changed"}`)
+			}
+			res.Status = "pending"
+			refreshed := make(chan error, 1)
+			go func() {
+				_, e := s.m.pg.UpsertPlatformChallenge("ctf2", pc.AccountID, "practice", "g9", platform.Challenge{ID: "c9"}, res, raw)
+				refreshed <- e
+			}()
+			waitForDraftSQL(t, ctx, s, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE 'UPDATE platform_challenges%' AND cardinality(pg_blocking_pids(pid))>0)`)
+			if err := barrier.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			var commit result
+			select {
+			case commit = <-committed:
+			case <-ctx.Done():
+				t.Fatal("commit stuck")
+			}
+			select {
+			case err := <-refreshed:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("refresh stuck")
+			}
+			if commit.code != 200 {
+				t.Fatalf("commit=%d", commit.code)
+			}
+			got, err := s.m.pg.PlatformChallengeByID(pcID)
+			wantStatus := "aligned"
+			if changed {
+				wantStatus = "conflict"
+			}
+			if err != nil || got.LocalTaskID != int64(commit.out["task_id"].(float64)) || got.AlignmentStatus != wantStatus || string(got.RawPayload) != string(pc.RawPayload) {
+				t.Fatalf("refresh overwrote committed ledger: task=%d status=%s changedPayload=%v err=%v", got.LocalTaskID, got.AlignmentStatus, string(got.RawPayload) != string(pc.RawPayload), err)
+			}
+		})
+	}
 }
 
 func TestCommitBuildsPlatformTask(t *testing.T) {

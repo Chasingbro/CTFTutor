@@ -897,12 +897,19 @@ func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.Task
 	if err != nil {
 		return nil, err
 	}
+	return m.RegisterCreatedTask(pt), nil
+}
+
+// RegisterCreatedTask 把一个已经落库的任务挂进 manager 的活表，注册路径与
+// CreateTaskWithOptions 完全一致。提供给不在 manager 事务里建的创建路径
+// （目前是草稿原子提交），避免用 LoadExisting 重载全部任务。
+func (m *Manager) RegisterCreatedTask(pt *pgdb.Task) *Task {
 	t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
 	m.mu.Lock()
 	m.tasks[t.ID] = t
 	m.active = t.ID
 	m.mu.Unlock()
-	return t, nil
+	return t
 }
 
 // RenameTaskCategory persists a category name and refreshes every live task DTO
@@ -1394,6 +1401,35 @@ func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) 
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
+			if state.CompletedAt == 0 {
+				state.CompletedAt = time.Now().Unix()
+			}
+		})
+	}
+	m.mu.Unlock()
+	return true, nil
+}
+
+// SetTaskStatusGuardedUnlessLive marks a task done only when no live cli session
+// still holds it. The liveness check runs inside the same UPDATE as the terminal
+// write, so a run that starts between check and write cannot lose the race.
+// won=false with nil error means another terminal state stuck or a listed session
+// is still active.
+func (m *Manager) SetTaskStatusGuardedUnlessLive(id string, liveSessionIDs []int64) (won bool, err error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	won, err = m.pg.SetTerminalStatusGuardedUnlessLive(n, "done", liveSessionIDs)
+	if err != nil || !won {
+		return won, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = "done"
 			if state.CompletedAt == 0 {
 				state.CompletedAt = time.Now().Unix()
 			}

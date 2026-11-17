@@ -239,8 +239,8 @@ func jsonPathGet(obj any, path string) (any, bool) { return tpl.JSONPathGet(obj,
 
 - [ ] **Step 6: 跑 agenthub 全套测试确认零回归**
 
-Run: `go test ./agenthub/... -v 2>&1 | tail -40`
-Expected: 全 PASS，用例数与改动前一致（先记录改动前的 `go test ./agenthub/... -v | grep -c '=== RUN'` 做对照）
+Run: 用 `go list ./agenthub/...` 枚举后按 [逐包 JSON 验证步骤](../architecture.md#验证命令) 逐包 `go test -json -count=1 <单个包>`，保存退出码及测试级 PASS/FAIL/SKIP。
+Expected: 与改动前同法采集的用例计数对照；全 SKIP 不算通过，不以 `=== RUN` 数冒充真实 PASS。
 
 - [ ] **Step 7: Commit**
 
@@ -818,7 +818,7 @@ remoteKey := db.RemoteKey("ctf2", req.AccountID, "practice", req.Ground, cid)
 pc, err := s.m.pg.UpsertPlatformChallenge("ctf2", req.AccountID, "practice", req.Ground, neutral, res, raw)
 ```
 
-Run: `go build ./... && go vet ./... && go test ./platform/... ./db/... ./server/... 2>&1 | tail -30`
+Run: 按 [逐包 JSON 验证步骤](../architecture.md#验证命令) 对本 Task 涉及的包串行 `go test -json -count=1 <单个包>`，保留各包退出码与 PASS/FAIL/SKIP；数据库仅用独立 test/e2e 库。另执行本 Task 要求的 build/vet，失败不得被摘要掩盖。
 Expected: build/vet 干净；测试全 PASS 或按既有规则 skip（DB 用例须有真实 PASS 计数，见 Global Constraints 的假绿陷阱）
 
 - [ ] **Step 7: Commit**
@@ -1139,7 +1139,7 @@ Expected: PASS
 
 - [ ] **Step 6: 全套回归**
 
-Run: `go build ./... && go vet ./... && go test ./platform/... ./agenthub/... ./db/... ./server/... 2>&1 | tail -40`
+Run: 按 [逐包 JSON 验证步骤](../architecture.md#验证命令) 对本 Task 涉及的包串行 `go test -json -count=1 <单个包>`，保留各包退出码与 PASS/FAIL/SKIP；数据库仅用独立 test/e2e 库。另执行本 Task 要求的 build/vet，失败不得被摘要掩盖。
 Expected: 全绿。**P0 验收门**：`server/platform_tools_test.go`、`platform/align`、`platform/gateway`、`platform/credential` 的用例数与 P0 开工前完全一致（用 `go test ./... -v 2>&1 | grep -c '=== RUN'` 前后对照，写进 commit message）。
 
 - [ ] **Step 7: Commit**
@@ -1402,7 +1402,7 @@ type Limits struct {
 
 - [ ] **Step 4: 跑测试确认通过**
 
-Run: `go test ./platform/spec/ -v && go test ./agenthub/... 2>&1 | tail -5`
+Run: 按 [逐包 JSON 验证步骤](../architecture.md#验证命令) 对本 Task 涉及的包串行 `go test -json -count=1 <单个包>`，保留各包退出码与 PASS/FAIL/SKIP；数据库仅用独立 test/e2e 库。另执行本 Task 要求的 build/vet，失败不得被摘要掩盖。
 Expected: spec 全 PASS；agenthub 仍全绿（`ValidateBaseURL` 抽公用后行为不变）
 
 - [ ] **Step 5: Commit**
@@ -2220,7 +2220,7 @@ for _, f := range files {
 
 - [ ] **Step 5: 跑测试确认通过**
 
-Run: `go test ./platform/spec/ -run TestOpenAttachment -v && go build ./... && go test ./server/ -run Platform -v 2>&1 | tail -20`
+Run: 按 [逐包 JSON 验证步骤](../architecture.md#验证命令) 对本 Task 涉及的包串行 `go test -json -count=1 <单个包>`，保留各包退出码与 PASS/FAIL/SKIP；数据库仅用独立 test/e2e 库。另执行本 Task 要求的 build/vet，失败不得被摘要掩盖。
 Expected: PASS
 
 - [ ] **Step 6: Commit**
@@ -2382,7 +2382,7 @@ Expected: PASS
 
 - [ ] **Step 5: 全量跑测试确认通过**
 
-Run: `go test ./platform/... 2>&1 | tail -12 && go vet ./platform/...`
+Run: 按 [逐包 JSON 验证步骤](../architecture.md#验证命令) 对本 Task 涉及的包串行 `go test -json -count=1 <单个包>`，保留各包退出码与 PASS/FAIL/SKIP；数据库仅用独立 test/e2e 库。另执行本 Task 要求的 build/vet，失败不得被摘要掩盖。
 Expected: `platform`、`platform/spec`、`platform/align`、`platform/ctf2adapt`、`platform/gateway`、`platform/credential` 全绿（确认输出里有真实 PASS 计数，不是 `no tests to run`）
 
 - [ ] **Step 6: Commit**
@@ -2875,7 +2875,7 @@ func (s *Server) clientForAdapterKey(key string, ad *db.PlatformAdapter, creds m
 
 - [ ] **Step 7: 跑测试确认通过**
 
-Run: `go build ./... && go test ./server/ -run 'Platform|Adapter' -v 2>&1 | tail -30 && go test ./db/ -run Platform -v 2>&1 | tail -20`
+Run: 按 [逐包 JSON 验证步骤](../architecture.md#验证命令) 对本 Task 涉及的包串行 `go test -json -count=1 <单个包>`，保留各包退出码与 PASS/FAIL/SKIP；数据库仅用独立 test/e2e 库。另执行本 Task 要求的 build/vet，失败不得被摘要掩盖。
 Expected: PASS，且 D2 既有平台用例（`TestPlatform*`）全绿——**这一步是「CTF2 行为零变化」的验收门**
 
 - [ ] **Step 8: Commit**
@@ -3101,7 +3101,7 @@ func registerPlatformAdapterRoutes(mux *http.ServeMux, s *Server) {
 
 - [ ] **Step 4: 跑测试确认通过**
 
-Run: `go build ./... && go test ./server/ -run 'Adapter' -v 2>&1 | tail -30`
+Run: 按 [逐包 JSON 验证步骤](../architecture.md#验证命令) 对本 Task 涉及的包串行 `go test -json -count=1 <单个包>`，保留各包退出码与 PASS/FAIL/SKIP；数据库仅用独立 test/e2e 库。另执行本 Task 要求的 build/vet，失败不得被摘要掩盖。
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -3280,7 +3280,7 @@ func SanitizeDraft(raw []byte) (*Spec, []string, error) {
 
 - [ ] **Step 5: 跑测试确认通过 + Commit**
 
-Run: `go build ./... && go test ./platform/spec/ ./server/ -run 'Sanitize|Suggest' -v 2>&1 | tail -25`
+Run: 按 [逐包 JSON 验证步骤](../architecture.md#验证命令) 对本 Task 涉及的包串行 `go test -json -count=1 <单个包>`，保留各包退出码与 PASS/FAIL/SKIP；数据库仅用独立 test/e2e 库。另执行本 Task 要求的 build/vet，失败不得被摘要掩盖。
 Expected: PASS
 
 ```bash
@@ -3501,7 +3501,7 @@ func TestSnippetRedactsEveryCredentialValue(t *testing.T) {
 
 - [ ] **Step 2: 跑测试**
 
-Run: `go test ./platform/spec/ -run 'TestVars|TestCheckVars' -v && go test ./server/ -run 'Leak|NeverContain|Snippet' -v 2>&1 | tail -20`
+Run: 按 [逐包 JSON 验证步骤](../architecture.md#验证命令) 对本 Task 涉及的包串行 `go test -json -count=1 <单个包>`，保留各包退出码与 PASS/FAIL/SKIP；数据库仅用独立 test/e2e 库。另执行本 Task 要求的 build/vet，失败不得被摘要掩盖。
 Expected: PASS（若 `platform_runs` 已有 URL 列，说明 Task 5/6 走偏了，回去修 schema 而不是改测试）
 
 - [ ] **Step 3: Commit**
@@ -3631,8 +3631,11 @@ Expected: lint 0 error；`AGENTS.md` ≤ 8192 字节；`git status` 里没有意
 
 - [ ] **Step 3: 全量回归**
 
-Run: `go test ./... 2>&1 | tail -25 && cd web && npm run check`
-Expected: 全绿；**输出里必须有真实 PASS 计数**（假绿陷阱：`ARTEX_PG_DSN` 密码错会静默 skip）
+复验以 [architecture 逐包 JSON 验证步骤](../architecture.md#验证命令) 为准：先私下配置独立 test/e2e 库，禁连开发库；用 `go list ./...` 枚举包后串行逐包 `go test -json -count=1 <单个包>`，每包保存真实退出码并统计测试级 PASS/FAIL/SKIP。禁止 `go test ... | tail` 掩盖退出码，不发布原始日志或连接串。
+
+前端从仓库根执行 `npm --prefix web run check`（仅 biome），再单独执行 `node web/node_modules/typescript/bin/tsc --project web/tsconfig.json --noEmit --incremental false`。依赖未安装记 blocked，不自动安装。
+
+Expected: 每个必需门记录 passed/failed/skipped/not_run/blocked；PASS=0、全 SKIP 或缺证据均不算通过。已知失败保留 commit/平台/复现条件，flaky 不改写为 passed；替代验证写明理由。
 
 - [ ] **Step 4: Commit**
 

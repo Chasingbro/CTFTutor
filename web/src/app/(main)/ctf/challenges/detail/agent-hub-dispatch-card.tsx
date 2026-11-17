@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { useRouter } from "next/navigation";
+
 import { Bot, Loader2, Send } from "lucide-react";
 import { toast } from "sonner";
 
@@ -19,7 +21,6 @@ import {
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { http } from "@/lib/api";
-import { useAgentHubStore } from "@/stores/agent-hub/agent-hub-store";
 
 interface AgentHubSessionRow {
   id: number;
@@ -57,7 +58,7 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
   const [connId, setConnId] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [available, setAvailable] = React.useState(true);
-  const openDrawer = useAgentHubStore((st) => st.openDrawer);
+  const router = useRouter();
 
   const load = React.useCallback(async () => {
     if (!visible) return;
@@ -143,9 +144,9 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
                     size="sm"
                     variant="ghost"
                     className="h-6 px-2 text-xs"
-                    onClick={() => openDrawer({ view: "session", connectionId: s.connection_id, sessionId: s.id })}
+                    onClick={() => router.push(`/ctf/challenges/detail?id=${taskId}&tab=execution`)}
                   >
-                    查看
+                    查看执行
                   </Button>
                 </div>
               </div>

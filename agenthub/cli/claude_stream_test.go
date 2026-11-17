@@ -86,6 +86,20 @@ func TestClaudeStreamMessageFormat(t *testing.T) {
 	}
 }
 
+func TestClaudeMessagePreservesMultipleBlocks(t *testing.T) {
+	line := `{"type":"assistant","message":{"content":[{"type":"text","text":"first"},{"type":"tool_use","name":"Read","input":{"path":"example"}},{"type":"text","text":"second"}]}}`
+	ev, ok, err := ParseClaudeLine([]byte(line))
+	if err != nil || !ok {
+		t.Fatalf("parse: %v %v", ok, err)
+	}
+	acc := &TurnAccumulator{}
+	acc.Feed(ev)
+	records := acc.Flush()
+	if len(records) != 1 || records[0].Content != "firstsecond" || len(records[0].ToolEvents) != 1 {
+		t.Fatalf("message lost content blocks: %+v", records)
+	}
+}
+
 func TestClaudeStreamMessageToolUse(t *testing.T) {
 	line := `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__ctftutor__submit_flag","input":{"flag":"flag{x}"}}]}}`
 	ev, ok, err := ParseClaudeLine([]byte(line))

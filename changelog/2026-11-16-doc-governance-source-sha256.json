@@ -1,0 +1,147 @@
+[
+  {
+    "path": "AGENTS.md",
+    "source_sha256": "285e057c4b0009f7dba61a445c19b5258518474071da34b882a78b3411806b34",
+    "bytes": 8188
+  },
+  {
+    "path": "README.md",
+    "source_sha256": "1cf33bb5b111f6c7220846daf4ba8184adf02d483e3a9c15e5da99c0370cf506",
+    "bytes": 6997
+  },
+  {
+    "path": "docs/index.md",
+    "source_sha256": "95580b652e0e6d61094191b6b7f5172f682068ba7cdecd59e535a0acbd57cfae",
+    "bytes": 4369
+  },
+  {
+    "path": "docs/architecture.md",
+    "source_sha256": "c8069ae7fe3aea85542ba30536ab686eda8d9bcc7f99f91b2861fc5e987b60f6",
+    "bytes": 8360
+  },
+  {
+    "path": "docs/deploy.md",
+    "source_sha256": "eafea2afd0a45e6fdad0f9459c02327ab06b7a7a15de42c726be87ecc1310e7e",
+    "bytes": 6419
+  },
+  {
+    "path": "CHANGELOG.md",
+    "source_sha256": "348f7dee6f44dec6b8f04eb987325c0437301527fd0ff6c1b9a89cf10f24c427",
+    "bytes": 17845
+  },
+  {
+    "path": "changelog/README.md",
+    "source_sha256": "4865c5965bf58fc1f0e539722302d95bb30f1111aebdce149ccbd35a98d988ce",
+    "bytes": 905
+  },
+  {
+    "path": "plans/README.md",
+    "source_sha256": "2af8f1c34f3dfe961550f5306691a80e57b8ce4b6c3e7b9e9fbbf38374c0df06",
+    "bytes": 10704
+  },
+  {
+    "path": "plans/012-doc-keeper-agent-workflow.md",
+    "source_sha256": "bb921335de7afa32063899b4ba0aa1b7733b9f5cb42093de7dccf812846707f0",
+    "bytes": 32576
+  },
+  {
+    "path": "tasks/2026-11-15-agent-platform-hub/card.md",
+    "source_sha256": "e0f3995132a5f3f5c96080c96bce19a54002670de5b61c101c921adb0709e667",
+    "bytes": 4268
+  },
+  {
+    "path": "tasks/2026-11-16-agent-orchestration/card.md",
+    "source_sha256": "09a3ad8b2feaa9e87c1c042a6b1a9d85bfd11d7b6827f52972f60a4a71c6e41f",
+    "bytes": 3143
+  },
+  {
+    "path": "tasks/2026-11-16-platform-adapter-framework/card.md",
+    "source_sha256": "ae9f616f78baca8935775da2bbe1f1ef25b369035b2ad33c02c51a2488dc9c93",
+    "bytes": 5085
+  },
+  {
+    "path": "feedback/2026-11-14-ctf2-integration-acceptance.md",
+    "source_sha256": "bbcbee5ed7f432b4a9f5e1f1b4bcea2f462f5572a5bcf65a70da1dcb032fd866",
+    "bytes": 9617
+  },
+  {
+    "path": "feedback/2026-11-16-agent-orchestration.md",
+    "source_sha256": "1ab28ecfea5b7f62d4906edeb9135ea3e12ebda0cad4d4e4c81965c49c2a51cc",
+    "bytes": 1811
+  },
+  {
+    "path": "feedback/2026-11-16-platform-adapter-framework.md",
+    "source_sha256": "b386982071df7be7a75152058ad68f83cfb2f162bec8db0b4e3a2068e00bac5c",
+    "bytes": 2321
+  },
+  {
+    "path": "feedback/2026-11-14-ctf2-integration-acceptance.html",
+    "source_sha256": "231b60c2250a3c67456096453e412dfeec1a070adce0c9aee011db21d3039021",
+    "bytes": 20464
+  },
+  {
+    "path": "feedback/2026-11-16-agent-orchestration.html",
+    "source_sha256": "424897f97be12c34ae656468500cd5801922a43109dc69384b4f48c93fd7fe71",
+    "bytes": 4627
+  },
+  {
+    "path": "feedback/2026-11-16-platform-adapter-framework.html",
+    "source_sha256": "5d9aced1f8b66fc217b8cb5c3c109b18a64846ce1350a4154456ae44bc83f353",
+    "bytes": 5358
+  },
+  {
+    "path": "docs/plans/2026-11-12-ctf-teaching-mode.md",
+    "source_sha256": "4bf1275c00c842cb8582b07311f2ebb188b7415a04926b08b73f11337477130f",
+    "bytes": 43014
+  },
+  {
+    "path": "docs/plans/2026-11-14-ctf2-agent-integration.md",
+    "source_sha256": "3c6ae99ae45eb619344236388f56fa8ac215cfb94c1076f00dbf9a35ee99f877",
+    "bytes": 88789
+  },
+  {
+    "path": "docs/plans/2026-11-15-agent-platform-hub.md",
+    "source_sha256": "55856f466df4a716c4932e78203783da2fb4aa2b1ad5c4f30f8e0f3d803a3159",
+    "bytes": 18358
+  },
+  {
+    "path": "docs/plans/2026-11-16-agent-orchestration-impl.md",
+    "source_sha256": "c22e646c5e3e312486b637e00ba312c5dce7f79e98065f4de0334184c2f05a5b",
+    "bytes": 43270
+  },
+  {
+    "path": "docs/plans/2026-11-16-agent-orchestration.md",
+    "source_sha256": "b3c8c12d7fac86200ce2476d5144c39f3b5c522d38734ae1cb6b853d86745345",
+    "bytes": 23087
+  },
+  {
+    "path": "docs/plans/2026-11-16-de-upstream-self-hosted-image.md",
+    "source_sha256": "8456bc09e9c7d389d69e1528d587f6e9f41b6923fdd6ce0753715215c3510923",
+    "bytes": 40915
+  },
+  {
+    "path": "docs/plans/2026-11-16-platform-adapter-framework-impl.md",
+    "source_sha256": "5707f541715ad4188f36a572bc8b211222259d5a285d137289aeeefa56c8138c",
+    "bytes": 167741
+  },
+  {
+    "path": "docs/plans/2026-11-16-platform-adapter-framework.md",
+    "source_sha256": "fb14efa3a8bed153e7892bcb0d89fa735134c25992347c63bc2749604e6de238",
+    "bytes": 31937
+  },
+  {
+    "path": "docs/plans/2026-11-16-unified-challenge-workspace-impl.md",
+    "source_sha256": "3e27d913171a5e0fd596634d514e0a866e171d7bb54bc26a282cbad63c4a7c4d",
+    "bytes": 24101
+  },
+  {
+    "path": "docs/plans/2026-11-16-unified-challenge-workspace.md",
+    "source_sha256": "0feb36be402664b9bbc3c00ab0f08792c15ed2a75b8936a55e4ff1c906990917",
+    "bytes": 10365
+  },
+  {
+    "path": ".context/PROJECT_STATE.md",
+    "source_sha256": "13c2bc1843a05bc06628b0124a0139d9cbfdbb57f13eedc3fc5d2c7f1a4d1f06",
+    "bytes": 24315
+  }
+]

@@ -1,3 +1,8 @@
+---
+status: done
+acceptance_source: null
+---
+
 # 任务卡：线上 Agent 平台接入枢纽（AgentPlatformHub）
 
 - 日期：2026-11-15
@@ -14,9 +19,11 @@
 
 **可行，且复用率极高。** 加密（`platform/credential`）、熔断+调用流水（`platform/gateway`）、账号 CRUD+探活+脱敏（`server/platform_api.go`）、抽屉/卡片/分步选择器（`ui/sheet` + `import-platform-dialog`）全部有现成模式；新工作集中在 adapter 抽象、dispatcher 状态机、4 张新表与抽屉 UI。预估 P0–P4 共 5–8 个工作日。风险与对策见设计稿 §10。
 
-## 待拍板项（开工前必须确认）
+## 历史设计快照：原开工问题 Q1–Q6
 
-| # | 问题 | 选项与倾向 |
+以下保留 2026-11-15 设计时的问题与倾向，不是当前开工门禁。已实施部分不重复请求开工授权；实现事实不等于用户拍板，未发现用户确认来源，仍保持 `status: done`、`acceptance_source: null`。实现与未决取舍见[当前未决项对账](#当前未决项对账)。
+
+| # | 原问题（历史） | 当时选项与倾向（非用户确认） |
 |---|---|---|
 | Q1 | 卡片载体：全局右侧抽屉（任意页面唤出）还是平台页内改卡片网格？ | **倾向全局抽屉**（派题不跳页），平台页保留管理视图 |
 | Q2 | 可见性：trainee/coach 能否看到卡片与派题？ | **倾向 owner-only 起步**（与 platform accounts 一致），coach 派题留 P4 |
@@ -49,3 +56,18 @@
 - 新表全部 `IF NOT EXISTS`，功能由开关控制，关闭开关即回滚到无此能力的状态。
 - 不改任何现有表结构（不动 platform_accounts 的 CHECK，走独立新表），无存量迁移风险。
 - 前端抽屉为增量入口，不改动既有页面导航。
+
+## 当前未决项对账
+
+技术交付不代表用户 accepted；验收来源尚无，本轮不补造。当前导航/建题入口以[统一工作区设计 §3](../../docs/plans/2026-11-16-unified-challenge-workspace.md#3-信息架构)与[实施计划 Task 12](../../docs/plans/2026-11-16-unified-challenge-workspace-impl.md#task-12智能体管理与导航收口)为准，本卡原入口说明仅是交付快照。
+
+| 原问题 | 已实施事实 / 证据 | 仍未决的产品取舍 |
+|---|---|---|
+| Q1 | 曾交付全局抽屉与管理页，见[交付历史快照](../../changelog/2026-11-16-project-state-snapshot.md)；入口后由统一工作区设计接替 | 历史二选一不再作为开工门禁；无用户偏好确认依据 |
+| Q2 | owner-only 已实施，见 `server/agenthub_api.go` 的 `requireOwner` | 是否开放 coach 派题/可见性仍未决，不因 P4 完成记录视为已开放 |
+| Q3 | `validateAgentHubBaseURL` 对 HTTP/本地/内网端点要求显式标记 | 已实施边界不重复请求授权；无用户拍板记录，不在本轮放宽 |
+| Q4 | `server/agenthub_dispatch.go` 每次派题调用 `CreateAgentSession` 新建会话 | 是否支持向既有会话追加派题仍未决，原“留 P4”不是已完成承诺 |
+| Q5 | 三种 API adapter 已交付，见交付历史快照及设计稿 §3.2 | 不再请求首批范围开工确认；未来协议扩展另行定范围 |
+| Q6 | `server/agenthub_suggest.go` 实际调用 `globalProvider()`，未配置回 503；`server/task_llm.go` 对应函数只取全局 provider | 原 assistant profile 优先方案不等于已实现或已确认；是否采用该优先级仍未决 |
+
+真实外部 API 账号闭环仍未实测；回合 SSE 仍未实现。以上未决项只保留边界，不扩本轮范围。

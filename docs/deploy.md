@@ -1,10 +1,22 @@
 # 部署手册（本机 Docker）
 
-> 状态型文档：记录"怎么部署"。部署现状（容器、版本、端口占用）以
-> [../.context/PROJECT_STATE.md](../.context/PROJECT_STATE.md) 为准。
+> 状态型文档：记录当前脚本的操作方式，不维护活实例清单。全部命令从当前克隆的仓库根执行。
+> 构建、部署、重启、停止和数据销毁均需单独授权；本手册不是执行授权。
+> [去上游计划](plans/2026-11-16-de-upstream-self-hosted-image.md) 尚未反映为当前 compose/镜像实现，不能把计划当已部署事实。
 >
 > **端口提示**：本机若同时运行上游 ARTEX（8787/8788/5173），CTFTutor 的 compose 与服务脚本
 > 使用 9787/9788/5174；容器内监听仍是 8787/8788。
+
+## 本机热更新开发
+
+在 Git Bash 中从仓库根运行 `./dev.sh`。需要本机 Go、Node、前端依赖及可用的 `ctftutor-postgres` 容器；数据库未就绪时脚本退出，不继续启动半套服务。
+
+- 前端固定使用 Webpack dev，避免 Windows 上 Turbopack 的 CSS 子进程初始化失败；不影响静态导出的构建配置。
+- 默认 HTTP / 流量代理 / 前端端口为 `9787` / `9788` / `5174`。可用 `CTF_DEV_HTTP_PORT`、`CTF_DEV_PROXY_PORT`、`CTF_DEV_WEB_PORT` 覆盖；三端口必须不同，禁止使用上游的 `8787` / `8788`。
+- 启动前检查监听端口；冲突时打印端口和 PID，以非零状态退出，不终止占用者。先核实残留进程归属，再关闭旧开发终端重试。
+- 安装 Air 时保留 Go 热重载；没有 Air 时退回 `go run`，Go 修改需手动重启。前端保存触发 HMR。
+- `Ctrl-C` 或 TERM 只清理本次脚本持有的进程树；Git Bash PID 先解析成 Windows PID，避免误杀或残留。任一子进程退出时同时收尾另一侧并保留退出码。
+- 启动后确认三个端口、单个后端进程及 `/api/health`；页面 200 不能代替登录后的功能验收。数据库测试的独立库和 skip 语义见 [architecture.md](architecture.md)，本脚本不改变测试语义。
 
 ## 为什么不用官方镜像
 
@@ -22,10 +34,11 @@ README 顶部已说明：本仓库是最后一个版本的纯源码备份，**Do
 ### 1. 前端静态导出
 
 ```bash
-cd /d/_Project/ARTEX
+# 在当前克隆的仓库根执行；Git Bash 转换为 Docker 可识别的宿主路径
+repo_root="$(pwd -W)"
 
 docker run --rm \
-  -v "D:/_Project/ARTEX:/src" \
+  -v "${repo_root}:/src" \
   -v "artex-web-nm:/src/web/node_modules" \
   -w /src/web node:22-bookworm \
   bash -lc "npm ci --no-audit --no-fund && NEXT_EXPORT=1 npm run build:static"
@@ -39,7 +52,7 @@ docker run --rm \
 mkdir -p server/webui/dist && cp -r web/out/. server/webui/dist/
 
 docker run --rm \
-  -v "D:/_Project/ARTEX:/src" \
+  -v "${repo_root}:/src" \
   -v "artex-gomod:/go/pkg/mod" \
   -v "artex-gocache:/root/.cache/go-build" \
   -w /src \
@@ -83,8 +96,8 @@ compose 会自动叠加该文件，不需要 `-f`。**没有它会去拉失效�
 
 ## 启动后
 
-访问 http://localhost:9787，首次进 `/setup` 设管理员密码。
-登录用户名固定是 `ARTEX`（硬编码于 `server/auth.go:275`），不是邮箱。
+访问 http://localhost:9787，首次进 `/setup` 设置管理员用户名与密码。
+之后用 setup 时设置的用户名登录，不是固定用户名；已有账号沿用其实际用户名。
 
 | 端口 | 用途 | 暴露范围 |
 |---|---|---|
