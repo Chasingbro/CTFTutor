@@ -20,7 +20,9 @@ import type {
   BatchCategoryItem,
   BatchControlItem,
   ChallengeDraft,
+  ChallengeDraftAssistantReply,
   ChallengeDraftInput,
+  ChallengeDraftMessage,
   ChallengeDraftPreview,
   ChatAttachment,
   CommandRecord,
@@ -1554,6 +1556,16 @@ export const api = {
   commitChallengeDraft: (id: string, revision: number) =>
     post<{ task_id: number; replay: boolean; status: string }>(`/ctf/drafts/${encodeURIComponent(id)}/commit`, {
       revision,
+    }),
+  // 填题助手对话：user 与 assistant 消息按 id 升序，越权与不存在统一 404。
+  draftMessages: (id: string) =>
+    get<{ items: ChallengeDraftMessage[] }>(`/ctf/drafts/${encodeURIComponent(id)}/messages`).then((r) => arr(r.items)),
+  // 发一条文字说明；revision>0 时服务端校验版本，过期返回 409（带 status）。
+  sendDraftMessage: (id: string, body: { text: string; revision?: number }) =>
+    post<ChallengeDraftAssistantReply>(`/ctf/drafts/${encodeURIComponent(id)}/messages`, {
+      text: body.text,
+      revision: body.revision ?? 0,
+      image_ids: [],
     }),
 
   // ---- 一键更新 ----

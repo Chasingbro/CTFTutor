@@ -2054,3 +2054,24 @@ export interface ChallengeDraft {
   created_at: string;
   updated_at: string;
 }
+
+// ---- 文字填题助手 ----
+// 助手只回提案；proposed_patch 的键是 ChallengeDraftInput 里可由文字整理的子集。
+export type ChallengeDraftPatchField = "name" | "description" | "goal" | "category" | "difficulty" | "connection_info";
+
+export interface ChallengeDraftMessage {
+  id: number;
+  draft_id: string;
+  role: "user" | "assistant";
+  content: string;
+  created_at: string;
+}
+
+export interface ChallengeDraftAssistantReply {
+  assistant_text: string;
+  questions: string[];
+  proposed_patch: Partial<Record<ChallengeDraftPatchField, string>>;
+  // 模型给出但被服务端白名单丢弃的键名；值不会回传。
+  rejected_fields: string[];
+  revision: number;
+}
