@@ -39,7 +39,8 @@ export interface ChallengeCreateWizardProps {
   /** 调用方已知的草稿版本；与服务端不一致说明草稿被别处改过，会提示并要求重新预览。 */
   initialRevision?: number;
   onSaved: (taskId: string) => void;
-  onDispatched: (sessionId: number) => void;
+  /** 派发成功回调带上 task_id：调用方要跳到题目详情，仅有 session_id 找不到题。 */
+  onDispatched: (taskId: string, sessionId: number) => void;
   onClose: () => void;
 }
 
@@ -222,20 +223,21 @@ export function ChallengeCreateWizard({
   }
 
   async function dispatchAgent() {
-    if (!state.taskId || state.connectionId === null) return;
+    const taskId = state.taskId;
+    if (!taskId || state.connectionId === null) return;
     setBusy("dispatch");
     setError("");
     try {
       const res = await http<{ session_id?: number; error_code?: string }>("/agenthub/dispatch", {
         method: "POST",
-        body: JSON.stringify({ connection_id: state.connectionId, task_id: Number(state.taskId) }),
+        body: JSON.stringify({ connection_id: state.connectionId, task_id: Number(taskId) }),
       });
       if (res.error_code) {
         dispatch({ type: "dispatchFailed", error: res.error_code });
         return;
       }
       dispatch({ type: "dispatchOk" });
-      if (typeof res.session_id === "number") onDispatched(res.session_id);
+      if (typeof res.session_id === "number") onDispatched(taskId, res.session_id);
     } catch (err) {
       // 题目已经保存，这里失败只能重试指派，绝不重提建题。
       dispatch({ type: "dispatchFailed", error: errorText(err, "指派失败") });
