@@ -2074,4 +2074,15 @@ export interface ChallengeDraftAssistantReply {
   // 模型给出但被服务端白名单丢弃的键名；值不会回传。
   rejected_fields: string[];
   revision: number;
+  // 视觉不可用时的降级标记；此时 assistant_text 是固定提示，提案为空。
+  vision_error?: "vision_unavailable";
+}
+
+// 题目截图：服务端只回元数据，磁盘路径不出站；预览走带 Authorization 的 blob 拉取。
+export interface ChallengeDraftImage {
+  id: string;
+  mime: string;
+  size_bytes: number;
+  width: number;
+  height: number;
 }

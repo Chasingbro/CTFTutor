@@ -15,6 +15,7 @@ import { api } from "@/lib/api";
 import type {
   ChallengeDraft,
   ChallengeDraftAssistantReply,
+  ChallengeDraftImage,
   ChallengeDraftInput,
   ChallengeDraftMessage,
   ChallengeDraftPatchField,
@@ -38,10 +39,18 @@ const PATCH_LABELS: Record<ChallengeDraftPatchField, string> = {
   connection_info: "连接信息",
 };
 
-type Busy = "" | "load" | "send" | "apply";
+type Busy = "" | "load" | "send" | "apply" | "upload";
+
+const MAX_DRAFT_IMAGES = 4;
 
 function errorText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
+}
+
+function formatBytes(n: number): string {
+  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
+  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KB`;
+  return `${n} B`;
 }
 
 export interface DraftAssistantProps {
@@ -58,11 +67,13 @@ export interface DraftAssistantProps {
 export function DraftAssistant({ draftId, onDraftChange }: DraftAssistantProps) {
   const [draft, setDraft] = React.useState<ChallengeDraft | null>(null);
   const [messages, setMessages] = React.useState<ChallengeDraftMessage[]>([]);
+  const [images, setImages] = React.useState<ChallengeDraftImage[]>([]);
   const [reply, setReply] = React.useState<ChallengeDraftAssistantReply | null>(null);
   const [text, setText] = React.useState("");
   const [busy, setBusy] = React.useState<Busy>("");
   const [error, setError] = React.useState("");
   const [notice, setNotice] = React.useState("");
+  const [visionNotice, setVisionNotice] = React.useState("");
 
   React.useEffect(() => {
     if (!draftId) return;
@@ -70,13 +81,19 @@ export function DraftAssistant({ draftId, onDraftChange }: DraftAssistantProps) 
     setBusy("load");
     setError("");
     setNotice("");
+    setVisionNotice("");
     setReply(null);
     void (async () => {
       try {
-        const [nextDraft, items] = await Promise.all([api.getChallengeDraft(draftId), api.draftMessages(draftId)]);
+        const [nextDraft, items, imageItems] = await Promise.all([
+          api.getChallengeDraft(draftId),
+          api.draftMessages(draftId),
+          api.draftImages(draftId),
+        ]);
         if (!alive) return;
         setDraft(nextDraft);
         setMessages(items);
+        setImages(imageItems);
       } catch (err) {
         if (alive) setError(errorText(err, "读取草稿失败"));
       } finally {
@@ -96,18 +113,82 @@ export function DraftAssistant({ draftId, onDraftChange }: DraftAssistantProps) 
     setBusy("send");
     setError("");
     setNotice("");
+    setVisionNotice("");
     try {
       // 带上 revision：别处改过草稿时后端直接 409，避免把旧提案套到新内容上。
-      const next = await api.sendDraftMessage(draftId, { text: body, revision: draft.revision });
+      // 草稿上的截图随本条消息一起送去识别，识别结果只作本轮证据。
+      const next = await api.sendDraftMessage(draftId, {
+        text: body,
+        revision: draft.revision,
+        imageIds: images.map((img) => img.id),
+      });
       const [items, latest] = await Promise.all([api.draftMessages(draftId), api.getChallengeDraft(draftId)]);
       setMessages(items);
       setDraft(latest);
       setReply(next);
       setText("");
+      if (next.vision_error) {
+        setVisionNotice(next.assistant_text || "无法自动读取图片，请手动补充题目信息，图片已保留");
+      }
     } catch (err) {
       setError(errorText(err, "发送失败"));
     } finally {
       setBusy("");
+    }
+  }
+
+  async function uploadImages(files: FileList | null) {
+    if (!draft || blocked || !files || files.length === 0) return;
+    setBusy("upload");
+    setError("");
+    setNotice("");
+    setVisionNotice("");
+    let latestRevision = draft.revision;
+    try {
+      for (const file of Array.from(files)) {
+        const uploaded = await api.uploadDraftImage(draft.id, file);
+        latestRevision = uploaded.revision;
+      }
+      const next = { ...draft, revision: latestRevision };
+      setDraft(next);
+      setImages(await api.draftImages(draft.id));
+      onDraftChange?.(next);
+    } catch (err) {
+      setError(errorText(err, "上传图片失败"));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function removeImage(imageId: string) {
+    if (!draft || blocked) return;
+    setBusy("upload");
+    setError("");
+    setNotice("");
+    setVisionNotice("");
+    try {
+      const { revision } = await api.deleteDraftImage(draft.id, imageId);
+      const next = { ...draft, revision };
+      setDraft(next);
+      setImages((prev) => prev.filter((img) => img.id !== imageId));
+      onDraftChange?.(next);
+    } catch (err) {
+      setError(errorText(err, "删除图片失败"));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function previewImage(imageId: string) {
+    if (!draft) return;
+    try {
+      const blob = await api.draftImageBlob(draft.id, imageId);
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      // 新窗口自己持有该 URL，稍后再回收，避免用户还没加载完就被撤销。
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      setError(errorText(err, "读取图片失败"));
     }
   }
 
@@ -153,6 +234,12 @@ export function DraftAssistant({ draftId, onDraftChange }: DraftAssistantProps) 
           <Alert>
             <AlertTitle>已完成</AlertTitle>
             <AlertDescription>{notice}</AlertDescription>
+          </Alert>
+        ) : null}
+        {visionNotice ? (
+          <Alert>
+            <AlertTitle>图片未能自动识别</AlertTitle>
+            <AlertDescription>{visionNotice}</AlertDescription>
           </Alert>
         ) : null}
 
@@ -210,6 +297,51 @@ export function DraftAssistant({ draftId, onDraftChange }: DraftAssistantProps) 
             <AlertDescription>助手回复里的这些键不在白名单内，已丢弃：{rejected.join(", ")}</AlertDescription>
           </Alert>
         ) : null}
+
+        <div className="space-y-2 rounded-lg border p-3">
+          <p className="font-medium text-sm">
+            题目截图（{images.length}/{MAX_DRAFT_IMAGES}）
+          </p>
+          <p className="text-muted-foreground text-xs">
+            仅支持 PNG / JPEG，单张不超过 8MiB；发送消息时会随本轮一起识别。
+          </p>
+          {images.length > 0 ? (
+            <ul className="space-y-1 text-sm">
+              {images.map((img, index) => (
+                <li className="flex flex-wrap items-center gap-2" key={img.id}>
+                  <span className="text-muted-foreground">图片 {index + 1}</span>
+                  <span>
+                    {img.width}×{img.height}
+                  </span>
+                  <span className="text-muted-foreground">{formatBytes(img.size_bytes)}</span>
+                  <Button onClick={() => void previewImage(img.id)} size="sm" type="button" variant="outline">
+                    预览
+                  </Button>
+                  <Button
+                    disabled={blocked}
+                    onClick={() => void removeImage(img.id)}
+                    size="sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    删除
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <input
+            accept="image/png,image/jpeg"
+            className="block w-full text-sm file:mr-2 file:rounded-md file:border file:px-2 file:py-1"
+            disabled={!draft || blocked || images.length >= MAX_DRAFT_IMAGES}
+            multiple
+            onChange={(e) => {
+              void uploadImages(e.target.files);
+              e.target.value = "";
+            }}
+            type="file"
+          />
+        </div>
 
         <Textarea
           disabled={!draft || blocked}

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -193,16 +195,133 @@ func TestChallengeDraftAssistant503WithoutLLM(t *testing.T) {
 	}
 }
 
-func TestChallengeDraftAssistantRejectsImages(t *testing.T) {
+func TestChallengeDraftAssistantRejectsTooManyImages(t *testing.T) {
 	_, do := newCTFTestServer(t)
 	id := createAssistantTestDraft(t, do)
 	code, out := do("POST", "/api/ctf/drafts/"+id+"/messages", map[string]any{
-		"text": "看这张图", "image_ids": []string{"img_1"},
+		"text": "看这些图", "image_ids": []string{"a", "b", "c", "d", "e"},
 	})
 	if code != 400 {
-		t.Fatalf("图片通道未启用应 400, got %d %v", code, out)
+		t.Fatalf("超过 4 张应 400, got %d %v", code, out)
 	}
-	if msg, _ := out["error"].(string); !strings.Contains(msg, "图片通道尚未启用") {
-		t.Fatalf("错误文案不符: %v", out)
+}
+
+// newDraftVisionAssistantFake 起一个既能识图又能聊天整理的假服务：带 image_url 的
+// 请求回识图文本，其余请求回助手 JSON。每次请求体都记下来供断言。
+func newDraftVisionAssistantFake(t *testing.T, assistantReply string) (*visionCapture, string) {
+	t.Helper()
+	cap := &visionCapture{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		cap.mu.Lock()
+		cap.requests = append(cap.requests, visionRequest{path: r.URL.Path, body: string(raw)})
+		cap.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if bytes.Contains(raw, []byte(`"image_url"`)) {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"题面要点：回显源码"}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":` + mustJSONString(assistantReply) + `}}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	return cap, srv.URL
+}
+
+func TestChallengeDraftAssistantFeedsVisionTextToModel(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	cap, baseURL := newDraftVisionAssistantFake(t, `{"assistant_text":"已整理图片里的题面",
+		"questions":[],"proposed_patch":{"description":"页面回显输入内容"}}`)
+	applyDraftAssistantLLM(t, s, baseURL)
+
+	id := createAssistantTestDraft(t, do)
+	tok := draftOwnerToken(t, s)
+	code, up := uploadDraftImage(t, s, tok, id, "tiny.png", encodeTestPNG(t, 1, 1))
+	if code != 200 {
+		t.Fatalf("upload = %d %v", code, up)
+	}
+	img, _ := up["image"].(map[string]any)
+	imageID, _ := img["id"].(string)
+	revision, _ := up["revision"].(float64)
+
+	code, out := do("POST", "/api/ctf/drafts/"+id+"/messages", map[string]any{
+		"text": "题面在这张截图里", "revision": int64(revision), "image_ids": []string{imageID},
+	})
+	if code != 200 {
+		t.Fatalf("send with image = %d %v", code, out)
+	}
+	if out["assistant_text"] != "已整理图片里的题面" {
+		t.Fatalf("assistant_text = %v", out["assistant_text"])
+	}
+	if _, hasErr := out["vision_error"]; hasErr {
+		t.Fatalf("识图成功不应带 vision_error: %v", out)
+	}
+
+	reqs := cap.all()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 视觉+文本各一次", len(reqs))
+	}
+	if !strings.Contains(reqs[0].body, "data:image/png;base64,") {
+		t.Fatalf("第一次请求应是识图: %s", reqs[0].body)
+	}
+	modelReq := reqs[1].body
+	if !strings.Contains(modelReq, "【图片识别结果】") || !strings.Contains(modelReq, "题面要点：回显源码") {
+		t.Fatalf("文本模型请求缺少图片识别结果: %s", modelReq)
+	}
+
+	// 识别文本只作本轮证据，不写进草稿 input，也不推进 revision。
+	_, got := do("GET", "/api/ctf/drafts/"+id, nil)
+	input, _ := got["input"].(map[string]any)
+	if input["description"] != "原始题面" {
+		t.Fatalf("识图结果被写进草稿: %v", input)
+	}
+	if rev, _ := got["revision"].(float64); int64(rev) != int64(revision) {
+		t.Fatalf("识图改动了 revision: %v → %v", revision, got["revision"])
+	}
+}
+
+func TestChallengeDraftAssistantVisionDegradesWithoutLLM(t *testing.T) {
+	s, do := newCTFTestServer(t) // 测试 server 不配 LLM
+	id := createAssistantTestDraft(t, do)
+	tok := draftOwnerToken(t, s)
+	code, up := uploadDraftImage(t, s, tok, id, "tiny.png", encodeTestPNG(t, 1, 1))
+	if code != 200 {
+		t.Fatalf("upload = %d %v", code, up)
+	}
+	img, _ := up["image"].(map[string]any)
+	imageID, _ := img["id"].(string)
+	revision, _ := up["revision"].(float64)
+
+	code, out := do("POST", "/api/ctf/drafts/"+id+"/messages", map[string]any{
+		"text": "看这张图", "revision": int64(revision), "image_ids": []string{imageID},
+	})
+	if code != 200 {
+		t.Fatalf("视觉不可用应降级成 200, got %d %v", code, out)
+	}
+	if out["vision_error"] != "vision_unavailable" {
+		t.Fatalf("vision_error = %v", out["vision_error"])
+	}
+	if msg, _ := out["assistant_text"].(string); !strings.Contains(msg, "无法自动读取图片") {
+		t.Fatalf("降级文案不符: %v", out["assistant_text"])
+	}
+	if patch, _ := out["proposed_patch"].(map[string]any); len(patch) != 0 {
+		t.Fatalf("降级不应给提案: %v", patch)
+	}
+	if rev, _ := out["revision"].(float64); int64(rev) != int64(revision) {
+		t.Fatalf("降级不应改 revision: %v → %v", revision, out["revision"])
+	}
+
+	// 草稿本体不动，对话里保留「我 + 助手」这条降级记录。
+	_, got := do("GET", "/api/ctf/drafts/"+id, nil)
+	if input, _ := got["input"].(map[string]any); input["name"] != "原始题名" {
+		t.Fatalf("降级路径改动了草稿: %v", got["input"])
+	}
+	_, msgs := do("GET", "/api/ctf/drafts/"+id+"/messages", nil)
+	if items, _ := msgs["items"].([]any); len(items) != 2 {
+		t.Fatalf("降级对话应有 user+assistant 两条: %v", items)
+	}
+
+	// 图片仍在，可直接重试或手动补充。
+	if rec := rawDraftRequest(t, s, tok, "GET", "/api/ctf/drafts/"+id+"/images/"+imageID, nil, ""); rec.Code != 200 {
+		t.Fatalf("降级后图片应保留, GET = %d", rec.Code)
 	}
 }

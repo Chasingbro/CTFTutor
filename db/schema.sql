@@ -2075,3 +2075,16 @@ CREATE TABLE IF NOT EXISTS challenge_draft_messages (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_challenge_draft_messages_draft ON challenge_draft_messages(draft_id, id);
+
+-- 填题图片：只存元数据与服务端相对路径，二进制落在 dataDir/challenge-drafts/<draft>/。
+CREATE TABLE IF NOT EXISTS challenge_draft_images (
+    id          TEXT PRIMARY KEY,
+    draft_id    TEXT NOT NULL REFERENCES challenge_drafts(id) ON DELETE CASCADE,
+    mime        TEXT NOT NULL,
+    size_bytes  BIGINT NOT NULL,
+    width       INT NOT NULL,
+    height      INT NOT NULL,
+    stored_path TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_challenge_draft_images_draft ON challenge_draft_images(draft_id, created_at);

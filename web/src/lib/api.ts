@@ -21,6 +21,7 @@ import type {
   BatchControlItem,
   ChallengeDraft,
   ChallengeDraftAssistantReply,
+  ChallengeDraftImage,
   ChallengeDraftInput,
   ChallengeDraftMessage,
   ChallengeDraftPreview,
@@ -1374,9 +1375,9 @@ export const api = {
     get<{ diagnosis: CtfDiagnosis }>(`/tasks/${taskId}/diagnosis`).then((r) => r.diagnosis),
   // 仅对规则无法归类的卡点做一次 LLM 复核；输出不落库、不进 CCI。
   reviewDiagnosis: (taskId: string) =>
-    post<{ reviewed: boolean; diagnosis: CtfDiagnosis; base: CtfDiagnosis }>(
-      `/tasks/${taskId}/diagnosis/review`,
-    ).then((r) => r.diagnosis),
+    post<{ reviewed: boolean; diagnosis: CtfDiagnosis; base: CtfDiagnosis }>(`/tasks/${taskId}/diagnosis/review`).then(
+      (r) => r.diagnosis,
+    ),
   taskReviewReport: (taskId: string) =>
     get<{ markdown: string; score: CtfScoreBreakdown }>(`/tasks/${taskId}/review-report`),
   taskWriteup: (taskId: string) => get<{ markdown: string; mode: string }>(`/tasks/${taskId}/writeup`),
@@ -1561,12 +1562,41 @@ export const api = {
   draftMessages: (id: string) =>
     get<{ items: ChallengeDraftMessage[] }>(`/ctf/drafts/${encodeURIComponent(id)}/messages`).then((r) => arr(r.items)),
   // 发一条文字说明；revision>0 时服务端校验版本，过期返回 409（带 status）。
-  sendDraftMessage: (id: string, body: { text: string; revision?: number }) =>
+  sendDraftMessage: (id: string, body: { text: string; revision?: number; imageIds?: string[] }) =>
     post<ChallengeDraftAssistantReply>(`/ctf/drafts/${encodeURIComponent(id)}/messages`, {
       text: body.text,
       revision: body.revision ?? 0,
-      image_ids: [],
+      image_ids: body.imageIds ?? [],
     }),
+  // 题目截图：上传/删除都会推进草稿 revision，调用方要同步自己的草稿副本。
+  draftImages: (id: string) =>
+    get<{ items: ChallengeDraftImage[] }>(`/ctf/drafts/${encodeURIComponent(id)}/images`).then((r) => arr(r.items)),
+  uploadDraftImage: async (id: string, file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    const token = getToken();
+    const r = await fetch(`/api/ctf/drafts/${encodeURIComponent(id)}/images`, {
+      method: "POST",
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: fd,
+    });
+    if (!r.ok) {
+      const body = (await r.json().catch(() => ({ error: `上传失败(${r.status})` }))) as { error?: string };
+      throw new Error(body.error ?? `上传失败(${r.status})`);
+    }
+    return r.json() as Promise<{ image: ChallengeDraftImage; revision: number }>;
+  },
+  deleteDraftImage: (id: string, imageId: string) =>
+    del<{ revision: number }>(`/ctf/drafts/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}`),
+  // <img> 带不了 Authorization，预览先用带头的 fetch 取 blob 再转 object URL。
+  draftImageBlob: async (id: string, imageId: string) => {
+    const token = getToken();
+    const r = await fetch(`/api/ctf/drafts/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) throw new Error(`读取图片失败(${r.status})`);
+    return r.blob();
+  },
 
   // ---- 一键更新 ----
   // 检查以后端为准：下载是后端做的，浏览器能连 GitHub 而服务器连不上的情况很常见

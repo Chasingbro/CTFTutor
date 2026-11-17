@@ -186,6 +186,8 @@ func writeDraftStoreErr(w http.ResponseWriter, err error) {
 		writeErr(w, 409, "草稿版本已过期，请重新读取后再提交")
 	case errors.Is(err, db.ErrDraftCommitted):
 		writeErr(w, 409, "草稿已建题，不能再修改")
+	case errors.Is(err, db.ErrDraftImageNotFound):
+		writeErr(w, 404, "图片不存在")
 	default:
 		writeErr(w, 500, "草稿读写失败: "+err.Error())
 	}
@@ -408,4 +410,8 @@ func (s *Server) registerChallengeDraftRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ctf/drafts/{id}/commit", s.commitChallengeDraft)
 	mux.HandleFunc("GET /api/ctf/drafts/{id}/messages", s.listChallengeDraftMessages)
 	mux.HandleFunc("POST /api/ctf/drafts/{id}/messages", s.sendChallengeDraftMessage)
+	mux.HandleFunc("POST /api/ctf/drafts/{id}/images", s.uploadChallengeDraftImage)
+	mux.HandleFunc("GET /api/ctf/drafts/{id}/images", s.listChallengeDraftImages)
+	mux.HandleFunc("GET /api/ctf/drafts/{id}/images/{image_id}", s.getChallengeDraftImage)
+	mux.HandleFunc("DELETE /api/ctf/drafts/{id}/images/{image_id}", s.deleteChallengeDraftImage)
 }

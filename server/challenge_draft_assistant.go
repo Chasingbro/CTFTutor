@@ -23,11 +23,15 @@ const (
 	draftAssistantTextMaxRunes = 4000
 	draftAssistantHistoryLimit = 20
 	draftAssistantMaxTokens    = 1200
+	// draftVisionUnavailableNotice 是视觉不可用时回给用户的固定提示：图片保留，
+	// 用户手动补信息，整条发言仍然成功。
+	draftVisionUnavailableNotice = "无法自动读取图片，请手动补充题目信息，图片已保留"
 )
 
 const draftAssistantSystemPrompt = `你是题目信息整理助手。只根据用户提供的信息和图片说明整理题目草稿；缺失字段就提问；绝不执行任务、绝不读取本机文件/URL、绝不索要凭据或平台 token。只输出 JSON：
 {"assistant_text":"...", "questions":["..."], "proposed_patch":{"name":"","description":"","goal":"","category":"","difficulty":"","connection_info":""}}
-proposed_patch 只许出现这些键；不确定的字段不要输出。没有合适内容时 proposed_patch 为 {}。`
+proposed_patch 只许出现这些键；不确定的字段不要输出。没有合适内容时 proposed_patch 为 {}。
+消息里的「图片识别结果」只是证据：只有图片中明确写出的信息才可填入字段，看不清或没写到的字段保持为空，不要推测。`
 
 // draftAssistantPatchFields 是 proposed_patch 的唯一合法键集合；其它键一律拒绝。
 var draftAssistantPatchFields = map[string]bool{
@@ -115,6 +119,20 @@ func draftAssistantHistory(rows []db.ChallengeDraftMessage, limit int) []llm.Mes
 	return out
 }
 
+// persistDraftAssistantTurn 在视觉降级路径记下用户发言与固定提示，失败时写错误
+// 响应并返回 false。
+func (s *Server) persistDraftAssistantTurn(w http.ResponseWriter, draftID string, ownerID int64, userText, assistantText string) bool {
+	if _, err := s.m.pg.AddChallengeDraftMessage(draftID, ownerID, "user", userText); err != nil {
+		writeDraftStoreErr(w, err)
+		return false
+	}
+	if _, err := s.m.pg.AddChallengeDraftMessage(draftID, ownerID, "assistant", assistantText); err != nil {
+		writeDraftStoreErr(w, err)
+		return false
+	}
+	return true
+}
+
 // GET /api/ctf/drafts/{id}/messages — 只有 owner 能读自己草稿的对话。
 func (s *Server) listChallengeDraftMessages(w http.ResponseWriter, r *http.Request) {
 	v, ok := viewerFrom(r)
@@ -160,11 +178,6 @@ func (s *Server) sendChallengeDraftMessage(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 400, "text 不能超过 4000 个字符")
 		return
 	}
-	// 图片通道由后续任务接入；现在显式拒绝，避免把未实现的输入当成文字处理。
-	if len(req.ImageIDs) > 0 {
-		writeErr(w, 400, "图片通道尚未启用")
-		return
-	}
 
 	id := r.PathValue("id")
 	draft, err := s.m.pg.ChallengeDraftForOwner(id, v.ID)
@@ -175,6 +188,40 @@ func (s *Server) sendChallengeDraftMessage(w http.ResponseWriter, r *http.Reques
 	if req.Revision > 0 && draft.Revision != req.Revision {
 		writeErr(w, 409, "草稿版本已过期，请重新读取后再发送")
 		return
+	}
+
+	// 图片走视觉适配层，识别文本只作为文本模型的证据拼进本次请求，不写进草稿
+	// 也不落库。视觉不可用时降级成固定提示，不让整次发言失败。
+	visionText := ""
+	var verr error
+	if len(req.ImageIDs) > 0 {
+		if len(req.ImageIDs) > draftImageMaxPerDraft {
+			writeErr(w, 400, "一次最多识别 4 张图片")
+			return
+		}
+		visionText, verr = s.DescribeDraftImages(r.Context(), id, v.ID, req.ImageIDs)
+		switch {
+		case verr == nil:
+		case errors.Is(verr, errVisionUnavailable):
+			if !s.persistDraftAssistantTurn(w, id, v.ID, text, draftVisionUnavailableNotice) {
+				return
+			}
+			writeJSON(w, 200, map[string]any{
+				"assistant_text":  draftVisionUnavailableNotice,
+				"questions":       []string{},
+				"proposed_patch":  map[string]string{},
+				"rejected_fields": []string{},
+				"vision_error":    "vision_unavailable",
+				"revision":        draft.Revision,
+			})
+			return
+		case errors.Is(verr, db.ErrDraftImageNotFound):
+			writeErr(w, 404, "图片不存在")
+			return
+		default:
+			writeErr(w, 502, "图片识别失败，请稍后重试或手动补充题目信息")
+			return
+		}
 	}
 
 	// 用户发言先落库：LLM 挂掉时也能看到自己说过什么，重试不必重打。
@@ -194,9 +241,17 @@ func (s *Server) sendChallengeDraftMessage(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 500, "读取草稿对话失败: "+err.Error())
 		return
 	}
+	msgs := draftAssistantHistory(history, draftAssistantHistoryLimit)
+	if visionText != "" && len(msgs) > 0 {
+		// 把识别结果并入本条用户发言，模型看到的是同一轮的「图片 + 文字」。
+		msgs[len(msgs)-1] = llm.Message{
+			Role:    msgs[len(msgs)-1].Role,
+			Content: []llm.ContentBlock{llm.TextBlock("【图片识别结果】\n" + visionText + "\n\n" + text)},
+		}
+	}
 	msg, _, _, err := prov.Complete(r.Context(), llm.CompletionRequest{
 		System:    []string{draftAssistantSystemPrompt},
-		Messages:  draftAssistantHistory(history, draftAssistantHistoryLimit),
+		Messages:  msgs,
 		MaxTokens: draftAssistantMaxTokens,
 	})
 	if err != nil {
