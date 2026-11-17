@@ -173,7 +173,9 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep the status-based fallback for empty or non-JSON error responses.
     }
-    const err = new Error(message) as Error & { issues?: string[] };
+    const err = new Error(message) as Error & { issues?: string[]; status?: number };
+    // 调用方需要区分 409（版本过期/已建题）与其它失败，这里带上状态码。
+    err.status = r.status;
     if (issues?.length) err.issues = issues;
     throw err;
   }
@@ -1548,6 +1550,11 @@ export const api = {
   ) => put<ChallengeDraft>(`/ctf/drafts/${encodeURIComponent(id)}`, body),
   previewChallengeDraft: (id: string, revision: number) =>
     post<ChallengeDraftPreview>(`/ctf/drafts/${encodeURIComponent(id)}/preview`, { revision }),
+  // 幂等建题：成功只返回 task_id，不派发；重复提交同一 revision 会 replay 同一个任务。
+  commitChallengeDraft: (id: string, revision: number) =>
+    post<{ task_id: number; replay: boolean; status: string }>(`/ctf/drafts/${encodeURIComponent(id)}/commit`, {
+      revision,
+    }),
 
   // ---- 一键更新 ----
   // 检查以后端为准：下载是后端做的，浏览器能连 GitHub 而服务器连不上的情况很常见
