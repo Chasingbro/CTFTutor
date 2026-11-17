@@ -1,5 +1,9 @@
 # 统一题库工作区与填题助手 Implementation Plan
 
+> 实施状态（2026-11-17）：Task 1–12 已实现并提交于 `feat/unified-challenge-workspace`；Task 13 验收部分完成。
+> 已完成证据：server 全量 279s 0 FAIL（隔离库 artex_test_ws13）；db/草稿/助手/图片定向用例 PASS；tsc、biome（改动文件）、`NEXT_EXPORT=1 next build` 通过；Webpack 开发服务器浏览器实测：侧栏收敛（题库/填题助手/智能体/知识库 + 设置）、单一“新建题目”入口、`/ctf/challenges/new` 三来源页签、下一步进入智能体步、`/ctf/assistant` 可打开。
+> 未完成：T9/T10 真机视觉（无可用视觉 LLM 与图片样本）、真实平台四路径 e2e（平台账号 token 过期）、1440/1024/390 三档完整浏览器回归（Docker/Next Turbopack 在本机不稳，验收用 Webpack 代替）、文档同步中的 CHANGELOG/任务卡状态仍待用户验收后落定。
+
 > **For agentic workers:** 按任务实施并分别审查需求与代码质量。使用 superpowers:subagent-driven-development 或 superpowers:executing-plans；不得将本计划文件的存在视为执行、提交或发布授权。
 
 **Goal:** 将手填、文字/图片会话草稿、平台拉题接入同一个建题流程，题目详情统一展示执行记录；智能体页只管理连接，隐藏无关渗透导航。
