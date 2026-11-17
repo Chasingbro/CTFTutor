@@ -361,3 +361,55 @@ func TestChallengeDraftCommitPlatformLedger(t *testing.T) {
 		t.Fatalf("coach platform commit = %d %v, want 403", code, out)
 	}
 }
+
+// 两份不同草稿并发提交同一平台题：只允许认领一次，另一份撤掉自建任务并重放。
+func TestChallengeDraftCommitPlatformClaimRace(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	key, pcID := seedCommittablePlatformChallenge(t, s)
+	input := validDraftInput()
+	input["platform_remote_key"] = key
+	_, a := do("POST", "/api/ctf/drafts", input)
+	_, b := do("POST", "/api/ctf/drafts", input)
+	idA, _ := a["id"].(string)
+	idB, _ := b["id"].(string)
+	tasksBefore := draftCount(t, s, "SELECT count(*) FROM tasks")
+
+	type res struct {
+		code int
+		id   int64
+	}
+	results := make(chan res, 2)
+	for _, id := range []string{idA, idB} {
+		go func(draftID string) {
+			code, out := commitDraft(do, draftID, 1)
+			var tid int64
+			if v, ok := out["task_id"].(float64); ok {
+				tid = int64(v)
+			}
+			results <- res{code, tid}
+		}(id)
+	}
+	first, second := <-results, <-results
+	if first.code != 200 || second.code != 200 {
+		t.Fatalf("both commits should succeed: %+v %+v", first, second)
+	}
+	if first.id != second.id || first.id == 0 {
+		t.Fatalf("race must converge on one task: %+v %+v", first, second)
+	}
+	if got := draftCount(t, s, "SELECT count(*) FROM tasks"); got != tasksBefore+1 {
+		t.Fatalf("race created %d tasks, want 1", got-tasksBefore)
+	}
+	var linked int64
+	if err := s.m.pg.QueryRow("SELECT COALESCE(local_task_id,0) FROM platform_challenges WHERE id=$1", pcID).Scan(&linked); err != nil {
+		t.Fatal(err)
+	}
+	if linked != first.id {
+		t.Fatalf("ledger task = %d, want %d", linked, first.id)
+	}
+	for _, id := range []string{idA, idB} {
+		d, err := s.m.pg.ChallengeDraftForOwner(id, 1)
+		if err != nil || d.TaskID == nil || *d.TaskID != first.id {
+			t.Fatalf("draft %s not frozen on shared task: %+v err=%v", id, d.TaskID, err)
+		}
+	}
+}

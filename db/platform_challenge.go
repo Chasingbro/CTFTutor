@@ -158,6 +158,18 @@ func (d *DB) LinkPlatformChallengeTask(pcID, taskID int64) error {
 	return err
 }
 
+// ClaimPlatformChallengeTask 只在账本尚未关联任务时写入并返回 true；
+// 并发提交同一平台题的多个草稿只有一方认领成功。
+func (d *DB) ClaimPlatformChallengeTask(pcID, taskID int64) (bool, error) {
+	res, err := d.Exec(`UPDATE platform_challenges SET local_task_id=$2
+		WHERE id=$1 AND (local_task_id IS NULL OR local_task_id=0)`, pcID, taskID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // PlatformChallengeByTask 按本地任务反查账本（仅未软删的映射有意义）。
 func (d *DB) PlatformChallengeByTask(taskID int64) (PlatformChallenge, bool, error) {
 	pc, err := d.scanPlatformChallenge(d.QueryRow(`SELECT id, account_id, practice_ground_id, challenge_id, remote_key,

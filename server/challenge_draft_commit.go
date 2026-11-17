@@ -191,9 +191,20 @@ func (s *Server) CommitChallengeDraft(ctx context.Context, draftID string, owner
 		}
 	}
 	if platform != nil {
-		if err := s.m.pg.LinkPlatformChallengeTask(platform.ID, taskID); err != nil {
+		claimed, cerr := s.m.pg.ClaimPlatformChallengeTask(platform.ID, taskID)
+		if cerr != nil {
 			rollback()
-			return 0, false, fmt.Errorf("更新平台账本失败: %w", err)
+			return 0, false, fmt.Errorf("更新平台账本失败: %w", cerr)
+		}
+		if !claimed {
+			// 另一份草稿先认领了同一平台题：撤掉刚建的任务，改为重放对方任务。
+			rollback()
+			cur, rerr := s.m.pg.PlatformChallengeByID(platform.ID)
+			if rerr == nil && cur.LocalTaskID > 0 {
+				_ = s.m.pg.SetChallengeDraftTask(draft.ID, ownerID, cur.LocalTaskID)
+				return cur.LocalTaskID, true, nil
+			}
+			return 0, false, fmt.Errorf("平台题关联竞争失败，请重试")
 		}
 	}
 	if err := s.m.pg.SetChallengeDraftTask(draft.ID, ownerID, taskID); err != nil {
