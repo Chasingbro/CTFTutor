@@ -168,10 +168,14 @@
 
 ## 13. 技术证据摘要（非用户验收）
 
-以下为本轮实现者/验证者交接证据，不是文档写者重跑产品测试；上文用户项目保持未勾选，不授予accepted。当前验收对象是整合分支 `integration/doc-governance-unified-workspace`；第1节原功能分支栏是旧目标模板，实际版本以此处来源边界为准：主基线 `2b4957f` + 功能 `3cb2401` + uncommitted overlay，最终commit尚不存在。
+以下为实现者/验证者交接证据，不是文档写者重跑产品测试；上文用户项目保持未勾选，不授予accepted。当前验收对象是整合分支 `integration/doc-governance-unified-workspace`；第1节原功能分支栏是旧目标模板。整合已保存、未合master，提交与树的唯一证据见 [治理记录](2026-11-16-doc-governance.md#2026-11-17-整合保存与验证交接)。下列局部通过保留其来源与范围，不代表最终冻结suite通过。
 
 - **提交原子性与冻结**：`server/challenge_draft_commit.go`、`server/challenge_draft_commit_test.go`、`db/challenge_drafts.go`、`db/challenge_drafts_test.go`四文件修复；task/exploration/card/checkpoints/ledger/freeze同tx，并使用revision锁。真实RED中普通/平台路径均出现commit200后update200，预期409的两个子用例FAIL；修复后db10 + server40 = 50 PASS / 0 FAIL / 0 SKIP，关键4用例5轮累计45 PASS / 0 FAIL。
 - **视觉redirect**：`server/draft_vision.go`与对应测试修复 `postDraftVision` 禁止redirect。OpenAI/Anthropic × 301/302/303/307/308共10场景，RED均为重定向目标1请求，GREEN均为目标0请求；race通过，主代理独立复验也通过。CTF平台gateway的AccountID/run审计边界不适用于LLM provider，因此未扩大LLM改造；redirect真实缺陷单独修复。
 - **格式与静态门**：仅 `web/src/lib/draft-sse.ts`、`web/src/lib/draft-sse.test.mjs` 做CRLF→LF；7 tests与tsc通过。此前changed Biome 2 errors已消除；全仓既有227 errors仍在，不宣称全绿。
 - **覆盖边界**：本地mock技术通过不等于真实外部四路径通过；真实外部路径未授权，不执行或代勾。原功能实施计划Task13暂不标完成。
-- **结果待出**：独立验证官正在跑最终全DB/server等；最终UI正在独立test库/headless CDP验证。两项结果均未出，不预测PASS，不用前述局部证据替代最终结论。收到实际结果后再由单一文档写者补证据。
+- **DB回归（子测试计数）**：上一轮 833 PASS / 1 FAIL / 4 SKIP；唯一失败 `TestAgentHubDefaultConnectionIsOwnerScoped` 为测试硬编码依赖共享库 `id=1` 为 owner，属测试隔离缺陷（产品 `requireOwner` 行为正确），已改为自建 owner 用户，断言未放宽。修复后 `server` 全包（新独立库、`-count=1 -p 1`、临时 trust 容器）**606 PASS / 0 FAIL / 3 SKIP，exit 0**；3 项 skip 为 python3/live config/profiles 非空，不计通过。
+- **专项与静态验证**：平台ledger专项4子测试PASS；3轮回归累计18个顶层、72个含子测试PASS。Go 30包build/vet通过；这些证据不替代全suite。
+- **冻结限制**：全suite运行期间，主会话恢复合并文件导致hash漂移；最终代码树虽与冻结commit一致，仍不能宣称该suite在最终冻结树上通过，也不能将上述DB结果写成全绿。
+- **UI环境阻塞**：多轮隔离副本因依赖映射失败，业务断言执行数为0，最后缺 `quick-lru`；不是业务断言失败或通过。用户已批准在独立临时目录按锁重建依赖，后台正在安装；验收结果待出，不预测。现有前端5174未停，package/lock未改。
+- **当前验收边界**：真实外部路径、额度消耗与凭据轮换未执行；等待DB定位及依赖重建后的实际UI结果，再由单一文档写者登记。历史浏览器证据不替代本轮四路径/三档布局，Task13与用户验收继续开放。

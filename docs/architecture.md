@@ -37,6 +37,7 @@
 | 知识包管线 | `server/kb_extract.go`、`server/kb_api.go`、`server/kb_export.go`、`scripts/kb_metrics.mjs` | 轨迹→提取→审阅发布→Obsidian/HTML 导出；指标门槛见计划书 §14.2；本机发布记录见历史快照 |
 | writeup / 复盘 | `report/ctf.go` | 复盘严格一页四格 |
 | 两段式导入 | `server/challenge_import.go` | preview 只解析，commit 才写库 |
+| 统一题库workspace与填题助手 | `db/challenge_drafts.go`、`server/challenge_draft*.go`、`server/draft_vision.go`、`web/src/components/ctf/` | 手动/平台来源共用版本化草稿；文字/图片提案经确认应用；无副作用预览、原子建题冻结、显式指派与题目执行区 |
 | 赛道 playbook | `skills/ctf-*/SKILL.md` | 六个赛道，绑定 worker/planner/coach |
 | 前端入口 | `web/src/app/(main)/ctf/` | 题库（表格/筛选/排序/删除/导入弹窗）/ 题目详情；复习与选手页已移除，后端 API 保留 |
 | 题目设置页 | `web/.../ctf/challenges/detail/page.tsx` | 详情页「题目设置」tab（仅管理者）：元数据、重设 flag（自动同步 `flag_match`）、checkpoint 列表与删除、验证方式；任意任务状态可用 |

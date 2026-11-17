@@ -83,7 +83,10 @@ func TestAgentHubDefaultConnectionIsOwnerScoped(t *testing.T) {
 	if err := s.m.pg.SetSetting("agent_platforms.enabled", "1"); err != nil {
 		t.Fatal(err)
 	}
-	owner, err := s.m.pg.GetUser(1)
+	// 自建 owner：其他用例可能改动共享库中 id=1 的角色，硬编码依赖会让本用例在串行全包下误报。
+	owner, err := s.m.pg.CreateUser(db.User{
+		Username: "default-owner-" + serverUniqueSuffix(), DisplayName: "default owner", Role: db.RoleOwner,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

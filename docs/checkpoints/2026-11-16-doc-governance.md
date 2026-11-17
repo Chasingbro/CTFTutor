@@ -127,3 +127,9 @@ P2–P4不执行；未新增检查器、配置或产品源码。三张旧卡保�
 - 开发脚本隔离模拟证据：非法/重复端口exit2；端口占用/PG不可达exit1；WINPID按第4列映射，清理保留退出码0/7/130/143。仅模拟验证，本轮未真实taskkill进程树验收，不扩大为Windows树清理已实测。
 - P3技术交付不等于用户accepted；P4两个真实任务观察、用户复盘、历史传播审阅与轮换仍开放。P4是后续观察，不自动跳过，也不阻塞本次已授权本地merge；整份012保持IN PROGRESS。Task4技术任务由主代理收尾，不由本轮文档写者改状态。
 - 产品独立验证与待出结果见 [统一验收清单](2026-11-17-unified-workspace-acceptance.md#13-技术证据摘要非用户验收)；不据本记录关闭Task13，不新增问卷、metrics或目录。
+
+## 2026-11-17 整合保存与验证交接
+
+- 整合提交 `c1186d1` 已保存88文件，tree `949f58125f3952294e681d091c9bea917dc57a1f`；普通merge `a47f1f2` 保留功能分支 `3cb2401` 原17提交，合并树与整合提交一致。当前分支 `integration/doc-governance-unified-workspace`；master仍为 `2b4957f`，不是已合master。stash `fd4c780` 保留，4个旧组件删除已落实，`.qoder/` 不提交。前文“尚未commit/merge”仅为历史阶段记录。
+- P0–P3技术交付与25项doc tests通过不关闭整份012；P4、用户反馈、传播审阅及轮换仍开放。产品回归与UI阻塞的最新交接见 [技术证据](2026-11-17-unified-workspace-acceptance.md#13-技术证据摘要非用户验收)，不据历史“全绿/已验证浏览器”扩大当前结论。
+- 本轮仅更新既有热状态、两份checkpoint及architecture能力落点；未改AGENTS、源码、package/lock，未commit。用户验收checkbox保持未勾选，未置accepted；当前前端未停，未轮换、未真实外部请求或消耗额度。
