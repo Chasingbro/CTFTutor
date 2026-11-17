@@ -9,7 +9,7 @@ import { ConnectionFormDialog } from "@/components/ctf/agent-hub/connection-form
 import { Button } from "@/components/ui/button";
 
 // AgentHubPanel 只做连接管理（添加 / 编辑 / 探活 / 停用）。会话与派题入口已迁到
-// 题目详情的执行区，这里不再渲染 SessionView / DispatchPicker。抽屉与
+// 题目详情的执行区承载解题过程，这里只管理连接。抽屉与
 // /ctf/agent-hub 页面共用本组件。
 export function AgentHubPanel() {
   const [formOpen, setFormOpen] = React.useState(false);
