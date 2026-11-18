@@ -505,3 +505,32 @@ func TestChallengeDraftAssistantVisionDegradesWithoutLLM(t *testing.T) {
 		t.Fatalf("降级后图片应保留, GET = %d", rec.Code)
 	}
 }
+
+// 视觉调用失败（不是「无视觉能力」降级）时，用户发言仍要落库；否则刷新后
+// 用户连自己刚说过什么都看不到，只能重打。
+func TestChallengeDraftAssistantVisionFailureKeepsUserMessage(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(failing.Close)
+	applyDraftAssistantLLM(t, s, failing.URL)
+
+	draftID, imageID := setupVisionDraft(t, s, do)
+	code, out := do("POST", "/api/ctf/drafts/"+draftID+"/messages", map[string]any{
+		"text": "看这张图整理题面", "image_ids": []string{imageID},
+	})
+	if code != 502 {
+		t.Fatalf("视觉失败 = %d %v, want 502", code, out)
+	}
+
+	_, msgs := do("GET", "/api/ctf/drafts/"+draftID+"/messages", nil)
+	items, _ := msgs["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("视觉失败后应保留一条用户发言: %v", items)
+	}
+	first, _ := items[0].(map[string]any)
+	if first["role"] != "user" || first["content"] != "看这张图整理题面" {
+		t.Fatalf("保留的用户发言不符: %v", first)
+	}
+}

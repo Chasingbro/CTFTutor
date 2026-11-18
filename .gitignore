@@ -18,6 +18,7 @@ server/webui/dist/
 
 # 运行时数据与密钥（绝不提交）
 /data/
+/secrets/
 .env
 .env.*
 !.env.example

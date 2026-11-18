@@ -852,7 +852,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				if goallessFinalizeAllowed(t.lifecycleSnapshot()) {
 					// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
 					// pause/delete/超时收尾的状态转换。
-					if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
+					if ok, why := e.ctfCompletionAllowed(t.ID); !ok {
+						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: why})
+					} else if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
 						log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
 					} else if won {
 						e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
@@ -889,6 +891,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s 规划出错: %v", t.ID, err)
 		case met:
+			if ok, why := e.ctfCompletionAllowed(t.ID); !ok {
+				log.Printf("[planner] task %s 判定达成但缺少验证证据: %s", t.ID, why)
+				e.emitActivity(t, db.Activity{Worker: "planner", Kind: "text", Summary: why})
+				break
+			}
 			log.Printf("[planner] task %s 判定目标达成: %s", t.ID, reason)
 			// 所有目标达成 → 持久化任务状态为 done（前端 DTO 会优先展示该终态）。
 			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {

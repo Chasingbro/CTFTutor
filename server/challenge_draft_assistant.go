@@ -123,13 +123,9 @@ func draftAssistantHistory(rows []db.ChallengeDraftMessage, limit int) []llm.Mes
 	return out
 }
 
-// persistDraftAssistantTurn 在视觉降级路径记下用户发言与固定提示，失败时写错误
-// 响应并返回 false。
-func (s *Server) persistDraftAssistantTurn(w http.ResponseWriter, draftID string, ownerID int64, userText, assistantText string) bool {
-	if _, err := s.m.pg.AddChallengeDraftMessage(draftID, ownerID, "user", userText); err != nil {
-		writeDraftStoreErr(w, err)
-		return false
-	}
+// appendDraftAssistantNotice 在视觉降级路径追加固定提示；用户发言已先落库，
+// 这里只写助手一条。失败时写错误响应并返回 false。
+func (s *Server) appendDraftAssistantNotice(w http.ResponseWriter, draftID string, ownerID int64, assistantText string) bool {
 	if _, err := s.m.pg.AddChallengeDraftMessage(draftID, ownerID, "assistant", assistantText); err != nil {
 		writeDraftStoreErr(w, err)
 		return false
@@ -289,20 +285,27 @@ func (s *Server) sendChallengeDraftMessage(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) completeDraftAssistant(w http.ResponseWriter, r *http.Request, draft db.ChallengeDraft, ownerID int64, req challengeDraftMessageReq, text string, prov llm.Provider, cfg agent.Config, ready bool) {
 	id := draft.ID
+	if len(req.ImageIDs) > draftImageMaxPerDraft {
+		writeErr(w, 400, "一次最多识别 4 张图片")
+		return
+	}
+
+	// 用户发言先落库：视觉或 LLM 挂掉时也能看到自己说过什么，重试不必重打。
+	if _, err := s.m.pg.AddChallengeDraftMessage(id, ownerID, "user", text); err != nil {
+		writeDraftStoreErr(w, err)
+		return
+	}
+
 	// 图片走视觉适配层，识别文本只作为文本模型的证据拼进本次请求，不写进草稿
 	// 也不落库。视觉不可用时降级成固定提示，不让整次发言失败。
 	visionText := ""
 	var verr error
 	if len(req.ImageIDs) > 0 {
-		if len(req.ImageIDs) > draftImageMaxPerDraft {
-			writeErr(w, 400, "一次最多识别 4 张图片")
-			return
-		}
 		visionText, verr = s.describeDraftImages(r.Context(), id, ownerID, req.ImageIDs, cfg, ready)
 		switch {
 		case verr == nil:
 		case errors.Is(verr, errVisionUnavailable):
-			if !s.persistDraftAssistantTurn(w, id, ownerID, text, draftVisionUnavailableNotice) {
+			if !s.appendDraftAssistantNotice(w, id, ownerID, draftVisionUnavailableNotice) {
 				return
 			}
 			writeJSON(w, 200, map[string]any{
@@ -321,12 +324,6 @@ func (s *Server) completeDraftAssistant(w http.ResponseWriter, r *http.Request, 
 			writeErr(w, 502, "图片识别失败，请稍后重试或手动补充题目信息")
 			return
 		}
-	}
-
-	// 用户发言先落库：LLM 挂掉时也能看到自己说过什么，重试不必重打。
-	if _, err := s.m.pg.AddChallengeDraftMessage(id, ownerID, "user", text); err != nil {
-		writeDraftStoreErr(w, err)
-		return
 	}
 
 	if !ready {
