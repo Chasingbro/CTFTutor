@@ -159,6 +159,9 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "mode 只能是 pentest / solve / coach")
 		return
 	}
+	if req.Checkpoints != nil && checkpointsContainPredicate(*req.Checkpoints) && !s.ensurePredicateAuthor(w, r) {
+		return
+	}
 	old, oldMode, oldOwner, err := s.m.pg.TaskChallengeMeta(taskID)
 	if err != nil {
 		writeErr(w, 500, "读取题目元数据失败: "+err.Error())

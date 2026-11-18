@@ -1679,6 +1679,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err.Error())
 			return
 		}
+		if checkpointsContainPredicate(checkpoints) && !s.ensurePredicateAuthor(w, r) {
+			return
+		}
 		var err error
 		checkpoints, err = autoFlagCheckpoint(checkpoints, flagHash)
 		if err != nil {

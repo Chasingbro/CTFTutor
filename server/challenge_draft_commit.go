@@ -30,6 +30,9 @@ var (
 	// errDraftPlatformOwnerOnly：平台来源草稿会把平台账本与本地任务绑定，
 	// 只有 owner 能做。
 	errDraftPlatformOwnerOnly = errors.New("平台来源草稿仅 owner 可提交")
+	// errDraftPredicateOwnerOnly：predicate 探针以服务器进程权限执行任意
+	// shell，只有 owner 能编写（去上游计划 §8.3 方案 A）。
+	errDraftPredicateOwnerOnly = errors.New("predicate 探针仅 owner 可编写")
 )
 
 // draftCommitBlocked 携带 422 需要的阻塞项；与预览共用同一批 DraftIssue。
@@ -74,6 +77,13 @@ func (s *Server) CommitChallengeDraft(ctx context.Context, draftID string, owner
 	if len(bytes.TrimSpace(draft.Input)) > 0 {
 		if err := json.Unmarshal(draft.Input, &in); err != nil {
 			return 0, false, fmt.Errorf("草稿内容损坏: %w", err)
+		}
+	}
+	// predicate 作者闸门先于内容校验：角色不符直接拒，不泄露草稿校验细节。
+	// 身份取自已鉴权会话，ctx 无 viewer 一律拒绝（fail closed）。
+	if checkpointsContainPredicate(in.Checkpoints) {
+		if v, ok := viewerFromContext(ctx); !ok || v.ID != ownerID || !v.isOwner() {
+			return 0, false, errDraftPredicateOwnerOnly
 		}
 	}
 	if blocking, _ := validateChallengeDraft(in); len(blocking) > 0 {
@@ -215,6 +225,8 @@ func (s *Server) commitChallengeDraft(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, db.ErrDraftCommitted):
 			writeErr(w, 409, "草稿对应的题目已删除，请新建草稿")
 		case errors.Is(err, errDraftPlatformOwnerOnly):
+			writeErr(w, 403, err.Error())
+		case errors.Is(err, errDraftPredicateOwnerOnly):
 			writeErr(w, 403, err.Error())
 		case errors.As(err, &blocked):
 			writeJSON(w, 422, map[string]any{"error": blocked.Error(), "blocking_errors": blocked.Issues})

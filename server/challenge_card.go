@@ -117,6 +117,33 @@ func validateCheckpoints(cps []db.Checkpoint) error {
 	return nil
 }
 
+// checkpointsContainPredicate 报告任一 checkpoint 是否携带 predicate 探针。
+// 只看 type 字段；probe 合法性由 validateCheckpoints / probe.Parse 负责。
+func checkpointsContainPredicate(cps []db.Checkpoint) bool {
+	for _, cp := range cps {
+		if len(cp.Probe) == 0 {
+			continue
+		}
+		var p struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(cp.Probe, &p); err == nil && p.Type == probe.TypePredicate {
+			return true
+		}
+	}
+	return false
+}
+
+// ensurePredicateAuthor：predicate 探针以服务器进程权限执行任意 shell，
+// 作者权限收紧到 owner-only（去上游计划 §8.3 方案 A，与 plan 006 管理面同口径）。
+func (s *Server) ensurePredicateAuthor(w http.ResponseWriter, r *http.Request) bool {
+	if v, ok := viewerFrom(r); ok && v.isOwner() {
+		return true
+	}
+	writeErr(w, http.StatusForbidden, "仅 owner 可编写 predicate 探针")
+	return false
+}
+
 // autoFlagCheckpoint 在已给 flag 时保证题目有一条 flag_match 探针。已有
 // flag_match 时只同步哈希，不新增；ID 顺序固定为 flag → flag_verify，
 // 避免覆盖用户自定义 checkpoint。
