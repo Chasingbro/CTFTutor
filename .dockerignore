@@ -4,7 +4,6 @@ upstream/
 data/
 dist/
 screenshots/
-evidence/
 obsidian-note/
 web/node_modules
 web/out

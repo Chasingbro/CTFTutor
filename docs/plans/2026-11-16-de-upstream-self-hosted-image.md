@@ -198,7 +198,7 @@ upstream/            # 14MB、613 文件，只读参照，不参与构建
 data/                # jwt.key、SQLite、pg dump —— 不得进镜像
 dist/
 screenshots/
-evidence/
+# evidence/ 不可排除：它是 server 引用的 Go 源码包（实施时误排除致构建失败，已修正）
 obsidian-note/       # 含题目剧透
 web/node_modules
 web/out
