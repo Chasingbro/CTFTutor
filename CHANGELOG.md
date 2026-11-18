@@ -8,6 +8,7 @@
 
 ### 变更
 
+- **去上游 P0：自托管镜像落地（2026-11-18，[计划书](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)）**：norma 本地固化到 `third_party/norma` + go.mod replace（断网可构建）；多阶段 Dockerfile（web-builder / go-builder / runtime）自建 `ctftutor:local`，内置 CTF 工具链（nmap/tshark/gdb/pwntools/binwalk/volatility3/sleuthkit/photorec/decompyle3/wabt/rizin/upx/Ghidra/jadx/Playwright MCP）；apt/pip/npm 换国内镜像源，GitHub 资产走代理 build-arg；compose 与 `scripts/start.sh` 改自建镜像路径，删 install.sh/update.sh 等四个遗留文件；`.dockerignore` 显式排除凭据（evidence/ 是 Go 源码包不可排除）；`predicate` 作者权限收紧 owner-only；browser MCP 种子改 `--browser chromium`、镜像补装 chrome-for-testing（容器内 navigate+截图实测通过）。实测体积/时长与验收记录见计划书 §8.1/§4.6，部署步骤见 [docs/deploy.md](docs/deploy.md)。
 - **去上游计划 §12 四决策拍板（2026-11-18，按计划书内建议）**：`predicate` 作者权限收紧为 owner-only（P0-T7 走鉴权单测）；`third_party/norma/examples/` 保留；GitHub 远端仓库名保持 `CTFTutor` 不改（module path 用小写 `ctftutor`）；与 PlatformAdapterFramework 轮的排序约束解除。详见 [计划书 §12](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)。
 
 ### 移除

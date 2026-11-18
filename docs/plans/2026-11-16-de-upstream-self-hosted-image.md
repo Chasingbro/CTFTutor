@@ -164,7 +164,7 @@
 2. apt recon：`dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap`
 3. apt 取证/逆向/二进制：`tshark sleuthkit testdisk gdb binutils file wabt fdisk parted openjdk-17-jdk-headless build-essential binwalk`（binwalk 实施时改走 apt：pypi 最新仅 2.1.0，py3.12 上不可靠；`upx`/`rizin` 实测 bookworm main/contrib 均无包，改走 GitHub release：rizin v0.9.1 静态包 → `/opt/rizin`、upx v5.3.0 → `/usr/local/bin`，见 Dockerfile 7b 层）
 4. node 20（NodeSource；bookworm 自带 apt nodejs 是 18，Playwright 要求 ≥20）
-5. `npm i -g @playwright/mcp@0.0.85 @playwright/cli@0.1.24 playwright@1.65.1`（2026-11-18 取 latest 回填），随后 `playwright install --with-deps chromium`
+5. `npm i -g @playwright/mcp@0.0.85 @playwright/cli@0.1.24 playwright@1.65.1`（2026-11-18 取 latest 回填），随后 `playwright install --with-deps chromium`。**实施偏差**：MCP 0.0.85 默认找 chrome 通道、`--browser chromium` 又要 chromium-1254（chrome-for-testing），与 playwright 1.65.1 装的 1255 不一致；Dockerfile 加 7c 层 `npx -y @playwright/mcp install-browser chrome-for-testing` 补装，db 种子 args 加 `--browser chromium`（镜像因此 +约1GB，见 §8.1 实测）。
 6. `pip install --no-cache-dir` 装 `pwntools==4.15.1 pycryptodome==4.5.0 gmpy2==2.3.2 decompyle3==3.9.3 volatility3==2.28.2`（2026-11-18 回填）。`uncompyle6` 在 py3.12 上不可用，改用 `decompyle3`；`pycdc` 需源码编译，列为可选，本轮不装
 7. Ghidra release zip → `/opt/ghidra`（提供 `support/analyzeHeadless`）；jadx release zip → `/opt/jadx`；版本写死 `ARG GHIDRA_VERSION=12.2`（zip 日期 20261016）、`ARG JADX_VERSION=1.5.6`
 8. `COPY --from=go-builder /out/ctftutor /app/artex`（P0 阶段二进制名仍叫 `artex`，P2 才改名，避免两件事互相干扰）
@@ -249,6 +249,17 @@ secrets/             # 内含 master.key（平台凭据主密钥）
 | 无凭据泄漏 | 镜像内 `ls /app/data` 为空或不存在；`docker history ctftutor:local` 无 `.env`/`jwt.key` 层 |
 | 遗留清理 | `grep -rn "autumn27" --exclude-dir=upstream --exclude-dir=.git .` 归零；`install.sh`/`update.sh`/`docker-compose.override.yml`/`docker-compose.bench.yml` 已删 |
 | 回归 | `go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`（测试指向 `artex_test`）与基线一致；`cd web && npm run check` 绿 |
+
+**P0 验收记录（2026-11-18，分支 `wip/deupstream-p0`）**：
+
+- 构建：build 5 `BUILD-EXIT=0`，构建日志 `autumn27` 0 命中；体积/时长见 §8.1 实测。
+- 启动：`docker compose up -d` → `{"ok":true,"service":"artex","version":"dev"}`。
+- 工具链：17/17 PASS（含 upx；checksec/pwn 的 terminfo 警告不影响功能）。
+- browser MCP：容器内 stdio 实测 initialize → tools/list(25) → `browser_navigate` 真实加载 `http://127.0.0.1:8787/api/health` → `browser_take_screenshot` PNG 落盘，重建镜像后复测仍 PASS。**轨迹级验证未做**：需 LLM 配置，本机无 `.env`，如实标注。
+- norma 固化：`GOPROXY=off` 断网构建通过。
+- 无凭据：不带挂载 `docker run --rm --entrypoint ls ctftutor:local /app/data` 为空；`docker history` 无 `.env`/`jwt.key`/`config.json`/`secrets/` 层。compose 下 `/app/data` 内容来自仓库 `data/` bind mount（宿主开发数据，非镜像泄漏）。
+- 遗留清理：四文件已删；`autumn27` **活依赖归零**——CHANGELOG、两份计划书、deploy.md「上游镜像已不可拉取」事实说明中的历史条目按 append-only 保留（计划书字面「全仓归零」与 doc-keeper 历史层规则冲突，执行口径取活依赖）。
+- 回归：六包全 ok（独立库 `ctftutor_p0_final_test`：probe/score/coach/report 各 1–2s、db 114.8s、server 279.7s）；db.go 种子改动后在 `ctftutor_p0_close_test` 复跑 db 114.4s / server 280.9s 全 ok。前端 `npm run check` 仅 biome 且基线红（本轮 web/ 零改动、无新增），`tsc --noEmit` 零错误。
 
 ---
 
@@ -380,6 +391,17 @@ docker compose build && docker compose up -d
 **缓解**：钉版本 + 镜像源（§4.3）+ BuildKit 层缓存（工具层在前、`COPY` 二进制在后，改代码只重跑末几层）+ 构建成功后 `docker save ctftutor:local | gzip > backups/ctftutor-image-<日期>.tar.gz` 备份，换机或误删可 `docker load` 恢复，不必重跑 30–60 分钟。
 
 **这个体积是否可接受**，是 P0 完成后要用实测数据回答的问题；若超出预期，退路见 §8.2。
+
+**实测（2026-11-18，本机 Windows Docker Desktop）**：
+
+| 项 | 实测 | 说明 |
+|---|---|---|
+| 最终镜像体积 | **7.42GB** | 略超 5–7GB 预估上沿；超出部分主要是 7c 层 chrome-for-testing（MCP 0.0.85 要 chromium-1254，与 playwright 1.65.1 的 1255 不同版，双份 chromium 解压后约 +1GB） |
+| 首次成功构建（build 4，17 层缓存命中） | **985s ≈ 16.4 分钟** | 含 Ghidra 503MB 重下载（HTTP/2 断流修复后 ~4MB/s） |
+| 增量构建（build 5，Go 重编译 + 7c 层） | **241s ≈ 4 分钟** | 验证「改代码只重跑末几层」的缓存策略成立 |
+| 冷启动全量构建 | **未一次跑通，不报数** | build 1 apt 缺 upx/rizin、build 2 .dockerignore 误排 evidence/、build 3 代理掐断 HTTP/2 流；三次失败修复后 30–60 分钟估算仍作参考 |
+
+体积结论：7.42GB 可接受（预估上沿附近），暂不启用 §8.2 拆 target 退路；若后续嫌大，优先砍双份 chromium（让 MCP 复用 playwright 自带版需上游版本对齐）。
 
 ### 8.2 单镜像 vs 分层（本轮取舍）
 
