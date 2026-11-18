@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 acceptance_source: null
 ---
 
@@ -44,6 +44,7 @@ acceptance_source: null
 - 根因：草稿级动作放在消息滚动区末尾，对话变长后按钮被挤出视口；`Link/anchor` 本身与 `formUrl` 正常。
 - 修复：动作移到卡片标题栏（非滚动区），标签不变；`challenge-create-state` 的 `load` 对旧草稿 `input` 做缺省合并，避免目标页在 `origins` 上崩溃。
 - 未做：真实浏览器（Qoder Browser Connector）复测，留给验收会话。
+- 主控独立复核（2026-11-18）：改动文件 biome 与 master 基线完全一致（2 errors / 1 warning），全仓总数未变（284/170/110）；提交 `a26a7d0`。状态置 done，等待用户验收。
 
 ## 收尾
 
