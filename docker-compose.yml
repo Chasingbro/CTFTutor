@@ -3,7 +3,8 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}
+      # 默认口令仅本地开发用（与 scripts/start.sh 一致）；对外部署必须在 .env 覆盖。
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ctftutor}
       POSTGRES_DB: ${POSTGRES_DB:-artex}
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -14,13 +15,17 @@ services:
       retries: 10
     restart: unless-stopped
 
-  artex:
-    image: autumn27/artex:${ARTEX_TAG:-latest}
+  ctftutor:
+    build:
+      context: .
+      target: runtime
+    image: ctftutor:local
+    pull_policy: never
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-artex}?sslmode=disable
+      ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD:-ctftutor}@postgres:5432/${POSTGRES_DB:-artex}?sslmode=disable
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-}

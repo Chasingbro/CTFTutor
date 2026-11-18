@@ -2,17 +2,20 @@
 #
 # CTFTutor 一键启动脚本（Windows Git Bash / Linux / macOS 通用）
 #
-# 本机没有 Go 工具链，所以默认把「构建 + 运行」全部放进容器：
-#   golang:1.26        编译内嵌前端的单二进制
-#   node:22-bookworm   构建 Next.js 静态资源
-#   postgres:16-alpine 数据库
-# 运行容器直接复用 golang:1.26 作底座（已含 CA 证书与 shell），不必另建镜像。
+# 默认走自建镜像 ctftutor:local（Dockerfile 多阶段构建，含全量 CTF 工具链：
+# nmap/tshark/gdb/playwright/pwntools/Ghidra/jadx 等）。镜像不存在时自动
+# docker compose build。
+#
+# --no-image：快速迭代路径。不建镜像，用 golang:1.26 作底座，宿主机容器内
+# 编译 dist/artex 后挂载进容器（该底座无 node/playwright/nmap，browser MCP
+# 与外部工具不可用，只适合改 Go 代码时快速重启）。
 #
 # 用法：
-#   ./scripts/start.sh                 构建并前台启动（Ctrl-C 停止）
+#   ./scripts/start.sh                 构建镜像并前台启动（Ctrl-C 停止）
 #   ./scripts/start.sh -d              后台启动
 #   ./scripts/start.sh -d --port 9000  换 HTTP 端口
-#   ./scripts/start.sh build-only      只构建二进制，不启动
+#   ./scripts/start.sh --no-image      不建镜像，挂载预编译二进制（快速迭代）
+#   ./scripts/start.sh build-only      只构建（镜像或二进制），不启动
 #   ./scripts/start.sh status          查看容器与访问地址
 #   ./scripts/start.sh logs            跟随服务日志
 #   ./scripts/start.sh stop            停止（保留数据）
@@ -24,7 +27,8 @@
 #   CTF_DATA_DIR      数据目录，默认 <仓库>/data
 #   CTF_PG_PASSWORD   数据库密码，默认 ctftutor（仅本地开发用）
 #   CTF_NETWORK       docker 网络名，默认 ctftutor-net
-#   CTF_PULL=1        启动前拉取基础镜像
+#   CTF_APP_IMAGE     自建镜像名，默认 ctftutor:local
+#   CTF_PULL=1        --no-image 模式下启动前拉取基础镜像
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -36,12 +40,14 @@ NET="${CTF_NETWORK:-ctftutor-net}"
 HTTP_PORT="${CTF_HTTP_PORT:-9787}"
 PG_PORT="${CTF_PG_PORT:-5433}"
 DATA_DIR="${CTF_DATA_DIR:-$ROOT/data}"
+APP_IMAGE="${CTF_APP_IMAGE:-ctftutor:local}"
 GO_IMAGE="${CTF_GO_IMAGE:-golang:1.26}"
 NODE_IMAGE="${CTF_NODE_IMAGE:-node:22-bookworm}"
 PG_IMAGE="${CTF_PG_IMAGE:-postgres:16-alpine}"
 PG_USER=artex
 PG_PASS="${CTF_PG_PASSWORD:-ctftutor}"
 PG_DB=artex
+NO_IMAGE=0
 
 # Git Bash(MSYS) 会把 /src、-w /app 这类参数当 Windows 路径改写，docker 于是收到
 # C:/Users/.../git/src。整份脚本内禁用该转换。
@@ -73,8 +79,8 @@ ensure_network() {
 	docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
 }
 
-# 前端静态资源 + Go 单二进制。产物留在宿主机 dist/，运行容器直接挂载，
-# 所以改代码后重跑本脚本即可，不必重建镜像。
+# --no-image 路径：前端静态资源 + Go 单二进制。产物留在宿主机 dist/，运行容器
+# 直接挂载，所以改代码后重跑本脚本即可，不必重建镜像。
 build_binary() {
 	c_info "构建前端静态资源（Next.js 静态导出）"
 	docker run --rm \
@@ -99,6 +105,15 @@ build_binary() {
 		go build -tags embedui -trimpath -ldflags "-s -w" -o dist/artex ./cmd/artex
 	[ -f dist/artex ] || c_die "构建失败：dist/artex 不存在"
 	c_ok "构建完成：dist/artex（$(du -h dist/artex | cut -f1)）"
+}
+
+# 自建镜像：不存在就构建。基础镜像需先经 docker.1ms.run 预拉重 tag（见 Dockerfile 头部）。
+ensure_app_image() {
+	if docker image inspect "$APP_IMAGE" >/dev/null 2>&1; then
+		return 0
+	fi
+	c_info "镜像 $APP_IMAGE 不存在，开始构建（首次较久）"
+	docker compose build || c_die "镜像构建失败。基础镜像是否已预拉？见 Dockerfile 头部说明。"
 }
 
 start_pg() {
@@ -132,27 +147,48 @@ start_pg() {
 # 页面「一键更新 / 回滚」正是依赖这个语义。直接跑二进制会让更新后起不来。
 start_app() {
 	mkdir -p "$DATA_DIR"
-	# 已有容器就重启它：重复执行本脚本应等价于「重启」，而不是丢容器重造。
-	# 换了端口/二进制时才需要重建，那种情况走 clean 或手动 docker rm。
-	if docker ps -a --format '{{.Names}}' | grep -qx "$APP"; then
-		c_info "重启已有服务容器 $APP"
-		docker start "$APP" >/dev/null
-	else
-		port_free "$HTTP_PORT" || c_die "端口 $HTTP_PORT 已被占用（可能是另一个 ARTEX 部署），请用 --port 换端口。"
+	local want_image="$APP_IMAGE"
+	[ "$NO_IMAGE" = "1" ] && want_image="$GO_IMAGE"
 
-		c_info "启动服务容器 $APP（宿主端口 $HTTP_PORT）"
+	# 已有容器且底座一致就重启它；底座变了（镜像模式 <-> --no-image）才重建。
+	# 数据在绑定挂载与 pg 卷里，重建容器不丢数据。
+	if docker ps -a --format '{{.Names}}' | grep -qx "$APP"; then
+		local cur_image
+		cur_image="$(docker inspect -f '{{.Config.Image}}' "$APP" 2>/dev/null || true)"
+		if [ "$cur_image" = "$want_image" ]; then
+			c_info "重启已有服务容器 $APP"
+			docker start "$APP" >/dev/null
+		else
+			c_info "容器底座变化（$cur_image -> $want_image），重建容器（数据保留）"
+			docker rm -f "$APP" >/dev/null
+		fi
+	fi
+
+	if ! docker ps -a --format '{{.Names}}' | grep -qx "$APP"; then
+		port_free "$HTTP_PORT" || c_die "端口 $HTTP_PORT 已被占用（可能是另一个 ARTEX 部署），请用 --port 换端口。"
+		c_info "启动服务容器 $APP（宿主端口 $HTTP_PORT，底座 $want_image）"
 		# -proxy 传空串：容器内不额外监听流量录制代理端口。需要录制 web 题流量时，
 		# 改成 -proxy 0.0.0.0:8788 并额外 -p 127.0.0.1:9788:8788。
-		docker run -d --name "$APP" --network "$NET" \
-			-p "$HTTP_PORT:8787" \
-			-v "$ROOT/dist/artex:/app/artex:ro" \
-			-v "$ROOT/start.sh:/app/start.sh:ro" \
-			-v "$DATA_DIR:/app/data" \
-			-v "$ROOT/skills:/app/skills:ro" \
-			-w /app \
-			-e ARTEX_PG_DSN="postgres://$PG_USER:$PG_PASS@$PG:5432/$PG_DB?sslmode=disable" \
-			--entrypoint sh "$GO_IMAGE" \
-			-c 'chmod +x /app/start.sh 2>/dev/null; cd /app && exec ./start.sh -addr :8787 -data /app/data -proxy ""' >/dev/null
+		if [ "$NO_IMAGE" = "1" ]; then
+			docker run -d --name "$APP" --network "$NET" \
+				-p "$HTTP_PORT:8787" \
+				-v "$ROOT/dist/artex:/app/artex:ro" \
+				-v "$ROOT/start.sh:/app/start.sh:ro" \
+				-v "$DATA_DIR:/app/data" \
+				-v "$ROOT/skills:/app/skills:ro" \
+				-w /app \
+				-e ARTEX_PG_DSN="postgres://$PG_USER:$PG_PASS@$PG:5432/$PG_DB?sslmode=disable" \
+				--entrypoint sh "$GO_IMAGE" \
+				-c 'chmod +x /app/start.sh 2>/dev/null; cd /app && exec ./start.sh -addr :8787 -data /app/data -proxy ""' >/dev/null
+		else
+			docker run -d --name "$APP" --network "$NET" \
+				-p "$HTTP_PORT:8787" \
+				-v "$DATA_DIR:/app/data" \
+				-v "$ROOT/skills:/app/skills:ro" \
+				-e ARTEX_PG_DSN="postgres://$PG_USER:$PG_PASS@$PG:5432/$PG_DB?sslmode=disable" \
+				"$APP_IMAGE" \
+				-addr :8787 -data /app/data -proxy "" >/dev/null
+		fi
 	fi
 
 	c_info "等待服务就绪…"
@@ -172,9 +208,10 @@ usage() {
 	cat <<'EOF'
 CTFTutor 启动脚本
 
-  ./scripts/start.sh                 构建并前台启动
+  ./scripts/start.sh                 构建镜像并前台启动
   ./scripts/start.sh -d              后台启动
   ./scripts/start.sh -d --port 9887  指定 HTTP 端口
+  ./scripts/start.sh --no-image      不建镜像，挂载预编译二进制（快速迭代）
   ./scripts/start.sh build-only      只构建，不启动
   ./scripts/start.sh status          查看容器与访问地址
   ./scripts/start.sh logs            跟随服务日志
@@ -185,7 +222,8 @@ CTFTutor 启动脚本
   CTF_HTTP_PORT   默认 9787
   CTF_PG_PORT     默认 5433
   CTF_DATA_DIR    默认 ./data
-  CTF_PULL=1      启动前拉取基础镜像
+  CTF_APP_IMAGE   默认 ctftutor:local
+  CTF_PULL=1      --no-image 模式下启动前拉取基础镜像
 EOF
 }
 
@@ -196,6 +234,7 @@ while [ $# -gt 0 ]; do
 		-d|--detach) DETACH=1; shift ;;
 		--port)    [ $# -ge 2 ] || c_die "--port 需要参数";    HTTP_PORT="$2"; shift 2 ;;
 		--pg-port) [ $# -ge 2 ] || c_die "--pg-port 需要参数"; PG_PORT="$2";   shift 2 ;;
+		--no-image) NO_IMAGE=1; shift ;;
 		build-only|status|logs|stop|clean) CMD="$1"; shift ;;
 		-h|--help) usage; exit 0 ;;
 		*) c_die "未知参数：$1（--help 查看用法）" ;;
@@ -230,15 +269,24 @@ case "$CMD" in
 		printf '\n访问：http://127.0.0.1:%s\n' "$real"
 		;;
 	*)
-		if [ "${CTF_PULL:-0}" = "1" ]; then
-			c_info "拉取基础镜像"
-			docker pull "$GO_IMAGE"; docker pull "$NODE_IMAGE"; docker pull "$PG_IMAGE"
-		fi
-		ensure_network
-		build_binary
-		if [ "$CMD" = "build-only" ]; then
-			c_ok "仅构建完成：dist/artex"
-			exit 0
+		if [ "$NO_IMAGE" = "1" ]; then
+			if [ "${CTF_PULL:-0}" = "1" ]; then
+				c_info "拉取基础镜像"
+				docker pull "$GO_IMAGE"; docker pull "$NODE_IMAGE"; docker pull "$PG_IMAGE"
+			fi
+			ensure_network
+			build_binary
+			if [ "$CMD" = "build-only" ]; then
+				c_ok "仅构建完成：dist/artex"
+				exit 0
+			fi
+		else
+			ensure_network
+			ensure_app_image
+			if [ "$CMD" = "build-only" ]; then
+				c_ok "仅构建完成：镜像 $APP_IMAGE"
+				exit 0
+			fi
 		fi
 		start_pg
 		start_app

@@ -1,0 +1,26 @@
+.git
+upstream/
+.superpowers/
+data/
+dist/
+screenshots/
+evidence/
+obsidian-note/
+web/node_modules
+web/out
+server/webui/dist
+*.exe
+feedback/
+tasks/
+.archify/
+.context/
+investigations/
+
+# 凭据：BuildKit 不读 .gitignore，下面每一条都必须显式写
+.env
+.env.*
+config.json
+jwt.key
+secrets/
+*.key
+*.pem
