@@ -81,15 +81,16 @@ RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
       pwntools==4.15.1 pycryptodome==4.5.0 gmpy2==2.3.2 decompyle3==3.9.3 volatility3==2.28.2
 
 # 7. Ghidra / jadx（GitHub release，版本钉死；需构建期代理）
+#    代理长连接易断（HTTP/2 PROTOCOL_ERROR）：强制 HTTP/1.1 + 断点续传 + 全错误重试。
 ARG GHIDRA_VERSION=12.2
 ARG GHIDRA_DATE=20261016
 ARG JADX_VERSION=1.5.6
-RUN curl -fsSL -o /tmp/ghidra.zip \
+RUN curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /tmp/ghidra.zip \
       "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${GHIDRA_VERSION}_build/ghidra_${GHIDRA_VERSION}_PUBLIC_${GHIDRA_DATE}.zip" \
     && unzip -q /tmp/ghidra.zip -d /opt \
     && mv "/opt/ghidra_${GHIDRA_VERSION}_PUBLIC" /opt/ghidra \
     && rm /tmp/ghidra.zip \
-    && curl -fsSL -o /tmp/jadx.zip \
+    && curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /tmp/jadx.zip \
       "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip" \
     && unzip -q /tmp/jadx.zip -d /opt/jadx \
     && rm /tmp/jadx.zip \
@@ -99,13 +100,13 @@ RUN curl -fsSL -o /tmp/ghidra.zip \
 #     静态/预编译包，版本钉死；与 Ghidra/jadx 同走构建期代理。
 ARG RIZIN_VERSION=0.9.1
 ARG UPX_VERSION=5.3.0
-RUN curl -fsSL --retry 5 --retry-delay 5 -o /tmp/rizin.tar.xz \
+RUN curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /tmp/rizin.tar.xz \
       "https://github.com/rizinorg/rizin/releases/download/v${RIZIN_VERSION}/rizin-v${RIZIN_VERSION}-static-x86_64.tar.xz" \
     && mkdir -p /opt/rizin \
     && tar -xJf /tmp/rizin.tar.xz -C /opt/rizin \
     && rm /tmp/rizin.tar.xz \
     && ln -sf /opt/rizin/bin/* /usr/local/bin/ \
-    && curl -fsSL --retry 5 --retry-delay 5 -o /tmp/upx.tar.xz \
+    && curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /tmp/upx.tar.xz \
       "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" \
     && tar -xJf /tmp/upx.tar.xz -C /tmp \
     && install -m 0755 "/tmp/upx-${UPX_VERSION}-amd64_linux/upx" /usr/local/bin/upx \
