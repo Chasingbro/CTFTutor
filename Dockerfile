@@ -113,6 +113,10 @@ RUN curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /
     && rm -rf /tmp/upx.tar.xz "/tmp/upx-${UPX_VERSION}-amd64_linux" \
     && rizin -v && upx --version | head -1
 
+# 7c. @playwright/mcp 0.0.85 默认找 chrome-for-testing（chromium-1254），
+#     与 playwright@1.65.1 自带的 chromium-1255 不同版；按 MCP 自身版本补装。
+RUN npx -y @playwright/mcp install-browser chrome-for-testing
+
 # 8-9. 二进制与守护脚本（P0 阶段二进制名仍叫 artex，P2 才改名）。
 #    start.sh 负责退出后按退出码重新拉起，并把 SIGTERM 转发给 artex。
 WORKDIR /app
