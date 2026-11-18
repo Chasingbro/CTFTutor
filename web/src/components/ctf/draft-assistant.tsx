@@ -11,6 +11,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import type {
@@ -22,6 +23,8 @@ import type {
   ChallengeDraftPatchField,
   LLMProfile,
 } from "@/lib/types";
+
+import { createImagePreview, type ImagePreviewState } from "./draft-image-preview";
 
 const PATCH_ORDER: ChallengeDraftPatchField[] = [
   "name",
@@ -72,6 +75,18 @@ export function DraftAssistant({ draftId, onDraftChange, onBusyChange }: DraftAs
   const alive = React.useRef(true);
   const operation = React.useRef(false);
   const blocked = busy !== "";
+  const [preview, setPreview] = React.useState<ImagePreviewState | null>(null);
+  const imagePreview = React.useRef<ReturnType<typeof createImagePreview> | null>(null);
+
+  React.useEffect(() => {
+    const controller = createImagePreview(setPreview);
+    imagePreview.current = controller;
+    setPreview(null);
+    return () => {
+      controller.dispose();
+      imagePreview.current = null;
+    };
+  }, []);
 
   React.useEffect(() => {
     onBusyChange?.(blocked);
@@ -101,6 +116,7 @@ export function DraftAssistant({ draftId, onDraftChange, onBusyChange }: DraftAs
 
   React.useEffect(() => {
     let active = true;
+    imagePreview.current?.close();
     setBusy("load");
     void Promise.all([api.getChallengeDraft(draftId), api.draftMessages(draftId), api.draftImages(draftId)])
       .then(([next, items, imageItems]) => {
@@ -235,16 +251,8 @@ export function DraftAssistant({ draftId, onDraftChange, onBusyChange }: DraftAs
     }
   }
 
-  async function previewImage(imageId: string) {
-    try {
-      const blob = await api.draftImageBlob(draftId, imageId);
-      if (!alive.current) return;
-      const url = URL.createObjectURL(blob);
-      window.open(url, "_blank", "noopener,noreferrer");
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch (err) {
-      if (alive.current) setError(errorText(err, "读取图片失败"));
-    }
+  function previewImage(imageId: string, index: number) {
+    void imagePreview.current?.open(`图片 ${index + 1}`, () => api.draftImageBlob(draftId, imageId));
   }
 
   async function applyPatch() {
@@ -374,7 +382,7 @@ export function DraftAssistant({ draftId, onDraftChange, onBusyChange }: DraftAs
             <ul className="flex flex-wrap gap-2" aria-label="本轮题目截图">
               {images.map((img, index) => (
                 <li key={img.id} className="flex items-center gap-1 rounded-md bg-muted p-1 text-xs">
-                  <Button onClick={() => void previewImage(img.id)} size="sm" variant="ghost" type="button">
+                  <Button onClick={() => previewImage(img.id, index)} size="sm" variant="ghost" type="button">
                     图片 {index + 1} · {img.width}×{img.height}
                   </Button>
                   <Button
@@ -473,6 +481,41 @@ export function DraftAssistant({ draftId, onDraftChange, onBusyChange }: DraftAs
           {statusText[busy]}
         </p>
       </CardContent>
+      <Dialog
+        open={preview !== null}
+        onOpenChange={(open) => {
+          if (!open) imagePreview.current?.close();
+        }}
+      >
+        <DialogContent className="min-w-0 sm:max-w-4xl">
+          <DialogHeader className="min-w-0 pr-8">
+            <DialogTitle>题目截图预览 · {preview?.label}</DialogTitle>
+            <DialogDescription>预览已上传的题目截图；按 Esc 或关闭按钮返回对话。</DialogDescription>
+          </DialogHeader>
+          {preview?.status === "loading" ? (
+            <p role="status" className="flex items-center gap-2 text-muted-foreground text-sm">
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              正在加载图片…
+            </p>
+          ) : null}
+          {preview?.status === "error" ? (
+            <Alert variant="destructive">
+              <AlertTitle>图片预览失败</AlertTitle>
+              <AlertDescription>{preview.error}</AlertDescription>
+            </Alert>
+          ) : null}
+          {preview?.url ? (
+            <img
+              key={preview.url}
+              src={preview.url}
+              alt={`题目截图 · ${preview.label}`}
+              className="mx-auto block h-auto max-h-[65dvh] w-auto max-w-full object-contain"
+              onLoad={() => imagePreview.current?.loaded(preview.url)}
+              onError={() => imagePreview.current?.failed(preview.url)}
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }
