@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Task13 最终验收问卷（2026-11-18）</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px; line-height: 1.65; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .meta { color: #666; font-size: 13px; margin-bottom: 20px; }
+  fieldset { border: 1px solid #bbb; border-radius: 8px; margin: 0 0 16px; padding: 12px 16px; }
+  legend { font-weight: 600; padding: 0 6px; }
+  label.opt { display: block; margin: 6px 0; cursor: pointer; }
+  textarea { width: 100%; min-height: 64px; box-sizing: border-box; border: 1px solid #bbb; border-radius: 6px; padding: 8px; font: inherit; }
+  button { padding: 8px 16px; border-radius: 6px; border: 1px solid #888; background: #f3f3f3; cursor: pointer; font: inherit; }
+  #out { white-space: pre-wrap; background: #f6f6f6; border: 1px dashed #999; border-radius: 6px; padding: 10px; margin-top: 12px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>Task13 最终验收问卷</h1>
+<p class="meta">2026-11-18 · 事实源 feedback/2026-11-18-task13-final-acceptance.md · 填完点“复制反馈结果”，粘贴回对话即可</p>
+
+<fieldset>
+  <legend>Q1 Task13 结论</legend>
+  <label class="opt"><input type="radio" name="q1" value="接受"> 接受（接口级证据 + 局部 UI 验证为本轮口径）</label>
+  <label class="opt"><input type="radio" name="q1" value="有条件接受"> 有条件接受（在下方补充必须补测项）</label>
+  <label class="opt"><input type="radio" name="q1" value="不接受"> 不接受</label>
+</fieldset>
+
+<fieldset>
+  <legend>Q2 E04 状态语义（无验证条件时的收尾）</legend>
+  <label class="opt"><input type="radio" name="q2" value="不落终态"> 不落终态，活动流提示（当前实现）</label>
+  <label class="opt"><input type="radio" name="q2" value="落 failed"> 落 failed，允许重新派发</label>
+  <label class="opt"><input type="radio" name="q2" value="保持运行并挂起"> 保持 running 并挂起</label>
+</fieldset>
+
+<fieldset>
+  <legend>Q3 平台路径后续范围</legend>
+  <label class="opt"><input type="radio" name="q3" value="允许"> 允许领题/提交 flag（会产生 attempt 与配额）</label>
+  <label class="opt"><input type="radio" name="q3" value="仅在测试场次"> 只在有测试场次时执行</label>
+  <label class="opt"><input type="radio" name="q3" value="暂不授权"> 暂不授权</label>
+</fieldset>
+
+<fieldset>
+  <legend>补充说明（Q1 条件、其他阻断项）</legend>
+  <textarea id="notes" placeholder="例如：必须补测的项、对 E04/E07 的看法……"></textarea>
+</fieldset>
+
+<fieldset>
+  <legend>R1 哪里卡了</legend>
+  <textarea id="r1" placeholder="本轮任务中，哪一步让你卡住或需要反复确认？"></textarea>
+</fieldset>
+
+<fieldset>
+  <legend>R2 哪个概念没懂</legend>
+  <textarea id="r2" placeholder="哪个概念/机制你想更清楚（例如：checkpoint 判定、session 令牌、scope 白名单……）？"></textarea>
+</fieldset>
+
+<fieldset>
+  <legend>R3 下次想多接哪步</legend>
+  <textarea id="r3" placeholder="下一次验收你希望自己多做哪一步（例如：自己跑一次拉题、自己看一次 DB 证据）？"></textarea>
+</fieldset>
+
+<button id="copyBtn" type="button">复制反馈结果</button>
+<pre id="out"></pre>
+
+<script>
+(function () {
+  const pick = (name) => {
+    const el = document.querySelector('input[name="' + name + '"]:checked');
+    return el ? el.value : '';
+  };
+  const val = (id) => (document.getElementById(id).value || '').trim();
+  const build = () => {
+    return [
+      '【Task13 最终验收反馈 2026-11-18】',
+      'Q1 结论：' + (pick('q1') || '未选'),
+      'Q2 E04 状态语义：' + (pick('q2') || '未选'),
+      'Q3 平台路径：' + (pick('q3') || '未选'),
+      '补充说明：' + (val('notes') || '无'),
+      'R1 哪里卡了：' + (val('r1') || '未填'),
+      'R2 哪个概念没懂：' + (val('r2') || '未填'),
+      'R3 下次想多接哪步：' + (val('r3') || '未填')
+    ].join('\n');
+  };
+  const out = document.getElementById('out');
+  const refresh = () => { out.textContent = build(); };
+  document.addEventListener('input', refresh);
+  document.getElementById('copyBtn').addEventListener('click', function () {
+    const text = build();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { alert('已复制，回对话粘贴即可'); });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      alert('已复制，回对话粘贴即可');
+    }
+  });
+  refresh();
+})();
+</script>
+</body>
+</html>
