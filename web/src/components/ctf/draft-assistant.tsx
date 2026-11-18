@@ -295,7 +295,18 @@ export function DraftAssistant({ draftId, onDraftChange, onBusyChange }: DraftAs
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center justify-between gap-2">
           <span className="min-w-0 break-words">{draft?.input.name ? draft.input.name : "新对话"}</span>
-          <Badge variant="outline">草稿版本 {draft?.revision ?? "-"}</Badge>
+          <span className="flex flex-wrap items-center gap-2">
+            {/* 草稿级动作放在非滚动标题栏：对话区会随内容把消息末尾的同名按钮挤出视口。 */}
+            {!patchKeys.length && savedKeys.length ? (
+              <Button asChild size="sm" variant="outline">
+                <Link href={formUrl}>
+                  打开已保存的题目表单
+                  <ArrowUpRight />
+                </Link>
+              </Button>
+            ) : null}
+            <Badge variant="outline">草稿版本 {draft?.revision ?? "-"}</Badge>
+          </span>
         </CardTitle>
       </CardHeader>
       <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
@@ -353,14 +364,7 @@ export function DraftAssistant({ draftId, onDraftChange, onBusyChange }: DraftAs
                   {busy === "apply" ? <Loader2 className="animate-spin" /> : null}使用这份题目表单
                   <ArrowUpRight />
                 </Button>
-              ) : (
-                <Button asChild size="sm" variant="outline">
-                  <Link href={formUrl}>
-                    打开已保存的题目表单
-                    <ArrowUpRight />
-                  </Link>
-                </Button>
-              )}
+              ) : null}
             </div>
           ) : null}
           {reply?.questions?.length ? (

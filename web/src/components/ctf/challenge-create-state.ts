@@ -86,11 +86,15 @@ export function challengeCreateReducer(state: CreateState, action: ChallengeCrea
   switch (action.type) {
     case "load": {
       const { draft } = action;
+      // 旧草稿的 input 可能缺后加字段，缺省合并后再渲染，避免表单页在 origins/checkpoints 上崩溃。
+      const input = { ...emptyChallengeDraftInput(), ...draft.input };
+      if (!input.origins) input.origins = {};
+      if (!input.checkpoints) input.checkpoints = [];
       return {
         step: draft.task_id === null ? 0 : 3,
         revision: draft.revision,
         previewRevision: null,
-        input: draft.input,
+        input,
         connectionId:
           draft.connection_id === null && state.connectionExplicitlySelected ? state.connectionId : draft.connection_id,
         connectionExplicitlySelected: state.connectionExplicitlySelected,
