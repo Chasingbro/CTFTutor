@@ -4,7 +4,7 @@
 > 已完成证据：server 全量 279s 0 FAIL（隔离库 artex_test_ws13）；db/草稿/助手/图片定向用例 PASS；tsc、biome（改动文件）、`NEXT_EXPORT=1 next build` 通过；Webpack 开发服务器浏览器实测：侧栏收敛（题库/填题助手/智能体/知识库 + 设置）、单一“新建题目”入口、`/ctf/challenges/new` 三来源页签、下一步进入智能体步、`/ctf/assistant` 可打开。
 > 本轮反馈修复验收（2026-11-17）：原故障截图已真实发送、生成提案、应用并回填表单；新对话、默认连接预选与“不指派”往返保持已实测。用户确认粘贴计数/发送、平台凭据保存及三档控件可操作；截图工具返回空文件，未将其算作视觉证据。三轮 Webpack 冷启五页登录态均 HTTP 200，后端单实例，无 bind/FATAL/Turbopack 子进程错误；退出清理、Go 热重载和 HMR 已实测。暂停 localhost 翻译/注入扩展后，新页面不再带扩展浮层且未新增 hydration 警告，旧 metadata 差异归于扩展注入，不修改产品代码压制。
 > 自动验证：分库串行 db 305 PASS/0 SKIP、server 579 PASS/4 SKIP；助手定向 19 PASS/0 SKIP；前端 SSE 7 PASS、状态测试和 TypeScript 通过。4 项 SKIP 不算通过；共享测试库并行曾死锁，不能复用该失败运行作通过证据。启动说明唯一 owner 为 [部署手册](../deploy.md)。本轮代码未提交或合并。
-> Task 13 仍未完整关闭：真实平台拉题→建题→执行→提交四路径 e2e、其他历史问卷与复盘门禁不属于上述反馈修复的通过范围。已保存平台凭据不代表平台出站操作获授权或全链路已验证。
+> **Task 13 状态：accepted（2026-11-18，用户确认接受）**。Q1 接受、Q2 E04 保持“不落终态”、Q3 允许平台路径；补充说明：无。证据见 [验收记录](../checkpoints/2026-11-17-unified-workspace-acceptance.md)、[问卷](../../feedback/2026-11-18-task13-final-acceptance.md)。早前“未完整关闭”只描述当时证据边界；C04/C05、D、S01/S02 的 UI 级点击与 E04 实机收尾、E07 双运行仍列后续，不影响本轮 accepted 口径。
 
 > **For agentic workers:** 按任务实施并分别审查需求与代码质量。使用 superpowers:subagent-driven-development 或 superpowers:executing-plans；不得将本计划文件的存在视为执行、提交或发布授权。
 

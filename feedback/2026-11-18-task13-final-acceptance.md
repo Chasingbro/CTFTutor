@@ -1,6 +1,6 @@
 # 决策反馈问卷：Task13 最终验收（2026-11-18）
 
-- 状态：待填写
+- 状态：已填写（2026-11-18 用户回传，含 R1–R3；复盘门禁关闭）
 - 关联计划：[docs/plans/2026-11-16-unified-challenge-workspace-impl.md](../docs/plans/2026-11-16-unified-challenge-workspace-impl.md)（Task13）
 - 验收记录：[docs/checkpoints/2026-11-17-unified-workspace-acceptance.md](../docs/checkpoints/2026-11-17-unified-workspace-acceptance.md)
 - 同名填写页：`2026-11-18-task13-final-acceptance.html`
@@ -26,21 +26,27 @@ E07 因 UI 无入口无法构造第二个运行；C04/C05 与 D 的最终点击�
 - B. 有条件接受（列出必须补测项后才能 accepted）
 - C. 不接受
 
+**用户选择：A 接受**（2026-11-18 回传，补充说明：无）。
+
 **Q2 E04 状态语义**：solve 任务在「无已验证 flag、checkpoint 未全通过」时，内置引擎收尾应如何处置？
 - A. 不落终态，活动流提示（当前实现）
 - B. 落 failed，允许重新派发
 - C. 保持 running 并挂起
+
+**用户选择：A 不落终态，活动流提示**（确认当前实现，不需要改成 failed）。
 
 **Q3 平台路径的后续范围**：CTF2 拉题已实测可用。是否允许后续「领题/提交 flag」真实动作？
 - A. 允许（会创建 attempt/计入配额）
 - B. 只在有测试场次时执行
 - C. 暂不授权
 
+**用户选择：A 允许**（后续真实领题/提交会创建 attempt 并计入配额，执行前仍按逐次确认）。
+
 ## R1–R3 复盘
 
-- **R1 哪里卡了**：
-- **R2 哪个概念没懂**：
-- **R3 下次想多接哪步**：
+- **R1 哪里卡了**：任务目标不明确，因为某个测试目标一直写无用的测试脚本，任务进度慢。
+- **R2 哪个概念没懂**：未填。
+- **R3 下次想多接哪步**：将 CTF 平台扩展网关连接的能力，做平台的 VPN 连接层。
 
 ## 填写方式
 
