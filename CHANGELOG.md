@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 移除
+
+- **清理上游与本轮残留，释放磁盘约 14.2GB**（精简与收口轮，[计划书](docs/plans/2026-11-18-lean-and-doc-consolidation.md)）：删除 artex compose 栈（容器 `artex-artex-1`/`artex-postgres-1` + 卷 `artex_pgdata`）、五份 `autumn27/*` 镜像与 `artex:local` 族三份、DVWA 两容器（镜像保留）、三个临时 e2e/uiverify/fixture 容器、封存 `ctftutor` 容器与 7 个无引用匿名卷、`.superpowers/sdd/`（4.8GB）、`dist/` `screenshots/` `.archify/`；`data/pg-backup-2026-11-12-pre-cleanup.sql` gzip 归档至 `data/archives/`（50.8MB→12.9MB，约 2026-12-18 删）。正式测试与 `scripts/` 零触碰；当前开发库 `ctftutor-postgres` 与构建缓存卷保留；收尾协议固化为 [收尾清理手册](docs/playbooks/end-of-round-cleanup.md)。
+
 ### 新增的功能
 
 - **智能体编排与拉题主流程化**：`agent_connections.adapter_kind` 扩为五值，新增 CLI 型智能体（本机 claude / 自定义命令）——argv 直构 spawn、stream-json 进度进会话 turns、Windows 进程树取消；CTFTutor 内建 `POST /mcp`（手写 JSON-RPC，会话级令牌），七工具含 `submit_flag`（flag 仍唯一由本地探针裁决）；题库页「新建题目」改为拆分按钮，拉题弹窗四步内嵌账号选择、人工选定 / LLM 一句话找题（真实清单 + 白名单防幻觉）、对齐预览与指派。设计与实现差异见 [设计稿 §14](docs/plans/2026-11-16-agent-orchestration.md)。
