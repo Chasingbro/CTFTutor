@@ -16,6 +16,7 @@
 | [quickstart.md](quickstart.md) | 第一次用，从零到跑出第一个任务 | 新用户 |
 | [concepts.md](concepts.md) | 想搞懂它为什么能自主推进 | 需要理解机制的人 |
 | [operations.md](operations.md) | 日常巡检、卡住排查、调并发与拦截 | 日常使用者 |
+| [end-of-round-cleanup.md](end-of-round-cleanup.md) | 任务轮收尾：分支合并后删临时产物、释放磁盘、记录释放量 | agent / 收尾者 |
 
 ## 阅读顺序
 
