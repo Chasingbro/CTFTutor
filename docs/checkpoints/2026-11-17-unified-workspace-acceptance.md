@@ -154,12 +154,12 @@
 
 ## 12. 验收结论与复盘
 
-- 核心路径 A / B / C / D：________
-- 状态与重试 E：________
-- 隔离与布局 S / V：________
-- 阻断项编号：________
-- 结论：待验收 / 需修复 / 有条件接受 / 接受
-- 条件与未覆盖项：________
+- 核心路径 A / B / C / D：A 通过（A01–A09）；B 通过（B01–B07）；C 通过（C01/C02/C06/C07 通过；C04/C05 接口级通过——WebP 415、>8MiB 413；C03 仅服务端测试）；D 接口级通过（CTF2 令牌真链：探活/练习场/26 题/拉题预览对齐；UI 点击体验留用户）
+- 状态与重试 E：E01/E02/E03/E05/E06/E08 通过；E04 已修复（单测+全量回归，实机收尾未复验）；E07 仅服务端测试 + UI 无二次指派入口
+- 隔离与布局 S / V：S01–S04 通过（S01/S02 已由双 owner 账号真实 HTTP 复测：跨账号 404、本人 200）；V01–V04 通过（V03 完整流程沿用前轮）
+- 阻断项编号：C04、C05、D01–D09
+- 结论：需补测 / 需修复
+- 条件与未覆盖项：C04/C05 与 D 仅剩 UI 点击体验（由用户最终体验）；E04 需实机收尾复验；E07 受 UI 入口限制；C03 仅服务端测试
 - R1：哪里卡住、最费时间？________
 - R2：哪个概念或提示没看懂？________
 - R3：下一轮希望 agent 多接哪一步？________
@@ -268,7 +268,7 @@
 - **识图稳定性观察**：同一张图两次识别对地址的结论不一致（首次识别出图中“访问信息”地址，本次称未见）。属模型输出波动，不是编造，也不据此判定产品缺陷。
 - **新发现（未修，登记待办）**：提案里的自由文本枚举会静默写入草稿——`category="WEB"`、`difficulty="简单（1分）"` 不在表单枚举 `web/pwn/rev/crypto/forensics/misc`、`easy/medium/hard` 内，下拉显示为空且没有 `rejected_fields` 提示。本轮不扩大范围修复。
 
-本轮通过范围：文字链路、手改保护、图片“识图→人工纠正→应用→保存不指派（#7）”、A01/A04/A05/A06/A07、A08 指派、E01/E02/E03/E05/E06、B05 点击跳转（基于 `a26a7d0`）、N04、S04（UI 只读）、三档横溢测量。**失败项：E04**（无验证条件被标 done）。**未判定：C06**。视觉失败保留发言的修复已进入隔离实例，但该失败路径的 UI 复验未做（未额外消耗调用）。**Task13 不标完成**：D 平台路径、S01/S02 归属隔离、C03–C05、E07、V04 及用户 R1–R3 仍未覆盖；E04 状态语义待拍板。改动未提交。用户验收复选框继续不代填。
+本轮通过范围：文字/图片链路、A01–A09、B01–B07、C01/C02/C04/C05/C06/C07、D（接口级）、E01/E02/E03/E05/E06/E08、N01–N06、S01–S04、V01–V04（V03 完整流程沿用前轮手填证据）。**E04 已修复**（单测 + 全量回归；实机收尾未复验）。**仅服务端测试覆盖**：C03、E07（UI 无二次指派入口）。**仍需你操作**：C04/C05 与 D 的 UI 点击体验、R1–R3 与 accepted。代码修复已由并行会话提交（`60e7255` / `2598759`）。用户验收复选框继续不代填。
 
 #### 2026-11-18 全量补测：A/E/S 路径与环境修复
 
@@ -287,7 +287,8 @@
 | E02 | 运行中可见 `ToolSearch · {"query":"select:get_task_brief,list_sco…"}` 回合内容 | 通过 |
 | E03/E05 | 运行中点“取消运行”显示“已取消”，刷新后仍为“已取消”，DB `agent_sessions.id=2` 为 `canceled` | 通过 |
 | N04 | 智能体页仅显示连接及测试/编辑/停用/设默认，无会话或指派按钮 | 通过 |
-| S04 | 已提交草稿再次打开只显示“已保存题目 #7”，不提供表单，无法继续建题 | UI 只读通过；服务端事务/锁证据沿用既有测试 |
+| S03 | 同一用户两个标签加载同一草稿：A 填写并保存为 #14（`S03-A`）；B 随后用旧视图操作时被切到只读“已保存题目 #14”，无覆盖入口；DB 中 S03 任务仅 1 条 | 通过（无静默覆盖；409 细节由既有提交测试覆盖） |
+| S04 | 已提交草稿再次打开只显示“已保存题目 #7”，不提供表单，无法继续建题 | UI 只读通过；“任务删除后不解冻”由 `TestChallengeDraftCommitTaskDeletedIsTerminal` 覆盖 |
 | E06 | 建题 #12 绑定 `claude-cli` 保存后，把连接置 `disabled` 再点“指派智能体”；页面保留“题目已保存 #12，仅重试指派：连接已禁用”，并给出“重试指派”“稍后指派（关闭）”（连接已恢复 `unverified`） | 通过 |
 | E04 | #9/#11 无 checkpoint/flag 曾被内置引擎落 done；已修：新增 `ctfCompletionAllowed`（`server/challenge_completion.go`），solve 任务在无已验证 flag 且 checkpoint 未全部通过时不再落 done，改为活动流提示；`TestCTFCompletionRequiresEvidence` PASS，`server` 包全量 ok。实机复验：#12 派发后引擎持续运行并自行执行 `docker exec … psql` 读取本机 e2e 库，未到收尾即被暂停 | 修复通过单测与接入审查；实机收尾未复验 |
 | N06 | 打开旧入口 `/function/tasks`：显示“渗透测试任务入口已隐藏；CTF 题目请前往…，历史渗透任务仍可通过此页查看”，任务列表可读；题库页只列 solve 题目 | 通过 |
@@ -305,11 +306,20 @@ agent 平台 MCP 根因：`mcpBaseURL()` 无 `ARTEX_HTTP_ADDR` 时默认 `127.0.
 
 **运行安全观察**：#12 的内置引擎在 local 范围内通过 Bash 执行 `docker exec … psql` 读取了本机 e2e 验收库（含题目与活动数据），任务已 `paused`。ScopeGuard 只约束网络目标，不限制宿主命令；agent 工具链对宿主 docker/DB 无额外隔离，建议后续单独评估沙箱边界。
 
-仍未覆盖（按原因分组）：**需你提供凭据**——D 平台路径（`platform_accounts` 为 0）。**需人工上传**——C04/C05：本轮再次尝试上传 WebP 与 >8MiB 文件，文件选择器仍返回工具级 `Not allowed`（图片保持 1/4，未绕过）。**仅服务端测试覆盖、UI 未复验**——S01/S02 归属隔离（`TestChallengeDraftCreateGetAndOwnerIsolation`、`TestChallengeDraftImageOwnership`）、C03 删除后引用（`TestChallengeDraftImageDeleteInvalidatesPreview`）。这些不按真人点击计入通过。**E07 结构性限制**：执行区已有“当前运行/历史运行”组件（`task-execution-panel.tsx`），但界面只在保存后的“指派智能体”与失败后的“重试指派”提供入口，任务派发后无法在 UI 再建第二个运行，因此无法构造“选择旧运行”的真实样本；旧运行不抢改新运行由 `TestReconcileCLISessionSingleRunCompletes` / `LiveRunBlocks` 覆盖。**E04 修复边界**：单测与全量回归通过，实机收尾因运行失控暂停未复验；修复未提交。
+仍未覆盖（按原因分组）：**仅服务端测试覆盖**——C03 删除后引用（`TestChallengeDraftImageDeleteInvalidatesPreview`）。**E07 结构性限制**：执行区已有“当前运行/历史运行”组件（`task-execution-panel.tsx`），但界面只在保存后的“指派智能体”与失败后的“重试指派”提供入口，任务派发后无法在 UI 再建第二个运行，因此无法构造“选择旧运行”的真实样本；旧运行不抢改新运行由 `TestReconcileCLISessionSingleRunCompletes` / `LiveRunBlocks` 覆盖。**E04 修复边界**：单测与全量回归通过，实机收尾因运行失控暂停未复验；修复已由并行会话提交（`60e7255` / `2598759`）。UI 级点击体验（C04/C05、D、S01/S02）留用户最终体验，不按自动证据计入 accepted。
 
-#### 待用户最终体验的四步（每步约 2–5 分钟）
+#### 主控接口级复测（2026-11-18，真实 HTTP，非 mock）
 
-1. **C04/C05 图片限制**：题库 → 填题助手 → 草稿 `ab5bed5f…`（已有 1 张图）→ 图片入口选 `.webp`，再选 >8MiB 的 PNG。预期提示仅支持 PNG/JPEG / 单张 ≤8MiB，原有图片仍为 1/4；失败按第 11 节模板反馈。
-2. **D 平台导入**：设置 → 平台接入添加有权限账号（令牌只在界面填写）→ 新建题目第一步选“从 CTF 平台导入”。预期题名/赛道映射回表单，不启动环境、不提交 flag，切账号不串数据；注意会读取远端题库列表，可能计入配额。
-3. **S01/S02 归属**：用第二个浏览器配置文件登录第二账号，访问 `ab5bed5f…` 草稿与图片链接。预期 404/不存在，不泄露名称、对话或图片。
-4. **最终判定**：回填第 12 节（核心路径、阻断项、结论、R1–R3）。只有你确认接受，Task13 才标 accepted。
+环境：Docker 恢复后，主控在独立库 `ctftutor_accept` 上以 master 启动（后端 9797）；未使用旧隔离副本。
+
+| 项 | 证据 | 结论 |
+|---|---|---|
+| S01/S02 归属隔离 | 新建 `accept-owner` 与 `accept-owner2` 两个 owner 账号；owner 建草稿并上传 PNG 后，owner2 访问 draft/image/messages/写入与随机 id 全为 **404**，owner 本人 GET draft **200**；trainee 写操作 403（角色门） | 通过（真实双账号） |
+| C06 无模型降级 | 全新库无 LLM 配置：纯文字发送 → **503**「未配置 LLM…」，用户消息已先落库；带图发送 → **200** `vision_error=vision_unavailable` + 固定提示，用户与助手消息均落库；UTF-8 文件发送中文消息，DB 中文正常 | 通过 |
+| C04/C05 图片限制 | `.webp` 上传 → **415**「暂不支持 WebP」；9MiB PNG → **413**「图片不能超过 8MiB」；既有图片数量不变 | 通过（接口级） |
+| D 平台路径 | `credential_ref=file:…/secrets/ctf2-agent.token` 创建 CTF2 账号；探活返回 allowed_tools；练习场列表（CTF2日常练习场、BUUCTF-Real/Basic、DASBOOK、N1BOOK 等）；`GET practice/{ground}/challenges` 返回 **26 道真题**；`POST /api/platform/pull/preview` 对 unipickle：`status=aligned`、`PWN→pwn`、`Easy→easy`、`submission=flag` | 通过（真实平台只读；未启动环境、未提交 flag） |
+
+#### 最终体验与判定（用户执行）
+
+1. **UI 点击体验（可选）**：C04/C05 在助手页手动选 `.webp` 与 >8MiB 文件；D 在“从 CTF 平台导入”里走一遍；S01/S02 用第二浏览器登录第二账号访问他人草稿链接。接口层均已通过，UI 层用于确认交互提示。
+2. **最终判定**：打开 [feedback/2026-11-18-task13-final-acceptance.html](../../feedback/2026-11-18-task13-final-acceptance.html)，勾选 Q1–Q3 并填写 R1–R3，回传后写入事实源。只有你确认接受，Task13 才标 accepted。

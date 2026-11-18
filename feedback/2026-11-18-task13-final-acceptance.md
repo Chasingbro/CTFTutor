@@ -1,7 +1,7 @@
 # 决策反馈问卷：Task13 最终验收（2026-11-18）
 
 - 状态：待填写
-- 关联任务卡：`tasks/2026-11-16-unified-challenge-workspace-impl`（Task13；设计见 [docs/plans/2026-11-16-unified-challenge-workspace-impl.md](../docs/plans/2026-11-16-unified-challenge-workspace-impl.md)）
+- 关联计划：[docs/plans/2026-11-16-unified-challenge-workspace-impl.md](../docs/plans/2026-11-16-unified-challenge-workspace-impl.md)（Task13）
 - 验收记录：[docs/checkpoints/2026-11-17-unified-workspace-acceptance.md](../docs/checkpoints/2026-11-17-unified-workspace-acceptance.md)
 - 同名填写页：`2026-11-18-task13-final-acceptance.html`
 
