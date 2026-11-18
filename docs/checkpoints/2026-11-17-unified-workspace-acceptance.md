@@ -323,9 +323,16 @@ agent 平台 MCP 根因：`mcpBaseURL()` 无 `ARTEX_HTTP_ADDR` 时默认 `127.0.
 
 **本轮新发现并修复**：`/ctf/assistant` 对 `input` 缺字段的草稿（API 直建或旧版本草稿）会因 `draft.input[key].trim()` 抛错并落入 Next 全局错误页。修复：`draft-assistant.tsx` 的 `savedKeys` 改为 `(draft.input[key] ?? "").trim()`；复测同一缺字段草稿可正常渲染（显示「新对话」与输入框），biome 结果与基线一致（1 error / 1 warning，均为既有 `noImgElement` 与 format 提示）。
 
+**UI 级复测（2026-11-18，headless Edge + CDP，真实文件选择与页面操作）**：
+
+- S01/S02：第二 owner 账号打开他人草稿链接，页面显示「操作失败 · 草稿不存在」，页面文本不含对方草稿名（未泄露）。
+- C04：文件选择器选 `.webp` 后界面提示「仅支持 PNG / JPEG」，图片保持 1/4。
+- C05：选 9MiB PNG 后界面提示「单张图片不能超过 8MiB」，图片保持 1/4。
+- C06：无模型时发送带图消息，界面显示「无法自动读取图片，请手动补充题目信息，图片已保留」，用户消息保留（见上节）。
+
 **回归（2026-11-18，master `059071a`+）**：`npx tsc --noEmit` 0 错误；`go test ./probe/ ./score/ ./coach/ ./report/ ./server/` 全 ok（server 444s）；`./db/` 在全新库 `ctftutor_final_test` ok（115s）。同一 db 包在复用的 `ctftutor_gzctf_test` 上出现 4 个失败（TestCompanyScopeAttribution / TestPoolProfilesOrder / TestProfileRetryRoundTrip / TestProfileRetryClampedOnSave），换全新库即全绿——属共享测试库残留，不是回归；再次印证「测试必须指向全新独立库」。
 
 #### 最终体验与判定（用户执行）
 
-1. **UI 点击体验（可选）**：C04/C05 在助手页手动选 `.webp` 与 >8MiB 文件；D 在“从 CTF 平台导入”里走一遍；S01/S02 用第二浏览器登录第二账号访问他人草稿链接。接口层均已通过，UI 层用于确认交互提示。
+1. **UI 点击体验（可选）**：C04/C05、S01/S02、C06 已由 headless Edge 完成 UI 级复测（见上节）；剩余 D 的“从 CTF 平台导入”点击流程可自行体验，接口层已通过。
 2. **最终判定**：打开 [feedback/2026-11-18-task13-final-acceptance.html](../../feedback/2026-11-18-task13-final-acceptance.html)，勾选 Q1–Q3 并填写 R1–R3，回传后写入事实源。只有你确认接受，Task13 才标 accepted。
