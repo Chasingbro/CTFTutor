@@ -138,19 +138,30 @@ rm -rf /tmp/gzctf-e2e
 ```
 
 
-## 实测记录（待回填）
+## 实测记录（2026-11-18 已回填）
 
-> 实例 `gzctf-e2e` 上线后按下表逐项记录：HTTP 状态码、响应片段（脱敏）、probe-raw 与 probe-extracted 并排。
+实例：`gztime/gzctf:latest`（digest 与 Docker Hub manifest 一致 `sha256:29e54ee2…`，Version 1.9.1），独立 `gzctf-e2e` + `gzctf-e2e-db`（postgres:16-alpine），仅 `127.0.0.1:18001`。配置：`CaptchaConfig.Provider=None`、`acceptWithoutReview=true`（见下）。
 
-| # | 待测点 | 请求形状（按源码） | 状态 |
-|---|---|---|---|
-| 1 | 赛列表 | `GET /api/game?count=10&skip=0` | 待测 |
-| 2 | 题目列表 | `GET /api/game/{id}/Details`（入赛后） | 待测 |
-| 3a | 提交正例 | `POST /api/game/{id}/Challenges/{cId}` body `{"flag":"..."}` | 待测 |
-| 3b | 提交负例 | 同上，错 flag | 待测 |
-| 4 | token 签发 | 选手 Cookie 调 `POST /api/tokens`；`Bearer` token 调 `GET /api/game` | 待测 |
+| # | 待测点 | 实测请求 | HTTP | 原始响应 / 关键片段 | 提取结果 |
+|---|---|---|---|---|---|
+| 1 | 赛列表（匿名） | `GET /api/game?count=10&skip=0` | 200 | `{"data":[],"length":0,"total":0}` | items=`$.data`；**total 应为 `$.total`**（`$.length` 只是本页条数） |
+| 2 | 题目列表 | 选手登录建队后 `POST /api/game/1` body `{"teamId":1}`，再 `GET /api/game/1/Details` | 200 | `challenges` 为按类别分组对象：`{"Web":[{id,title,category,score,solved:0,...}]}` | 无法映射为平铺 `items[]`；需按 category 展开 |
+| 3a | 提交正例 | `POST /api/game/1/Challenges/1` body `{"flag":"flag{e2e_test}"}` → 返回 submitId=1；`GET .../Status/1` | 200 | `"Accepted"` | 正例通过 |
+| 3b | 提交负例 | 同上错 flag → submitId=2；`GET .../Status/2` | 200 | `"WrongAnswer"` | 负例通过 |
+| 4 | token 签发 | 匿名 `POST /api/tokens`；选手 Cookie `POST /api/tokens`；管理员登录 | 401 / 403 / 200 | `{"title":"Please log in first"}`；`{"title":"Access denied"}`；Admin 角色=3 | **选手无法自签 token**，需管理员签发 |
 
-## 预设处置（待实测结论后决定）
+### 过程中确认的前置条件（复现要点）
+
+- 管理员账号仅在数据库首次初始化时按 `GZCTF_ADMIN_PASSWORD` 创建；密码必须含大写字母，否则初始化日志报 `Password requires uppercase letters` 且不建号。
+- 选手态拉题必须先 `POST /api/team` 建队、再 `POST /api/game/{id}`（body `{"teamId":…}`）入赛；未入赛时 `Details` 返回 400 `Your registration has been rejected or banned`。
+- 赛题默认需要审核；创建时 `acceptWithoutReview=false` 会把入赛置为待审，改 `true` 需重新入赛（先 `DELETE /api/game/{id}`）才会自动通过。
+- 赛题启用（`PUT /api/edit/games/{id}/Challenges/{cId}` `isEnabled=true`）前必须先加 flag（`POST .../Flags`），否则 400 `Challenge_NoFlag`。
+
+## 预设处置（已按实测结论处理）
+
+- 已改：`extract.total` 由 `$.length` 改为 `$.total`（实测匿名赛列表响应含真实总数）。
+- 维持 `unsupported`：`list_challenges`（`Details.challenges` 是按类别分组的对象，且需入赛）、`challenge_detail`/`attachments`/`submit_flag`（均需队伍入赛，超出 v1 agent 直连能力面，且 token 需管理员签发）。
+- 待办：若后续要做「人工陪跑」式接入，可在后端用管理员 token + 指定队伍身份扩展；本轮不做。
 
 - 现状：`platform/spec/presets/gzctf.json` 只保留 `list_collections`（`GET {{base_url}}/api/game`，
   `extract.items=$.data`、`extract.total=$.length`），其余能力显式 `unsupported`。

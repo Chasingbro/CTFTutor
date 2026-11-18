@@ -25,7 +25,7 @@
       },
       "extract": {
         "items": "$.data",
-        "total": "$.length"
+        "total": "$.total"
       },
       "item_map": {
         "id": "id",
@@ -54,6 +54,6 @@
   },
   "terms_note": "GZCTF 官方源码（GZTimeWalker/GZCTF）实证：创建 API token 的 /api/tokens 带 [RequireAdmin]，选手态无法自签；题目与提交绑定「组队 + 入赛」（POST /api/game/{id} 为 JoinGame，需 team/division），不满足 v1 的 agent 直连能力面，因此只映射公开的比赛列表（GET /api/game?count=&skip=），其余能力显式 unsupported。",
   "evidence": {
-    "list_collections": "GZCTF 源码 Controllers/GameController.cs：GET /api/game?count=&skip= 返回 ArrayResponse<BasicGameInfoModel>（data[] 含 id/title）"
+    "list_collections": "GZCTF 源码 Controllers/GameController.cs：GET /api/game?count=&skip= 返回 ArrayResponse<BasicGameInfoModel>（data[] 含 id/title）；2026-11-18 本机 v1.9.1 实测匿名 200 {data:[],length:0,total:0}，真实总数在 $.total，已据此修正 extract.total"
   }
 }

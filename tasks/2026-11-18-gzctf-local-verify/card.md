@@ -1,5 +1,5 @@
 ---
-status: blocked
+status: done
 acceptance_source: null
 ---
 
@@ -49,8 +49,6 @@ acceptance_source: null
 - 提交到本分支，汇报证据摘要与未测项；`accepted` 只能由用户给出。
 - 合并由主控会话执行。
 
-## 当前阻塞（2026-11-18）
+## 实测结果（2026-11-18）
 
-本机 Docker 守护进程可连通 Docker Hub 但吞吐极低（hello-world 约 2 分钟）；官方镜像 173MB 经官方源与 DaoCloud 加速源连续下载 >35 分钟仍未完成，期间未创建任何容器/卷。四项实测全部未跑，只有源码级证据，见 [checkpoint](../../docs/checkpoints/2026-11-18-gzctf-local-verify.md)。
-
-续作条件：镜像下载完成（）后按 checkpoint 的 runbook 执行；不改 Docker 配置、不换非官方镜像。
+镜像经 DaoCloud 加速源下载完成，digest 与官方一致（`sha256:29e54ee2…`），本机起 `gzctf-e2e` + 独立 Postgres 完成四项实测：赛列表匿名 200 `{data,length,total}`；题目列表为按类别分组对象；提交正例 `Accepted`、负例 `WrongAnswer`；`POST /api/tokens` 匿名 401、选手 403（需管理员签发）。预设已按实测把 `extract.total` 改为 `$.total`，其余能力维持 unsupported；`go test ./platform/spec/` 通过。证据与复现要点见 [checkpoint](../../docs/checkpoints/2026-11-18-gzctf-local-verify.md)。
