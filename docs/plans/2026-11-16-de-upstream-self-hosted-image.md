@@ -162,11 +162,11 @@
 
 1. apt 基础：`ca-certificates ripgrep curl wget vim git jq unzip`
 2. apt recon：`dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap`
-3. apt 取证/逆向/二进制：`tshark sleuthkit testdisk gdb binutils file upx wabt rizin fdisk parted openjdk-17-jdk-headless build-essential`
+3. apt 取证/逆向/二进制：`tshark sleuthkit testdisk gdb binutils file wabt fdisk parted openjdk-17-jdk-headless build-essential binwalk`（binwalk 实施时改走 apt：pypi 最新仅 2.1.0，py3.12 上不可靠；`upx`/`rizin` 实测 bookworm main/contrib 均无包，改走 GitHub release：rizin v0.9.1 静态包 → `/opt/rizin`、upx v5.3.0 → `/usr/local/bin`，见 Dockerfile 7b 层）
 4. node 20（NodeSource；bookworm 自带 apt nodejs 是 18，Playwright 要求 ≥20）
-5. `npm i -g @playwright/mcp @playwright/cli playwright` 三件套**写死具体版本号**（实施时取当时 latest 并回填到本行与 Dockerfile 注释里），随后 `playwright install --with-deps chromium`
-6. `pip install --no-cache-dir` 装 `pwntools pycryptodome gmpy2 decompyle3 volatility3`，各自带版本上限（`==` 或 `~=`）。`uncompyle6` 在 py3.12 上不可用，改用 `decompyle3`；`pycdc` 需源码编译，列为可选，本轮不装
-7. Ghidra release zip → `/opt/ghidra`（提供 `support/analyzeHeadless`）；jadx release zip → `/opt/jadx`；两者版本号写死在 `ARG` 里
+5. `npm i -g @playwright/mcp@0.0.85 @playwright/cli@0.1.24 playwright@1.65.1`（2026-11-18 取 latest 回填），随后 `playwright install --with-deps chromium`
+6. `pip install --no-cache-dir` 装 `pwntools==4.15.1 pycryptodome==4.5.0 gmpy2==2.3.2 decompyle3==3.9.3 volatility3==2.28.2`（2026-11-18 回填）。`uncompyle6` 在 py3.12 上不可用，改用 `decompyle3`；`pycdc` 需源码编译，列为可选，本轮不装
+7. Ghidra release zip → `/opt/ghidra`（提供 `support/analyzeHeadless`）；jadx release zip → `/opt/jadx`；版本写死 `ARG GHIDRA_VERSION=12.2`（zip 日期 20261016）、`ARG JADX_VERSION=1.5.6`
 8. `COPY --from=go-builder /out/ctftutor /app/artex`（P0 阶段二进制名仍叫 `artex`，P2 才改名，避免两件事互相干扰）
 9. `COPY start.sh /app/start.sh`、`COPY skills/ /app/skills/`
 10. `VOLUME ["/app/data"]`、`EXPOSE 8787 8788`、`ENTRYPOINT ["/app/start.sh"]`、`CMD ["-addr", ":8787", "-proxy", ":8788"]`

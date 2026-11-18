@@ -43,7 +43,7 @@ RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.li
 
 # 1. 基础工具
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates ripgrep curl wget vim git jq unzip \
+      ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. recon 常备件
@@ -52,10 +52,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # 3. 取证 / 逆向 / 二进制。tshark 的 debconf 提问会卡住非交互构建，先预置；
-#    binwalk 走 apt（pypi 版在 py3.12 上不可靠）。
+#    binwalk 走 apt（pypi 版在 py3.12 上不可靠）。upx/rizin 不在 bookworm 仓库
+#    （main/contrib 均无），改走 GitHub release 静态包，见第 7b 层。
 RUN echo "wireshark-common wireshark-common/install-setuid boolean false" | debconf-set-selections \
     && apt-get update && apt-get install -y --no-install-recommends \
-      tshark sleuthkit testdisk gdb binutils file upx wabt rizin fdisk parted \
+      tshark sleuthkit testdisk gdb binutils file wabt fdisk parted \
       openjdk-17-jdk-headless build-essential binwalk \
     && rm -rf /var/lib/apt/lists/*
 
@@ -93,6 +94,23 @@ RUN curl -fsSL -o /tmp/ghidra.zip \
     && unzip -q /tmp/jadx.zip -d /opt/jadx \
     && rm /tmp/jadx.zip \
     && chmod +x /opt/jadx/bin/jadx /opt/ghidra/support/analyzeHeadless
+
+# 7b. rizin / upx：bookworm 仓库（main/contrib）均无此二包，走 GitHub release
+#     静态/预编译包，版本钉死；与 Ghidra/jadx 同走构建期代理。
+ARG RIZIN_VERSION=0.9.1
+ARG UPX_VERSION=5.3.0
+RUN curl -fsSL --retry 5 --retry-delay 5 -o /tmp/rizin.tar.xz \
+      "https://github.com/rizinorg/rizin/releases/download/v${RIZIN_VERSION}/rizin-v${RIZIN_VERSION}-static-x86_64.tar.xz" \
+    && mkdir -p /opt/rizin \
+    && tar -xJf /tmp/rizin.tar.xz -C /opt/rizin \
+    && rm /tmp/rizin.tar.xz \
+    && ln -sf /opt/rizin/bin/* /usr/local/bin/ \
+    && curl -fsSL --retry 5 --retry-delay 5 -o /tmp/upx.tar.xz \
+      "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" \
+    && tar -xJf /tmp/upx.tar.xz -C /tmp \
+    && install -m 0755 "/tmp/upx-${UPX_VERSION}-amd64_linux/upx" /usr/local/bin/upx \
+    && rm -rf /tmp/upx.tar.xz "/tmp/upx-${UPX_VERSION}-amd64_linux" \
+    && rizin -v && upx --version | head -1
 
 # 8-9. 二进制与守护脚本（P0 阶段二进制名仍叫 artex，P2 才改名）。
 #    start.sh 负责退出后按退出码重新拉起，并把 SIGTERM 转发给 artex。

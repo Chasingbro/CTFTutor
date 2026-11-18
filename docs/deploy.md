@@ -120,6 +120,7 @@ browser MCP 与外部工具不可用，只适合改 Go 代码时快速重启。
 | 基础镜像拉取认证失败 / 连接重置 | Docker Hub 直连被重置 | 按「前置条件」经 `docker.1ms.run` 预拉并重 tag |
 | `resolve image config for docker-image://docker/dockerfile:1` TLS 失败 | 构建期元数据解析偶发走 IPv6 | 先 `docker pull docker.1ms.run/library/dockerfile:1` 重 tag，或带 `--pull=false` 重跑 |
 | Ghidra/jadx 下载失败 | GitHub 资产需代理 | 构建时注入 `HTTP_PROXY`/`HTTPS_PROXY`（`host.docker.internal:7897`） |
+| apt 报 `Unable to locate package upx/rizin` | bookworm main/contrib 均无此二包 | Dockerfile 已改走 GitHub release 静态包（7b 层）；自建层勿改回 apt |
 | `playwright install` 报 `Client network socket disconnected` | 浏览器二进制大文件易被中断 | Dockerfile 已走 npmmirror + `PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=180000` + 5 次重试；仍失败则重跑 |
 | tshark 安装卡住 | wireshark-common debconf 提问 | Dockerfile 已预置 `debconf-set-selections`；自建层勿删 |
 | 页面空白、无前端 | 构建漏了 `-tags embedui` | compose 构建已带；手工编译时确认该 tag |
