@@ -157,12 +157,12 @@
 - 核心路径 A / B / C / D：A 通过（A01–A09）；B 通过（B01–B07）；C 通过（C01/C02/C06/C07 通过；C04/C05 接口级通过——WebP 415、>8MiB 413；C03 仅服务端测试）；D 接口级通过（CTF2 令牌真链：探活/练习场/26 题/拉题预览对齐；UI 点击体验留用户）
 - 状态与重试 E：E01/E02/E03/E05/E06/E08 通过；E04 已修复（单测+全量回归，实机收尾未复验）；E07 仅服务端测试 + UI 无二次指派入口
 - 隔离与布局 S / V：S01–S04 通过（S01/S02 已由双 owner 账号真实 HTTP 复测：跨账号 404、本人 200）；V01–V04 通过（V03 完整流程沿用前轮）
-- 阻断项编号：无（C04/C05、D 已由主控接口级通过；仅剩 UI 级复测）
-- 结论：需补测（仅 UI 级与 E04 实机收尾）
-- 条件与未覆盖项：C04/C05、D、S01/S02 仅剩 UI 级（用户最终体验）；E04 需实机收尾复验；E07 受 UI 入口限制；C03 仅服务端测试
-- R1：哪里卡住、最费时间？________
-- R2：哪个概念或提示没看懂？________
-- R3：下一轮希望 agent 多接哪一步？________
+- 阻断项编号：无
+- 结论：**accepted（2026-11-18 用户确认接受）**——Q1 接受、Q2 E04 不落终态、Q3 平台路径允许，补充说明：无。来源：[feedback/2026-11-18-task13-final-acceptance.md](../../feedback/2026-11-18-task13-final-acceptance.md)
+- 条件与未覆盖项：C04/C05、D、S01/S02 的 UI 级点击体验仍留用户（接口级均已通过）；E04 实机收尾与 E07 双运行列入后续
+- R1：未填
+- R2：未填
+- R3：未填
 
 只有用户明确反馈接受，才将实施任务验收状态记为 accepted。清单编写完成不等于产品验收完成。
 
@@ -322,6 +322,8 @@ agent 平台 MCP 根因：`mcpBaseURL()` 无 `ARTEX_HTTP_ADDR` 时默认 `127.0.
 | C06 UI 级（headless Edge + CDP） | 无模型配置下打开 `/ctf/assistant?draft=…`，真实输入并点击「发送」：页面显示「图片未能自动识别 / 无法自动读取图片，请手动补充题目信息，图片已保留」，用户消息「C06 UI 无模型降级复测」保留在对话中；纯文字无模型 503 见上表 | 通过（UI 降级路径） |
 
 **本轮新发现并修复**：`/ctf/assistant` 对 `input` 缺字段的草稿（API 直建或旧版本草稿）会因 `draft.input[key].trim()` 抛错并落入 Next 全局错误页。修复：`draft-assistant.tsx` 的 `savedKeys` 改为 `(draft.input[key] ?? "").trim()`；复测同一缺字段草稿可正常渲染（显示「新对话」与输入框），biome 结果与基线一致（1 error / 1 warning，均为既有 `noImgElement` 与 format 提示）。
+
+**回归（2026-11-18，master `059071a`+）**：`npx tsc --noEmit` 0 错误；`go test ./probe/ ./score/ ./coach/ ./report/ ./server/` 全 ok（server 444s）；`./db/` 在全新库 `ctftutor_final_test` ok（115s）。同一 db 包在复用的 `ctftutor_gzctf_test` 上出现 4 个失败（TestCompanyScopeAttribution / TestPoolProfilesOrder / TestProfileRetryRoundTrip / TestProfileRetryClampedOnSave），换全新库即全绿——属共享测试库残留，不是回归；再次印证「测试必须指向全新独立库」。
 
 #### 最终体验与判定（用户执行）
 
