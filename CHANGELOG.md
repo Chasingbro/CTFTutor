@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 变更
+
+- **去上游计划 §12 四决策拍板（2026-11-18，按计划书内建议）**：`predicate` 作者权限收紧为 owner-only（P0-T7 走鉴权单测）；`third_party/norma/examples/` 保留；GitHub 远端仓库名保持 `CTFTutor` 不改（module path 用小写 `ctftutor`）；与 PlatformAdapterFramework 轮的排序约束解除。详见 [计划书 §12](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)。
+
 ### 移除
 
 - **清理上游与本轮残留，释放磁盘约 14.2GB**（精简与收口轮，[计划书](docs/plans/2026-11-18-lean-and-doc-consolidation.md)）：删除 artex compose 栈（容器 `artex-artex-1`/`artex-postgres-1` + 卷 `artex_pgdata`）、五份 `autumn27/*` 镜像与 `artex:local` 族三份、DVWA 两容器（镜像保留）、三个临时 e2e/uiverify/fixture 容器、封存 `ctftutor` 容器与 7 个无引用匿名卷、`.superpowers/sdd/`（4.8GB）、`dist/` `screenshots/` `.archify/`；`data/pg-backup-2026-11-12-pre-cleanup.sql` gzip 归档至 `data/archives/`（50.8MB→12.9MB，约 2026-12-18 删）。正式测试与 `scripts/` 零触碰；当前开发库 `ctftutor-postgres` 与构建缓存卷保留；收尾协议固化为 [收尾清理手册](docs/playbooks/end-of-round-cleanup.md)。

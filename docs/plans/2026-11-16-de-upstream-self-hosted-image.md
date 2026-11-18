@@ -134,7 +134,7 @@
 3. `go mod tidy` 后 `go.sum` 里 norma 的校验行会消失（本地目录 replace 不参与 sum 校验），这是预期行为，不要手工补。
 4. 新增 `third_party/norma/PROVENANCE.md`，记录：上游模块路径、钉住版本 v0.4.3、复制日期、来源（本机 module cache）、上游仓库状态（private、artex 已 404）、**上游无 LICENSE 文件**这一事实、以及「本副本仅用于本私有仓库构建，不对外再分发」的处置立场。
 5. `.gitignore` 无需改动：已核实现有规则（`/artex`、`/dist/`、`/docs/*`、`*.key` 等）没有任何一条命中 `third_party/`，副本会以未跟踪目录出现，直接 `git add third_party/` 入库即可。
-6. `third_party/norma/examples/`（40KB）可留可删；建议**保留**，它是上游行为的可运行参照，删了将来对不上。
+6. `third_party/norma/examples/`（40KB）**已拍板保留**（§12.2），它是上游行为的可运行参照，删了将来对不上。
 
 **为什么不用 `go mod vendor`**：全量 vendor 253MB / 3129 文件（gzip 49MB），且会把 40+ 个与上游无关的第三方依赖一起搬进仓库，review 与后续升级都变重。只落盘 norma 一个模块 = **1.7MB / 210 文件**，且它的 4 个自身依赖已在主 `go.mod` 中，不引入任何新东西。
 
@@ -304,7 +304,7 @@ docker compose build && docker compose up -d
 ### 6.1 L1：module path 与二进制名
 
 - `go.mod:1` → `module github.com/Chasingbro/ctftutor`
-  - 选全小写：符合 Go module path 惯例（如 `github.com/jackc/pgx/v5`）。GitHub 仓库名大小写不敏感而 Go import path 敏感，全小写可避免将来 `go get` 对不上。若远端仓库名保持 `CTFTutor`，GitHub 的大小写不敏感重定向仍能命中。
+  - 选全小写：符合 Go module path 惯例（如 `github.com/jackc/pgx/v5`）。GitHub 仓库名大小写不敏感而 Go import path 敏感，全小写可避免将来 `go get` 对不上。若远端仓库名保持 `CTFTutor`，GitHub 的大小写不敏感重定向仍能命中。远端仓库名保持不改（已拍板 §12.3）。
 - 194 个 .go 文件的 import 机械改写（`grep -rl` + `sed -i`，**必须排除 `upstream/`**）
 - `cmd/artex/` → `cmd/ctftutor/`
 - 产物名 `artex` → `ctftutor`：同步 `Dockerfile`（`/app/artex` → `/app/ctftutor`）、`start.sh`（`BIN=./artex`）、`start.bat`、`.air.toml`（`artex-dev.exe` 三处）、`dev.sh`、`build.sh`、`scripts/start.sh`
@@ -400,6 +400,8 @@ docker compose build && docker compose up -d
 
 若两者都不做，计划书要求在本节显式记录「已知并接受」，不能默默扩大攻击面。
 
+**已拍板（2026-11-18，§12.1）：选 A（owner-only）**，按 P0-T7 落地，验收走鉴权分支单测（coach 写 `predicate` 被拒、owner 通过）。
+
 ### 8.4 「自建镜像」≠「零外部基础镜像」
 
 P0 之后仍依赖三个 Docker Hub 公共基础镜像（`golang:1.26`、`node:22-bookworm`、`python:3.12-slim-bookworm`）与若干在线下载源（NodeSource、npm、pip、Playwright CDN、GitHub release）。这些是**通用基础设施**，不是上游项目产物，与本轮目标（切断上游依赖）不冲突；但要在 `docs/deploy.md` 里写清楚构建期的网络前置，否则换一台机器就会复现「构建失败」。彻底离线的退路是把三个基础镜像与 Ghidra/jadx/chromium 一起 `docker save` 归档，本轮不做。
@@ -448,7 +450,7 @@ P0 之后仍依赖三个 Docker Hub 公共基础镜像（`golang:1.26`、`node:2
 | P0-T4 | `.dockerignore`（含 `.env`/`config.json`/`jwt.key`/`secrets/`/`*.key`/`*.pem` 凭据排除） | P0 | 构建上下文体积 <50MB；镜像内 `ls -a /app` 与 `ls /app/data` 无凭据；`docker history` 无凭据层 |
 | P0-T5 | compose 改 `build:`、服务名改 `ctftutor`、删 override/bench、新增 `.env.example`、`scripts/start.sh` 换底座、删 install.sh/update.sh、简化 build.sh、清 `dist/artex;C/` | P0 | `docker compose up -d` + `/api/health` 200；`grep -rn autumn27`（排除 upstream）归零 |
 | P0-T6 | browser MCP 真实跑通 | P0 | 启用后执行一次浏览器动作，轨迹出现成功记录 |
-| P0-T7 | `predicate` 作者权限收紧（§8.3 方案 A）或显式记录接受 | P0 | 鉴权分支单测；或计划书 §8.3 补「已知并接受」结论 |
+| P0-T7 | `predicate` 作者权限收紧为 owner-only（§8.3 方案 A，已拍板 §12.1） | P0 | 鉴权分支单测：coach 写 `predicate` 被拒、owner 通过；`go build`/`go vet` 绿 |
 | P1-T1 | 删 `selfupdate/` 包与 `server/update.go` 与四条路由与 main 注入，并清掉 `.gitignore` 里 5 行 selfupdate 产物 | P1 | `go build ./... && go vet ./...`；grep 归零 |
 | P1-T2 | 删前端更新卡与引用 | P1 | `npm run check`；真实浏览器核对设置页 |
 | P1-T3 | `start.sh`/`start.bat` 去 75 语义，保留崩溃重启与 SIGTERM 转发 | P1 | `docker stop` 日志显示优雅关闭；`kill -9` 子进程后按退避重启 |
@@ -464,9 +466,11 @@ P0 之后仍依赖三个 Docker Hub 公共基础镜像（`golang:1.26`、`node:2
 
 ---
 
-## 12. 待拍板项
+## 12. 已拍板决策（2026-11-18）
 
-1. §8.3 的 `predicate` 处置选 A（owner-only，推荐）、B（沙箱），还是显式接受现状？
-2. `third_party/norma` 是否保留 `examples/`（40KB，建议保留）？
-3. P2-L1 之后，GitHub 远端仓库名是否一并改为小写 `ctftutor`（Go module path 大小写敏感，仓库名不敏感，不改也能用，但对不上时 `go get` 会失败）？
-4. 本轮与正在进行的 PlatformAdapterFramework 一轮如何排序？两者都会改 `AGENTS.md`、`docs/index.md`、`.context/PROJECT_STATE.md`；P2-L2 的环境变量改名还会碰到 `platform/` 与 `server/platform_api.go`（`ARTEX_PLATFORM_*` 三个开关）。建议等那一轮落地后再开 P2，否则会持续产生冲突。
+> 原「待拍板项」四条，用户委托按计划书内建议一次拍板；记录于此，后续阶段直接执行。
+
+1. **`predicate` 处置选 A（owner-only）**：把 checkpoint 的 `predicate` 作者权限收紧到 owner-only（coach 不能写 predicate 脚本），与已落地的 plan 006「管理面 owner-only」同口径；P0-T7 走鉴权分支单测路径，B（沙箱）不做。
+2. **`third_party/norma/examples/` 保留**：上游行为的可运行参照（40KB，成本可忽略），见 §4.1 第 6 条。
+3. **GitHub 远端仓库名保持 `CTFTutor` 不改**：本仓库 private、SSH 传输、无外部 `go get` 消费场景；module path 用全小写 `ctftutor` 即可（GitHub 大小写不敏感重定向仍能命中，见 §6.1）。改名远端需同步所有 remote 引用，收益不成比例。
+4. **与 PlatformAdapterFramework 轮的排序约束解除**：该轮已于 2026-11-18 前全部落地合入 master，不再有并发冲突；P2-L2 改名时把 `platform/` 与 `server/platform_api.go` 的 `ARTEX_PLATFORM_*` 三个开关一并纳入（它们已在 §6.2 的 20 变量表内）。P0–P3 按本计划书顺序开工。

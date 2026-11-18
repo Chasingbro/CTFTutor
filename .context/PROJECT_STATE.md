@@ -9,13 +9,14 @@
 ## 活跃工作
 
 - 精简与收口：**done**（`63c5b76` 合并）。计划书 [docs/plans/2026-11-18-lean-and-doc-consolidation.md](../docs/plans/2026-11-18-lean-and-doc-consolidation.md)；CHANGELOG 有释放量明细。
-- 去上游自建镜像：计划书已入库待执行（[2026-11-16 计划](../docs/plans/2026-11-16-de-upstream-self-hosted-image.md)），P0–P3 未动代码；其 §12 四个决策仍待拍板（predicate 处置、norma examples、仓库名大小写、顺序已解除）。
+- 去上游自建镜像：计划书已入库且 **§12 决策已拍板**（[2026-11-16 计划](../docs/plans/2026-11-16-de-upstream-self-hosted-image.md)），P0–P3 未动代码，可按序开工。
 - 统一工作区/Task13：**accepted（2026-11-18）**；E04 实机收尾与 E07 双运行列后续。
 - 平台适配层：GZCTF 本机四项实测通过；NSSCTF 统计相关操作待授权（[任务卡](../tasks/2026-11-18-gzctf-local-verify/card.md)）。
 
 ## 阻塞与下一步
 
-- 下一步（二选一，用户定）：① 执行去上游计划 P0（norma 固化 + 多阶段 Dockerfile），先拍其 §12 决策；② 用户 R3 方向——CTF 平台网关扩展 VPN 连接层，先出方案。
+- 去上游计划 §12 四决策**已拍板（2026-11-18，按计划书建议）**：predicate owner-only、norma examples 保留、远端仓库名不改、排序解除——P0 可直接开工。
+- 用户已将「CTF 平台网关 VPN 连接层」方向交并行会话（另树、方案先行），主树与其以分支隔离，互不触碰对方文件。
 - `data/archives/pg-backup-2026-11-12-pre-cleanup.sql.gz` 保留至约 **2026-12-18** 后删（无自动机制，靠本行提醒）。
 - 两份 11-16 问卷及 R1–R3 仍未回答；凭据轮换未授权未执行；`.qoder/`、`secrets/` 不提交。
 
