@@ -157,9 +157,9 @@
 - 核心路径 A / B / C / D：A 通过（A01–A09）；B 通过（B01–B07）；C 通过（C01/C02/C06/C07 通过；C04/C05 接口级通过——WebP 415、>8MiB 413；C03 仅服务端测试）；D 接口级通过（CTF2 令牌真链：探活/练习场/26 题/拉题预览对齐；UI 点击体验留用户）
 - 状态与重试 E：E01/E02/E03/E05/E06/E08 通过；E04 已修复（单测+全量回归，实机收尾未复验）；E07 仅服务端测试 + UI 无二次指派入口
 - 隔离与布局 S / V：S01–S04 通过（S01/S02 已由双 owner 账号真实 HTTP 复测：跨账号 404、本人 200）；V01–V04 通过（V03 完整流程沿用前轮）
-- 阻断项编号：C04、C05、D01–D09
-- 结论：需补测 / 需修复
-- 条件与未覆盖项：C04/C05 与 D 仅剩 UI 点击体验（由用户最终体验）；E04 需实机收尾复验；E07 受 UI 入口限制；C03 仅服务端测试
+- 阻断项编号：无（C04/C05、D 已由主控接口级通过；仅剩 UI 级复测）
+- 结论：需补测（仅 UI 级与 E04 实机收尾）
+- 条件与未覆盖项：C04/C05、D、S01/S02 仅剩 UI 级（用户最终体验）；E04 需实机收尾复验；E07 受 UI 入口限制；C03 仅服务端测试
 - R1：哪里卡住、最费时间？________
 - R2：哪个概念或提示没看懂？________
 - R3：下一轮希望 agent 多接哪一步？________
@@ -293,6 +293,7 @@
 | E04 | #9/#11 无 checkpoint/flag 曾被内置引擎落 done；已修：新增 `ctfCompletionAllowed`（`server/challenge_completion.go`），solve 任务在无已验证 flag 且 checkpoint 未全部通过时不再落 done，改为活动流提示；`TestCTFCompletionRequiresEvidence` PASS，`server` 包全量 ok。实机复验：#12 派发后引擎持续运行并自行执行 `docker exec … psql` 读取本机 e2e 库，未到收尾即被暂停 | 修复通过单测与接入审查；实机收尾未复验 |
 | N06 | 打开旧入口 `/function/tasks`：显示“渗透测试任务入口已隐藏；CTF 题目请前往…，历史渗透任务仍可通过此页查看”，任务列表可读；题库页只列 solve 题目 | 通过 |
 | E08 | 旧任务页与题库页 `document.body.innerText` 检索 `Bearer `/`sk-`/`api_key`/`flag{` 均无命中 | 通过（页面文本层） |
+| 主控接口级复测 | S01/S02、C06、C04/C05、D 四项的真实 HTTP 证据见下节「主控接口级复测（2026-11-18，真实 HTTP，非 mock）」 | 接口级通过；UI 级待用户 |
 
 agent 平台 MCP 根因：`mcpBaseURL()` 无 `ARTEX_HTTP_ADDR` 时默认 `127.0.0.1:8787`，隔离实例监听 19787，claude 的 `--mcp-config` 因此指向别的服务。修复后实测命令行含 `--mcp-config …\agent-mcp\sess-2.json`，配置 URL 为 `http://127.0.0.1:19787/mcp`；用 claude 2.1.326 对该端点做一次独立诊断（假令牌）确认 HTTP 传输与 JSON-RPC 兼容，仅令牌校验返回“会话令牌无效”。会话 #9 首次失败属 8787 错配；修复后的 #10 运行已能看到 MCP 工具检索。
 
@@ -318,6 +319,9 @@ agent 平台 MCP 根因：`mcpBaseURL()` 无 `ARTEX_HTTP_ADDR` 时默认 `127.0.
 | C06 无模型降级 | 全新库无 LLM 配置：纯文字发送 → **503**「未配置 LLM…」，用户消息已先落库；带图发送 → **200** `vision_error=vision_unavailable` + 固定提示，用户与助手消息均落库；UTF-8 文件发送中文消息，DB 中文正常 | 通过 |
 | C04/C05 图片限制 | `.webp` 上传 → **415**「暂不支持 WebP」；9MiB PNG → **413**「图片不能超过 8MiB」；既有图片数量不变 | 通过（接口级） |
 | D 平台路径 | `credential_ref=file:…/secrets/ctf2-agent.token` 创建 CTF2 账号；探活返回 allowed_tools；练习场列表（CTF2日常练习场、BUUCTF-Real/Basic、DASBOOK、N1BOOK 等）；`GET practice/{ground}/challenges` 返回 **26 道真题**；`POST /api/platform/pull/preview` 对 unipickle：`status=aligned`、`PWN→pwn`、`Easy→easy`、`submission=flag` | 通过（真实平台只读；未启动环境、未提交 flag） |
+| C06 UI 级（headless Edge + CDP） | 无模型配置下打开 `/ctf/assistant?draft=…`，真实输入并点击「发送」：页面显示「图片未能自动识别 / 无法自动读取图片，请手动补充题目信息，图片已保留」，用户消息「C06 UI 无模型降级复测」保留在对话中；纯文字无模型 503 见上表 | 通过（UI 降级路径） |
+
+**本轮新发现并修复**：`/ctf/assistant` 对 `input` 缺字段的草稿（API 直建或旧版本草稿）会因 `draft.input[key].trim()` 抛错并落入 Next 全局错误页。修复：`draft-assistant.tsx` 的 `savedKeys` 改为 `(draft.input[key] ?? "").trim()`；复测同一缺字段草稿可正常渲染（显示「新对话」与输入框），biome 结果与基线一致（1 error / 1 warning，均为既有 `noImgElement` 与 format 提示）。
 
 #### 最终体验与判定（用户执行）
 

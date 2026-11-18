@@ -278,7 +278,7 @@ export function DraftAssistant({ draftId, onDraftChange, onBusyChange }: DraftAs
   }
 
   const patchKeys = reply ? PATCH_ORDER.filter((key) => (reply.proposed_patch[key] ?? "").trim()) : [];
-  const savedKeys = draft ? PATCH_ORDER.filter((key) => draft.input[key].trim()) : [];
+  const savedKeys = draft ? PATCH_ORDER.filter((key) => (draft.input[key] ?? "").trim()) : [];
   const fields = patchKeys.length ? patchKeys : savedKeys;
   const formUrl = `/ctf/challenges/new?draft=${encodeURIComponent(draftId)}`;
   const globalProfile = profiles.find((profile) => profile.is_default);
