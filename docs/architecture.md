@@ -3,7 +3,7 @@
 > 状态型文档：写「现在是什么」。能力 → 文件的对照表由 [../AGENTS.md](../AGENTS.md) 下沉至此，
 > 每次实现收尾同步刷新。设计依据仍是 [CTF-Tutor-计划书](../CTF-Tutor-计划书.md) 与 [plans/](plans/) 各设计稿。
 >
-> 最后更新：2026-11-17
+> 最后更新：2026-11-19
 
 ## 包职责速览
 
@@ -51,10 +51,12 @@
 | CTF2 双向接入 | `platform/`、`server/platform_api.go`、`server/mcp_server.go`、`db/platform*.go` | D2 spec：账号/凭据（PG 密文+主密钥）、7 表对齐账本、提交状态机（人工确认）、入站 5 只读 MCP 工具；开关 `platform.enabled` 等 4 键（settings 直读） |
 | 线上 agent 平台枢纽 | `agenthub/`、`server/agenthub_*.go`、`db/agenthub.go` | 4 张表（连接/会话/回合/流水）+ 三种 API adapter（openai-chat / anthropic / http-template）+ LLM 一句话 suggest；全局抽屉与 `/ctf/agent-hub` 管理页 |
 | CLI 智能体（claude/pi/custom） | `agenthub/cli/`、`server/agenthub_spawn.go`、`server/agenthub_dispatch.go` | 六值 adapter_kind（含 `pi-cli`）；argv 直构 spawn（Windows taskkill `/T` 杀进程树）；Claude stream-json / pi JSONL 分流解析进 `agent_session_turns`；pi 用运行专属 `PI_CODING_AGENT_DIR` 与工作目录 `.pi/mcp.json`，stderr 独立限量脱敏；workdir 默认 `data/agent-work/sess-*`（不得等于 taskProbeDir） |
+| CLI 进程树终止 | `server/agenthub_process_unix.go`、`server/agenthub_process_windows.go`、`server/agenthub_spawn.go` | unix 每次 CLI 独立进程组并补杀脱组后代；Windows 保留 `taskkill /T` 整棵树语义；父进程退出、取消、超时与服务关闭都走同一收尾，Wait/OnExit 幂等 |
+| 评测挂接顺序 | `server/evaluation.go`、`db/evaluation.go` | 先登记可追踪运行再 spawn，取消/批次截止后不再启动新运行；挂接零行或启动前检查失败即完整结算，重启回收旧租约（未过期与已过期都归 interrupted） |
 | 运行租约与统一启动闸门 | `db/agent_lease.go`、`server/agenthub_dispatch.go`、`server/challenge_dispatch.go` | 一次 CLI 执行 = 一个 session；`AdmitCLIRun` 锁任务行并检查内置/CLI 互斥；owner+epoch 守卫终态/续租/证据写入；`submit_flag` 命中已 done 的会话可继续任务结算；启动即回收过期租约为 interrupted |
 | 固定评测集 | `db/evaluation.go`、`server/evaluation.go`、`web/.../ctf/evaluations/page.tsx` | `evaluation_batches/items/attempts` 三表；创建即冻结模板快照；每次尝试原子 claim 后另建 task/session，不复制历史证据；批次/单题时限、并发 1–3、尝试上限 1–2；启动/取消/继续显式操作 |
 | 建题字段约束 | `server/challenge_drafts.go`、`web/src/components/ctf/challenge-form-fields.tsx` | `GET /api/ctf/drafts/field-rules` 单一来源；必填标记与本地前置校验复用同一规则；未解析成功的 probe 编辑阻止预览/提交 |
-| 隔离 runner | `deploy/runner/` | `ctftutor-runner`（ctftutor:local + Node + claude/pi）与 `ctftutor-egress-proxy` 两个镜像；internal 网络 + 允许列表代理，实测宿主回环不可达；入口只读挂载客户端配置后复制进容器；pi 凭据由 `CTF_PI_CONFIG_SEED` 显式播种。用法与验收见 `deploy/runner/README.md` |
+| 隔离 runner | `deploy/runner/`、`scripts/build-runner-release.sh`、`scripts/check-runner-release.mjs`、`scripts/verify-runner-release.mjs` | 单一构建入口按源码 SHA 出四镜像并写清单（源码提交、镜像 ID/标签、CLI 版本、编排摘要）；独立 compose project（internal 网络 + 精确 `host:port` 允许列表 + 单端口模型转发）；入口只复制四个声明文件，pi 登录态由 `CTF_PI_CONFIG_SEED` 显式播种。用法见 `deploy/runner/README.md` |
 | 入站 MCP server | `server/mcp_agent.go` | `POST /mcp` 手写 JSON-RPC 子集；会话级令牌（内存、24h、绑 session→task、连接禁用/会话终态即失效）；七工具：brief/scope/probe/submit_flag/report_progress/extend_env/get_attachment |
 | LLM 一句话找题 | `server/platform_suggest_challenge.go` | 真实题库清单（≤500）喂 LLM → `FilterSuggestCandidates` 白名单防幻觉 → 空结果合法；`POST /api/platform/challenges/suggest` |
 | 平台适配层框架 | `platform/tpl`、`platform/spec`、`platform/ctf2adapt`、`db/platform_adapter.go`、`server/platform_adapter_{api,client,suggest}.go`、`web/.../ctf/platform/adapter-workbench.tsx` | 数据驱动 spec + 五预设 + 证据闸门 + 生成式接入；开关 `platform.adapters_enabled`（关闭时整组路由 404） |
@@ -70,6 +72,12 @@
 npm --prefix web run check  # 仅 biome，不含类型检查
 node web/node_modules/typescript/bin/tsc --project web/tsconfig.json --noEmit --incremental false
 node scripts/check-docs.mjs  # 纯读；时效比较可追加 --base SHA
+
+# runner 发布：清单静态门禁 → 清单对实物 → 隔离网络 → 配置复制
+node scripts/check-runner-release.mjs --manifest dist/runner-release/manifest-<sha>.json
+node scripts/verify-runner-release.mjs --manifest dist/runner-release/manifest-<sha>.json
+node scripts/verify-runner-network.mjs      # 加 --live 才起本机监听器
+node scripts/verify-runner-credentials.mjs  # 只用替身配置与 node:22-bookworm
 ```
 
 TypeScript CLI 不存在时记 `blocked`（依赖前置条件缺失），不能用 biome 替代类型门。
@@ -118,6 +126,9 @@ exit "$rc"
 门状态分 `passed/failed/skipped/not_run/blocked`；必需门缺证据仍未完成，替代验证须写清理由。
 
 ## 变更历史
+
+- 2026-11-19：隔离 runner 行改按发布清单描述（单一构建入口 + 清单身份 + 独立 compose project）；
+  新增「CLI 进程树终止」「评测挂接顺序」两行；补发布清单校验命令。部署细节仍归 `deploy/runner/README.md`。
 
 - 2026-11-18：新增「VPN 连接层」与「探针/traffic VPN 选路」两行；`platform/` 包补 `vpn/` 子包（SOCKS 出口 + 网段工具）。接线与靶场验收步骤归 deploy.md。
 

@@ -127,6 +127,28 @@ docker load < ctftutor-image.tar.gz                        # 目标机恢复同�
 `docker compose stop ctftutor`。`--no-image` 底座是 `golang:1.26`，无 node/playwright/nmap，
 browser MCP 与外部工具不可用，只适合改 Go 代码时快速重启。
 
+## runner 发布验收栈
+
+本机受控实验版的隔离评测栈：自己的 compose project（`ctftutor-runner-acceptance`）、验收库、
+网络与配置源，与上面的 compose 栈、`scripts/start.sh` 都不是同一套。
+**细节 owner 是 [../deploy/runner/README.md](../deploy/runner/README.md)**——构建与清单字段、
+环境变量、隧道入口、失败分类、临时配置清理、回滚流程都在那里，这里只给入口与边界。
+
+```bash
+scripts/build-runner-release.sh                 # 构建四镜像并写清单 dist/runner-release/manifest-<sha>.json
+node scripts/verify-runner-release.mjs          # 清单 vs 本机镜像 ID/标签、源码提交、容器内客户端版本
+docker compose -f deploy/runner/docker-compose.runner.yml up -d   # 先 export 清单里的三个镜像变量与验收库口令
+```
+
+- 镜像身份只来自清单 `manifest-<sha>.json`，命令里不要写死标签；`ctftutor:local`、
+  `ctftutor-runner:local` 是上一批恢复点，不是本栈输入。
+- runner 只挂 internal 网络、不发布宿主端口，管理入口经显式回环隧道容器进入；
+  数据库与出口组件同样不发布端口，出口默认拒绝，只放行清单声明的模型 `host:port`。
+- 不挂 docker socket、开发 `data/`、`skills/`；CLI 配置只从只读源复制四个声明文件。
+- 停栈用 `docker compose -f deploy/runner/docker-compose.runner.yml down`；
+  `down -v` 会连本栈验收库一起删（不涉及开发库）。
+- 真实 Claude/pi 调用、凭据复制与正式切换须逐次授权；未授权时只跑假 CLI 与本地 fixture。
+
 ## VPN sidecar 接线与验收
 
 平台账号可绑定一条 VPN 连接（`vpn_connections`），后端经该连接的出口访问平台：
@@ -261,6 +283,7 @@ stop 后账号绑定 fail-closed 报错（绝不静默直连）。
 
 ## 改动记录
 
+- 2026-11-19 新增「runner 发布验收栈」小节：入口命令、隔离边界与停栈方式；构建/清单/失败分类细节归 `deploy/runner/README.md`。
 - 2026-11-18 P0 自建镜像落地：compose 改 `build:` + 服务名 `ctftutor`，删 override/bench/install.sh/update.sh，`scripts/start.sh` 默认走 `ctftutor:local`（`--no-image` 保留挂载路径），本手册同步重写。
 - 2026-11-16 从 `AGENTS.md` 下沉「一键脚本 start.sh」小节（含与 compose 栈的容器/卷/端口差异警告）。
 - 2026-11-08 首次建立：基于源码完成本机 Docker 部署，记录上述步骤与排障项。

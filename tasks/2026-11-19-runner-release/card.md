@@ -1,15 +1,15 @@
 ---
-status: active
+status: done
 acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md
 ---
 
-# 任务卡：本机受控 runner 发布验收（U1–U5）
+# 任务卡：本机受控 runner 发布验收（U1–U6）
 
 - 分支：`feat/runner-release-acceptance`；工作树 `D:/_Project/CTFTutor-runner-release`
 - 基线：`d612ff6`；实现提交 `2b69168`（U1/U2）、`55e9f22`（U3/U4/U5）、`e50a2f1`（凭据 smoke）、`084c1a2`（构建缓存修复）、`bc88af7`（runner 校验语法）、`0579e8c`（CLI 符号链接修复）
 - 计划：[docs/plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md](../../docs/plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md)
-- 边界：只交付「本机受控实验版」；未注入真实凭据、未调用模型、未触碰第三方目标、未切换正式部署
-- 未做：U6（真实 Claude/pi、三题模型批次、正式切换、回滚演练）须单独授权
+- 边界：只交付「本机受控实验版」；V6 经当次授权，用一次性配置副本与既有登录态，宿主配置未写回；未触碰第三方目标、未切换正式部署
+- 未做：正式切换与用户验收；真实回合正文为空、真实批次 1/1/1 未达成已列为后续
 
 ## 单元进展
 
@@ -20,6 +20,7 @@ acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-pla
 | U3 最小配置 | done | `entry.sh` 只复制四个声明文件，缺失跳过、坏 JSON/不可读非零；Go 侧启动扫除与退出清理；凭据 smoke 18 项通过（源摘要不变、无标记泄漏） |
 | U4 Linux 后代停止 | done | `agenthub_process_unix.go` 进程组 + `/proc` ppid 链补杀、服务关闭 `CancelAll`；容器内实跑 6 PASS（取消/超时/父退出/停栈/setsid 脱组/并发取消） |
 | U5 评测归属 | done | claim 锁批次行校验状态/截止/并发；挂接先行且零行失败；二次检查与 spawn 同锁；重启回收未过期外实例租约；server 646 PASS、db 319 PASS |
+| U6 发布验收 | done | 证据汇总 [checkpoint](../../docs/checkpoints/runner-release-acceptance.md)：假 CLI 三题批次 1/1/1 + 13 项浏览器断言、独立恢复库回滚 passed、`verify-runner-release` 30/30；V6 真实运行 Claude/pi 单题 PASS、三题批次 1 passed + 2 timeout（错误题探针判失败但 CLI 超时不退出），6 会话/2m30s，均在预算内；真实回合正文为空已列为后续 |
 
 ## 门禁（Verification Contract）
 
@@ -29,12 +30,12 @@ acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-pla
 | V2 基础回归 | passed | `./server/` 646 PASS / 0 FAIL / 5 已知 SKIP（355s）；`./db/` 319 PASS / 0 FAIL（78s）；probe/score/coach/report/agenthub-cli 各 ok |
 | V3 网络与文件 | passed | `verify-runner-credentials.mjs` 18 项；`verify-runner-network.mjs --static/--live` 0 失败；验收栈实跑：runner 仅 internal、runner/pg 无宿主端口、宿主网关直连与未列域经代理均 BLOCKED、DB/代理/forwarder 声明端口可达、本任务 MCP 回环可达（无令牌 GET 405）、健康页可开且日志 `client config: none` + `engine idle`、无残留临时凭据 |
 | V4 进程与调度 | passed | Linux 容器 6 PASS；Windows 定向回归 10 PASS（agent 执行，taskkill 语义不变）；AE5 用例含 spawn 计数 0 |
-| V5 页面与协议 | partial | `tsc --noEmit` 0 错、`next build` 静态导出成功；真实浏览器与 MCP 端到端留给 U6 |
-| V6 真机 | blocked | R12 未授权 |
-| V7 恢复收尾 | not_run | U6 |
+| V5 页面与协议 | passed | `tsc --noEmit` 0 错、`next build` 静态导出成功；容器内 Playwright 真实浏览器 13 项断言（批次详情 + passed/timeout 深链接）；`/mcp` 无令牌 401 |
+| V6 真机 | passed（有偏差） | Claude/Magpie 单题 20s PASS；pi/deepseek 单题 5s PASS；三题批次 1 passed + 2 timeout（错误题探针两次判失败，CLI 未在 20s 内退出）；6 会话、2m30s，均在预算内 |
+| V7 恢复收尾 | passed | `ctftutor:local` + `acceptance-postgres.dump`（sha256 校验）在独立库恢复 79 表，健康/登录/读写通过；临时资源与副本已清理 |
 
 ## 交接统计（试行口径）
 
-- 读取：计划书 25.8KB、项目契约与 3 份项目记忆；改动文档 4 个（index/README/本卡/热状态）
-- 纠正过期指令：1（`AGENTS.md` 记 pi 1.0.2，实测 1.5.2）
-- 用户行动次数：0（本轮无用户操作）
+- 读取：计划书 25.8KB、项目契约与 3 份项目记忆；改动文档 5 个（index/README/deploy/architecture/本卡/checkpoint/热状态）
+- 纠正过期指令：2（`AGENTS.md` 记 pi 1.0.2，实测 1.5.2；宿主 pi `defaultProvider=magpie` 与容器可用 provider 不符）
+- 用户行动次数：1（V6 受控授权）
