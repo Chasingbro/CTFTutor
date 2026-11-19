@@ -35,6 +35,14 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embedui -trimpath \
 FROM python:3.12-slim-bookworm AS runtime
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
+# 发布身份：VER 为人读版本串，GIT_SHA 为构建时源码修订，两者都写入 OCI labels，
+# 便于 scripts/build-runner-release.sh 出的清单回溯到具体提交（KTD2）。
+ARG VER=dev
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.title="ctftutor" \
+      org.opencontainers.image.version="${VER}" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/Chasingbro/CTFTutor"
 # 国内镜像源直连，不走代理；NodeSource/GitHub 走注入的代理
 ENV NO_PROXY=mirrors.tuna.tsinghua.edu.cn,registry.npmmirror.com,npmmirror.com,pypi.tuna.tsinghua.edu.cn,localhost,127.0.0.1
 ENV DEBIAN_FRONTEND=noninteractive

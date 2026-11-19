@@ -1,18 +1,79 @@
-# 覆盖 compose：让页面派题在容器内真正调用本机 claude/pi。
-# 用法（仓库根）：
-#   docker build -f deploy/runner/Dockerfile.from-app -t ctftutor-runner:local .
-#   docker compose -f docker-compose.yml -f deploy/runner/docker-compose.runner.yml up -d --no-deps ctftutor
-# 前提：宿主已登录 claude / pi；本机 Magpie 运行在 3425（Claude 经它走 DeepSeek）。
+# 独立的 runner 验收编排（KTD3）：自己的 project 名、网络与卷，不覆盖业务主栈。
+# 与主 docker-compose.yml 无关，不能当 overlay 使用。
+#
+#   export CTF_APP_IMAGE=ctftutor:<sha> CTF_RUNNER_IMAGE=ctftutor-runner:<sha>
+#   export CTF_EGRESS_IMAGE=ctftutor-egress-proxy:<sha> CTF_MODEL_FORWARD_IMAGE=ctftutor-model-forward:<sha>
+#   export CTF_RUNNER_DB_PASSWORD=<本机验收库口令>
+#   docker compose -f deploy/runner/docker-compose.runner.yml up -d
+#
+# 镜像身份必须来自发布清单，不在这里写死标签。
+name: ctftutor-runner-acceptance
+
 services:
-  ctftutor:
-    image: ctftutor-runner:local
+  runner-pg:
+    image: ${CTF_RUNNER_PG_IMAGE:-postgres:16-alpine}
+    networks: [internal]
     environment:
+      POSTGRES_USER: runner
+      POSTGRES_PASSWORD: ${CTF_RUNNER_DB_PASSWORD:?需要为验收库显式提供口令}
+      POSTGRES_DB: ctftutor_runner_test
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "runner", "-d", "ctftutor_runner_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  runner:
+    image: ${CTF_RUNNER_IMAGE:?需要发布清单里的 runner 镜像}
+    depends_on:
+      runner-pg:
+        condition: service_healthy
+    networks: [internal]
+    # 注意：Docker 不会为只挂在 internal 网络上的容器建立宿主端口绑定
+    # （实测 NetworkSettings.Ports 为空、绑定被丢弃），因此这里不写 ports。
+    # 管理入口只经本机回环的显式隧道进入，隧道容器同时接 bridge 与 internal：
+    #   docker run -d --rm --name ctftutor-runner-ui --network bridge \
+    #     -p 127.0.0.1:${CTF_RUNNER_PORT:-9787}:8787 node:22-bookworm \
+    #     node -e 'const net=require("node:net");net.createServer(c=>{const u=net.connect(8787,"runner");c.pipe(u);u.pipe(c);c.on("error",()=>u.destroy());u.on("error",()=>c.destroy())}).listen(8787,"0.0.0.0")'
+    #   docker network connect ctftutor-runner-acceptance_internal ctftutor-runner-ui
+    environment:
+      CTF_PG_DSN: postgres://runner:${CTF_RUNNER_DB_PASSWORD:?需要为验收库显式提供口令}@runner-pg:5432/ctftutor_runner_test?sslmode=disable
       CTF_AGENT_HUB_ENABLED: "1"
-      CTF_CLAUDE_BASE_URL: http://host.docker.internal:3425
+      CTF_CONFIG_SRC: /mnt/client-config
+      CTF_CLAUDE_BASE_URL: http://model-forward:3425
       CTF_PI_CONFIG_SEED: /home/runner/.pi/agent
+      HTTP_PROXY: http://egress-proxy:3128
+      HTTPS_PROXY: http://egress-proxy:3128
+      NO_PROXY: runner-pg,model-forward,127.0.0.1,localhost
+      NODE_OPTIONS: --use-env-proxy
+    volumes:
+      # 只读、可空的配置源；入口只按声明清单复制，不整目录搬运（KTD5）。
+      - ${CTF_CLIENT_CONFIG_DIR:-./empty-config}:/mnt/client-config:ro
+
+  egress-proxy:
+    image: ${CTF_EGRESS_IMAGE:?需要发布清单里的 egress 代理镜像}
+    networks: [internal, egress]
+    environment:
+      ALLOW_HOSTS: ${CTF_ALLOW_HOSTS:-}
+      PORT: "3128"
+
+  model-forward:
+    image: ${CTF_MODEL_FORWARD_IMAGE:?需要发布清单里的模型转发镜像}
+    networks: [internal, egress]
+    # 宿主模型网关只经这个固定单端口转发接触，runner 自身不挂 host-gateway。
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    volumes:
-      - "${USERPROFILE}/.claude:/mnt/claude:ro"
-      - "${USERPROFILE}/.claude.json:/mnt/claude.json:ro"
-      - "${USERPROFILE}/.pi:/mnt/pi:ro"
+    environment:
+      LISTEN_PORT: "3425"
+      UPSTREAM_HOST: ${CTF_MODEL_UPSTREAM_HOST:-host.docker.internal}
+      UPSTREAM_PORT: ${CTF_MODEL_UPSTREAM_PORT:-3425}
+
+networks:
+  internal:
+    internal: true
+  egress: {}
+
+volumes:
+  pgdata: {}

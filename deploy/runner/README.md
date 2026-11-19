@@ -6,11 +6,20 @@
 ## 构建
 
 ```bash
-docker build -t ctftutor-runner:local -f deploy/runner/Dockerfile .
-docker build -t ctftutor-egress-proxy:local -f deploy/runner/Dockerfile.proxy .
+# 推荐：按源码 SHA 依次构建 应用 → runner → 出口组件，并写发布清单
+scripts/build-runner-release.sh
+# 或单独构建：APP_IMAGE 无默认值，缺失即失败
+docker build -t ctftutor-runner:<sha> -f deploy/runner/Dockerfile --build-arg APP_IMAGE=ctftutor:<sha> .
+docker build -t ctftutor-egress-proxy:<sha> -f deploy/runner/Dockerfile.proxy .
+docker build -t ctftutor-model-forward:<sha> -f deploy/runner/Dockerfile.forwarder .
 ```
 
-基础镜像 `ctftutor:local` 必须由当前代码构建；`ctftutor-runner` 只在其上补 Node 与客户端。
+底座 `APP_IMAGE` 必须是从同一源码 SHA 构建的应用镜像；`ctftutor-runner` 只在其上补固定版本的 Node 与客户端。
+验收编排见 `docker-compose.runner.yml`（独立 project，不再作为主栈 overlay）。
+
+客户端配置改为 `CTF_CONFIG_SRC`（默认 `/mnt/client-config`）下的四个声明文件：
+`claude/settings.json`、`claude/.claude.json`、`pi/agent/auth.json`、`pi/agent/settings.json`；
+下面「启动」段的旧挂法和端口示例尚未同步，完整手册待发布验收（U6）重写。
 
 ## 启动
 

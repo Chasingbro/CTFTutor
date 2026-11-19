@@ -1,5 +1,18 @@
-FROM ctftutor-runner:local
+# syntax=docker/dockerfile:1
+#
+# egress 允许列表代理：独立 Node 基础镜像，只包含自己的入口，不继承应用镜像的
+# 入口与文件系统（KTD1）。
+#
+#   docker build -f deploy/runner/Dockerfile.proxy -t ctftutor-egress-proxy:<sha> .
+FROM node:22-bookworm
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.title="ctftutor-egress-proxy" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/Chasingbro/CTFTutor"
+
 WORKDIR /app
 COPY deploy/runner/proxy.mjs /app/proxy.mjs
+
+USER node
 EXPOSE 3128
-CMD ["node", "/app/proxy.mjs"]
+ENTRYPOINT ["node", "/app/proxy.mjs"]

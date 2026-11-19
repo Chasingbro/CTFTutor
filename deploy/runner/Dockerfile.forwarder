@@ -1,4 +1,18 @@
-FROM ctftutor-runner:local
+# syntax=docker/dockerfile:1
+#
+# 固定单端口模型转发：独立 Node 基础镜像，只包含自己的入口；上游 host:port
+# 只能来自环境变量，容器本身不提供任意目标转发（KTD4）。
+#
+#   docker build -f deploy/runner/Dockerfile.forwarder -t ctftutor-model-forward:<sha> .
+FROM node:22-bookworm
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.title="ctftutor-model-forward" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/Chasingbro/CTFTutor"
+
 WORKDIR /app
 COPY deploy/runner/model-forward.mjs /app/model-forward.mjs
+
+USER node
+EXPOSE 3425
 ENTRYPOINT ["node", "/app/model-forward.mjs"]
