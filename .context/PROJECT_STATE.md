@@ -13,7 +13,8 @@
 - 统一工作区/Task13：**accepted（2026-11-18）**；E04 实机收尾与 E07 双运行列后续。
 - 平台适配层：GZCTF 本机四项实测通过；NSSCTF 统计相关操作待授权（[任务卡](../tasks/2026-11-18-gzctf-local-verify/card.md)）。
 
-- 解题运行统一化：**accepted（2026-11-19 用户确认）**；U1–U8 及 Claude/pi 真机、隔离 runner 验收见[任务卡](../tasks/2026-11-19-solve-run-dual-mode/card.md)。任务卡顶部验收结论有效，表内部分「待真机」旧描述尚需该模块维护者收敛。新增 runner 候选文件仍未跟踪，不混入本轮提交。
+- 解题运行统一化：**accepted（2026-11-19 用户确认）**；U1–U8 及 Claude/pi 真机、隔离 runner 验收见[任务卡](../tasks/2026-11-19-solve-run-dual-mode/card.md)。任务卡顶部验收结论有效，表内部分「待真机」旧描述尚需该模块维护者收敛。两个 runner 候选文件已在本轮收编为正式部署配置。
+- runner 发布验收：**U1–U5 done（分支 `feat/runner-release-acceptance`）**；可追踪构建、隔离编排、最小配置、Linux 后代停止与评测归属门禁的证据见[任务卡](../tasks/2026-11-19-runner-release/card.md)；U6 真机、正式切换与回滚演练未授权。
 
 ## 阻塞与下一步
 
