@@ -44,7 +44,7 @@
   - 清理：隧道/栈/卷/网络已删，一次性配置副本已删，宿主配置未写回。
 - 已记录偏差：
   1. 真实三题批次未达成 1/1/1（错误题终态为 timeout；探针层失败成立）。
-  2. 真实 CLI 的 assistant 回合正文落库为空（假 CLI 正常）；疑与 2.1.326/1.5.2 流解析兼容有关，属后续修复项。
+  2. 真实 CLI 的 assistant 回合正文落库为空（假 CLI 正常）——**已修复（2026-11-19，`87ddd5a`）**：真实回合只有 `thinking+tool_use`、text 块为 0，解析器现于无 text 时以 thinking 落正文；`agenthub/cli` 单测、server 定向回归与真实 1 题验证（9 条助手回合 8 条非空）通过。
   3. 宿主 pi 配置实际为 `defaultProvider=magpie` 且容器内无该 provider；仅在一次性副本改为 `deepseek/deepseek-flash`，宿主未改。
 
 ## 未证项与后续

@@ -9,7 +9,8 @@ acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-pla
 - 基线：`d612ff6`；实现提交 `2b69168`（U1/U2）、`55e9f22`（U3/U4/U5）、`e50a2f1`（凭据 smoke）、`084c1a2`（构建缓存修复）、`bc88af7`（runner 校验语法）、`0579e8c`（CLI 符号链接修复）
 - 计划：[docs/plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md](../../docs/plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md)
 - 边界：只交付「本机受控实验版」；V6 经当次授权，用一次性配置副本与既有登录态，宿主配置未写回；未触碰第三方目标、未切换正式部署
-- 未做：正式切换；真实回合正文为空、真实批次 1/1/1 未达成已列为后续
+- 未做：正式切换；真实批次 1/1/1 未达成已列为后续；真实回合正文已修复（thinking 回退）
+- 后续修复（2026-11-19，`87ddd5a`）：真实工具回合无 text 时以 thinking 落正文；`agenthub/cli` 单测 + server 回归 + 真实 1 题验证（9 条助手回合 8 条非空）
 - 验收：**2026-11-19 用户确认通过**；偏差接受（真实三题批次 1 passed + 2 timeout、真实 CLI 回合正文为空列为后续修复）
 
 ## 单元进展
@@ -21,7 +22,7 @@ acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-pla
 | U3 最小配置 | done | `entry.sh` 只复制四个声明文件，缺失跳过、坏 JSON/不可读非零；Go 侧启动扫除与退出清理；凭据 smoke 18 项通过（源摘要不变、无标记泄漏） |
 | U4 Linux 后代停止 | done | `agenthub_process_unix.go` 进程组 + `/proc` ppid 链补杀、服务关闭 `CancelAll`；容器内实跑 6 PASS（取消/超时/父退出/停栈/setsid 脱组/并发取消） |
 | U5 评测归属 | done | claim 锁批次行校验状态/截止/并发；挂接先行且零行失败；二次检查与 spawn 同锁；重启回收未过期外实例租约；server 646 PASS、db 319 PASS |
-| U6 发布验收 | done | 证据汇总 [checkpoint](../../docs/checkpoints/runner-release-acceptance.md)：假 CLI 三题批次 1/1/1 + 13 项浏览器断言、独立恢复库回滚 passed、`verify-runner-release` 30/30；V6 真实运行 Claude/pi 单题 PASS、三题批次 1 passed + 2 timeout（错误题探针判失败但 CLI 超时不退出），6 会话/2m30s，均在预算内；真实回合正文为空已列为后续 |
+| U6 发布验收 | done | 证据汇总 [checkpoint](../../docs/checkpoints/runner-release-acceptance.md)：假 CLI 三题批次 1/1/1 + 13 项浏览器断言、独立恢复库回滚 passed、`verify-runner-release` 30/30；V6 真实运行 Claude/pi 单题 PASS、三题批次 1 passed + 2 timeout（错误题探针判失败但 CLI 超时不退出），6 会话/2m30s，均在预算内；真实回合正文已修复（thinking 回退） |
 
 ## 门禁（Verification Contract）
 
