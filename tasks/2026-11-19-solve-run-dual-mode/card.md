@@ -1,6 +1,6 @@
 ---
-status: done
-acceptance_source: null
+status: accepted
+acceptance_source: docs/plans/2026-11-19-solve-run-dual-mode.md
 ---
 
 # 任务卡：解题运行统一化与双模式执行
@@ -8,6 +8,7 @@ acceptance_source: null
 - 分支：`feat/solve-run-dual-mode`
 - 计划：[docs/plans/2026-11-19-solve-run-dual-mode.md](../../docs/plans/2026-11-19-solve-run-dual-mode.md)
 - 日期：2026-11-19
+- 验收：2026-11-19 用户确认接受（Claude/pi 真机、隔离 runner、UI 动线均通过）
 
 ## 单元进展
 
