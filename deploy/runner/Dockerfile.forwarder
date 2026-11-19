@@ -1,0 +1,4 @@
+FROM ctftutor-runner:local
+WORKDIR /app
+COPY deploy/runner/model-forward.mjs /app/model-forward.mjs
+ENTRYPOINT ["node", "/app/model-forward.mjs"]

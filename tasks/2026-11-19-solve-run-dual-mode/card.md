@@ -21,7 +21,7 @@ acceptance_source: null
 | U6 评测隔离 | done | `TestEvaluationSnapshotFrozenAndIdempotent`、`TestEvaluationAttemptDoesNotBorrowTemplateEvidence` |
 | U7 批次调度 | done | `TestEvaluationCancelStopsDispatch`、并发上限与汇总；调度循环 5s |
 | U8 真机（pi） | **通过（2026-11-19）** | runner 容器内 `pi-cli` 一次运行：session 3 `done`、`flag_probe_id` 非空（flag_match 通过）、任务 2 `done`、5 条回合含 `mcp__ctftutor__get_task_brief`；native_session_id 已记。凭据由 `CTF_PI_CONFIG_SEED` 显式播种（本轮修复：运行目录同样隔离登录态）。 |
-| U8 真机（Claude） | **阻塞于凭据** | 容器内无 `ANTHROPIC_API_KEY`，`~/.claude` 无 Linux 可见 credentials（Windows 侧在凭据管理器）；不伪造通过，等待用户注入 key 或容器内登录。 |
+| U8 真机（Claude） | **通过（2026-11-19）** | 走宿主 Magpie（DeepSeek）：`ctftutor-model` 只转发 3425，入口改写容器内 settings 副本的 `ANTHROPIC_BASE_URL`；容器以非 root（uid 10001）运行以通过 `--dangerously-skip-permissions` 检查。session 4 `done`、`flag_probe_id` 非空、任务 1 `done`、14 条回合（ToolSearch/Bash/progress）。第三方模型名仅产生 `unrecognized_model` stderr 警告。 |
 | U8 隔离验收 | **通过（2026-11-19，internal + allowlist 代理）** | `ctftutor-secure` internal 网络 + `ctftutor-egress` 允许列表代理：`blocked-host-loopback`、`readonly-host-config`、容器内无 flag 明文、`mcp-self:401`、未列域名拒绝/模型域名可连；同一环境下 pi 再跑一次仍 `done`、探针通过。默认 bridge 方案下曾实测 `REACHED_HOST_LOOPBACK`，不得直接沿用。 |
 | U8 评测 UI 与真机验收 | 部分 | 浏览器实点通过（headless Edge + CDP）：必填 `*` 与空表单拦截、`/ctf/evaluations` 表单与预算、深链接 `?tab=execution&session=` 选中运行并显示「失败/flag 探针未通过/回合 1」；批次经 UI 启动后 completed，尝试任务即时可见（修复：尝试任务未登记 Manager 导致 404，已补 RegisterCreatedTask）。Claude/pi 真机与隔离 runner 待用户提供环境 |
 

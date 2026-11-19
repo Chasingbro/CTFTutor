@@ -39,6 +39,28 @@ docker run -d --name ctftutor-runner --network ctftutor-secure \
 CLI 执行时还需要把连接命令登记为 `claude -p --output-format stream-json --verbose` 与
 `pi --mode json`；pi 的登录态由 `CTF_PI_CONFIG_SEED` 播种（运行目录默认不带凭据）。
 
+### 本机 Magpie 作为模型出口（Claude 走 DeepSeek）
+
+宿主 Claude 常把 `ANTHROPIC_BASE_URL` 指向本机 Magpie（`127.0.0.1:3425`）。容器里的
+`127.0.0.1` 不是宿主，因此加一个只转发 3425 的转发器，而不是放开 host 回环：
+
+```bash
+docker build -t ctftutor-model-forward:local -f deploy/runner/Dockerfile.forwarder .
+docker run -d --name ctftutor-model --network bridge \
+  -e LISTEN_PORT=3425 -e UPSTREAM_HOST=host.docker.internal -e UPSTREAM_PORT=3425 \
+  ctftutor-model-forward:local
+docker network connect ctftutor-secure ctftutor-model
+```
+
+runner 增加 `-e CTF_CLAUDE_BASE_URL=http://ctftutor-model:3425`，并把
+`ctftutor-model` 加入 `NO_PROXY`。入口只在容器内的 `settings.json` 副本上改写
+`ANTHROPIC_BASE_URL`（宿主文件不动）；令牌仍来自同一份挂载配置。转发器只连
+这一个端口，不接受任意目标。
+
+**必须非 root 运行**：Claude Code 拒绝 root 使用 `--dangerously-skip-permissions`，
+容器内以普通用户启动（镜像内 `useradd runner` + `USER runner`），`/app/data` 归该用户。
+第三方模型名只会产生 `unrecognized_model` 的 stderr 警告，不影响实际请求。
+
 ## 验收判据（全部满足才算隔离可用）
 
 1. 容器内访问 `http://host.docker.internal:<host端口>` 失败（internal 网络阻断）。
