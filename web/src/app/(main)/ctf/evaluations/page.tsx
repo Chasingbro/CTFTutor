@@ -85,6 +85,7 @@ export default function EvaluationsPage() {
   const [detail, setDetail] = React.useState<BatchDetail | null>(null);
   const [busy, setBusy] = React.useState("");
   const [error, setError] = React.useState("");
+  const [hubDisabled, setHubDisabled] = React.useState(false);
   const [form, setForm] = React.useState({
     title: "",
     connectionId: "",
@@ -102,6 +103,13 @@ export default function EvaluationsPage() {
       setError("");
       setSelected((cur) => (cur !== null && (res.items ?? []).some((b) => b.id === cur) ? cur : null));
     } catch (e) {
+      // Agent 平台总开关关闭时整组路由 503：这是配置状态，不是页面错误。
+      if ((e as { status?: number } | null)?.status === 503) {
+        setHubDisabled(true);
+        setBatches([]);
+        setError("");
+        return;
+      }
       setError(e instanceof Error ? e.message : "读取批次失败");
     }
   }, []);
@@ -185,6 +193,12 @@ export default function EvaluationsPage() {
           <RefreshCw className="size-4" /> 刷新
         </Button>
       </header>
+
+      {hubDisabled ? (
+        <div className="rounded-md border bg-muted px-4 py-2 text-muted-foreground text-sm">
+          Agent 平台接入未启用：先在「系统 → 智能体」开启并添加 claude-cli / pi-cli 连接，才能创建评测批次。
+        </div>
+      ) : null}
 
       {error ? (
         <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-2 text-destructive text-sm">

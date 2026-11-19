@@ -20,7 +20,7 @@ acceptance_source: null
 | U5 历史定位 | done（UI 实点待做） | `ListAgentTurnsBefore` + latest/before/since 接口；执行区游标分页与深链接 `&session=`；tsc 通过 |
 | U6 评测隔离 | done | `TestEvaluationSnapshotFrozenAndIdempotent`、`TestEvaluationAttemptDoesNotBorrowTemplateEvidence` |
 | U7 批次调度 | done | `TestEvaluationCancelStopsDispatch`、并发上限与汇总；调度循环 5s |
-| U8 评测 UI 与真机验收 | 部分 | 评测页与导航入口已建、静态导出构建通过；Claude/pi 真机闭环与隔离 runner 验收待用户授权 |
+| U8 评测 UI 与真机验收 | 部分 | 浏览器实点通过（headless Edge + CDP）：必填 `*` 与空表单拦截、`/ctf/evaluations` 表单与预算、深链接 `?tab=execution&session=` 选中运行并显示「失败/flag 探针未通过/回合 1」；批次经 UI 启动后 completed，尝试任务即时可见（修复：尝试任务未登记 Manager 导致 404，已补 RegisterCreatedTask）。Claude/pi 真机与隔离 runner 待用户提供环境 |
 
 ## 已知残余
 

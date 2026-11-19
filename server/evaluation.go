@@ -546,6 +546,9 @@ func (s *Server) createAttemptTask(snap db.EvaluationItemSnapshot, ownerID *int6
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	// 与草稿建题一致：新任务必须登记到运行中的 Manager，否则详情/派发接口
+	// 只查内存表会把它当成不存在（实测 404）。
+	s.m.RegisterCreatedTask(task)
 	// scope 用既有登记路径补齐；失败即判尝试失败，避免带着不完整授权去 spawn。
 	for _, sc := range snap.Scope {
 		if _, err := s.m.Assets().AddAgentScope(task.ID, sc.Kind, sc.Value, sc.Reason, "manual"); err != nil {
