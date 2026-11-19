@@ -64,5 +64,11 @@ func (s *Server) specClientForAdapter(ad db.PlatformAdapter, creds map[string]st
 	if errs := sp.Validate(); len(errs) != 0 {
 		return nil, errs[0]
 	}
-	return spec.New(sp, creds, s.platformGateway(), accountID, nil), nil
+	// 账号绑定 VPN 时经 sidecar SOCKS 出口出站；未绑定走直连（hc=nil）。
+	// 连接存在但未 running 会在此报错，绝不静默直连本应走 VPN 的目标。
+	hc, err := s.vpnClientForAccount(accountID)
+	if err != nil {
+		return nil, err
+	}
+	return spec.New(sp, creds, s.platformGateway(), accountID, hc), nil
 }

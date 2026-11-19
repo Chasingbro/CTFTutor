@@ -1899,6 +1899,22 @@ BEGIN
             CHECK (ref_type IN ('submission','account','grant','challenge','connection','agent_session','adapter'));
     END IF;
 END $$;
+-- ck_platform_audit_event: VPN 连接治理事件（2026-11-18）。连接的建/改/删/启/停
+-- 统一记 vpn_connection_changed，detail.action 区分动作；ref_type 用既有 'connection'。
+-- 生命周期计时/错误另落 platform_runs.operation（自由 TEXT，无需扩枚举）。
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='platform_audit'::regclass
+          AND conname='platform_audit_event_check'
+          AND pg_get_constraintdef(oid) NOT LIKE '%vpn_connection_changed%'
+    ) THEN
+        ALTER TABLE platform_audit DROP CONSTRAINT platform_audit_event_check;
+        ALTER TABLE platform_audit ADD CONSTRAINT platform_audit_event_check
+            CHECK (event IN ('flag_revealed','submission_result','submission_retry','manual_mark_submitted','manual_mark_failed','grant_revoked','account_disabled','circuit_break','agenthub_connection_disabled','agenthub_dispatch_created','agenthub_flag_matched','adapter_created','adapter_updated','adapter_deleted','adapter_probed','adapter_disabled','vpn_connection_changed'));
+    END IF;
+END $$;
 -- 4 张表：连接（卡片）/会话/回合镜像/出站调用流水。
 -- 凭据复用 platform/credential 同一 master.key；flag 裁决仍走本地探针。
 -- =====================================================================
@@ -2088,3 +2104,39 @@ CREATE TABLE IF NOT EXISTS challenge_draft_images (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_challenge_draft_images_draft ON challenge_draft_images(draft_id, created_at);
+
+-- =====================================================================
+-- O. 平台网关 VPN 连接层（PlatformVPNGateway，2026-11-18）
+-- 设计稿 docs/plans/2026-11-18-platform-vpn-gateway.md（已拍板：B 容器 sidecar /
+-- 双层白名单 / 账号级生命周期 / host 兜底 P3）。
+-- 连接级 allowed_cidrs 是隧道承载白名单（创建时人工确认）；任务级许可仍走
+-- task_scope 精确 host + target_authorized，probe.AllowedTarget 与 traffic
+-- scopeAddon 三处闸门不动——VPN 只是路径，不是许可。
+-- 凭据正文只落 secrets/vpn/<id>/（gitignored），DB 仅存 config_ref 引用。
+-- 生命周期事件复用 platform_runs（operation 自由文本），不新增审计表。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS vpn_connections (
+    id                BIGSERIAL PRIMARY KEY,
+    account_id        BIGINT NOT NULL UNIQUE REFERENCES platform_accounts(id) ON DELETE CASCADE,
+    kind              TEXT NOT NULL DEFAULT 'wireguard' CHECK (kind IN ('wireguard','openvpn','host')),
+    label             TEXT NOT NULL DEFAULT '',
+    config_ref        TEXT NOT NULL DEFAULT '',
+    allowed_cidrs     TEXT[] NOT NULL DEFAULT '{}',
+    status            TEXT NOT NULL DEFAULT 'stopped' CHECK (status IN ('stopped','starting','running','degraded','error')),
+    socks_addr        TEXT NOT NULL DEFAULT '',
+    container_name    TEXT NOT NULL DEFAULT '',
+    last_error_code   TEXT NOT NULL DEFAULT '',
+    last_handshake_at TIMESTAMPTZ,
+    refcount          INTEGER NOT NULL DEFAULT 0,
+    created_by        BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_vpn_connections_status ON vpn_connections(status);
+-- host 兜底（P3）：split_tunnel=false（客户端强制全局路由）登记时需显式确认；
+-- probe_target 是登记网段内的可达性探针 host:port，仅 host 模式使用。
+ALTER TABLE vpn_connections ADD COLUMN IF NOT EXISTS split_tunnel BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE vpn_connections ADD COLUMN IF NOT EXISTS probe_target TEXT NOT NULL DEFAULT '';
+DROP TRIGGER IF EXISTS trg_vpn_connections_upd ON vpn_connections;
+CREATE TRIGGER trg_vpn_connections_upd BEFORE UPDATE ON vpn_connections
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();

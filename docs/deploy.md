@@ -113,6 +113,124 @@ docker compose build && docker compose up -d
 `docker compose stop ctftutor`。`--no-image` 底座是 `golang:1.26`，无 node/playwright/nmap，
 browser MCP 与外部工具不可用，只适合改 Go 代码时快速重启。
 
+## VPN sidecar 接线与验收
+
+平台账号可绑定一条 VPN 连接（`vpn_connections`），后端经该连接的出口访问平台：
+WireGuard/OpenVPN 走独立 netns 的 sidecar 容器（SOCKS5），专有客户端走宿主兜底
+（`kind='host'`，见下文）。sidecar 由 `server/vpn.go` 的 supervisor 经 docker 拉起；`server/vpn_lifecycle.go` 的后台循环做
+refcount 派生、自动启停、健康判定与退避重连（事件进 `platform_runs`）。**VPN 只是路径，
+不是许可**：ScopeGuard 三道闸门一律不变，双层白名单与路由防污染的设计理由见
+[plans/2026-11-18-platform-vpn-gateway.md](plans/2026-11-18-platform-vpn-gateway.md) §4。
+
+### 构建 sidecar 镜像
+
+```bash
+bash scripts/build-vpn-sidecar.sh        # 产出 ctftutor-vpn-sidecar:latest
+```
+
+### 两套栈的接线差异
+
+| 项 | dev 栈（`./dev.sh`，后端跑宿主） | Docker 验收栈（`scripts/start.sh`，后端跑容器） |
+|---|---|---|
+| 谁拉起 sidecar | 宿主 docker | app 容器内经 `/var/run/docker.sock` 操作宿主 docker |
+| SOCKS 可达方式 | 仅发布宿主回环 `127.0.0.1:<port>` | sidecar 加入 `ctftutor-net`，后端经容器 IP:1080（容器内 127.0.0.1 是自身，够不到宿主回环） |
+| 配置目录 | `<keyDir>/secrets/vpn`（须在 Docker 共享盘内） | 宿主 `secrets/vpn` 挂到容器内 `/app/vpn-secrets`；sidecar 挂载源另传宿主路径 |
+| docker CLI | 宿主自带 | golang 底座不带，需 `bash scripts/fetch-docker-cli.sh` 补齐到 `dist/docker-cli/docker` |
+
+supervisor 读取的环境变量（缺省值见 `server/vpn.go`）：
+
+| 变量 | 作用 | dev 栈 | Docker 栈（start.sh 自动设置） |
+|---|---|---|---|
+| `ARTEX_VPN_SECRETS_DIR` | 后端读写配置的目录 | 缺省 `<keyDir>/secrets/vpn` | `/app/vpn-secrets` |
+| `ARTEX_VPN_SECRETS_HOST_DIR` | sidecar `-v` 的宿主侧源前缀（daemon 解释） | 留空（与上一致） | 宿主 `secrets/vpn` 路径 |
+| `ARTEX_VPN_DOCKER_NETWORK` | 非空=容器栈：sidecar 加入该网络、用容器 IP | 留空 | `ctftutor-net` |
+| `ARTEX_VPN_SIDECAR_IMAGE` | sidecar 镜像名 | 缺省 `ctftutor-vpn-sidecar:latest` | 同左 |
+| `ARTEX_VPN_IDLE_SECONDS` | refcount=0 持续多久自动 stop | 缺省 600（10min） | 同左 |
+
+Docker 栈缺 docker CLI 时只警告、不阻断非 VPN 功能；dev 栈不需要 fetch 脚本。
+
+### 本机靶场验收（不触真实平台/第三方资产）
+
+```bash
+bash scripts/vpn-lab.sh
+```
+
+自建 wg server + 靶机容器（测试网段 `10.99.0.0/24`，临时密钥用后即删），五条证据须全 PASS：
+出口源 IP ∈ 登记网段、AllowedIPs 被强制覆盖为登记网段（用户写 `0.0.0.0/0` 也被改）、
+未登记网段被出口围栏拒绝、wg 握手建立、**宿主默认路由前后不变**。
+靶场用的 docker 调用与 supervisor `Start` 逐参数一致，故同时覆盖 sidecar 与 supervisor 路径。
+
+生命周期与 OpenVPN 另有门控集成演练（默认 skip，需 docker + 独立测试库）：
+
+```bash
+ARTEX_VPN_LAB=1 ARTEX_PG_DSN='...dbname=artex_test_xxx...' \
+  go test ./server/ -run 'TestVPNLifecycleLab|TestVPNOpenVPNLab' -count=1 -v
+```
+
+- `TestVPNLifecycleLab`：容器死亡→同 tick 自动重连 running、refcount>0 自动 start、
+  idle 回收 stop，三路径均核对 `platform_runs` 事件与重连后出口源 IP。
+- `TestVPNOpenVPNLab`：static-key 靶场证明 tun0 出口源 IP ∈ 登记网段、`route-nopull` +
+  配置剥离后路由只装登记网段（埋入的 `redirect-gateway`/无关 `route` 被剥）、围栏负例。
+
+### supervisor + 平台 API 走 VPN（收工体验步骤）
+
+起 dev 栈（端口段可照抄；DSN 换成自己的库，口令不写进文档）：
+
+```bash
+# postgres 容器若休眠后停了先恢复：docker start ctftutor-postgres
+CTF_DEV_HTTP_PORT=9817 CTF_DEV_PROXY_PORT=9818 CTF_DEV_WEB_PORT=5196 \
+  ARTEX_PG_DSN='host=127.0.0.1 port=5433 user=artex dbname=<你的库> sslmode=disable password=<口令>' \
+  ./dev.sh
+```
+
+owner 登录后：
+
+1. `POST /api/platform/accounts` 建平台账号（凭据按 §6 治理，正文不回显）。
+2. `POST /api/platform/vpn/connections` 建连接：`account_id`、`kind=wireguard|openvpn`、
+   `allowed_cidrs=["10.99.0.0/24"]`、`config`（配置正文，服务端写入 `secrets/vpn/<id>/wg0.conf`
+   或 `client.ovpn`，0600；OpenVPN 另需同目录 `static.key`/证书文件由用户自行放置）。
+3. `POST /api/platform/vpn/connections/<id>/start` → supervisor 裁决（网段重叠/白名单/配置可读）→ 拉 sidecar → 置 `running`。
+4. 把平台 base 指向**仅隧道可达**的靶场平台，`GET .../practice/<g>/challenges` 与 pull/preview 应成功；
+   靶机侧访问日志源 IP ∈ wg 网段。`stop` 后同请求应 fail-closed 报错（绝不静默直连）。
+5. 合规负例：未登记 host 经探针 → 拒绝；空 `task_scope` → 只放行回环（闸门不动）。
+
+```bash
+go test ./platform/... ./probe/ ./server/   # ARTEX_PG_DSN 指向独立测试库（库名含 test）
+node scripts/check-docs.mjs
+```
+
+### 宿主兜底（kind='host'）：专有客户端登记与验证
+
+**目的**：平台专有 VPN 客户端只能宿主级运行（无法容器化）时，用 `kind='host'` 登记它承载的
+网段。后端只做登记、可达性探针与状态读取，不控制客户端启停、不逆向协议、不自动安装。
+激活期间独占：禁止其他 VPN 连接同时活跃（反向亦然）。
+
+**操作**：
+
+1. 手动启动专有客户端，确认 split-tunnel（只路由赛事网段）。客户端强制全局路由时，
+   登记必须带 `split_tunnel=false` + `confirm_global_route=true` 显式确认，否则 422。
+2. `POST /api/platform/vpn/connections`：`kind=host`、`allowed_cidrs=["<客户端分配网段>"]`、
+   `probe_target="<网段内 IP:port>"`（如平台网关地址）；**不传 config**（host 无服务端配置）。
+3. `POST .../start` → 可达性探针通过 → `running`。流量经宿主路由承载（平台客户端直连
+   即走客户端隧道），无 SOCKS 出口、无 sidecar 容器。
+4. `GET .../health` 探活；`POST .../stop` 注销登记（不触碰客户端）。
+
+**预期**：激活后 `status=running`、`socks_addr` 为空；平台 API 经宿主路由可达；
+生命周期循环对 host 只做探活与 idle 注销，不自动激活、不自动重连。
+
+**判据**：探针目标可达且在登记网段内；host 活跃期间启动其他连接被 422 拒绝；
+stop 后账号绑定 fail-closed 报错（绝不静默直连）。
+
+**兜底**：探针失败 → `error/host_probe_failed`，检查客户端是否已启动、网段登记是否正确；
+客户端断线 → health 报 `degraded`（只回报，不重连）；要改走 sidecar 连接须先 stop host。
+
+### 安全注记
+
+- VPN 配置/密钥只放 `secrets/`（gitignored），正文不进文档/日志/截图；`config_ref`/`container_name` 序列化时 `json:"-"`。
+- sidecar 只读挂载配置；出口围栏只放行登记网段 + 隧道封装端点 + 回环 + 已建立连接，其余 DROP。
+  OpenVPN 用 `route-nopull` + 剥离配置内 `redirect-gateway`/`route` 行 + 显式 `ip route`，只装登记网段。
+- 靶场密钥临时生成、用后即删，不入 `secrets/`、不入库。
+
 ## 排障
 
 | 现象 | 原因 | 处理 |
