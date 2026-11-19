@@ -8,8 +8,9 @@
 ## 候选身份
 
 - 分支 `feat/runner-release-acceptance`（工作树 `D:/_Project/CTFTutor-runner-release`），基线 `d612ff6`。
-- 源码短 SHA `0579e8c`；清单 `dist/runner-release/manifest-0579e8cae967.json`（schema `ctftutor-runner-release/v1`）。
-- 镜像：`ctftutor:0579e8cae967`、`ctftutor-runner:0579e8cae967`、`ctftutor-egress-proxy:0579e8cae967`、`ctftutor-model-forward:0579e8cae967`；镜像 ID 与清单逐一一致。
+- 源码短 SHA `cdec49081bff`（含回合正文修复 `87ddd5a`）；清单 `dist/runner-release/manifest-cdec49081bff.json`（schema `ctftutor-runner-release/v1`）。
+- 镜像：`ctftutor:cdec49081bff`、`ctftutor-runner:cdec49081bff`、`ctftutor-egress-proxy:cdec49081bff`、`ctftutor-model-forward:cdec49081bff`；`verify-runner-release` 30/30，镜像 ID/标签与清单一致，应用镜像 revision label = `cdec49081bff…`。
+- 历史候选 `0579e8cae967`（回合正文修复前）保留但不再作为当前发布物。
 - 容器内客户端：node v22.23.5、claude 2.1.326、pi 1.5.2；runner uid 10001。
 - 边界：本机受控实验版；CLI 为受信任执行主体（R1），不声称同容器秘密隔离。
 
@@ -17,7 +18,7 @@
 
 | 门 | 结论 | 证据指针 |
 |---|---|---|
-| V1 构建输入 | passed | `check-runner-release` 清单模式 99/99；`verify-runner-release` 30/30；Node 测试 49/49；旧 `ctftutor:local`（f8ff2e8a32aa）未被覆盖 |
+| V1 构建输入 | passed | 清单 `dist/runner-release/manifest-cdec49081bff.json`（含回合正文修复，应用镜像 revision 一致）；`check-runner-release` 清单模式 99/99、`verify-runner-release` 30/30、Node 测试 49/49；runner 内 node v22.23.5、claude 2.1.326、pi 1.5.2；旧 `ctftutor:local`（f8ff2e8a32aa）未被覆盖 |
 | V2 基础回归 | passed | server 646 PASS / 0 FAIL / 5 已知 SKIP（355s）；db 319/0/0（78s）；probe/score/coach/report/agenthub-cli 全 ok；独立新库 |
 | V3 网络与文件 | passed | 凭据 smoke 18 项；network 静态 21 + live 7 项；验收栈仅 internal、无宿主端口、宿主网关直连与未列域经代理 BLOCKED、声明端口可达、MCP 回环可达（无令牌 GET 405）、`client config: none`、无残留秘密副本 |
 | V4 进程与调度 | passed | Linux 容器实跑 6 PASS（取消/watchdog/父退出/停栈/setsid 脱组/并发取消）；Windows 全包回归未退化；AE5 spawn=0 断言 |
@@ -44,8 +45,13 @@
   - 清理：隧道/栈/卷/网络已删，一次性配置副本已删，宿主配置未写回。
 - 已记录偏差：
   1. 真实三题批次未达成 1/1/1（错误题终态为 timeout；探针层失败成立）。
-  2. 真实 CLI 的 assistant 回合正文落库为空（假 CLI 正常）——**已修复（2026-11-19，`87ddd5a`）**：真实回合只有 `thinking+tool_use`、text 块为 0，解析器现于无 text 时以 thinking 落正文；`agenthub/cli` 单测、server 定向回归与真实 1 题验证（9 条助手回合 8 条非空）通过。
+  2. 真实 CLI 的 assistant 回合正文落库为空（假 CLI 正常）——**已修复（2026-11-19，`87ddd5a`）**：真实回合只有 `thinking+tool_use`、text 块为 0，解析器现于无 text 时以 thinking 落正文；`agenthub/cli` 单测、server 定向回归与真实验证通过——Claude 9 条助手回合 8 条非空；pi（宿主 1.5.2，5 个模型请求）5 条回合 4 条非空，其中 3 条仅来自 thinking，session/task `done`、探针 3/3。
   3. 宿主 pi 配置实际为 `defaultProvider=magpie` 且容器内无该 provider；仅在一次性副本改为 `deepseek/deepseek-flash`，宿主未改。
+
+## 判定口径与切换状态
+
+- 批次判定：错误候选以 flag 探针结果为准（探针失败即未解出）；CLI 未在尝试时限内退出时，尝试终态记 `timeout`。`completed` 或退出码 0 都不计为通过。
+- 正式切换：当前本机没有 CTFTutor 正式栈在运行（8787 是旧 ARTEX，9787/9788 空闲），本次以「发布清单 + 部署手册」交付，未做线上切换；切换与回滚步骤见 `deploy/runner/README.md`。
 
 ## 未证项与后续
 

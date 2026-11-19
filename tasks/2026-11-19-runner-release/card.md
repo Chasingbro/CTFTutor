@@ -10,7 +10,7 @@ acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-pla
 - 计划：[docs/plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md](../../docs/plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md)
 - 边界：只交付「本机受控实验版」；V6 经当次授权，用一次性配置副本与既有登录态，宿主配置未写回；未触碰第三方目标、未切换正式部署
 - 未做：正式切换；真实批次 1/1/1 未达成已列为后续；真实回合正文已修复（thinking 回退）
-- 后续修复（2026-11-19，`87ddd5a`）：真实工具回合无 text 时以 thinking 落正文；`agenthub/cli` 单测 + server 回归 + 真实 1 题验证（9 条助手回合 8 条非空）
+- 后续修复（2026-11-19，`87ddd5a`）：真实工具回合无 text 时以 thinking 落正文；`agenthub/cli` 单测 + server 回归 + 真实验证（Claude 9 条中 8 条非空；pi 5 条中 4 条非空，3 条仅来自 thinking）；发布物已重建为 `cdec49081bff`
 - 验收：**2026-11-19 用户确认通过**；偏差接受（真实三题批次 1 passed + 2 timeout、真实 CLI 回合正文为空列为后续修复）
 
 ## 单元进展
@@ -28,7 +28,7 @@ acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-pla
 
 | 门 | 状态 | 证据 |
 |---|---|---|
-| V1 构建输入 | passed | 清单 `dist/runner-release/manifest-0579e8cae967.json`（源码 SHA/VER/平台/四镜像 ID/客户端版本/编排摘要）；99 项校验全过；runner 内 node v22.23.5、claude 2.1.326、pi 1.5.2、uid 10001；旧 `ctftutor:local`（f8ff2e8a32aa）未变 |
+| V1 构建输入 | passed | 清单 `dist/runner-release/manifest-cdec49081bff.json`（含回合正文修复）；`check-runner-release` 99/99、`verify-runner-release` 30/30；runner 内 node v22.23.5、claude 2.1.326、pi 1.5.2、uid 10001；旧 `ctftutor:local`（f8ff2e8a32aa）未变 |
 | V2 基础回归 | passed | `./server/` 646 PASS / 0 FAIL / 5 已知 SKIP（355s）；`./db/` 319 PASS / 0 FAIL（78s）；probe/score/coach/report/agenthub-cli 各 ok |
 | V3 网络与文件 | passed | `verify-runner-credentials.mjs` 18 项；`verify-runner-network.mjs --static/--live` 0 失败；验收栈实跑：runner 仅 internal、runner/pg 无宿主端口、宿主网关直连与未列域经代理均 BLOCKED、DB/代理/forwarder 声明端口可达、本任务 MCP 回环可达（无令牌 GET 405）、健康页可开且日志 `client config: none` + `engine idle`、无残留临时凭据 |
 | V4 进程与调度 | passed | Linux 容器 6 PASS；Windows 定向回归 10 PASS（agent 执行，taskkill 语义不变）；AE5 用例含 spawn 计数 0 |
