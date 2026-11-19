@@ -8,6 +8,8 @@
 
 ### 变更
 
+- **构建收尾（2026-11-19）**：新增 `.gitattributes`，固定 shell/Dockerfile 为 LF、Windows 批处理为 CRLF，修复 Windows 新检出导致容器入口 shebang 失效的问题；`core.autocrlf=true` 检出与 Linux 容器入口实跑通过。去上游验收镜像及数据库已本机备份并核验，验收容器清理时保留共享数据和数据库卷。
+
 - **去上游 P3：文档与契约收口（2026-11-19，[计划书](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)）**：AGENTS.md 补 `docker compose build/up` 验收路径、「与上游的关系」改为已完全脱钩（无镜像、无发布、无构建期网络依赖，norma 固化为 `third_party/` 本地副本）；部署手册新增镜像备份与迁移（`docker save`/`load`，数据另行导出）；`skills/ctf-rev` 的逆向工具口径改为 Ghidra / rizin 为主、IDA 仅宿主机人工使用；docs 索引状态同步。文档门禁与体积预算（AGENTS.md 8185B ≤8KB）均通过。
 - **去上游 P2：品牌重命名与图标重做（2026-11-19，[计划书](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)）**：module path 改为 `github.com/Chasingbro/ctftutor`，入口与二进制改 `cmd/ctftutor` / `ctftutor`；29 个 `ARTEX_*` 环境变量硬切为 `CTF_*`（**升级需手工改本地 `.env` / `config.json`，无旧名兼容**）；前端页面标题、登录页、侧栏、系统设置等品牌文案统一为 CTFTutor，后端启动 banner、健康检查 `service` 字段、guard 提示与通知测试文案同步；图标重做为手写 `>_` 徽章（内联 `BrandMark` + `app/icon.svg`，删除旧 logo/favicon 位图）。数据面例外保留：默认用户名 `ARTEX`、`artex_token`、localStorage 偏好键、PG 库名/用户名。验收见计划书 §6。
 - **去上游 P0：自托管镜像落地（2026-11-18，[计划书](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)）**：norma 本地固化到 `third_party/norma` + go.mod replace（断网可构建）；多阶段 Dockerfile（web-builder / go-builder / runtime）自建 `ctftutor:local`，内置 CTF 工具链（nmap/tshark/gdb/pwntools/binwalk/volatility3/sleuthkit/photorec/decompyle3/wabt/rizin/upx/Ghidra/jadx/Playwright MCP）；apt/pip/npm 换国内镜像源，GitHub 资产走代理 build-arg；compose 与 `scripts/start.sh` 改自建镜像路径，删 install.sh/update.sh 等四个遗留文件；`.dockerignore` 显式排除凭据（evidence/ 是 Go 源码包不可排除）；`predicate` 作者权限收紧 owner-only；browser MCP 种子改 `--browser chromium`、镜像补装 chrome-for-testing（容器内 navigate+截图实测通过）。实测体积/时长与验收记录见计划书 §8.1/§4.6，部署步骤见 [docs/deploy.md](docs/deploy.md)。

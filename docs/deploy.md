@@ -87,6 +87,8 @@ docker compose build && docker compose up -d
 
 工具层在前、二进制在后的分层顺序保证改代码只重跑末几层。
 `docker compose up -d` 检测到镜像 ID 变化会自动重建容器。
+Windows 检出遵循根 `.gitattributes`：shell 脚本和 Dockerfile 使用 LF，批处理使用 CRLF。
+镜像内脚本明明存在却报 `exec /app/start.sh: no such file or directory` 时，先检查 shebang 是否含 `\r`；不要以改入口或无限重启替代修复行尾。
 
 ## 镜像备份与迁移
 
