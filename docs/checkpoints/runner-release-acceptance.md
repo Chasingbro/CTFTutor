@@ -51,6 +51,7 @@
 ## 判定口径与切换状态
 
 - 批次判定：错误候选以 flag 探针结果为准（探针失败即未解出）；CLI 未在尝试时限内退出时，尝试终态记 `timeout`。`completed` 或退出码 0 都不计为通过。
+- 新镜像行为验证（2026-11-19，0 次模型调用）：假 CLI `thinking` 模式在 `cdec49081bff` 上落库 assistant 正文 = `thinking-fallback-e2e…` 且保留 1 个工具事件；runner/egress/forwarder 容器镜像 ID 与清单逐一一致。
 - 正式切换：当前本机没有 CTFTutor 正式栈在运行（8787 是旧 ARTEX，9787/9788 空闲），本次以「发布清单 + 部署手册」交付，未做线上切换；切换与回滚步骤见 `deploy/runner/README.md`。
 
 ## 未证项与后续
