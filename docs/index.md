@@ -19,7 +19,8 @@
 | [plans/2026-11-16-unified-challenge-workspace.md](plans/2026-11-16-unified-challenge-workspace.md) | 计划 | 最新案例驱动的状态修复、统一建题四步、文字/图片填题助手、题库与执行视图合并、精简导航 |
 | [plans/2026-11-16-unified-challenge-workspace-impl.md](plans/2026-11-16-unified-challenge-workspace-impl.md) | 实施计划 | 13 个任务：草稿/幂等建题、文字图片助手、执行区与导航收口；3 批验收 |
 | [plans/2026-11-16-de-upstream-self-hosted-image.md](plans/2026-11-16-de-upstream-self-hosted-image.md) | 计划 | 去上游自建镜像：norma 本地固化、多阶段 Dockerfile、移除 selfupdate、CTF_* 环境变量硬切、模块路径与品牌重命名、图标重做（P0–P3 已落地） |
-| [plans/2026-11-19-solve-run-dual-mode.md](plans/2026-11-19-solve-run-dual-mode.md) | 计划 | 解题运行统一化：输入校验、Claude/pi 协议与生命周期、人工派题/固定评测集双入口；8 个实施单元，尚未实施 |
+| [plans/2026-11-19-solve-run-dual-mode.md](plans/2026-11-19-solve-run-dual-mode.md) | 计划 | 解题运行统一化：人工派题/固定评测集双入口；实现与用户验收见对应任务卡，发布产物另行验收 |
+| [plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md](plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md) | 计划 | 本机受控 runner 发布验收：可追踪构建、最小配置、隔离网络、进程树及批次收尾门禁；6 个实施单元 |
 | [plans/2026-11-18-lean-and-doc-consolidation.md](plans/2026-11-18-lean-and-doc-consolidation.md) | 计划 | 项目精简与收口：磁盘释放清单（删/保护/正式测试边界）、文档体系登记、收尾清理协议；上游计划的执行配套轮 |
 | [plans/2026-11-18-platform-vpn-gateway.md](plans/2026-11-18-platform-vpn-gateway.md) | 计划 | 平台网关 VPN 连接层：容器 sidecar（已拍板）、双层白名单合规、生命周期/凭据/重叠仲裁、P1–P3 分期 |
 | [checkpoints/2026-11-17-unified-workspace-acceptance.md](checkpoints/2026-11-17-unified-workspace-acceptance.md) | 验收清单 | 手填、文字助手、图片、平台选题四条路径；状态重试、归属隔离、三档布局及反馈模板 |

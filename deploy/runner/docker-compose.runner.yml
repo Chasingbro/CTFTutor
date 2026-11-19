@@ -1,0 +1,18 @@
+# 覆盖 compose：让页面派题在容器内真正调用本机 claude/pi。
+# 用法（仓库根）：
+#   docker build -f deploy/runner/Dockerfile.from-app -t ctftutor-runner:local .
+#   docker compose -f docker-compose.yml -f deploy/runner/docker-compose.runner.yml up -d --no-deps ctftutor
+# 前提：宿主已登录 claude / pi；本机 Magpie 运行在 3425（Claude 经它走 DeepSeek）。
+services:
+  ctftutor:
+    image: ctftutor-runner:local
+    environment:
+      CTF_AGENT_HUB_ENABLED: "1"
+      CTF_CLAUDE_BASE_URL: http://host.docker.internal:3425
+      CTF_PI_CONFIG_SEED: /home/runner/.pi/agent
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - "${USERPROFILE}/.claude:/mnt/claude:ro"
+      - "${USERPROFILE}/.claude.json:/mnt/claude.json:ro"
+      - "${USERPROFILE}/.pi:/mnt/pi:ro"
