@@ -167,7 +167,11 @@ func (s *Server) platformClient(accountID int64) (*ctf2.Client, db.PlatformAccou
 	if strings.TrimSpace(tok) == "" {
 		return nil, a, errPlatformNoCredential
 	}
-	c := ctf2.New(s.platformBaseURL(), tok, nil)
+	hc, err := s.vpnClientForAccount(accountID)
+	if err != nil {
+		return nil, a, err
+	}
+	c := ctf2.New(s.platformBaseURL(), tok, hc)
 	if a.IdentityKind == "pat" {
 		c = c.AsPAT()
 	}
@@ -716,6 +720,7 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/platform/mcp", s.pgPlatformMCP)
 	mux.HandleFunc("POST /mcp", s.agentMCP)
 	registerPlatformAdapterRoutes(mux, s)
+	registerPlatformVPNRoutes(mux, s)
 }
 
 // 平台模块错误（不来自平台 API 的本地错误）。

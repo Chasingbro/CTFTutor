@@ -2,6 +2,8 @@
 
 import { Input } from "@/components/ui/input";
 
+import { Hint } from "./hint";
+
 export interface CredentialFieldDef {
   name: string;
   label?: string;
@@ -30,9 +32,9 @@ export function CredentialFields({
         const tail = savedTail?.[f.name];
         return (
           <div key={f.name} className="flex flex-col gap-1">
-            <span className="text-muted-foreground text-xs">
+            <span className="text-muted-foreground flex items-center gap-1 text-xs">
               {f.label || f.name}
-              {f.required_when ? "（条件必填）" : ""}
+              {f.required_when ? <Hint text="满足条件时必填" example={f.required_when} /> : null}
             </span>
             <Input
               className="w-52"

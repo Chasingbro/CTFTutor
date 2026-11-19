@@ -1,0 +1,176 @@
+package db
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+)
+
+// VPN 连接状态（设计稿 §5 生命周期状态机）。
+const (
+	VPNStateStopped  = "stopped"
+	VPNStateStarting = "starting"
+	VPNStateRunning  = "running"
+	VPNStateDegraded = "degraded"
+	VPNStateError    = "error"
+)
+
+// VPNConnection 是 vpn_connections 的一行。
+// 双层白名单中的「连接级」：AllowedCIDRs 是隧道承载网段（创建时人工确认），
+// 不是任务级许可——任务级仍走 task_scope 精确 host，ScopeGuard 三处闸门不动。
+// ConfigRef 是 secrets/vpn/<id>/ 文件引用，凭据正文永不入库、永不序列化
+// （对齐 PlatformAccount.CredentialRef 的 json:"-" 纪律）。
+type VPNConnection struct {
+	ID              int64      `json:"id"`
+	AccountID       int64      `json:"account_id"`
+	Kind            string     `json:"kind"`
+	Label           string     `json:"label"`
+	ConfigRef       string     `json:"-"`
+	AllowedCIDRs    []string   `json:"allowed_cidrs"`
+	Status          string     `json:"status"`
+	SocksAddr       string     `json:"socks_addr"`
+	ContainerName   string     `json:"-"`
+	LastErrorCode   string     `json:"last_error_code"`
+	LastHandshakeAt *time.Time `json:"last_handshake_at"`
+	Refcount        int        `json:"refcount"`
+	SplitTunnel     bool       `json:"split_tunnel"`
+	ProbeTarget     string     `json:"probe_target"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+const vpnSelectCols = `id,account_id,kind,label,config_ref,array_to_string(allowed_cidrs,','),
+	status,socks_addr,container_name,last_error_code,last_handshake_at,refcount,split_tunnel,probe_target,created_at,updated_at`
+
+type vpnScanner interface{ Scan(...any) error }
+
+func scanVPN(s vpnScanner) (VPNConnection, error) {
+	var c VPNConnection
+	var cidrCSV string
+	err := s.Scan(&c.ID, &c.AccountID, &c.Kind, &c.Label, &c.ConfigRef, &cidrCSV,
+		&c.Status, &c.SocksAddr, &c.ContainerName, &c.LastErrorCode, &c.LastHandshakeAt,
+		&c.Refcount, &c.SplitTunnel, &c.ProbeTarget, &c.CreatedAt, &c.UpdatedAt)
+	if cidrCSV != "" {
+		c.AllowedCIDRs = strings.Split(cidrCSV, ",")
+	} else {
+		c.AllowedCIDRs = []string{}
+	}
+	return c, err
+}
+
+func (d *DB) CreateVPNConnection(accountID int64, kind, label, configRef string, cidrs []string, createdBy int64) (int64, error) {
+	var id int64
+	err := d.QueryRow(`INSERT INTO vpn_connections(account_id,kind,label,config_ref,allowed_cidrs,created_by)
+		VALUES ($1,$2,$3,$4,COALESCE(string_to_array(NULLIF($5,''),','),'{}'),NULLIF($6,0)) RETURNING id`,
+		accountID, kind, label, configRef, strings.Join(cidrs, ","), createdBy).Scan(&id)
+	return id, err
+}
+
+func (d *DB) VPNConnectionByID(id int64) (VPNConnection, error) {
+	c, err := scanVPN(d.QueryRow(`SELECT `+vpnSelectCols+` FROM vpn_connections WHERE id=$1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	return c, err
+}
+
+// VPNConnectionByAccount 供出站注入按账号查连接；无连接返回 ErrNotFound（调用方据此走直连）。
+func (d *DB) VPNConnectionByAccount(accountID int64) (VPNConnection, error) {
+	c, err := scanVPN(d.QueryRow(`SELECT `+vpnSelectCols+` FROM vpn_connections WHERE account_id=$1`, accountID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	return c, err
+}
+
+func (d *DB) ListVPNConnections() ([]VPNConnection, error) {
+	rows, err := d.Query(`SELECT ` + vpnSelectCols + ` FROM vpn_connections ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []VPNConnection{}
+	for rows.Next() {
+		c, err := scanVPN(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListActiveVPNConnections 返回 running/degraded 的连接，供 traffic 按 host 选路。
+func (d *DB) ListActiveVPNConnections() ([]VPNConnection, error) {
+	rows, err := d.Query(`SELECT ` + vpnSelectCols + ` FROM vpn_connections WHERE status IN ('running','degraded') ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []VPNConnection{}
+	for rows.Next() {
+		c, err := scanVPN(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) UpdateVPNConnection(id int64, kind, label, configRef string, cidrs []string) error {
+	_, err := d.Exec(`UPDATE vpn_connections SET kind=$2,label=$3,config_ref=$4,allowed_cidrs=COALESCE(string_to_array(NULLIF($5,''),','),'{}') WHERE id=$1`,
+		id, kind, label, configRef, strings.Join(cidrs, ","))
+	return err
+}
+
+func (d *DB) DeleteVPNConnection(id int64) error {
+	_, err := d.Exec(`DELETE FROM vpn_connections WHERE id=$1`, id)
+	return err
+}
+
+// SetVPNConnectionStatus 更新状态与出口地址；stopped 时调用方传空 socks/container。
+func (d *DB) SetVPNConnectionStatus(id int64, status, socksAddr, containerName, errCode string) error {
+	_, err := d.Exec(`UPDATE vpn_connections SET status=$2,socks_addr=$3,container_name=$4,last_error_code=$5 WHERE id=$1`,
+		id, status, socksAddr, containerName, errCode)
+	return err
+}
+
+func (d *DB) SetVPNConnectionHandshake(id int64, at time.Time) error {
+	_, err := d.Exec(`UPDATE vpn_connections SET last_handshake_at=$2 WHERE id=$1`, id, at)
+	return err
+}
+
+// UpdateVPNHostMeta 更新 host 兜底模式的登记元数据（split-tunnel 声明 + 可达性探针目标）。
+func (d *DB) UpdateVPNHostMeta(id int64, splitTunnel bool, probeTarget string) error {
+	_, err := d.Exec(`UPDATE vpn_connections SET split_tunnel=$2,probe_target=$3 WHERE id=$1`, id, splitTunnel, probeTarget)
+	return err
+}
+
+// AddVPNRefcount 增减引用计数（活跃任务绑定数），下限 0。
+func (d *DB) AddVPNRefcount(id int64, delta int) error {
+	_, err := d.Exec(`UPDATE vpn_connections SET refcount=GREATEST(0,refcount+$2) WHERE id=$1`, id, delta)
+	return err
+}
+
+// RecomputeVPNRefcounts 按「绑定该账号 challenge 的活跃任务数」重算每条连接的 refcount
+// （设计 §5）。任务→账号绑定经 platform_submissions → platform_challenges.account_id；
+// 活跃任务 = status IN (created,running,paused)，终态 done/failed/timeout 自动退出计数。
+// 先清零再按活跃提交回填，避免无活跃任务的连接残留旧计数。供生命周期循环每 tick 调用。
+func (d *DB) RecomputeVPNRefcounts() error {
+	if _, err := d.Exec(`UPDATE vpn_connections SET refcount=0`); err != nil {
+		return err
+	}
+	_, err := d.Exec(`UPDATE vpn_connections vc SET refcount=sub.cnt
+		FROM (
+			SELECT pc.account_id AS aid, COUNT(DISTINCT ps.task_id) AS cnt
+			FROM platform_submissions ps
+			JOIN platform_challenges pc ON pc.id=ps.platform_challenge_id
+			JOIN tasks t ON t.id=ps.task_id
+			WHERE t.status IN ('created','running','paused')
+			GROUP BY pc.account_id
+		) sub
+		WHERE vc.account_id=sub.aid`)
+	return err
+}

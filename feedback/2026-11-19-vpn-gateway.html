@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="quiz-id" content="2026-11-19-vpn-gateway">
+<title>平台 VPN 网关收工体验问卷（2026-11-19）</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px; line-height: 1.65; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .meta { color: #666; font-size: 13px; margin-bottom: 20px; }
+  fieldset { border: 1px solid #bbb; border-radius: 8px; margin: 0 0 16px; padding: 12px 16px; }
+  legend { font-weight: 600; padding: 0 6px; }
+  label.opt { display: block; margin: 6px 0; cursor: pointer; }
+  textarea { width: 100%; min-height: 56px; box-sizing: border-box; border: 1px solid #bbb; border-radius: 6px; padding: 8px; font: inherit; }
+  button { padding: 8px 16px; border-radius: 6px; border: 1px solid #888; background: #f3f3f3; cursor: pointer; font: inherit; }
+  #out { white-space: pre-wrap; background: #f6f6f6; border: 1px dashed #999; border-radius: 6px; padding: 10px; margin-top: 12px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .card { background: #f6f8fa; border: 1px solid #ddd; border-radius: 8px; padding: 10px 14px; font-size: 14px; margin-bottom: 16px; }
+  .hidden { display: none; }
+  details { margin-bottom: 16px; }
+  summary { cursor: pointer; font-weight: 600; }
+  .gate { border-color: #c88; }
+</style>
+</head>
+<body>
+<h1>平台 VPN 网关收工体验问卷</h1>
+<p class="meta">2026-11-19 · 事实源 feedback/2026-11-19-vpn-gateway.md · 填完点「复制反馈结果」，粘贴回对话即可 · 不收任何密码/token</p>
+
+<div class="card">
+  <b>本轮做了什么</b>：P1 sidecar（WireGuard/OpenVPN 容器 + SOCKS5）· P2 生命周期（refcount/健康/退避/idle 回收）+ OpenVPN · P3 host 兜底 + 「VPN 连接」UI 卡片。ScopeGuard 三处闸门不动。<br>
+  <b>agent 已验证</b>：docker 靶场五条证据、生命周期/OpenVPN 靶场测试、全量回归、biome/tsc/静态导出、CDP UI 10/10 + 截图。<br>
+  <b>最短试用（host 路径）</b>：起 dev 栈 → /ctf/platform「VPN 连接」卡片 → 类型选「宿主客户端」→ 填网段 + 探针 → 登记 → 启动/停止；关掉探针再启动应显示「异常 host_probe_failed」。详见 md 底稿与 docs/deploy.md「宿主兜底」。
+</div>
+
+<fieldset data-qid="Q1">
+  <legend>Q1 你实际体验了吗？</legend>
+  <label class="opt"><input type="radio" name="Q1" value="已使用"> 已使用（按步骤实际点过）</label>
+  <label class="opt"><input type="radio" name="Q1" value="只看过"> 只看过（代码/截图/文档，未动手）</label>
+  <label class="opt"><input type="radio" name="Q1" value="尚未体验"> 尚未体验</label>
+</fieldset>
+
+<fieldset data-qid="Q2" data-showif="Q1=已使用|只看过">
+  <legend>Q2 结果和你预期一致吗？（「只看过」的答案只算初印象）</legend>
+  <label class="opt"><input type="radio" name="Q2" value="达到预期"> 达到预期</label>
+  <label class="opt"><input type="radio" name="Q2" value="部分达到"> 部分达到</label>
+  <label class="opt"><input type="radio" name="Q2" value="未达到"> 未达到</label>
+</fieldset>
+
+<fieldset data-qid="Q2N" data-showif="Q2=部分达到|未达到">
+  <legend>Q2N 卡在哪一步？影响多大？</legend>
+  <textarea data-note="Q2N" placeholder="哪一步、什么现象……"></textarea>
+  <label class="opt"><input type="radio" name="Q2I" value="无法使用"> 无法使用</label>
+  <label class="opt"><input type="radio" name="Q2I" value="需要绕路"> 需要绕路</label>
+  <label class="opt"><input type="radio" name="Q2I" value="轻微不便"> 轻微不便</label>
+</fieldset>
+
+<fieldset data-qid="Q3">
+  <legend>Q3 如果只能先改一件事，你选什么？</legend>
+  <label class="opt"><input type="radio" name="Q3" value="保持现状"> 保持现状</label>
+  <label class="opt"><input type="radio" name="Q3" value="VPN卡片UI"> VPN 卡片 UI（表单/状态展示/信息密度）</label>
+  <label class="opt"><input type="radio" name="Q3" value="host探针与错误提示"> host 探针与错误提示</label>
+  <label class="opt"><input type="radio" name="Q3" value="生命周期节奏"> 生命周期节奏（探活频率/idle 回收时长）</label>
+  <label class="opt"><input type="radio" name="Q3" value="手册与步骤"> 手册与收工体验步骤</label>
+  <label class="opt"><input type="radio" name="Q3" value="其他"> 其他（下方补充）</label>
+  <textarea data-note="Q3" placeholder="选「其他」或想补充的细节……"></textarea>
+</fieldset>
+
+<fieldset data-qid="R1" class="gate">
+  <legend>R1 这次哪里卡了？（多选，必答）</legend>
+  <label class="opt"><input type="checkbox" name="R1" value="起dev栈验收"> 起 dev 栈验收（端口段/数据库配置要自己拼）</label>
+  <label class="opt"><input type="checkbox" name="R1" value="host客户端手动启停"> host 客户端启停与网段确认要手动做</label>
+  <label class="opt"><input type="checkbox" name="R1" value="secrets目录操作"> 配置/密钥放 secrets 目录的操作</label>
+  <label class="opt"><input type="checkbox" name="R1" value="postgres休眠掉线"> postgres 容器休眠后停了，不知道怎么恢复</label>
+  <label class="opt"><input type="checkbox" name="R1" value="没卡"> 没卡</label>
+  <label class="opt"><input type="checkbox" name="R1" value="其他"> 其他（下方补充）</label>
+  <textarea data-note="R1" placeholder="其他卡点……"></textarea>
+</fieldset>
+
+<fieldset data-qid="R2" class="gate">
+  <legend>R2 哪个概念还没懂？（多选，必答）</legend>
+  <label class="opt"><input type="checkbox" name="R2" value="双层白名单"> 双层白名单（连接级网段 vs 任务级精确 host）</label>
+  <label class="opt"><input type="checkbox" name="R2" value="refcount与idle回收"> refcount 派生与 idle 回收</label>
+  <label class="opt"><input type="checkbox" name="R2" value="sidecar隔离"> sidecar netns / SOCKS5 出口怎么隔离</label>
+  <label class="opt"><input type="checkbox" name="R2" value="split-tunnel确认"> split-tunnel 与全局路由为什么要显式确认</label>
+  <label class="opt"><input type="checkbox" name="R2" value="host探针语义"> host 探针语义（TCP 可达 ≠ 全平台可用）</label>
+  <label class="opt"><input type="checkbox" name="R2" value="都懂了"> 都懂了</label>
+  <label class="opt"><input type="checkbox" name="R2" value="其他"> 其他（下方补充）</label>
+  <textarea data-note="R2" placeholder="其他概念……"></textarea>
+</fieldset>
+
+<fieldset data-qid="R3" class="gate">
+  <legend>R3 下次想多接哪一步？（多选，必答）</legend>
+  <label class="opt"><input type="checkbox" name="R3" value="自己走收工体验"> 自己起 dev 栈走完收工体验</label>
+  <label class="opt"><input type="checkbox" name="R3" value="自己登记host连接"> 自己登记 host 连接并启停客户端</label>
+  <label class="opt"><input type="checkbox" name="R3" value="自己跑vpn-lab"> 自己跑 scripts/vpn-lab.sh 靶场</label>
+  <label class="opt"><input type="checkbox" name="R3" value="自己看事件流"> 自己看 platform_runs 事件流核对生命周期</label>
+  <label class="opt"><input type="checkbox" name="R3" value="都先不用"> 都先不用</label>
+  <label class="opt"><input type="checkbox" name="R3" value="其他"> 其他（下方补充）</label>
+  <textarea data-note="R3" placeholder="其他想接手的步骤……"></textarea>
+</fieldset>
+
+<details>
+  <summary>深入反馈（可选，不展开不进汇总）</summary>
+  <fieldset data-qid="Q4">
+    <legend>Q4 这轮 agent 工作打几分？</legend>
+    <label class="opt"><input type="radio" name="Q4" value="1"> 1</label>
+    <label class="opt"><input type="radio" name="Q4" value="2"> 2</label>
+    <label class="opt"><input type="radio" name="Q4" value="3"> 3</label>
+    <label class="opt"><input type="radio" name="Q4" value="4"> 4</label>
+    <label class="opt"><input type="radio" name="Q4" value="5"> 5</label>
+    <textarea data-note="Q4" placeholder="一句话……"></textarea>
+  </fieldset>
+  <fieldset data-qid="Q5">
+    <legend>Q5 画像校准：「最终验收的点击体验你亲自做，agent 备齐证据和步骤陪跑」——符合吗？</legend>
+    <label class="opt"><input type="radio" name="Q5" value="是"> 是</label>
+    <label class="opt"><input type="radio" name="Q5" value="否"> 否（下方纠正）</label>
+    <textarea data-note="Q5" placeholder="实际是……"></textarea>
+  </fieldset>
+  <fieldset data-qid="Q6">
+    <legend>Q6 后续期望（多选）</legend>
+    <label class="opt"><input type="checkbox" name="Q6" value="真实平台VPN实测"> 真实赛事平台的 VPN 接入实测</label>
+    <label class="opt"><input type="checkbox" name="Q6" value="任务级host的UI"> 任务级精确 host 的 UI 入口</label>
+    <label class="opt"><input type="checkbox" name="Q6" value="VPN状态进执行视图"> VPN 状态进任务执行视图</label>
+    <label class="opt"><input type="checkbox" name="Q6" value="其他"> 其他（下方补充）</label>
+    <textarea data-note="Q6" placeholder="其他期望……"></textarea>
+  </fieldset>
+</details>
+
+<button id="copyBtn" type="button">复制反馈结果</button>
+<pre id="out"></pre>
+
+<script>
+(function () {
+  const blocks = [...document.querySelectorAll('fieldset[data-qid]')];
+  const answerOf = (qid) => {
+    const radios = [...document.querySelectorAll('input[type=radio][name="' + qid + '"]:checked')];
+    if (radios.length) return radios[0].value;
+    const boxes = [...document.querySelectorAll('input[type=checkbox][name="' + qid + '"]:checked')];
+    if (boxes.length) return boxes.map((b) => b.value).join('、');
+    return '';
+  };
+  const visible = (fs) => {
+    const cond = fs.getAttribute('data-showif');
+    if (cond) {
+      const [parent, vals] = cond.split('=');
+      const a = answerOf(parent);
+      if (!a || !vals.split('|').some((v) => a === v || a.split('、').includes(v))) return false;
+    }
+    const det = fs.closest('details');
+    if (det && !det.open) return false;
+    return true;
+  };
+  const refresh = () => {
+    for (const fs of blocks) fs.classList.toggle('hidden', !visible(fs));
+    const lines = ['【VPN 网关收工反馈 2026-11-19】'];
+    const preview = { 验收结论: [], 问题反馈: [], 未来想法: [] };
+    for (const fs of blocks) {
+      if (!visible(fs)) continue;
+      const qid = fs.getAttribute('data-qid');
+      const legend = fs.querySelector('legend').textContent.trim();
+      let ans = answerOf(qid);
+      if (qid === 'Q2N') {
+        const note = fs.querySelector('textarea[data-note="Q2N"]').value.trim();
+        const impact = answerOf('Q2I');
+        ans = [note, impact].filter(Boolean).join('；影响：');
+      } else {
+        const note = fs.querySelector('textarea[data-note="' + qid + '"]');
+        if (note && note.value.trim()) ans = [ans, note.value.trim()].filter(Boolean).join('；补充：');
+      }
+      lines.push(legend + '：' + (ans || '未填'));
+      if (qid === 'Q1' || qid === 'Q2') preview.验收结论.push(qid + '=' + (ans || '未填'));
+      if ((qid === 'Q2N' && ans) || (qid === 'Q3' && ans && ans !== '保持现状')) preview.问题反馈.push(qid + '=' + ans);
+      if (qid === 'Q6' || qid === 'R3') preview.未来想法.push(qid + '=' + (ans || '未填'));
+    }
+    const q1 = answerOf('Q1');
+    if (q1 === '尚未体验' || q1 === '只看过' || !q1) lines.push('※ 验收保持开放：尚未体验/只看过不据此关闭验收。');
+    lines.push('—— 处置预览 ——');
+    lines.push('验收结论：' + (preview.验收结论.join('；') || '无'));
+    lines.push('问题反馈：' + (preview.问题反馈.join('；') || '无'));
+    lines.push('未来想法（仅记录，不是执行授权）：' + (preview.未来想法.join('；') || '无'));
+    document.getElementById('out').textContent = lines.join('\n');
+  };
+  document.addEventListener('input', refresh);
+  document.addEventListener('change', refresh);
+  document.querySelector('details').addEventListener('toggle', refresh);
+  document.getElementById('copyBtn').addEventListener('click', function () {
+    const text = document.getElementById('out').textContent;
+    const done = () => alert('已复制，回对话粘贴即可');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, () => fallback());
+    } else fallback();
+    function fallback() {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      done();
+    }
+  });
+  refresh();
+})();
+</script>
+</body>
+</html>

@@ -297,8 +297,9 @@ func runPredicate(ctx context.Context, p Probe, workdir string) (Result, error) 
 	}
 	cmd := exec.CommandContext(ctx, interp, args...)
 	cmd.Dir = workdir
-	// 只把工作目录给脚本；不额外注入凭据或代理环境。
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	// 基础环境只给 PATH，不注入凭据。仅当 server 经 WithProxyEnv 注入活跃 VPN 的
+	// 代理环境时才追加（无 VPN 时为空，逐字节保持现状）；网络命令由此走 VPN 出口。
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, proxyEnvFrom(ctx)...)
 	out, err := cmd.CombinedOutput()
 	res.Observed = strings.TrimSpace(string(out))
 	if err != nil {
@@ -394,8 +395,14 @@ func runPortOpen(ctx context.Context, p Probe) (Result, error) {
 		res.Error = fmt.Sprintf("目标 %s 不在授权范围（task_scope）内", host)
 		return res, errors.New(res.Error)
 	}
-	d := net.Dialer{}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.FormatInt(port, 10)))
+	addr := net.JoinHostPort(host, strconv.FormatInt(port, 10))
+	var conn net.Conn
+	var err error
+	if dial := dialerFrom(ctx); dial != nil {
+		conn, err = dial(ctx, "tcp", addr)
+	} else {
+		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	}
 	if err != nil {
 		res.Observed = "连接失败"
 		res.Error = err.Error()

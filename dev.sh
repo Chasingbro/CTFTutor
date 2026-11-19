@@ -34,6 +34,12 @@ fi
 export AUTOPENTEST_API="${AUTOPENTEST_API:-http://127.0.0.1:$HTTP_PORT}"
 export NEXT_PUBLIC_SSE_BASE="${NEXT_PUBLIC_SSE_BASE-http://127.0.0.1:$HTTP_PORT}"
 
+# VPN sidecar（dev 栈）：后端跑宿主，经宿主 docker 拉起 sidecar，SOCKS 仅发布到宿主回环。
+# 下列环境变量按需 export 即可（本脚本不强制设置，缺省值见 server/vpn.go）：
+#   CTF_VPN_SECRETS_DIR     配置读写目录，缺省 <keyDir>/secrets/vpn（须在 Docker 共享盘内）
+#   CTF_VPN_SIDECAR_IMAGE   sidecar 镜像，缺省 ctftutor-vpn-sidecar:latest（scripts/build-vpn-sidecar.sh 构建）
+# dev 栈不需要 CTF_VPN_SECRETS_HOST_DIR / CTF_VPN_DOCKER_NETWORK（那是 Docker 验收栈用的）。
+
 # 旧会话可能残留指向不存在目录的 GOROOT（例如 C:\Program Files\Go）。
 if [ -n "${GOROOT:-}" ] && [ ! -d "$GOROOT" ]; then
 	unset GOROOT

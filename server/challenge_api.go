@@ -280,6 +280,13 @@ func (s *Server) runCheckpoint(ctx context.Context, task *Task, cp *db.Checkpoin
 	// 无论读取成功与否都必须覆盖 spec["scope"]，否则定义自带的 scope 会绕过授权。
 	if p.Type == probe.TypePortOpen {
 		s.setProbeScope(p.Spec, taskID)
+		// VPN 选路注入（设计 §8 P2-a）：许可判定（setProbeScope/AllowedTarget）已在
+		// 上面与 probe 内执行；这里只换拨号路径，命中活跃 VPN 网段才走 SOCKS 出口。
+		ctx = probe.WithDialer(ctx, s.probeDialer())
+	}
+	if p.Type == probe.TypePredicate {
+		// 仅当存在活跃 VPN 时注入代理环境；无 VPN 返回 nil，predicate 环境不变。
+		ctx = probe.WithProxyEnv(ctx, s.predicateProxyEnv())
 	}
 	if candidate != "" {
 		p.Spec["value"] = candidate
@@ -800,6 +807,9 @@ func (s *Server) installTrafficScopeGuard() {
 	tr.SetScopeGuard(func(host string) bool {
 		return s.hostAllowedForCTF(host)
 	})
+	// VPN 选路（设计 §4.1）：host 命中活跃连接登记网段 → 该连接 SOCKS 出口。
+	// 与上面的闸门相互独立——闸门判「能不能打」，选路判「怎么到达」。
+	tr.SetVPNRouteResolver(s.vpnRouteForHost)
 }
 
 // hostAllowedForCTF 汇总所有 CTF 任务（mode != pentest）的 task_scope，

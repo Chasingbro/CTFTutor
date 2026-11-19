@@ -30,9 +30,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Chasingbro/ctftutor/db"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	_ "modernc.org/sqlite"
 )
@@ -172,6 +172,11 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// vpnRoute resolves a target host to a VPN connection's SOCKS egress. nil result
+	// (or nil resolver) falls back to the global upstream / direct dial. Set by the
+	// service layer (SetVPNRouteResolver); matching policy lives there. VPN is path,
+	// not permission: scopeAddon still gates allowance independently and unchanged.
+	vpnRoute atomic.Pointer[func(host string) *url.URL]
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -220,7 +225,9 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	p.SetUpstreamProxy(func(req *http.Request) (*url.URL, error) {
+		return t.upstreamFor(hostOnly(req.Host)), nil
+	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
@@ -331,6 +338,31 @@ func (t *Traffic) SetUpstreamProxy(raw string) error {
 	}
 	t.upstream.Store(u)
 	return nil
+}
+
+// SetVPNRouteResolver installs a per-host VPN egress resolver (nil clears it).
+// The resolver returns the matching connection's SOCKS URL for a host, or nil to
+// fall back to the global upstream / direct dial. Matching policy (CIDR match,
+// DNS handling) lives in the service layer; traffic only honors the result.
+// scopeAddon is untouched — VPN changes the path, never the allowance.
+func (t *Traffic) SetVPNRouteResolver(fn func(host string) *url.URL) {
+	if fn == nil {
+		t.vpnRoute.Store(nil)
+		return
+	}
+	t.vpnRoute.Store(&fn)
+}
+
+// upstreamFor picks the egress proxy for a host: VPN connection SOCKS if the
+// resolver matches, otherwise the global upstream (nil = direct). Extracted from
+// the SetUpstreamProxy closure so the routing decision is unit-testable.
+func (t *Traffic) upstreamFor(host string) *url.URL {
+	if f := t.vpnRoute.Load(); f != nil {
+		if u := (*f)(host); u != nil {
+			return u
+		}
+	}
+	return t.upstream.Load()
 }
 
 // ValidateProxyURL parses and checks a proxy URL (http/https/socks5, optional
