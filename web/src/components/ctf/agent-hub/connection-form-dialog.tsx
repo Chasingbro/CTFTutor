@@ -27,11 +27,12 @@ const KIND_OPTIONS = [
   { value: "anthropic", label: "Anthropic（v1/messages）" },
   { value: "http-template", label: "规则模板（自定义 HTTP）" },
   { value: "claude-cli", label: "本机 claude（CLI 智能体）" },
+  { value: "pi-cli", label: "本机 pi（CLI 智能体，JSON 事件）" },
   { value: "custom-cli", label: "自定义命令（CLI 智能体）" },
 ];
 
 function isCLIKind(kind: string): boolean {
-  return kind === "claude-cli" || kind === "custom-cli";
+  return kind === "claude-cli" || kind === "pi-cli" || kind === "custom-cli";
 }
 
 interface ConnectionFormDialogProps {
