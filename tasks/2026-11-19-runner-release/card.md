@@ -27,7 +27,7 @@ acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-pla
 |---|---|---|
 | V1 构建输入 | passed | 清单 `dist/runner-release/manifest-0579e8cae967.json`（源码 SHA/VER/平台/四镜像 ID/客户端版本/编排摘要）；99 项校验全过；runner 内 node v22.23.5、claude 2.1.326、pi 1.5.2、uid 10001；旧 `ctftutor:local`（f8ff2e8a32aa）未变 |
 | V2 基础回归 | passed | `./server/` 646 PASS / 0 FAIL / 5 已知 SKIP（355s）；`./db/` 319 PASS / 0 FAIL（78s）；probe/score/coach/report/agenthub-cli 各 ok |
-| V3 网络与文件 | passed | `verify-runner-credentials.mjs` 18 项；`verify-runner-network.mjs --static/--live` 0 失败；验收栈实跑：runner 仅 internal、runner/pg 无宿主端口、宿主网关直连与未列域经代理均 BLOCKED、DB/代理/forwarder 声明端口可达、健康页可开且日志 `client config: none` + `engine idle`、无残留临时凭据 |
+| V3 网络与文件 | passed | `verify-runner-credentials.mjs` 18 项；`verify-runner-network.mjs --static/--live` 0 失败；验收栈实跑：runner 仅 internal、runner/pg 无宿主端口、宿主网关直连与未列域经代理均 BLOCKED、DB/代理/forwarder 声明端口可达、本任务 MCP 回环可达（无令牌 GET 405）、健康页可开且日志 `client config: none` + `engine idle`、无残留临时凭据 |
 | V4 进程与调度 | passed | Linux 容器 6 PASS；Windows 定向回归 10 PASS（agent 执行，taskkill 语义不变）；AE5 用例含 spawn 计数 0 |
 | V5 页面与协议 | partial | `tsc --noEmit` 0 错、`next build` 静态导出成功；真实浏览器与 MCP 端到端留给 U6 |
 | V6 真机 | blocked | R12 未授权 |
