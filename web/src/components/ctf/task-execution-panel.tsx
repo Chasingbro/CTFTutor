@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Loader2, RefreshCw, Square } from "lucide-react";
+import { History as HistoryIcon, Loader2, RefreshCw, Square } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -115,16 +115,35 @@ function elapsedSince(session: TaskSessionRow, terminal: boolean, now: number): 
  * 题目详情「执行」区：当前运行的会话状态、裁决结果与平台提交证据，以及历史运行的只读回合。
  * 解出与否只认本地探针（flag_matched），agent 的文本自述不作为通过依据。
  */
-export function TaskExecutionPanel({ taskId }: { taskId: string }) {
+// mergeTurns 按 id 去重升序合并：最新页、更早页、增量轮询都走这里，
+// 迟到的旧请求因此不能覆盖或打乱已显示的回合。
+function mergeTurns(current: AgentTurn[], incoming: AgentTurn[]): AgentTurn[] {
+  if (incoming.length === 0) return current;
+  const byID = new Map<number, AgentTurn>();
+  for (const turn of current) byID.set(turn.id, turn);
+  for (const turn of incoming) byID.set(turn.id, turn);
+  return [...byID.values()].sort((a, b) => a.id - b.id);
+}
+
+export function TaskExecutionPanel({ taskId, initialSessionId }: { taskId: string; initialSessionId?: string }) {
   const [sessions, setSessions] = React.useState<TaskSessionRow[]>([]);
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
   const [turns, setTurns] = React.useState<AgentTurn[]>([]);
+  const [hasMore, setHasMore] = React.useState(false);
+  const [loadingOlder, setLoadingOlder] = React.useState(false);
   const [disabled, setDisabled] = React.useState(false);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [now, setNow] = React.useState(() => Date.now());
   const [platform, setPlatform] = React.useState<PlatformChallenge | null>(null);
   const [submissions, setSubmissions] = React.useState<PlatformSubmission[]>([]);
+  // 请求代次：切换运行后，上一个会话迟到的响应必须被丢弃。
+  const genRef = React.useRef(0);
+  const lastIDRef = React.useRef(0);
+
+  React.useEffect(() => {
+    lastIDRef.current = turns.length > 0 ? turns[turns.length - 1].id : 0;
+  }, [turns]);
 
   const loadSessions = React.useCallback(async () => {
     try {
@@ -133,8 +152,13 @@ export function TaskExecutionPanel({ taskId }: { taskId: string }) {
       setSessions(items);
       setDisabled(false);
       setError("");
-      // 服务端按 updated_at 倒序返回，首项即最新一次运行。
-      setSelectedId((cur) => (cur !== null && items.some((s) => s.id === cur) ? cur : (items[0]?.id ?? null)));
+      // 服务端按 updated_at 倒序返回，首项即最新一次运行；深链接优先选中指定运行。
+      setSelectedId((cur) => {
+        if (cur !== null && items.some((s) => s.id === cur)) return cur;
+        const wanted = initialSessionId ? Number(initialSessionId) : Number.NaN;
+        if (Number.isFinite(wanted) && items.some((s) => s.id === wanted)) return wanted;
+        return items[0]?.id ?? null;
+      });
     } catch (e) {
       if (isHubDisabled(e)) {
         setDisabled(true);
@@ -144,21 +168,70 @@ export function TaskExecutionPanel({ taskId }: { taskId: string }) {
       }
       setError(errorText(e));
     }
-  }, [taskId]);
+  }, [taskId, initialSessionId]);
 
-  const loadTurns = React.useCallback(async (id: number) => {
-    try {
-      const res = await http<{ items?: AgentTurn[]; session?: { status?: string } }>(`/agenthub/sessions/${id}/turns`);
-      setTurns(res.items ?? []);
-      const st = res.session?.status ?? "";
-      if (st) {
-        // 回合接口的 session.status 是最新状态，回写列表行让选中态与轮询判断同步。
-        setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status: st } : s)));
-      }
-    } catch (e) {
-      setError(errorText(e));
-    }
+  const syncStatus = React.useCallback((id: number, status?: string) => {
+    if (!status) return;
+    // 回合接口的 session.status 是最新状态，回写列表行让选中态与轮询判断同步。
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status } : s)));
   }, []);
+
+  // loadLatest 取最新一页（游标分页），用于首次进入与手动刷新。
+  const loadLatest = React.useCallback(
+    async (id: number) => {
+      const gen = ++genRef.current;
+      try {
+        const res = await http<{ items?: AgentTurn[]; has_more?: boolean; session?: { status?: string } }>(
+          `/agenthub/sessions/${id}/turns?latest=1&limit=200`,
+        );
+        if (gen !== genRef.current) return;
+        setTurns(res.items ?? []);
+        setHasMore(Boolean(res.has_more));
+        syncStatus(id, res.session?.status);
+      } catch (e) {
+        if (gen === genRef.current) setError(errorText(e));
+      }
+    },
+    [syncStatus],
+  );
+
+  // pollSince 只追加游标之后的新回合；与分页共用 mergeTurns 去重。
+  const pollSince = React.useCallback(
+    async (id: number) => {
+      const gen = genRef.current;
+      try {
+        const res = await http<{ items?: AgentTurn[]; session?: { status?: string } }>(
+          `/agenthub/sessions/${id}/turns?since=${lastIDRef.current}&limit=200`,
+        );
+        if (gen !== genRef.current) return;
+        setTurns((prev) => mergeTurns(prev, res.items ?? []));
+        syncStatus(id, res.session?.status);
+      } catch (e) {
+        if (gen === genRef.current) setError(errorText(e));
+      }
+    },
+    [syncStatus],
+  );
+
+  const loadOlder = async () => {
+    if (selectedId === null || loadingOlder || !hasMore) return;
+    const oldest = turns[0]?.id ?? 0;
+    if (!oldest) return;
+    const gen = genRef.current;
+    setLoadingOlder(true);
+    try {
+      const res = await http<{ items?: AgentTurn[]; has_more?: boolean }>(
+        `/agenthub/sessions/${selectedId}/turns?before=${oldest}&limit=200`,
+      );
+      if (gen !== genRef.current) return;
+      setTurns((prev) => mergeTurns(res.items ?? [], prev));
+      setHasMore(Boolean(res.has_more));
+    } catch (e) {
+      if (gen === genRef.current) setError(errorText(e));
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   React.useEffect(() => {
     void loadSessions();
@@ -166,13 +239,16 @@ export function TaskExecutionPanel({ taskId }: { taskId: string }) {
 
   React.useEffect(() => {
     if (selectedId === null) {
+      genRef.current++;
       setTurns([]);
+      setHasMore(false);
       return;
     }
     // 换选会话先清空，避免把上一次运行的回合挂到新会话名下。
     setTurns([]);
-    void loadTurns(selectedId);
-  }, [selectedId, loadTurns]);
+    setHasMore(false);
+    void loadLatest(selectedId);
+  }, [selectedId, loadLatest]);
 
   // 只轮询选中的运行；非终态才刷新，结束或卸载即停。
   const selectedStatus = sessions.find((s) => s.id === selectedId)?.status ?? "";
@@ -180,11 +256,11 @@ export function TaskExecutionPanel({ taskId }: { taskId: string }) {
   React.useEffect(() => {
     if (selectedId === null || !active) return;
     const timer = window.setInterval(() => {
-      void loadTurns(selectedId);
+      void pollSince(selectedId);
       setNow(Date.now());
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [selectedId, active, loadTurns]);
+  }, [selectedId, active, pollSince]);
 
   // 平台证据：非平台题 404，静默降级为「没有平台提交」。
   React.useEffect(() => {
@@ -216,7 +292,7 @@ export function TaskExecutionPanel({ taskId }: { taskId: string }) {
     try {
       await http(`/agenthub/sessions/${selectedId}/cancel`, { method: "POST" });
       await loadSessions();
-      await loadTurns(selectedId);
+      await loadLatest(selectedId);
     } catch (e) {
       setError(errorText(e));
       await loadSessions();
@@ -372,11 +448,20 @@ export function TaskExecutionPanel({ taskId }: { taskId: string }) {
           <CardHeader>
             <CardTitle className="text-base">
               回合 {turns.length}
+              {hasMore ? "+" : ""}
               {selected.title ? ` · ${selected.title}` : ""}
             </CardTitle>
-            <CardDescription>{active ? "运行中，每 3 秒刷新。" : "运行已结束，不再刷新。"}</CardDescription>
+            <CardDescription>{active ? "运行中，每 3 秒追加新回合。" : "运行已结束，不再刷新。"}</CardDescription>
           </CardHeader>
           <CardContent className="flex max-h-[480px] flex-col gap-3 overflow-y-auto">
+            {hasMore ? (
+              <div className="flex justify-center border-b pb-2">
+                <Button size="sm" variant="ghost" disabled={loadingOlder} onClick={() => void loadOlder()}>
+                  {loadingOlder ? <Loader2 className="size-3.5 animate-spin" /> : <HistoryIcon className="size-3.5" />}
+                  加载更早的回合
+                </Button>
+              </div>
+            ) : null}
             {progressTurns.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1 border-b pb-2">
                 {progressTurns.map((t) => (

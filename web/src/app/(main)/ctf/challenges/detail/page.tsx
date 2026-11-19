@@ -69,10 +69,26 @@ function CtfChallengeDetailRoute() {
   const searchParams = useSearchParams();
   const taskId = searchParams.get("id") ?? "";
   const tab = searchParams.get("tab") ?? "";
-  return <CtfChallengeDetailContent key={taskId} taskId={taskId} initialTab={TAB_VALUES.has(tab) ? tab : "overview"} />;
+  const runParam = searchParams.get("session") ?? "";
+  return (
+    <CtfChallengeDetailContent
+      key={taskId}
+      taskId={taskId}
+      initialTab={TAB_VALUES.has(tab) ? tab : "overview"}
+      initialSessionId={runParam}
+    />
+  );
 }
 
-function CtfChallengeDetailContent({ taskId, initialTab }: { taskId: string; initialTab: string }) {
+function CtfChallengeDetailContent({
+  taskId,
+  initialTab,
+  initialSessionId,
+}: {
+  taskId: string;
+  initialTab: string;
+  initialSessionId: string;
+}) {
   const [agg, setAgg] = React.useState<CtfChallengeAggregate | null>(null);
   const [files, setFiles] = React.useState<CtfChallengeFile[]>([]);
   const [score, setScore] = React.useState<CtfScoreResponse | null>(null);
@@ -646,7 +662,7 @@ function CtfChallengeDetailContent({ taskId, initialTab }: { taskId: string; ini
 
         <TabsContent value="execution" className="flex flex-col gap-4">
           {/* 只在选中该 tab 时挂载：面板内的回合轮询不应在其他 tab 后台跑。 */}
-          {tab === "execution" ? <TaskExecutionPanel taskId={taskId} /> : null}
+          {tab === "execution" ? <TaskExecutionPanel taskId={taskId} initialSessionId={initialSessionId} /> : null}
         </TabsContent>
 
         <TabsContent value="demo" className="flex flex-col gap-4">

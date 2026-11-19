@@ -144,7 +144,7 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
                     size="sm"
                     variant="ghost"
                     className="h-6 px-2 text-xs"
-                    onClick={() => router.push(`/ctf/challenges/detail?id=${taskId}&tab=execution`)}
+                    onClick={() => router.push(`/ctf/challenges/detail?id=${taskId}&tab=execution&session=${s.id}`)}
                   >
                     查看执行
                   </Button>
