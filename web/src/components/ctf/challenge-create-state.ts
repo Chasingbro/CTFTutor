@@ -75,6 +75,40 @@ export function challengeCreateInitial(input?: ChallengeDraftInput): CreateState
   };
 }
 
+export interface ChallengeInputIssue {
+  field: string;
+  message: string;
+}
+
+/**
+ * validateChallengeInput 是进入下一步前的前置检查，规则与服务端 validateChallengeDraft
+ * 对齐（必填、coach 不能自动验证、checkpoint id 非空且不重复）。
+ * invalidProbeRows 来自表单里尚未解析成功的 probe 编辑；这类内容没进 input，
+ * 只查 input 会把旧合法对象误判为通过。
+ */
+export function validateChallengeInput(input: ChallengeDraftInput, invalidProbeRows: number[] = []): ChallengeInputIssue[] {
+  const issues: ChallengeInputIssue[] = [];
+  if (!input.name.trim()) issues.push({ field: "name", message: "题目名称不能为空" });
+  if (!input.description.trim()) issues.push({ field: "description", message: "题面描述不能为空" });
+  if (input.mode === "coach" && input.verify_mode === "auto") {
+    issues.push({ field: "verify_mode", message: "自动验证仅 solve 模式可用" });
+  }
+  const seen = new Set<string>();
+  input.checkpoints.forEach((cp, index) => {
+    const id = cp.id.trim();
+    if (!id) {
+      issues.push({ field: "checkpoints", message: `第 ${index + 1} 个 checkpoint 缺少 id` });
+      return;
+    }
+    if (seen.has(id)) issues.push({ field: "checkpoints", message: `checkpoint id ${id} 重复` });
+    seen.add(id);
+  });
+  for (const row of invalidProbeRows) {
+    issues.push({ field: "checkpoints", message: `第 ${row + 1} 个 checkpoint 的 probe 还不是合法 JSON 对象` });
+  }
+  return issues;
+}
+
 /** 能否进入某一步：预览步要求存在有效预览，指派步要求题目已保存。 */
 export function canEnterStep(state: CreateState, step: CreateStep): boolean {
   if (step === 2) return state.previewRevision !== null;

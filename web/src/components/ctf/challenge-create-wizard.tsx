@@ -13,6 +13,7 @@ import {
   canEnterStep,
   challengeCreateInitial,
   challengeCreateReducer,
+  validateChallengeInput,
 } from "@/components/ctf/challenge-create-state";
 import { ChallengeFormFields } from "@/components/ctf/challenge-form-fields";
 import { ChallengePlatformSource, type PlatformPick } from "@/components/ctf/challenge-platform-source";
@@ -24,6 +25,7 @@ import { api, http } from "@/lib/api";
 import type {
   ChallengeDraft,
   ChallengeDraftFieldOrigin,
+  ChallengeDraftFieldRule,
   ChallengeDraftInput,
   ChallengeDraftPreview,
 } from "@/lib/types";
@@ -79,6 +81,33 @@ export function ChallengeCreateWizard({
   const [defaultConnectionId, setDefaultConnectionId] = React.useState<number | null>(null);
   const defaultApplied = React.useRef(false);
   const [platform, setPlatform] = React.useState({ accountId: "", ground: "" });
+  const [rules, setRules] = React.useState<ChallengeDraftFieldRule[]>([]);
+  // 表单里尚未解析成功的 probe 行：这类内容没进 input，必须单独拦住。
+  const [invalidProbeRows, setInvalidProbeRows] = React.useState<number[]>([]);
+  const [showFieldErrors, setShowFieldErrors] = React.useState(false);
+
+  React.useEffect(() => {
+    let alive = true;
+    void http<{ items: ChallengeDraftFieldRule[] }>("/ctf/drafts/field-rules")
+      .then((res) => {
+        if (alive) setRules(res.items ?? []);
+      })
+      .catch(() => {
+        // 规则接口不可用时仍可提交；服务端校验与预览是最终裁决。
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const inputIssues = validateChallengeInput(state.input, invalidProbeRows);
+  const fieldLabel = (field: string) => rules.find((r) => r.field === field)?.label ?? field;
+  const fieldErrors: Record<string, string> = {};
+  if (showFieldErrors) {
+    for (const issue of inputIssues) {
+      if (!fieldErrors[issue.field]) fieldErrors[issue.field] = issue.message;
+    }
+  }
 
   // 已有草稿：进页即按服务端版本恢复，未保存草稿才在点「下一步」时创建。
   React.useEffect(() => {
@@ -198,6 +227,13 @@ export function ChallengeCreateWizard({
   }
 
   async function leaveStep0() {
+    const issues = validateChallengeInput(state.input, invalidProbeRows);
+    if (issues.length > 0) {
+      setShowFieldErrors(true);
+      setError("请先修正下方标出的字段");
+      return;
+    }
+    setShowFieldErrors(false);
     setBusy("save");
     setError("");
     setNotice("");
@@ -247,6 +283,11 @@ export function ChallengeCreateWizard({
 
   async function commitDraft() {
     if (!draftId || state.taskId) return;
+    if (validateChallengeInput(state.input, invalidProbeRows).length > 0) {
+      setShowFieldErrors(true);
+      setError("表单仍有未修正的字段，请回到题目信息修改");
+      return;
+    }
     setBusy("commit");
     setError("");
     try {
@@ -384,8 +425,14 @@ export function ChallengeCreateWizard({
           input={state.input}
           origins={state.input.origins}
           disabled={blocked}
+          rules={rules}
+          errors={fieldErrors}
+          onProbeValidity={setInvalidProbeRows}
           onChange={(patch) => dispatch({ type: "edit", patch })}
         />
+        {showFieldErrors && inputIssues.length > 0 ? (
+          <p className="text-destructive text-sm">还有 {inputIssues.length} 项待修正，见各字段下方提示。</p>
+        ) : null}
       </div>
 
       {/* 第二步：选择智能体。 */}
@@ -442,10 +489,13 @@ export function ChallengeCreateWizard({
                     <ul className="list-disc pl-4">
                       {blockingIssues.map((issue) => (
                         <li key={`${issue.field}-${issue.code}`}>
-                          {issue.field}：{issue.message}
+                          {fieldLabel(issue.field)}：{issue.message}
                         </li>
                       ))}
                     </ul>
+                    <Button size="sm" variant="outline" disabled={blocked} onClick={() => goTo(0)}>
+                      回到题目信息修改
+                    </Button>
                   </AlertDescription>
                 </Alert>
               ) : (

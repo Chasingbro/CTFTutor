@@ -1980,6 +1980,17 @@ export interface DraftIssue {
   message: string;
 }
 
+/** 建题表单字段约束，来源 GET /ctf/drafts/field-rules；服务端校验仍是最终裁决。 */
+export interface ChallengeDraftFieldRule {
+  field: string;
+  label: string;
+  required: boolean;
+  kind: "text" | "textarea" | "enum" | "list" | string;
+  options?: string[];
+  max_runes?: number;
+  hint?: string;
+}
+
 export interface ChallengeDraftPreviewTarget {
   host: string;
   loopback: boolean;

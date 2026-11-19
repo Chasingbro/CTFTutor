@@ -49,6 +49,41 @@ type DraftIssue struct {
 	Message string `json:"message"`
 }
 
+// DraftFieldRule 是建题表单的字段约束，供前端标注必填与本地前置校验。
+// 这里不是第二套真值：required 同时被 validateChallengeDraft 读取，最终裁决仍在服务端。
+type DraftFieldRule struct {
+	Field    string   `json:"field"`
+	Label    string   `json:"label"`
+	Required bool     `json:"required"`
+	Kind     string   `json:"kind"`
+	Options  []string `json:"options,omitempty"`
+	MaxRunes int      `json:"max_runes,omitempty"`
+	Hint     string   `json:"hint,omitempty"`
+}
+
+func challengeDraftFieldRules() []DraftFieldRule {
+	return []DraftFieldRule{
+		{Field: "name", Label: "题目名称", Required: true, Kind: "text", MaxRunes: draftNameMaxRunes},
+		{Field: "description", Label: "题面", Required: true, Kind: "textarea", MaxRunes: draftDescriptionMaxRunes},
+		{Field: "category", Label: "赛道", Kind: "enum", Options: []string{"web", "pwn", "rev", "crypto", "forensics", "misc"}},
+		{Field: "difficulty", Label: "难度", Kind: "text", Hint: "可留空"},
+		{Field: "goal", Label: "目标", Kind: "text", Hint: "留空时按拿到 flag 建题"},
+		{Field: "connection_info", Label: "容器 / 靶机地址", Kind: "text", Hint: "离线附件题可留空；填写时必须可解析"},
+		{Field: "mode", Label: "任务模式", Kind: "enum", Options: []string{challengeModeSolve, challengeModeCoach}},
+		{Field: "verify_mode", Label: "checkpoint 验证方式", Kind: "enum", Options: []string{verifyModeManual, verifyModeAuto}, Hint: "coach 只能人工提交"},
+		{Field: "checkpoints", Label: "checkpoints", Kind: "list", Hint: "probe 必须是 JSON 对象"},
+	}
+}
+
+func draftFieldRequired(field string) bool {
+	for _, rule := range challengeDraftFieldRules() {
+		if rule.Field == field {
+			return rule.Required
+		}
+	}
+	return false
+}
+
 type draftPreviewTarget struct {
 	Host               string `json:"host"`
 	Loopback           bool   `json:"loopback"`
@@ -81,7 +116,7 @@ func validateChallengeDraft(in ChallengeDraftInput) (blocking []DraftIssue, warn
 
 	name := strings.TrimSpace(in.Name)
 	switch {
-	case name == "":
+	case name == "" && draftFieldRequired("name"):
 		blocking = append(blocking, DraftIssue{Field: "name", Code: "required", Message: "题目名称不能为空"})
 	case utf8.RuneCountInString(name) > draftNameMaxRunes:
 		blocking = append(blocking, DraftIssue{Field: "name", Code: "too_long",
@@ -90,7 +125,7 @@ func validateChallengeDraft(in ChallengeDraftInput) (blocking []DraftIssue, warn
 
 	desc := strings.TrimSpace(in.Description)
 	switch {
-	case desc == "":
+	case desc == "" && draftFieldRequired("description"):
 		blocking = append(blocking, DraftIssue{Field: "description", Code: "required", Message: "题面描述不能为空"})
 	case utf8.RuneCountInString(desc) > draftDescriptionMaxRunes:
 		blocking = append(blocking, DraftIssue{Field: "description", Code: "too_long",
@@ -194,6 +229,16 @@ func writeDraftStoreErr(w http.ResponseWriter, err error) {
 }
 
 // ---------- handlers ----------
+
+// GET /api/ctf/drafts/field-rules — 建题表单字段约束（只读、不含用户数据）。
+// 前端据此标注必填并在提交前做同一套前置检查；服务端校验仍是最终裁决。
+func (s *Server) challengeDraftFieldRulesHandler(w http.ResponseWriter, r *http.Request) {
+	if _, ok := viewerFrom(r); !ok {
+		writeErr(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": challengeDraftFieldRules()})
+}
 
 // POST /api/ctf/drafts — 创建当前用户草稿。请求体就是 ChallengeDraftInput，
 // 允许字段不全：预览阶段才判定阻塞项。
@@ -403,6 +448,8 @@ func (s *Server) previewChallengeDraft(w http.ResponseWriter, r *http.Request) {
 
 // registerChallengeDraftRoutes 挂在 /api 的鉴权 mux 上；/api 前缀由外层服务。
 func (s *Server) registerChallengeDraftRoutes(mux *http.ServeMux) {
+	// 字面路径比 {id} 更具体，Go 1.22 mux 会优先匹配它。
+	mux.HandleFunc("GET /api/ctf/drafts/field-rules", s.challengeDraftFieldRulesHandler)
 	mux.HandleFunc("POST /api/ctf/drafts", s.createChallengeDraft)
 	mux.HandleFunc("GET /api/ctf/drafts/{id}", s.getChallengeDraft)
 	mux.HandleFunc("PUT /api/ctf/drafts/{id}", s.updateChallengeDraft)

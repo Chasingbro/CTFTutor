@@ -70,6 +70,58 @@ func hasDraftIssue(issues []map[string]any, code string) bool {
 	return false
 }
 
+// TestChallengeDraftFieldRules 锁定表单约束接口：字面路径不被 {id} 吞掉，
+// 且 required 标记与服务端 validateChallengeDraft 的必填是一致的。
+func TestChallengeDraftFieldRules(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	tok, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := draftCall(t, s, tok, "GET", "/api/ctf/drafts/field-rules", "")
+	if code != http.StatusOK {
+		t.Fatalf("field-rules status=%d body=%v", code, out)
+	}
+	items, _ := out["items"].([]any)
+	if len(items) == 0 {
+		t.Fatal("field-rules 为空")
+	}
+	required := map[string]bool{}
+	for _, raw := range items {
+		rule, _ := raw.(map[string]any)
+		field, _ := rule["field"].(string)
+		if field == "" {
+			t.Fatalf("规则缺 field: %v", rule)
+		}
+		isRequired, _ := rule["required"].(bool)
+		required[field] = isRequired
+	}
+	if !required["name"] || !required["description"] {
+		t.Fatalf("name/description 应为必填: %v", required)
+	}
+	for _, optional := range []string{"goal", "connection_info", "category", "checkpoints"} {
+		if required[optional] {
+			t.Fatalf("%s 不应标成必填: %v", optional, required)
+		}
+	}
+
+	// 与服务端校验对齐：空草稿的阻塞项就是这两项必填。
+	blocking, _ := validateChallengeDraft(ChallengeDraftInput{})
+	if len(blocking) != 2 {
+		t.Fatalf("空草稿阻塞项 = %v", blocking)
+	}
+	for _, issue := range blocking {
+		if !required[issue.Field] {
+			t.Fatalf("阻塞字段 %s 未标必填", issue.Field)
+		}
+	}
+
+	// 未登录不能读规则。
+	if code, _ := draftCall(t, s, "bogus", "GET", "/api/ctf/drafts/field-rules", ""); code != http.StatusUnauthorized {
+		t.Fatalf("未登录 status=%d", code)
+	}
+}
+
 func TestChallengeDraftCreateGetAndOwnerIsolation(t *testing.T) {
 	s, do := newCTFTestServer(t)
 	ownerTok, err := signJWT(s.jwtKey)

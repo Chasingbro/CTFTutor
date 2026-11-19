@@ -8,7 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import type { ChallengeDraftCheckpointInput, ChallengeDraftFieldOrigin, ChallengeDraftInput } from "@/lib/types";
+import type {
+  ChallengeDraftCheckpointInput,
+  ChallengeDraftFieldOrigin,
+  ChallengeDraftFieldRule,
+  ChallengeDraftInput,
+} from "@/lib/types";
 
 const CATEGORIES = ["web", "pwn", "rev", "crypto", "forensics", "misc"];
 const DIFFICULTIES = ["easy", "medium", "hard"];
@@ -34,6 +39,16 @@ export interface ChallengeFormFieldsProps {
   origins: Record<string, ChallengeDraftFieldOrigin>;
   disabled?: boolean;
   onChange: (patch: Partial<ChallengeDraftInput>) => void;
+  /** 服务端字段规则（必填与说明）；缺省时不标注必填，但表单仍提示两处必填。 */
+  rules?: ChallengeDraftFieldRule[];
+  /** 字段错误，键为草稿字段名；由向导在提交/预览前给出。 */
+  errors?: Record<string, string>;
+  /** 当前尚未解析成功的 probe 行下标，用于阻止把旧合法对象当成已提交内容。 */
+  onProbeValidity?: (invalidRows: number[]) => void;
+}
+
+function FieldError({ message }: { message?: string }) {
+  return message ? <p className="text-destructive text-xs">{message}</p> : null;
 }
 
 /**
@@ -41,11 +56,29 @@ export interface ChallengeFormFieldsProps {
  * 调用方，自身不持有表单权威状态（checkpoint 的 probe 原文除外：非法 JSON 必须
  * 能停留在输入框里，不能因为解析失败就把用户刚敲的字抹掉）。
  */
-export function ChallengeFormFields({ input, origins, disabled = false, onChange }: ChallengeFormFieldsProps) {
+export function ChallengeFormFields({
+  input,
+  origins,
+  disabled = false,
+  onChange,
+  rules = [],
+  errors = {},
+  onProbeValidity,
+}: ChallengeFormFieldsProps) {
   const [probeText, setProbeText] = React.useState<Record<number, string>>({});
   const [probeError, setProbeError] = React.useState<Record<number, string>>({});
 
   const field = (key: string): ChallengeDraftFieldOrigin | undefined => origins[key];
+  const rule = (key: string) => rules.find((r) => r.field === key);
+  const requiredMark = (key: string) => (rule(key)?.required ? <span className="text-destructive"> *</span> : null);
+
+  React.useEffect(() => {
+    const rows = Object.keys(probeError)
+      .filter((key) => probeError[Number(key)])
+      .map(Number)
+      .sort((a, b) => a - b);
+    onProbeValidity?.(rows);
+  }, [probeError, onProbeValidity]);
 
   function patchCheckpoint(index: number, next: Partial<ChallengeDraftCheckpointInput>) {
     onChange({
@@ -82,15 +115,18 @@ export function ChallengeFormFields({ input, origins, disabled = false, onChange
       <div className="grid gap-1.5">
         <Label htmlFor="cc-name">
           题目名称
+          {requiredMark("name")}
           <OriginBadge origin={field("name")} />
         </Label>
         <Input
           id="cc-name"
           value={input.name}
           disabled={disabled}
+          aria-invalid={Boolean(errors.name)}
           onChange={(e) => onChange({ name: e.target.value })}
           placeholder="web-ssrf-01"
         />
+        <FieldError message={errors.name} />
       </div>
 
       <div className="grid grid-cols-2 gap-3">
@@ -135,6 +171,7 @@ export function ChallengeFormFields({ input, origins, disabled = false, onChange
       <div className="grid gap-1.5">
         <Label htmlFor="cc-desc">
           题面
+          {requiredMark("description")}
           <OriginBadge origin={field("description")} />
         </Label>
         <Textarea
@@ -142,9 +179,11 @@ export function ChallengeFormFields({ input, origins, disabled = false, onChange
           className="min-h-28"
           value={input.description}
           disabled={disabled}
+          aria-invalid={Boolean(errors.description)}
           onChange={(e) => onChange({ description: e.target.value })}
           placeholder="粘贴 CTF 平台下发的题目描述"
         />
+        <FieldError message={errors.description} />
       </div>
 
       <div className="grid gap-1.5">
@@ -172,6 +211,10 @@ export function ChallengeFormFields({ input, origins, disabled = false, onChange
           onChange={(e) => onChange({ connection_info: e.target.value })}
           placeholder="http://10.1.2.3:32768 或 nc 10.1.2.3 31337（端口形式请写成 10.1.2.3:31337）"
         />
+        <p className="text-muted-foreground text-xs">
+          {rule("connection_info")?.hint ?? "离线附件题可留空；填写时必须可解析"}
+        </p>
+        <FieldError message={errors.connection_info} />
       </div>
 
       <div className="grid grid-cols-2 gap-3">
@@ -219,6 +262,7 @@ export function ChallengeFormFields({ input, origins, disabled = false, onChange
             </Select>
           </div>
         ) : null}
+        <FieldError message={errors.verify_mode} />
       </div>
 
       <div className="grid gap-2">
@@ -237,6 +281,7 @@ export function ChallengeFormFields({ input, origins, disabled = false, onChange
             添加 checkpoint
           </Button>
         </div>
+        <FieldError message={errors.checkpoints} />
         {input.checkpoints.length === 0 ? (
           <p className="text-muted-foreground text-xs">未配置 checkpoint 时只有 flag 判定；可稍后在题目详情补充。</p>
         ) : null}
