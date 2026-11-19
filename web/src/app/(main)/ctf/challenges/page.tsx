@@ -163,6 +163,9 @@ export default function CtfChallengesPage() {
           <Button variant="outline" onClick={() => openDrawer()}>
             <Bot /> Agent 平台
           </Button>
+          <Button asChild variant="outline">
+            <Link href="/ctf/evaluations">固定评测</Link>
+          </Button>
           <ImportChallengesDialog onImported={() => void load()} />
           <Button asChild>
             <Link href="/ctf/challenges/new">

@@ -14,7 +14,7 @@ curl -s localhost:9787/api/health
 docker compose ps
 
 # 3. 最近错误
-docker compose logs --tail=100 artex | grep -iE "error|fatal|panic"
+docker compose logs --tail=100 ctftutor | grep -iE "error|fatal|panic"
 
 # 4. 磁盘（流量与报告会持续增长）
 docker system df
@@ -42,7 +42,7 @@ ARTEX 每个任务默认 3 个并发 work agent。这个值在「系统设置」
 
 ```bash
 # 1. LLM 是否配置
-docker compose logs artex | grep -i "LLM provider"
+docker compose logs ctftutor | grep -i "LLM provider"
 
 # 2. 任务状态
 #    「功能 → 任务」看状态列
@@ -86,6 +86,39 @@ docker compose logs artex | grep -i "LLM provider"
 3. **人工介入**：直接暂停任务，手动验证后再决定下一步
 
 关键是给它新信息——重复本身说明它在用同样的输入做同样的尝试。
+
+## 智能体回复的收验
+
+目的：区分「客户端能回复」「CTFTutor 收到回复」与「题目真的解出」，避免把退出码或自报成功当验收。
+
+1. 先选范围已登记的测试题，记下任务与会话标识；真实运行会消耗额度，需先确认。CLI 自检通过只说明进程能运行，不代表 MCP 或解题链路通过。
+2. 派发后打开该会话，核对 assistant 回复与工具事件是否落入当前会话；无 turns 时保留客户端事件格式和脱敏错误，不能凭终端有字判定平台收取成功。
+3. 核对 `submit_flag` 调用及确定性裁决，再查会话终态与任务完成记录；预期是裁决通过后进入 `done`，不是 assistant 说「完成」就算成功。
+4. 后续补测须覆盖错误 flag、未提交即退出、取消/超时：错误 flag 不得裁为正确，未裁决退出不得进入 `done`，取消不得被迟到的退出回调覆盖。记录实际结果，未跑就标未验证。
+
+通过判据：同一任务/会话的「回复落库 → 工具调用 → 裁决 → 终态」能逐项对账。失败先按回复解析、MCP 回连/鉴权、裁决拒绝、进程收尾分流；不得反复重跑耗额度掩盖缺证据。
+
+跨 claude/pi 的稳定收验记为 **[S] 自动化候选**，并非现成自动化；pi headless 未实测，不套用 claude 的通过结论。来源与后续见[编排反馈](../../feedback/2026-11-16-agent-orchestration.md)。
+
+### 建题输入与会话显示分别检查
+
+1. 建题向导先填写**题目名称、题面**，二者是当前后端明确要求的非空字段。模式缺省为 solve，验证方式缺省为 manual；不要求每题都填靶机地址，离线附件题可留空。分类、地址、checkpoint 填了就必须合法。
+2. 对话助手给出的字段先回到表单核对，再运行向导的预览。预期是 `blocking_errors` 为空；有错误按字段修改，远程目标还需人工授权。表单没有显式必填标记不等于字段可空，也不能只凭助手说「已填好」继续提交。
+3. 建题成功后记下 task_id，人工派题后再记下 session_id。题面/草稿字段属于输入；CLI 的 assistant/tool 回合属于执行记录，不会自动变成题卡字段或内置引擎的探索图。
+4. 在题目详情的 Agent 会话列表核对归属，再核对该外部会话的 turns；不要把内置引擎的会话页有记录当作 Claude/pi 已接入的证据。「查看执行」入口是否准确定位到所选外部 session，列入新计划验证，不假定已经打通。
+
+通过判据：预览无阻塞、输入字段与用户原意一致、所选 task/session 与回复记录能对账。失败时保留字段路径或脱敏事件样例，不重复创建任务或重复消耗额度。
+实现依据：`server/challenge_drafts.go` 的 `validateChallengeDraft` 与预览处理；`server/agenthub_dispatch.go` 的 `ahTaskSessions`、`readCLIStream`。
+
+## 无人值守评测
+
+目的：对固定、已授权的本地题集做可复核的批量尝试。
+
+1. 前提：客户端连接为 `claude-cli` 或 `pi-cli`（custom 不进入评测）；模板题是 solve + 自动验证 + flag 类 checkpoint + 本地/隔离地址；平台在线题与远程目标首版不在范围内。
+2. 「题库 → 固定评测」填标题、连接、模板题 id 与预算（并发 1–3、单题时限、批次时限、尝试上限 1–2），创建后批次为待启动。
+3. 显式点「启动」才派发；每项尝试生成独立任务与会话，可在批次详情逐项「查看执行」。解出只认该尝试自己的任务终态与确定性探针。
+4. 取消立即停止派发并取消在途运行；服务重启后批次显示「已中断」，只有点「继续」才会补跑未开始题项，已开始而中断的尝试不静默重跑。
+5. 执行隔离是启动前提：未在隔离 runner 上证明越界不可达、答案不可读时，不得把真实批次当作已验收；本机假进程测试不代表真机闭环。
 
 ## 调整拦截规则
 
@@ -163,7 +196,7 @@ docker compose logs artex | grep -i "LLM provider"
 
 | 内容 | 位置 |
 |---|---|
-| 数据库 | Docker 卷 `artex_pgdata` |
+| 数据库 | Docker 卷 `ctftutor_pgdata` |
 | JWT 密钥等 | 项目根 `./data/` |
 | 配置 | `.env`、`config.json` |
 

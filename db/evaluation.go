@@ -1,0 +1,385 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
+
+// 固定评测集：批次冻结题项快照，每次尝试独立建任务与会话。
+// 设计约束见 docs/plans/2026-11-19-solve-run-dual-mode.md（KTD7/KTD10）。
+
+const DefaultEvaluationLeaseTTL = 2 * time.Minute
+
+var ErrBatchNotRunnable = errors.New("批次当前不可调度")
+
+type EvaluationBatch struct {
+	ID                    int64      `json:"id"`
+	OwnerID               *int64     `json:"owner_id"`
+	Title                 string     `json:"title"`
+	Status                string     `json:"status"`
+	ConnectionID          *int64     `json:"connection_id"`
+	RuntimeKind           string     `json:"runtime_kind"`
+	MaxConcurrency        int        `json:"max_concurrency"`
+	MaxAttempts           int        `json:"max_attempts"`
+	AttemptTimeoutSeconds int        `json:"attempt_timeout_seconds"`
+	BatchDeadlineAt       *time.Time `json:"batch_deadline_at"`
+	SchedulerOwner        string     `json:"-"`
+	LeaseExpiresAt        *time.Time `json:"lease_expires_at"`
+	BlockReason           string     `json:"block_reason"`
+	StartedAt             *time.Time `json:"started_at"`
+	EndedAt               *time.Time `json:"ended_at"`
+	CreatedAt             time.Time  `json:"created_at"`
+}
+
+type EvaluationItem struct {
+	ID             int64  `json:"id"`
+	BatchID        int64  `json:"batch_id"`
+	Ordinal        int    `json:"ordinal"`
+	SourceTaskID   *int64 `json:"source_task_id"`
+	Name           string `json:"name"`
+	Status         string `json:"status"`
+	Snapshot       []byte `json:"-"`
+	SnapshotSHA256 string `json:"snapshot_sha256"`
+	AttemptCount   int    `json:"attempt_count"`
+}
+
+type EvaluationAttempt struct {
+	ID         int64      `json:"id"`
+	BatchID    int64      `json:"batch_id"`
+	ItemID     int64      `json:"item_id"`
+	AttemptNo  int        `json:"attempt_no"`
+	TaskID     *int64     `json:"task_id"`
+	SessionID  *int64     `json:"session_id"`
+	Status     string     `json:"status"`
+	Reason     string     `json:"terminal_reason"`
+	DeadlineAt *time.Time `json:"deadline_at"`
+	StartedAt  time.Time  `json:"started_at"`
+	EndedAt    *time.Time `json:"ended_at"`
+}
+
+type EvaluationItemSnapshot struct {
+	SourceTaskID   int64             `json:"source_task_id"`
+	Name           string            `json:"name"`
+	Description    string            `json:"description"`
+	Goal           string            `json:"goal"`
+	Mode           string            `json:"mode"`
+	VerifyMode     string            `json:"verify_mode"`
+	Category       string            `json:"category"`
+	Difficulty     string            `json:"difficulty"`
+	ConnectionInfo string            `json:"connection_info"`
+	Checkpoints    []Checkpoint      `json:"checkpoints"`
+	Attachments    []string          `json:"attachments"`
+	Scope          []EvaluationScope `json:"scope"`
+	SnapshotSHA256 string            `json:"snapshot_sha256"`
+}
+
+// EvaluationScope 是任务授权范围的冻结副本（只存可重建 allowlist 的字段）。
+type EvaluationScope struct {
+	Kind   string `json:"kind"`
+	Value  string `json:"value"`
+	Reason string `json:"reason"`
+}
+
+type CreateEvaluationBatchReq struct {
+	OwnerID               int64
+	Title                 string
+	ConnectionID          int64
+	RuntimeKind           string
+	MaxConcurrency        int
+	MaxAttempts           int
+	AttemptTimeoutSeconds int
+	BatchSeconds          int
+	RequestID             string
+	Items                 []EvaluationItemSnapshot
+}
+
+// CreateEvaluationBatch 在同一事务里写批次与冻结题项；请求幂等键命中时返回原批次。
+func (d *DB) CreateEvaluationBatch(req CreateEvaluationBatchReq) (int64, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if req.RequestID != "" {
+		var existing int64
+		err := tx.QueryRow(`SELECT id FROM evaluation_batches WHERE owner_id=$1 AND request_id=$2`,
+			req.OwnerID, req.RequestID).Scan(&existing)
+		if err == nil {
+			return existing, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+	}
+	var batchID int64
+	err = tx.QueryRow(`INSERT INTO evaluation_batches(owner_id,title,status,connection_id,runtime_kind,
+			max_concurrency,max_attempts,attempt_timeout_seconds,batch_deadline_at,request_id)
+		VALUES ($1,$2,'pending',$3,$4,$5,$6,$7,
+			CASE WHEN $8 > 0 THEN now()+make_interval(secs => $8) ELSE NULL END,$9) RETURNING id`,
+		req.OwnerID, req.Title, req.ConnectionID, req.RuntimeKind, req.MaxConcurrency, req.MaxAttempts,
+		req.AttemptTimeoutSeconds, req.BatchSeconds, req.RequestID).Scan(&batchID)
+	if err != nil {
+		return 0, err
+	}
+	for i, item := range req.Items {
+		raw, err := jsonMarshal(item)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`INSERT INTO evaluation_items(batch_id,ordinal,source_task_id,name,snapshot,snapshot_sha256)
+			VALUES ($1,$2,NULLIF($3,0),$4,$5,$6)`,
+			batchID, i+1, item.SourceTaskID, item.Name, raw, item.SnapshotSHA256); err != nil {
+			return 0, err
+		}
+	}
+	return batchID, tx.Commit()
+}
+
+// ClaimEvaluationAttempt 原子取一个待运行题项并建一次尝试（跨实例安全）。
+// 返回尝试与题项快照；没有可调度项返回 ErrBatchNotRunnable。
+func (d *DB) ClaimEvaluationAttempt(batchID int64) (EvaluationAttempt, EvaluationItem, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return EvaluationAttempt{}, EvaluationItem{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var itemID int64
+	err = tx.QueryRow(`SELECT id FROM evaluation_items
+		WHERE batch_id=$1 AND status='pending'
+		ORDER BY ordinal LIMIT 1 FOR UPDATE SKIP LOCKED`, batchID).Scan(&itemID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return EvaluationAttempt{}, EvaluationItem{}, ErrBatchNotRunnable
+	}
+	if err != nil {
+		return EvaluationAttempt{}, EvaluationItem{}, err
+	}
+
+	var item EvaluationItem
+	if err := tx.QueryRow(`SELECT id,batch_id,ordinal,source_task_id,name,status,snapshot,snapshot_sha256,attempt_count
+		FROM evaluation_items WHERE id=$1`, itemID).
+		Scan(&item.ID, &item.BatchID, &item.Ordinal, &item.SourceTaskID, &item.Name, &item.Status,
+			&item.Snapshot, &item.SnapshotSHA256, &item.AttemptCount); err != nil {
+		return EvaluationAttempt{}, EvaluationItem{}, err
+	}
+
+	var attempt EvaluationAttempt
+	err = tx.QueryRow(`INSERT INTO evaluation_attempts(batch_id,item_id,attempt_no,status,deadline_at)
+		SELECT $1,$2,$3,'running', now()+make_interval(secs => b.attempt_timeout_seconds)
+		FROM evaluation_batches b WHERE b.id=$1 RETURNING id,batch_id,item_id,attempt_no,status,deadline_at,started_at`,
+		batchID, itemID, item.AttemptCount+1).
+		Scan(&attempt.ID, &attempt.BatchID, &attempt.ItemID, &attempt.AttemptNo, &attempt.Status, &attempt.DeadlineAt, &attempt.StartedAt)
+	if err != nil {
+		return EvaluationAttempt{}, EvaluationItem{}, err
+	}
+	if _, err := tx.Exec(`UPDATE evaluation_items SET status='running', attempt_count=attempt_count+1, updated_at=now()
+		WHERE id=$1`, itemID); err != nil {
+		return EvaluationAttempt{}, EvaluationItem{}, err
+	}
+	item.AttemptCount++
+	return attempt, item, tx.Commit()
+}
+
+// AttachAttemptTask 把独立建好的任务与会话挂到尝试上（守卫只允许 running）。
+func (d *DB) AttachAttemptTask(attemptID, taskID, sessionID int64) error {
+	_, err := d.Exec(`UPDATE evaluation_attempts SET task_id=$2, session_id=$3
+		WHERE id=$1 AND status='running'`, attemptID, taskID, sessionID)
+	return err
+}
+
+// FinishEvaluationAttempt 落尝试终态，返回是否由本次写入（终态只写一次）。
+func (d *DB) FinishEvaluationAttempt(attemptID int64, status, reason string) (bool, error) {
+	res, err := d.Exec(`UPDATE evaluation_attempts
+		SET status=$2, terminal_reason=$3, ended_at=now()
+		WHERE id=$1 AND status='running'`, attemptID, status, reason)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// FinishEvaluationItem 落题项终态。
+func (d *DB) FinishEvaluationItem(itemID int64, status string) error {
+	_, err := d.Exec(`UPDATE evaluation_items SET status=$2, updated_at=now() WHERE id=$1 AND status='running'`,
+		itemID, status)
+	return err
+}
+
+// ListBatchAttempts 列出批次全部尝试（调度对账与汇总使用）。
+func (d *DB) ListBatchAttempts(batchID int64) ([]EvaluationAttempt, error) {
+	rows, err := d.Query(`SELECT id,batch_id,item_id,attempt_no,task_id,session_id,status,terminal_reason,
+		deadline_at,started_at,ended_at FROM evaluation_attempts WHERE batch_id=$1 ORDER BY id`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []EvaluationAttempt{}
+	for rows.Next() {
+		var a EvaluationAttempt
+		if err := rows.Scan(&a.ID, &a.BatchID, &a.ItemID, &a.AttemptNo, &a.TaskID, &a.SessionID,
+			&a.Status, &a.Reason, &a.DeadlineAt, &a.StartedAt, &a.EndedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// EvaluationBatchByID 读取批次。
+func (d *DB) EvaluationBatchByID(id int64) (EvaluationBatch, error) {
+	var b EvaluationBatch
+	err := d.QueryRow(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
+		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
+		started_at,ended_at,created_at FROM evaluation_batches WHERE id=$1`, id).
+		Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind, &b.MaxConcurrency,
+			&b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt, &b.SchedulerOwner, &b.LeaseExpiresAt,
+			&b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt)
+	return b, err
+}
+
+// ListEvaluationBatches 按 owner 可见范围列出批次（ownerIDs 为空返回空）。
+func (d *DB) ListEvaluationBatches(ownerIDs []int64) ([]EvaluationBatch, error) {
+	if len(ownerIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := d.Query(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
+		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
+		started_at,ended_at,created_at FROM evaluation_batches
+		WHERE owner_id = ANY($1) ORDER BY id DESC LIMIT 100`, ownerIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []EvaluationBatch{}
+	for rows.Next() {
+		var b EvaluationBatch
+		if err := rows.Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind,
+			&b.MaxConcurrency, &b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt,
+			&b.SchedulerOwner, &b.LeaseExpiresAt, &b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// ListBatchItems 列出题项（不含快照正文）。
+func (d *DB) ListBatchItems(batchID int64) ([]EvaluationItem, error) {
+	rows, err := d.Query(`SELECT id,batch_id,ordinal,source_task_id,name,status,snapshot_sha256,attempt_count
+		FROM evaluation_items WHERE batch_id=$1 ORDER BY ordinal`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []EvaluationItem{}
+	for rows.Next() {
+		var it EvaluationItem
+		if err := rows.Scan(&it.ID, &it.BatchID, &it.Ordinal, &it.SourceTaskID, &it.Name, &it.Status,
+			&it.SnapshotSHA256, &it.AttemptCount); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// ClaimEvaluationBatch 取得批次调度权（租约）；running 批次被其它未过期实例持有时拒绝。
+func (d *DB) ClaimEvaluationBatch(batchID int64, owner string, ttl time.Duration) (bool, error) {
+	if ttl <= 0 {
+		ttl = DefaultEvaluationLeaseTTL
+	}
+	res, err := d.Exec(`UPDATE evaluation_batches
+		SET scheduler_owner=$2, lease_expires_at=now()+make_interval(secs => $3),
+		    status=CASE WHEN status='pending' THEN 'running' ELSE status END,
+		    started_at=COALESCE(started_at, now())
+		WHERE id=$1 AND status IN ('pending','running')
+		  AND (lease_expires_at IS NULL OR lease_expires_at < now() OR scheduler_owner=$2)`,
+		batchID, owner, int(ttl.Seconds()))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// SetEvaluationBatchStatus 落批次终态/阻塞态；terminal 时释放调度租约。
+func (d *DB) SetEvaluationBatchStatus(batchID int64, status, reason string) error {
+	_, err := d.Exec(`UPDATE evaluation_batches
+		SET status=$2, block_reason=$3,
+		    ended_at=CASE WHEN $2 IN ('completed','canceled','interrupted') THEN now() ELSE ended_at END,
+		    lease_expires_at=NULL
+		WHERE id=$1`, batchID, status, reason)
+	return err
+}
+
+// InterruptExpiredEvaluationBatches 回收调度租约过期的批次：不自动续跑，
+// 等待用户显式继续；已开始的尝试保持原状态由人工核对。
+func (d *DB) InterruptExpiredEvaluationBatches() ([]int64, error) {
+	rows, err := d.Query(`UPDATE evaluation_batches
+		SET status='interrupted', lease_expires_at=NULL,
+		    block_reason=CASE WHEN block_reason='' THEN 'scheduler_lost' ELSE block_reason END
+		WHERE status='running' AND lease_expires_at IS NOT NULL AND lease_expires_at < now()
+		RETURNING id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// RunningAttemptsForBatch 返回仍在运行的尝试（含会话与截止时间）。
+func (d *DB) RunningAttemptsForBatch(batchID int64) ([]EvaluationAttempt, error) {
+	rows, err := d.Query(`SELECT id,batch_id,item_id,attempt_no,task_id,session_id,status,terminal_reason,
+		deadline_at,started_at,ended_at FROM evaluation_attempts
+		WHERE batch_id=$1 AND status='running' ORDER BY id`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []EvaluationAttempt{}
+	for rows.Next() {
+		var a EvaluationAttempt
+		if err := rows.Scan(&a.ID, &a.BatchID, &a.ItemID, &a.AttemptNo, &a.TaskID, &a.SessionID,
+			&a.Status, &a.Reason, &a.DeadlineAt, &a.StartedAt, &a.EndedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ListOwnedRunningBatches 返回由指定实例持有调度租约的进行中批次。
+func (d *DB) ListOwnedRunningBatches(owner string) ([]EvaluationBatch, error) {
+	rows, err := d.Query(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
+		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
+		started_at,ended_at,created_at FROM evaluation_batches
+		WHERE status='running' AND scheduler_owner=$1 ORDER BY id`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []EvaluationBatch{}
+	for rows.Next() {
+		var b EvaluationBatch
+		if err := rows.Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind,
+			&b.MaxConcurrency, &b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt,
+			&b.SchedulerOwner, &b.LeaseExpiresAt, &b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}

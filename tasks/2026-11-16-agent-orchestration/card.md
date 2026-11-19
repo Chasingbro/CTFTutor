@@ -1,12 +1,12 @@
 ---
-status: done
-acceptance_source: null
+status: accepted
+acceptance_source: feedback/2026-11-16-agent-orchestration.md
 ---
 
 # 任务卡：智能体编排与拉题主流程化（AgentOrchestration）
 
 - 日期：2026-11-16
-- 状态：done（实现完成，等待用户验收；实现计划见 docs/plans/2026-11-16-agent-orchestration-impl.md）
+- 状态：accepted（2026-11-19 用户反馈确认并要求关闭；[反馈与后续处置](../../feedback/2026-11-16-agent-orchestration.md)）
 - 设计稿：[docs/plans/2026-11-16-agent-orchestration.md](../../docs/plans/2026-11-16-agent-orchestration.md)
 - 分支：`feat/agent-orchestration`（基于 `feat/platform-adapter-framework`）
 
@@ -41,5 +41,6 @@ acceptance_source: null
 
 - claude 真机与合并已被 merge `38f3f8e` 后续证据解决，不再申请重启/合并。
 - pi headless、有效平台账号的选题→建题→指派链路仍未实测。
-- Q1、R1–R3 仍待填写，不置 accepted。
+- Q1 全部接受，R1–R3 已回答，复盘门禁关闭；后续需求与账号通知条件见[反馈处置](../../feedback/2026-11-16-agent-orchestration.md#用户反馈与处置2026-11-19)。
+- 阶段登记：保持 agent 示范、用户参与验收。本次原文已[追加更正](../../feedback/2026-11-16-agent-orchestration.md#本次原文回填与更正2026-11-19)：R1 为输入/会话映射与校验，R2 为本地派发与生命周期，R3 为人工派题/无人值守评测两模式；新计划范围待确认，非实施授权。
 - 证据：[脱敏旧热状态](../../changelog/2026-11-16-project-state-snapshot.md)。

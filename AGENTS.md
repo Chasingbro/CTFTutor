@@ -29,7 +29,7 @@
 |---|---|---|
 | 契约 | `AGENTS.md`（本文件） | 规则、命令、导航 |
 | **改造计划书** | [CTF-Tutor-计划书.md](CTF-Tutor-计划书.md) | 原始总设计；后续设计按明确模块生效，完整 owner 见 docs/index |
-| **实施计划集** | [docs/plans/](docs/plans/)（导航见 [docs/index.md](docs/index.md)） | 教学模式、CTF2 接入（D2）、AgentPlatformHub、平台适配层框架、智能体编排五份设计稿 |
+| **实施计划集** | [docs/plans/](docs/plans/)（导航见 [docs/index.md](docs/index.md)） | 各模块设计与实施；[解题双模式](docs/plans/2026-11-19-solve-run-dual-mode.md)共用运行机制，当前仅计划 |
 | **架构与实现落点** | [docs/architecture.md](docs/architecture.md) | 包职责、能力→落点对照表、验证命令与测试库隔离规则 |
 | 部署手册 | [docs/deploy.md](docs/deploy.md) | 本机 Docker 构建、compose 与 `start.sh` 两套栈的差异、排障 |
 | 闭环方法论 | [CTF教学闭环落地路线图.html](CTF教学闭环落地路线图.html) | 上游方法论（五层架构 L0–L4 / P0–P5 / hint ladder / CCI） |
@@ -38,28 +38,29 @@
 
 ## 目录结构
 
-仓库根即实现目录（与 `upstream/artex/` 同构）：`db/` `server/` `agent/` `probe/` `score/`
-`coach/` `report/` `web/` `skills/`。`upstream/artex/` 仅作 diff 参照。
-
-**关键约定**：只在仓库根开发；`upstream/artex/` 保持干净、只读，用于 diff 对照。
+仓库根即实现目录：`db/` `server/` `agent/` `probe/` `score/` `coach/` `report/` `web/` `skills/`。
+**关键约定**：只在仓库根开发；`upstream/artex/` 只读、仅作 diff 参照。
 
 ## 常用命令
 
-实现代码在仓库根（`upstream/artex/` 只读）。**日常开发走本机 Go + Next dev（热更新）**，
+实现代码在仓库根。**日常开发走本机 Go + Next dev（热更新）**，
 数据库用 `ctftutor-postgres` 容器（`127.0.0.1:5433`）；应用容器 `ctftutor` 已封存：
 
 ```bash
-# 本地开发：后端 :9787 + 流量代理 :9788 + 前端 next dev :5174（ARTEX 占 8787/8788/5173）
+# 本地开发：后端 :9787 + 代理 :9788 + 前端 :5174（ARTEX 占 8787/8788/5173）
 # 同机第二份副本用 CTF_DEV_HTTP_PORT/CTF_DEV_PROXY_PORT/CTF_DEV_WEB_PORT 换段
 # 后端 air 热重载（.air.toml）；前端保存即 HMR
 ./dev.sh
+
+# 验收/演示：自建镜像 + compose（改代码后重建镜像即更新，DB 靠启动迁移）
+docker compose build && docker compose up -d
 
 # 测试见 docs/architecture.md
 node scripts/check-docs.mjs # 硬检查；时效 --base SHA
 ```
 
-Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与排障见
-[docs/deploy.md](docs/deploy.md)）；`start.sh clean` 会销毁容器 + 数据库卷 + `data/`，账号与题库全丢。
+Docker 验收走 `./scripts/start.sh`（差异与排障见 [docs/deploy.md](docs/deploy.md)）；
+`start.sh clean` 会销毁容器 + 数据库卷 + `data/`，账号与题库全丢。
 
 ## 改造范围速查
 
@@ -80,8 +81,8 @@ Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与�
 
 ## 与上游的关系
 
-上游 **ARTEX**（AGPL-3.0）已停止维护，快照冻结于 `upstream/artex/`（2026-11-09 取自
-`D:\_Project\ARTEX`，源码版），无自动同步，本项目是独立演进分支。
+上游 **ARTEX**（AGPL-3.0）已停止维护，快照冻结于 `upstream/artex/`（2026-11-09 快照）。
+**已完全脱钩**：无镜像、无发布、无构建期网络依赖，norma 已固化为 `third_party/` 本地副本。
 **许可义务**：沿用 AGPL-3.0；若对外提供服务，必须公开完整源码（计划书 §9.3）。
 
 ## 文档维护约定
@@ -104,7 +105,7 @@ Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与�
 ## 已知约束
 
 - 未配置 LLM 时后端 `engine idle`：能登录、看界面，但任务不会真正执行。
-- 单二进制内的 Playwright 浏览器、nmap 等工具链随镜像固定；更新 = 重建镜像重建容器。CTF 额外工具用 `customtool` 的 `shell` kind 补，或改 Dockerfile 升级镜像。
+- 单二进制内的 Playwright 浏览器、nmap 等工具链随镜像固定，更新 = 重建镜像；额外工具用 `customtool` 的 `shell` kind 补，或改 Dockerfile 升级镜像。
 - 上游快照不含 `node_modules`，前端需先 `npm ci`。
 
 ## 实现落点导航

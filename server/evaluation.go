@@ -1,0 +1,610 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Chasingbro/ctftutor/agenthub/cli"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/probe"
+)
+
+// 固定评测集：批次只冻结题项快照；每次尝试另建任务与会话，通过同一启动闸门。
+// 首版只接受本地/隔离题与支持确定性探针的模板，平台在线题与远程目标留给后续。
+
+const evaluationTickInterval = 5 * time.Second
+
+type evaluationCreateReq struct {
+	Title                 string  `json:"title"`
+	ConnectionID          int64   `json:"connection_id"`
+	TaskIDs               []int64 `json:"task_ids"`
+	MaxConcurrency        int     `json:"max_concurrency"`
+	MaxAttempts           int     `json:"max_attempts"`
+	AttemptTimeoutSeconds int     `json:"attempt_timeout_seconds"`
+	BatchSeconds          int     `json:"batch_seconds"`
+	RequestID             string  `json:"request_id"`
+}
+
+// buildEvaluationSnapshot 把模板题冻结成不可变题项；不合格模板返回原因。
+func (s *Server) buildEvaluationSnapshot(taskID int64) (db.EvaluationItemSnapshot, error) {
+	task, err := s.m.pg.GetTask(taskID)
+	if err != nil || task == nil {
+		return db.EvaluationItemSnapshot{}, errors.New("模板题不存在")
+	}
+	card, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		return db.EvaluationItemSnapshot{}, err
+	}
+	if mode != challengeModeSolve {
+		return db.EvaluationItemSnapshot{}, errors.New("模板题必须是 solve 模式")
+	}
+	if card.VerifyMode != verifyModeAuto {
+		return db.EvaluationItemSnapshot{}, errors.New("模板题需使用自动验证，人工验证无法在无人值守下判定")
+	}
+	if _, ok, err := s.m.pg.PlatformChallengeByTask(taskID); err == nil && ok {
+		return db.EvaluationItemSnapshot{}, errors.New("平台在线题暂不支持评测（账本按单题绑定，需独立设计）")
+	}
+	if host, loopback, err := connectionTarget(card.ConnectionInfo); err != nil {
+		return db.EvaluationItemSnapshot{}, errors.New("模板题地址无法解析")
+	} else if host != "" && !loopback {
+		return db.EvaluationItemSnapshot{}, errors.New("首版评测只支持本地/隔离题，远程目标走人工派题")
+	}
+	cps, err := s.m.pg.ListCheckpoints(taskID)
+	if err != nil {
+		return db.EvaluationItemSnapshot{}, err
+	}
+	if len(cps) == 0 {
+		return db.EvaluationItemSnapshot{}, errors.New("模板题没有可判定的 checkpoint")
+	}
+	for _, cp := range cps {
+		switch checkpointProbeType(cp) {
+		case probe.TypeFlagMatch:
+		default:
+			return db.EvaluationItemSnapshot{}, fmt.Errorf("checkpoint %s 的首版评测不支持该探针类型", cp.ID)
+		}
+	}
+	snap := db.EvaluationItemSnapshot{
+		SourceTaskID: taskID, Name: task.Name, Description: task.Description, Goal: task.Goal,
+		Mode: mode, VerifyMode: card.VerifyMode, Category: card.Category, Difficulty: card.Difficulty,
+		ConnectionInfo: card.ConnectionInfo, Checkpoints: cps, Attachments: card.Attachments,
+	}
+	rows, err := s.m.pg.ListTaskScopes(taskID)
+	if err != nil {
+		return db.EvaluationItemSnapshot{}, err
+	}
+	for _, sc := range rows {
+		snap.Scope = append(snap.Scope, db.EvaluationScope{Kind: sc.Kind, Value: evaluationScopeValue(sc), Reason: sc.Reason})
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return db.EvaluationItemSnapshot{}, err
+	}
+	sum := sha256.Sum256(raw)
+	snap.SnapshotSHA256 = hex.EncodeToString(sum[:])
+	return snap, nil
+}
+
+// POST /api/ctf/evaluations — 创建固定评测批次（不启动执行）。
+func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	var req evaluationCreateReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if len(req.TaskIDs) == 0 || len(req.TaskIDs) > 100 {
+		writeErr(w, 400, "task_ids 必须为 1–100 道题")
+		return
+	}
+	if req.MaxConcurrency <= 0 {
+		req.MaxConcurrency = 1
+	}
+	if req.MaxConcurrency > 3 {
+		writeErr(w, 400, "max_concurrency 上限 3")
+		return
+	}
+	if req.MaxAttempts <= 0 {
+		req.MaxAttempts = 1
+	}
+	if req.MaxAttempts > 2 {
+		writeErr(w, 400, "max_attempts 上限 2")
+		return
+	}
+	if req.AttemptTimeoutSeconds <= 0 || req.AttemptTimeoutSeconds > 86400 {
+		writeErr(w, 400, "attempt_timeout_seconds 必须是 1–86400")
+		return
+	}
+	if req.BatchSeconds <= 0 || req.BatchSeconds > 604800 {
+		writeErr(w, 400, "batch_seconds 必须是 1–604800")
+		return
+	}
+	conn, err := s.m.pg.AgentConnectionByID(req.ConnectionID)
+	if err != nil || conn.Status == "disabled" {
+		writeErr(w, 400, "连接不可用")
+		return
+	}
+	runtime := cli.RuntimeKindFor(conn.AdapterKind)
+	if !cli.EvaluableRuntime(runtime) {
+		writeErr(w, 400, "无人值守只接受已适配协议的客户端（claude-cli / pi-cli）")
+		return
+	}
+	snaps := make([]db.EvaluationItemSnapshot, 0, len(req.TaskIDs))
+	for _, id := range req.TaskIDs {
+		if !s.canAccessTask(r, id) {
+			writeErr(w, 404, "模板题不存在")
+			return
+		}
+		snap, err := s.buildEvaluationSnapshot(id)
+		if err != nil {
+			writeErr(w, 422, fmt.Sprintf("题目 %d 不能入批：%v", id, err))
+			return
+		}
+		snaps = append(snaps, snap)
+	}
+	v, _ := viewerFrom(r)
+	batchID, err := s.m.pg.CreateEvaluationBatch(db.CreateEvaluationBatchReq{
+		OwnerID: v.ID, Title: strings.TrimSpace(req.Title), ConnectionID: conn.ID, RuntimeKind: runtime,
+		MaxConcurrency: req.MaxConcurrency, MaxAttempts: req.MaxAttempts,
+		AttemptTimeoutSeconds: req.AttemptTimeoutSeconds, BatchSeconds: req.BatchSeconds,
+		RequestID: strings.TrimSpace(req.RequestID), Items: snaps,
+	})
+	if err != nil {
+		writeErr(w, 500, "创建批次失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"batch_id": batchID, "status": "pending"})
+}
+
+// GET /api/ctf/evaluations — 当前用户可见的批次列表。
+func (s *Server) listEvaluations(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	v, _ := viewerFrom(r)
+	batches, err := s.m.pg.ListEvaluationBatches([]int64{v.ID})
+	if err != nil {
+		writeErr(w, 500, "读取批次失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": batches})
+}
+
+// GET /api/ctf/evaluations/{id} — 批次详情：题项、尝试与汇总。
+func (s *Server) getEvaluation(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "批次 id 无效")
+		return
+	}
+	batch, err := s.m.pg.EvaluationBatchByID(id)
+	if err != nil {
+		writeErr(w, 404, "批次不存在")
+		return
+	}
+	v, _ := viewerFrom(r)
+	if batch.OwnerID != nil && *batch.OwnerID != v.ID {
+		writeErr(w, 404, "批次不存在")
+		return
+	}
+	items, err := s.m.pg.ListBatchItems(id)
+	if err != nil {
+		writeErr(w, 500, "读取题项失败: "+err.Error())
+		return
+	}
+	attempts, err := s.m.pg.ListBatchAttempts(id)
+	if err != nil {
+		writeErr(w, 500, "读取尝试失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"batch": batch, "items": items, "attempts": attempts,
+		"summary": evaluationSummary(items, attempts),
+	})
+}
+
+// POST /api/ctf/evaluations/{id}/cancel — 取消批次：不再派发新尝试，在途运行取消。
+func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "批次 id 无效")
+		return
+	}
+	batch, err := s.m.pg.EvaluationBatchByID(id)
+	if err != nil {
+		writeErr(w, 404, "批次不存在")
+		return
+	}
+	v, _ := viewerFrom(r)
+	if batch.OwnerID != nil && *batch.OwnerID != v.ID {
+		writeErr(w, 404, "批次不存在")
+		return
+	}
+	if err := s.m.pg.SetEvaluationBatchStatus(id, "canceled", "user_canceled"); err != nil {
+		writeErr(w, 500, "取消失败: "+err.Error())
+		return
+	}
+	s.cancelRunningAttempts(id)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// POST /api/ctf/evaluations/{id}/continue — 用户显式继续中断批次：只调度未开始题项。
+func (s *Server) continueEvaluation(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "批次 id 无效")
+		return
+	}
+	batch, err := s.m.pg.EvaluationBatchByID(id)
+	if err != nil {
+		writeErr(w, 404, "批次不存在")
+		return
+	}
+	v, _ := viewerFrom(r)
+	if batch.OwnerID != nil && *batch.OwnerID != v.ID {
+		writeErr(w, 404, "批次不存在")
+		return
+	}
+	if batch.Status != "interrupted" {
+		writeErr(w, 409, "只有 interrupted 批次可以显式继续")
+		return
+	}
+	if err := s.m.pg.SetEvaluationBatchStatus(id, "pending", ""); err != nil {
+		writeErr(w, 500, "继续失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// evaluationSummary 汇总分母按冻结题数；已解题按题项去重，尝试数单列。
+func evaluationSummary(items []db.EvaluationItem, attempts []db.EvaluationAttempt) map[string]any {
+	counts := map[string]int{}
+	passed := 0
+	for _, item := range items {
+		counts[item.Status]++
+		if item.Status == "passed" {
+			passed++
+		}
+	}
+	return map[string]any{
+		"total_items": len(items), "passed_items": passed,
+		"item_counts": counts, "attempts": len(attempts),
+	}
+}
+
+// cancelRunningAttempts 取消批次在途尝试：会话按租约守卫取消并停进程树。
+func (s *Server) cancelRunningAttempts(batchID int64) {
+	attempts, err := s.m.pg.RunningAttemptsForBatch(batchID)
+	if err != nil {
+		log.Printf("[evaluation] 读取在途尝试失败: %v", err)
+		return
+	}
+	for _, a := range attempts {
+		if a.SessionID != nil {
+			if sess, err := s.m.pg.AgentSessionByID(*a.SessionID); err == nil && sess.ExecutionOwner != "" {
+				_, _ = s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "canceled", "batch_canceled")
+				s.cliSup().Cancel(sess.ID)
+			}
+		}
+		if won, _ := s.m.pg.FinishEvaluationAttempt(a.ID, "canceled", "batch_canceled"); won {
+			_ = s.m.pg.FinishEvaluationItem(a.ItemID, "canceled")
+		}
+	}
+}
+
+// evaluationLoop 周期性推进本实例持有租约的批次。
+func (s *Server) evaluationLoop() {
+	if s.m == nil || s.m.pg == nil {
+		return
+	}
+	ticker := time.NewTicker(evaluationTickInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			s.tickEvaluations()
+		}
+	}
+}
+
+func (s *Server) tickEvaluations() {
+	batches, err := s.m.pg.ListOwnedRunningBatches(s.instanceID)
+	if err != nil {
+		return
+	}
+	for _, batch := range batches {
+		s.advanceEvaluation(batch)
+	}
+}
+
+// advanceEvaluation 推进一个批次：续租 → 对账在途 → 按并发补派 → 收敛终态。
+func (s *Server) advanceEvaluation(batch db.EvaluationBatch) {
+	if batch.BatchDeadlineAt != nil && time.Now().After(*batch.BatchDeadlineAt) {
+		s.cancelRunningAttempts(batch.ID)
+		_ = s.m.pg.SetEvaluationBatchStatus(batch.ID, "completed", "batch_deadline")
+		return
+	}
+	if ok, err := s.m.pg.ClaimEvaluationBatch(batch.ID, s.instanceID, db.DefaultEvaluationLeaseTTL); err != nil || !ok {
+		return
+	}
+	running, err := s.m.pg.RunningAttemptsForBatch(batch.ID)
+	if err != nil {
+		return
+	}
+	for _, attempt := range running {
+		s.reconcileAttempt(attempt)
+	}
+	running, err = s.m.pg.RunningAttemptsForBatch(batch.ID)
+	if err != nil {
+		return
+	}
+	items, err := s.m.pg.ListBatchItems(batch.ID)
+	if err != nil {
+		return
+	}
+	pending := 0
+	for _, item := range items {
+		if item.Status == "pending" {
+			pending++
+		}
+	}
+	for len(running) < batch.MaxConcurrency && pending > 0 {
+		started, err := s.startEvaluationAttempt(batch)
+		if err != nil {
+			log.Printf("[evaluation] 批次 %d 启动尝试失败: %v", batch.ID, err)
+			return
+		}
+		if !started {
+			return
+		}
+		pending--
+		running, err = s.m.pg.RunningAttemptsForBatch(batch.ID)
+		if err != nil {
+			return
+		}
+	}
+	if pending == 0 && len(running) == 0 {
+		_ = s.m.pg.SetEvaluationBatchStatus(batch.ID, "completed", "")
+	}
+}
+
+// reconcileAttempt 从会话/任务终态映射尝试结果；到硬时限则取消在途运行。
+func (s *Server) reconcileAttempt(attempt db.EvaluationAttempt) {
+	if attempt.SessionID == nil {
+		// 建题或 spawn 前失败会立刻结算，这里只兜底超时。
+		if time.Since(attempt.StartedAt) > time.Minute {
+			if won, _ := s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "attempt_not_started"); won {
+				_ = s.m.pg.FinishEvaluationItem(attempt.ItemID, "error")
+			}
+		}
+		return
+	}
+	sess, err := s.m.pg.AgentSessionByID(*attempt.SessionID)
+	if err != nil {
+		return
+	}
+	activeSession := sess.Status == "open" || sess.Status == "awaiting_reply"
+	if activeSession && attempt.DeadlineAt != nil && time.Now().After(*attempt.DeadlineAt) {
+		if sess.ExecutionOwner != "" {
+			_, _ = s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "failed", "attempt_timeout")
+		}
+		s.cliSup().Cancel(sess.ID)
+		if won, _ := s.m.pg.FinishEvaluationAttempt(attempt.ID, "timeout", "attempt_timeout"); won {
+			_ = s.m.pg.FinishEvaluationItem(attempt.ItemID, "timeout")
+		}
+		return
+	}
+	if activeSession {
+		return
+	}
+	status := "failed"
+	reason := sess.TerminalReason
+	switch sess.Status {
+	case "canceled":
+		status = "canceled"
+	case "interrupted":
+		status = "interrupted"
+	case "done":
+		// 只有当前尝试自己的任务终态为 done 才算通过（KTD10）。
+		if attempt.TaskID != nil {
+			if task, err := s.m.pg.GetTask(*attempt.TaskID); err == nil && task != nil && task.Status == "done" {
+				status = "passed"
+			} else {
+				status = "failed"
+				reason = "task_not_settled"
+			}
+		}
+	case "failed":
+		status = "failed"
+		if reason == "" {
+			reason = "run_failed"
+		}
+	}
+	if won, _ := s.m.pg.FinishEvaluationAttempt(attempt.ID, status, reason); won {
+		_ = s.m.pg.FinishEvaluationItem(attempt.ItemID, status)
+	}
+}
+
+// startEvaluationAttempt 取一个待运行题项，建独立任务与会话后启动 CLI。
+func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) {
+	attempt, item, err := s.m.pg.ClaimEvaluationAttempt(batch.ID)
+	if err != nil {
+		if errors.Is(err, db.ErrBatchNotRunnable) {
+			return false, nil
+		}
+		return false, err
+	}
+	var snap db.EvaluationItemSnapshot
+	if err := json.Unmarshal(item.Snapshot, &snap); err != nil {
+		_, _ = s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "snapshot_corrupt")
+		_ = s.m.pg.FinishEvaluationItem(item.ID, "error")
+		return true, nil
+	}
+	conn, err := s.m.pg.AgentConnectionByID(*batch.ConnectionID)
+	if err != nil || conn.Status == "disabled" {
+		s.blockBatch(batch.ID, "connection_unavailable")
+		_, _ = s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "connection_unavailable")
+		_ = s.m.pg.FinishEvaluationItem(item.ID, "error")
+		return false, nil
+	}
+	taskID, err := s.createAttemptTask(snap, batch.OwnerID)
+	if err != nil {
+		_, _ = s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "task_create_failed")
+		_ = s.m.pg.FinishEvaluationItem(item.ID, "error")
+		return true, nil
+	}
+	sessID, err := s.m.pg.AdmitCLIRun(db.AdmitCLIRunReq{
+		ConnID: conn.ID, TaskID: taskID, Kind: "cli", RuntimeKind: batch.RuntimeKind,
+		Title: "eval-" + strconv.FormatInt(batch.ID, 10) + "-" + item.Name,
+		Owner: s.instanceID, RequestID: fmt.Sprintf("eval-%d", attempt.ID),
+	})
+	if err != nil {
+		_, _ = s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "admission_failed")
+		_ = s.m.pg.FinishEvaluationItem(item.ID, "error")
+		return true, nil
+	}
+	run := cliRun{SessionID: sessID, Owner: s.instanceID, Epoch: 1}
+	promptTask := &db.Task{ID: taskID, Name: snap.Name, Description: snap.Description, Goal: snap.Goal}
+	card := db.ChallengeCard{Category: snap.Category, Difficulty: snap.Difficulty, ConnectionInfo: snap.ConnectionInfo, VerifyMode: snap.VerifyMode}
+	if err := s.startCLIProcess(sessID, conn, buildCLIDispatchPrompt(promptTask, card, snap.Checkpoints), run); err != nil {
+		_, _ = s.m.pg.CloseAgentRun(sessID, run.Owner, run.Epoch, "failed", "spawn_error")
+		_, _ = s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "spawn_error")
+		_ = s.m.pg.FinishEvaluationItem(item.ID, "error")
+		return true, nil
+	}
+	go s.watchAgentLease(run)
+	if err := s.m.pg.AttachAttemptTask(attempt.ID, taskID, sessID); err != nil {
+		log.Printf("[evaluation] 尝试 %d 挂接任务失败: %v", attempt.ID, err)
+	}
+	return true, nil
+}
+
+func (s *Server) blockBatch(batchID int64, reason string) {
+	_ = s.m.pg.SetEvaluationBatchStatus(batchID, "blocked", reason)
+}
+
+// createAttemptTask 用冻结快照建独立任务：新题面/checkpoint/scope，
+// 不复制探索图、probe 结果、flag、平台账本或旧会话。
+func (s *Server) createAttemptTask(snap db.EvaluationItemSnapshot, ownerID *int64) (int64, error) {
+	tx, err := s.m.pg.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	task, err := s.m.pg.CreateTaskTx(tx, snap.Description, snap.Goal, db.TaskCreateOptions{Name: snap.Name})
+	if err != nil {
+		return 0, err
+	}
+	card := db.ChallengeCard{
+		Category: snap.Category, Difficulty: snap.Difficulty, ConnectionInfo: snap.ConnectionInfo,
+		VerifyMode: snap.VerifyMode, HintBudget: 5, Origin: "evaluation", CheckpointTotal: len(snap.Checkpoints),
+		Attachments: snap.Attachments,
+	}
+	cardJSON, err := json.Marshal(card)
+	if err != nil {
+		return 0, err
+	}
+	owner := int64(0)
+	if ownerID != nil {
+		owner = *ownerID
+	}
+	if _, err := tx.Exec(`UPDATE tasks SET challenge_card=$2::jsonb, mode=$3, owner_id=NULLIF($4,0)
+		WHERE id=$1`, task.ID, cardJSON, snap.Mode, owner); err != nil {
+		return 0, err
+	}
+	for i, cp := range snap.Checkpoints {
+		probeJSON, err := json.Marshal(cp.Probe)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`INSERT INTO task_checkpoints(task_id,checkpoint_id,title,weight,concept,probe,ord)
+			VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)`,
+			task.ID, cp.ID, cp.Title, 1, "", probeJSON, i); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	// scope 用既有登记路径补齐；失败即判尝试失败，避免带着不完整授权去 spawn。
+	for _, sc := range snap.Scope {
+		if _, err := s.m.Assets().AddAgentScope(task.ID, sc.Kind, sc.Value, sc.Reason, "manual"); err != nil {
+			return 0, err
+		}
+	}
+	return task.ID, nil
+}
+
+func evaluationScopeValue(sc db.TaskScope) string {
+	switch sc.Kind {
+	case "root_domain", "subdomain":
+		return sc.Domain
+	case "ip", "cidr":
+		return sc.Net
+	case "company":
+		return sc.CompanyName
+	default:
+		return sc.Value
+	}
+}
+
+// registerEvaluationRoutes 挂在 /api 鉴权 mux 上。
+func (s *Server) registerEvaluationRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/ctf/evaluations", s.listEvaluations)
+	mux.HandleFunc("POST /api/ctf/evaluations", s.createEvaluation)
+	mux.HandleFunc("GET /api/ctf/evaluations/{id}", s.getEvaluation)
+	mux.HandleFunc("POST /api/ctf/evaluations/{id}/start", s.startEvaluation)
+	mux.HandleFunc("POST /api/ctf/evaluations/{id}/cancel", s.cancelEvaluation)
+	mux.HandleFunc("POST /api/ctf/evaluations/{id}/continue", s.continueEvaluation)
+}
+
+// POST /api/ctf/evaluations/{id}/start — 用户显式启动：取得调度租约后才派发。
+func (s *Server) startEvaluation(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "批次 id 无效")
+		return
+	}
+	batch, err := s.m.pg.EvaluationBatchByID(id)
+	if err != nil {
+		writeErr(w, 404, "批次不存在")
+		return
+	}
+	v, _ := viewerFrom(r)
+	if batch.OwnerID != nil && *batch.OwnerID != v.ID {
+		writeErr(w, 404, "批次不存在")
+		return
+	}
+	if batch.Status != "pending" {
+		writeErr(w, 409, "只有 pending 批次可以启动")
+		return
+	}
+	if ok, err := s.m.pg.ClaimEvaluationBatch(id, s.instanceID, db.DefaultEvaluationLeaseTTL); err != nil || !ok {
+		writeErr(w, 409, "批次已被其它实例调度")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "status": "running"})
+}

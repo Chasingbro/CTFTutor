@@ -1,0 +1,352 @@
+"use client";
+
+import * as React from "react";
+
+import { Loader2, Play, RefreshCw, Square } from "lucide-react";
+import { toast } from "sonner";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { http } from "@/lib/api";
+
+interface BatchRow {
+  id: number;
+  title: string;
+  status: string;
+  runtime_kind: string;
+  max_concurrency: number;
+  max_attempts: number;
+  block_reason: string;
+  created_at: string;
+}
+
+interface ItemRow {
+  id: number;
+  ordinal: number;
+  name: string;
+  status: string;
+  attempt_count: number;
+}
+
+interface AttemptRow {
+  id: number;
+  item_id: number;
+  attempt_no: number;
+  task_id: number | null;
+  session_id: number | null;
+  status: string;
+  terminal_reason: string;
+}
+
+interface Summary {
+  total_items: number;
+  passed_items: number;
+  attempt_counts?: Record<string, number>;
+  item_counts?: Record<string, number>;
+  attempts: number;
+}
+
+interface BatchDetail {
+  batch: BatchRow;
+  items: ItemRow[];
+  attempts: AttemptRow[];
+  summary: Summary;
+}
+
+const STATUS_TEXT: Record<string, string> = {
+  pending: "待启动",
+  running: "运行中",
+  completed: "已完成",
+  canceled: "已取消",
+  interrupted: "已中断",
+  blocked: "已阻塞",
+  passed: "已解出",
+  failed: "未解出",
+  error: "执行错误",
+  timeout: "超时",
+};
+
+function statusText(status: string): string {
+  return STATUS_TEXT[status] ?? status;
+}
+
+/**
+ * 固定评测页：选模板题与预算 → 启动批次 → 逐项尝试 → 汇总。
+ * 只接受本地/隔离题与已适配客户端；每项尝试都在独立 task/session 中运行。
+ */
+export default function EvaluationsPage() {
+  const [batches, setBatches] = React.useState<BatchRow[]>([]);
+  const [connections, setConnections] = React.useState<{ id: number; label: string; adapter_kind: string }[]>([]);
+  const [selected, setSelected] = React.useState<number | null>(null);
+  const [detail, setDetail] = React.useState<BatchDetail | null>(null);
+  const [busy, setBusy] = React.useState("");
+  const [error, setError] = React.useState("");
+  const [form, setForm] = React.useState({
+    title: "",
+    connectionId: "",
+    taskIds: "",
+    maxConcurrency: "1",
+    maxAttempts: "1",
+    attemptTimeout: "600",
+    batchSeconds: "3600",
+  });
+
+  const loadBatches = React.useCallback(async () => {
+    try {
+      const res = await http<{ items?: BatchRow[] }>("/ctf/evaluations");
+      setBatches(res.items ?? []);
+      setError("");
+      setSelected((cur) => (cur !== null && (res.items ?? []).some((b) => b.id === cur) ? cur : null));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "读取批次失败");
+    }
+  }, []);
+
+  const loadDetail = React.useCallback(async (id: number) => {
+    try {
+      const res = await http<BatchDetail>(`/ctf/evaluations/${id}`);
+      setDetail(res);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "读取批次详情失败");
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadBatches();
+    void http<{ items?: { id: number; label: string; adapter_kind: string; status: string }[] }>("/agenthub/connections")
+      .then((res) => setConnections((res.items ?? []).filter((c) => c.status !== "disabled")))
+      .catch(() => setConnections([]));
+  }, [loadBatches]);
+
+  React.useEffect(() => {
+    if (selected !== null) void loadDetail(selected);
+  }, [selected, loadDetail]);
+
+  async function create() {
+    const ids = form.taskIds
+      .split(/[,，\s]+/)
+      .map((v) => Number(v.trim()))
+      .filter((v) => Number.isInteger(v) && v > 0);
+    if (ids.length === 0) {
+      toast.error("至少填写一个模板题 id");
+      return;
+    }
+    setBusy("create");
+    try {
+      const res = await http<{ batch_id: number }>("/ctf/evaluations", {
+        method: "POST",
+        body: JSON.stringify({
+          title: form.title,
+          connection_id: Number(form.connectionId || 0),
+          task_ids: ids,
+          max_concurrency: Number(form.maxConcurrency),
+          max_attempts: Number(form.maxAttempts),
+          attempt_timeout_seconds: Number(form.attemptTimeout),
+          batch_seconds: Number(form.batchSeconds),
+        }),
+      });
+      toast.success(`已创建批次 #${res.batch_id}（待手动启动）`);
+      setSelected(res.batch_id);
+      await loadBatches();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "创建批次失败");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function act(id: number, action: "start" | "cancel" | "continue") {
+    setBusy(action);
+    try {
+      await http(`/ctf/evaluations/${id}/${action}`, { method: "POST" });
+      await loadBatches();
+      await loadDetail(id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "操作失败");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-6 p-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-semibold text-2xl">固定评测</h1>
+          <p className="mt-1 text-muted-foreground text-sm">
+            无人值守只跑已授权的本地题集；每次尝试独立建题，解出只认确定性探针。
+          </p>
+        </div>
+        <Button variant="outline" onClick={() => void loadBatches()}>
+          <RefreshCw className="size-4" /> 刷新
+        </Button>
+      </header>
+
+      {error ? (
+        <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-2 text-destructive text-sm">
+          {error}
+        </div>
+      ) : null}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">新建批次</CardTitle>
+          <CardDescription>
+            模板题必须为 solve + 自动验证，且只含 flag 类 checkpoint；远程目标与平台在线题暂不支持。
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-1.5">
+            <Label>标题</Label>
+            <Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+          </div>
+          <div className="grid gap-1.5">
+            <Label>客户端连接</Label>
+            <Select value={form.connectionId} onValueChange={(v) => setForm({ ...form, connectionId: v })}>
+              <SelectTrigger>
+                <SelectValue placeholder="选择 claude-cli / pi-cli" />
+              </SelectTrigger>
+              <SelectContent>
+                {connections.map((c) => (
+                  <SelectItem key={c.id} value={String(c.id)}>
+                    {c.label}（{c.adapter_kind}）
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid gap-1.5 sm:col-span-2">
+            <Label>模板题 id（逗号分隔）</Label>
+            <Input
+              value={form.taskIds}
+              placeholder="例如 12, 15, 18"
+              onChange={(e) => setForm({ ...form, taskIds: e.target.value })}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:col-span-2">
+            <div className="grid gap-1.5">
+              <Label>并发（1–3）</Label>
+              <Input
+                value={form.maxConcurrency}
+                onChange={(e) => setForm({ ...form, maxConcurrency: e.target.value })}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label>每题尝试上限（1–2）</Label>
+              <Input value={form.maxAttempts} onChange={(e) => setForm({ ...form, maxAttempts: e.target.value })} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label>单次尝试时限（秒）</Label>
+              <Input
+                value={form.attemptTimeout}
+                onChange={(e) => setForm({ ...form, attemptTimeout: e.target.value })}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label>批次时限（秒）</Label>
+              <Input
+                value={form.batchSeconds}
+                onChange={(e) => setForm({ ...form, batchSeconds: e.target.value })}
+              />
+            </div>
+          </div>
+          <div className="sm:col-span-2">
+            <Button disabled={busy !== ""} onClick={() => void create()}>
+              {busy === "create" ? <Loader2 className="size-4 animate-spin" /> : null} 创建批次
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">批次列表</CardTitle>
+          <CardDescription>创建后需显式启动；中断的批次恢复时只补跑未开始题项。</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2 text-sm">
+          {batches.length === 0 ? <span className="text-muted-foreground text-xs">还没有批次。</span> : null}
+          {batches.map((b) => (
+            <div
+              key={b.id}
+              className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 ${
+                selected === b.id ? "border-primary" : ""
+              }`}
+            >
+              <button type="button" className="min-w-0 text-left" onClick={() => setSelected(b.id)}>
+                <div className="truncate font-medium text-xs">
+                  #{b.id} {b.title || "未命名批次"}
+                </div>
+                <div className="text-muted-foreground text-xs">
+                  并发 {b.max_concurrency} · 尝试上限 {b.max_attempts} · {b.runtime_kind || "未声明协议"}
+                  {b.block_reason ? ` · ${b.block_reason}` : ""}
+                </div>
+              </button>
+              <div className="flex items-center gap-2">
+                <Badge variant="outline">{statusText(b.status)}</Badge>
+                {b.status === "pending" ? (
+                  <Button size="sm" disabled={busy !== ""} onClick={() => void act(b.id, "start")}>
+                    <Play className="size-3.5" /> 启动
+                  </Button>
+                ) : null}
+                {b.status === "interrupted" ? (
+                  <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => void act(b.id, "continue")}>
+                    继续（仅未开始项）
+                  </Button>
+                ) : null}
+                {b.status === "running" || b.status === "pending" ? (
+                  <Button size="sm" variant="ghost" disabled={busy !== ""} onClick={() => void act(b.id, "cancel")}>
+                    <Square className="size-3.5" /> 取消
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      {detail ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">
+              批次 #{detail.batch.id} · {detail.batch.title || "未命名"}
+            </CardTitle>
+            <CardDescription>
+              冻结 {detail.summary.total_items} 题 · 解出 {detail.summary.passed_items} · 尝试 {detail.summary.attempts}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2 text-sm">
+            {detail.items.map((item) => {
+              const attempts = detail.attempts.filter((a) => a.item_id === item.id);
+              return (
+                <div key={item.id} className="rounded border px-3 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="truncate text-xs">
+                      {item.ordinal}. {item.name}
+                    </span>
+                    <Badge variant="outline">{statusText(item.status)}</Badge>
+                  </div>
+                  {attempts.map((a) => (
+                    <div key={a.id} className="mt-1 text-muted-foreground text-xs">
+                      第 {a.attempt_no} 次：{statusText(a.status)}
+                      {a.terminal_reason ? ` · ${a.terminal_reason}` : ""}
+                      {a.task_id ? ` · 任务 #${a.task_id}` : ""}
+                      {a.task_id ? (
+                        <a className="ml-2 underline" href={`/ctf/challenges/detail?id=${a.task_id}&tab=execution`}>
+                          查看执行
+                        </a>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      ) : null}
+    </div>
+  );
+}
