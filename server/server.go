@@ -72,6 +72,10 @@ type Server struct {
 	cliSupMu  sync.Mutex
 	cliSupVal *cliSupervisor
 
+	// vpnSup 是 VPN sidecar 生命周期管理器（懒初始化，每平台账号一个独立 netns 容器）。
+	vpnMu     sync.Mutex
+	vpnSupVal *vpnSupervisor
+
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
@@ -263,6 +267,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		go s.runReviewReminderLoop(s.ctx)
 		// 出站白名单接到录制代理（计划书 §9.2 的第二半）。
 		s.installTrafficScopeGuard()
+		// VPN 生命周期自动化（设计 §5 / P2-d）：refcount 派生 + 自动启停 + 健康重连。
+		// 无 vpn_connections 行时每 tick 仅一次空查询，不触 docker，与现状一致。
+		go s.runVPNLifecycle(s.ctx)
 		// Fill the tool cache for any enabled MCP that has none yet (notably the
 		// seeded browser MCP on first run). Async so it never blocks startup.
 		go s.discoverEmptyMCPsOnStartup()

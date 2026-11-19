@@ -14,6 +14,7 @@ import { http } from "@/lib/api";
 
 import { AdapterSection, type AdapterSummary } from "./adapter-workbench";
 import { type CredentialFieldDef, CredentialFields } from "./credential-fields";
+import { VPNSection } from "./vpn-section";
 
 interface MCPGrant {
   id: number;
@@ -199,6 +200,7 @@ export default function PlatformPage() {
   return (
     <div className="flex flex-col gap-4 p-4">
       <AdapterSection />
+      <VPNSection />
 
       <Card className="flex flex-col gap-3 p-4">
         <div className="flex items-center gap-2 text-sm font-medium">

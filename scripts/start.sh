@@ -141,6 +141,28 @@ start_app() {
 		port_free "$HTTP_PORT" || c_die "端口 $HTTP_PORT 已被占用（可能是另一个 ARTEX 部署），请用 --port 换端口。"
 
 		c_info "启动服务容器 $APP（宿主端口 $HTTP_PORT）"
+		# VPN sidecar 接线（docker-out-of-docker）：app 容器内经宿主 daemon 拉起 sidecar。
+		# - docker.sock：让容器内后端能操作宿主 docker。
+		# - secrets：宿主目录挂到容器内 /app/vpn-secrets（后端写配置处）；sidecar 的 -v 源
+		#   由 daemon 在宿主解释，故另传宿主路径 ARTEX_VPN_SECRETS_HOST_DIR（两者指向同一文件）。
+		# - 网络模式：sidecar 加入 $NET，后端经容器 IP:1080 注入（容器内 127.0.0.1 是自身，
+		#   够不到宿主回环发布的端口）；SOCKS 仍只在隔离桥内可达，不暴露到宿主外部。
+		# - docker CLI：golang 底座不带，需 scripts/fetch-docker-cli.sh provisioning 到
+		#   dist/docker-cli/docker；缺失只警告，不阻断非 VPN 使用（dev 栈不受影响）。
+		mkdir -p "$ROOT/secrets/vpn"
+		local vpn_args=(
+			-v "/var/run/docker.sock:/var/run/docker.sock"
+			-v "$ROOT/secrets/vpn:/app/vpn-secrets"
+			-e "ARTEX_VPN_SECRETS_DIR=/app/vpn-secrets"
+			-e "ARTEX_VPN_SECRETS_HOST_DIR=$ROOT/secrets/vpn"
+			-e "ARTEX_VPN_DOCKER_NETWORK=$NET"
+			-e "ARTEX_VPN_SIDECAR_IMAGE=${ARTEX_VPN_SIDECAR_IMAGE:-ctftutor-vpn-sidecar:latest}"
+		)
+		if [ -f "$ROOT/dist/docker-cli/docker" ]; then
+			vpn_args+=(-v "$ROOT/dist/docker-cli/docker:/usr/local/bin/docker:ro")
+		else
+			c_warn "缺 Linux docker CLI（dist/docker-cli/docker）：Docker 栈内 VPN 启停不可用，运行 scripts/fetch-docker-cli.sh 补齐；dev 栈与其余功能不受影响。"
+		fi
 		# -proxy 传空串：容器内不额外监听流量录制代理端口。需要录制 web 题流量时，
 		# 改成 -proxy 0.0.0.0:8788 并额外 -p 127.0.0.1:9788:8788。
 		docker run -d --name "$APP" --network "$NET" \
@@ -149,6 +171,7 @@ start_app() {
 			-v "$ROOT/start.sh:/app/start.sh:ro" \
 			-v "$DATA_DIR:/app/data" \
 			-v "$ROOT/skills:/app/skills:ro" \
+			"${vpn_args[@]}" \
 			-w /app \
 			-e ARTEX_PG_DSN="postgres://$PG_USER:$PG_PASS@$PG:5432/$PG_DB?sslmode=disable" \
 			--entrypoint sh "$GO_IMAGE" \

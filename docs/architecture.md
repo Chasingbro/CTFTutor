@@ -16,7 +16,7 @@
 | `score/` | CCI 评分 | 纯函数，同输入必同输出 |
 | `coach/` | 卡点诊断 + SM-2 | 规则先行；LLM 只复核措辞且必须引用 `activity.id` |
 | `report/` | writeup / 复盘 | 复盘严格一页四格 |
-| `platform/` | 出站 CTF 平台（D2）+ 凭据加密 + 网关 + 对齐 | 凭据字段 `json:"-"`；出站全过 `gateway` |
+| `platform/` | 出站 CTF 平台（D2）+ 凭据加密 + 网关 + 对齐 + VPN 出口（`vpn/`） | 凭据字段 `json:"-"`；出站全过 `gateway` |
 | `agenthub/` | 出站线上 agent 平台（会话/派题/模板适配） | flag 只由本地 `flag_match` 裁决 |
 | `web/` | Next.js 16 前端，静态导出 | `_next/` 靠 `go:embed all:` 前缀内嵌 |
 | `skills/` | 六个赛道 playbook | 绑定 worker/planner/coach |
@@ -54,6 +54,8 @@
 | 入站 MCP server | `server/mcp_agent.go` | `POST /mcp` 手写 JSON-RPC 子集；会话级令牌（内存、24h、绑 session→task、连接禁用/会话终态即失效）；七工具：brief/scope/probe/submit_flag/report_progress/extend_env/get_attachment |
 | LLM 一句话找题 | `server/platform_suggest_challenge.go` | 真实题库清单（≤500）喂 LLM → `FilterSuggestCandidates` 白名单防幻觉 → 空结果合法；`POST /api/platform/challenges/suggest` |
 | 平台适配层框架 | `platform/tpl`、`platform/spec`、`platform/ctf2adapt`、`db/platform_adapter.go`、`server/platform_adapter_{api,client,suggest}.go`、`web/.../ctf/platform/adapter-workbench.tsx` | 数据驱动 spec + 五预设 + 证据闸门 + 生成式接入；开关 `platform.adapters_enabled`（关闭时整组路由 404） |
+| VPN 连接层 | `platform/vpn/`、`server/vpn.go`、`server/vpn_host.go`、`server/vpn_lifecycle.go`、`server/platform_vpn_api.go`、`db/platform_vpn.go`、`deploy/vpn-sidecar/` | 每账号独立 netns sidecar（wg/openvpn + SOCKS5）；host 兜底外部管理、独占激活；双层白名单、三闸门不动；refcount/idle/退避重连，事件进 `platform_runs`；接线与靶场见 deploy.md |
+| 探针/traffic VPN 选路 | `probe/netinject.go`、`server/challenge_api.go`、`traffic/traffic.go` | ctx 注入 dialer/proxy env（无 VPN 时逐字节回退）；`AllowedTarget` 仍在 dial 前裁决；traffic 按 host 选上游，scopeAddon 不动 |
 
 ## 构建与检查命令
 
@@ -112,6 +114,8 @@ exit "$rc"
 门状态分 `passed/failed/skipped/not_run/blocked`；必需门缺证据仍未完成，替代验证须写清理由。
 
 ## 变更历史
+
+- 2026-11-18：新增「VPN 连接层」与「探针/traffic VPN 选路」两行；`platform/` 包补 `vpn/` 子包（SOCKS 出口 + 网段工具）。接线与靶场验收步骤归 deploy.md。
 
 - 2026-11-16 从 `AGENTS.md` 的「实现进度与关键落点」下沉建立；补包职责速览、AgentPlatformHub 与
   平台适配层框架两行、假绿陷阱说明；同日再承接 `AGENTS.md` 压缩搬出的构建与检查命令集。
