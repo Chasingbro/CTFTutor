@@ -54,7 +54,7 @@
 | 运行租约与统一启动闸门 | `db/agent_lease.go`、`server/agenthub_dispatch.go`、`server/challenge_dispatch.go` | 一次 CLI 执行 = 一个 session；`AdmitCLIRun` 锁任务行并检查内置/CLI 互斥；owner+epoch 守卫终态/续租/证据写入；`submit_flag` 命中已 done 的会话可继续任务结算；启动即回收过期租约为 interrupted |
 | 固定评测集 | `db/evaluation.go`、`server/evaluation.go`、`web/.../ctf/evaluations/page.tsx` | `evaluation_batches/items/attempts` 三表；创建即冻结模板快照；每次尝试原子 claim 后另建 task/session，不复制历史证据；批次/单题时限、并发 1–3、尝试上限 1–2；启动/取消/继续显式操作 |
 | 建题字段约束 | `server/challenge_drafts.go`、`web/src/components/ctf/challenge-form-fields.tsx` | `GET /api/ctf/drafts/field-rules` 单一来源；必填标记与本地前置校验复用同一规则；未解析成功的 probe 编辑阻止预览/提交 |
-| 隔离 runner | `deploy/runner/` | `ctftutor-runner` 镜像（ctftutor:local + Node + claude/pi）；入口只读挂载客户端配置后复制进容器；pi 凭据由 `CTF_PI_CONFIG_SEED` 显式播种（运行目录默认不带登录态）。隔离限制未完成：Docker Desktop 经 `host.docker.internal` 可达宿主回环 |
+| 隔离 runner | `deploy/runner/` | `ctftutor-runner`（ctftutor:local + Node + claude/pi）与 `ctftutor-egress-proxy` 两个镜像；internal 网络 + 允许列表代理，实测宿主回环不可达；入口只读挂载客户端配置后复制进容器；pi 凭据由 `CTF_PI_CONFIG_SEED` 显式播种。用法与验收见 `deploy/runner/README.md` |
 | 入站 MCP server | `server/mcp_agent.go` | `POST /mcp` 手写 JSON-RPC 子集；会话级令牌（内存、24h、绑 session→task、连接禁用/会话终态即失效）；七工具：brief/scope/probe/submit_flag/report_progress/extend_env/get_attachment |
 | LLM 一句话找题 | `server/platform_suggest_challenge.go` | 真实题库清单（≤500）喂 LLM → `FilterSuggestCandidates` 白名单防幻觉 → 空结果合法；`POST /api/platform/challenges/suggest` |
 | 平台适配层框架 | `platform/tpl`、`platform/spec`、`platform/ctf2adapt`、`db/platform_adapter.go`、`server/platform_adapter_{api,client,suggest}.go`、`web/.../ctf/platform/adapter-workbench.tsx` | 数据驱动 spec + 五预设 + 证据闸门 + 生成式接入；开关 `platform.adapters_enabled`（关闭时整组路由 404） |

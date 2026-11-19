@@ -1,0 +1,5 @@
+FROM ctftutor-runner:local
+WORKDIR /app
+COPY deploy/runner/proxy.mjs /app/proxy.mjs
+EXPOSE 3128
+CMD ["node", "/app/proxy.mjs"]
