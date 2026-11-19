@@ -20,6 +20,9 @@ acceptance_source: null
 | U5 历史定位 | done（UI 实点待做） | `ListAgentTurnsBefore` + latest/before/since 接口；执行区游标分页与深链接 `&session=`；tsc 通过 |
 | U6 评测隔离 | done | `TestEvaluationSnapshotFrozenAndIdempotent`、`TestEvaluationAttemptDoesNotBorrowTemplateEvidence` |
 | U7 批次调度 | done | `TestEvaluationCancelStopsDispatch`、并发上限与汇总；调度循环 5s |
+| U8 真机（pi） | **通过（2026-11-19）** | runner 容器内 `pi-cli` 一次运行：session 3 `done`、`flag_probe_id` 非空（flag_match 通过）、任务 2 `done`、5 条回合含 `mcp__ctftutor__get_task_brief`；native_session_id 已记。凭据由 `CTF_PI_CONFIG_SEED` 显式播种（本轮修复：运行目录同样隔离登录态）。 |
+| U8 真机（Claude） | **阻塞于凭据** | 容器内无 `ANTHROPIC_API_KEY`，`~/.claude` 无 Linux 可见 credentials（Windows 侧在凭据管理器）；不伪造通过，等待用户注入 key 或容器内登录。 |
+| U8 隔离验收 | **未通过** | Docker Desktop 下容器可经 `host.docker.internal` 访问宿主 127.0.0.1 监听（实测 REACHED_HOST_LOOPBACK）；`/mnt` 只读与「容器内无 flag 明文」两项通过。需 egress 限制/独立网络方案后才能宣称无人值守已验收。 |
 | U8 评测 UI 与真机验收 | 部分 | 浏览器实点通过（headless Edge + CDP）：必填 `*` 与空表单拦截、`/ctf/evaluations` 表单与预算、深链接 `?tab=execution&session=` 选中运行并显示「失败/flag 探针未通过/回合 1」；批次经 UI 启动后 completed，尝试任务即时可见（修复：尝试任务未登记 Manager 导致 404，已补 RegisterCreatedTask）。Claude/pi 真机与隔离 runner 待用户提供环境 |
 
 ## 已知残余

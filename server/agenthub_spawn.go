@@ -230,6 +230,26 @@ func writePiMCPConfig(baseURL, workdir, token string) (string, func(), error) {
 	return path, cleanup, nil
 }
 
+// seedPiConfig 把 runner 显式提供的 pi 登录态（auth.json/settings.json）复制进
+// 本会话配置目录。只复制这两个文件，不接管来源目录的其余内容。
+func seedPiConfig(srcDir, dstDir string) error {
+	for _, name := range []string{"auth.json", "settings.json"} {
+		src := filepath.Join(srcDir, name)
+		data, err := os.ReadFile(src)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dstDir, name), data, 0o600); err != nil {
+			return err
+		}
+		_ = os.Chmod(filepath.Join(dstDir, name), 0o600)
+	}
+	return nil
+}
+
 // readRedactedStderr 读取客户端诊断的有限片段并打码；超长只保留开头，避免把
 // 令牌或 flag 形态明文写进 turns。文件不存在或为空返回空串。
 func readRedactedStderr(path string, limit int64) string {

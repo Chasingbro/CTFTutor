@@ -619,6 +619,14 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 			s.revokeAgentToken(sessID)
 			return err
 		}
+		// 运行目录隔离会同时隔离登录态；凭据只能由 runner 显式播种（环境变量指定
+		// 来源目录），不自动继承用户整个 home。缺凭据时 pi 会以错误退出并留下 stderr。
+		if seed := strings.TrimSpace(os.Getenv("CTF_PI_CONFIG_SEED")); seed != "" {
+			if err := seedPiConfig(seed, piDir); err != nil {
+				s.revokeAgentToken(sessID)
+				return err
+			}
+		}
 		_, clean, cerr := writePiMCPConfig(mcpBase, workdir, tok)
 		if cerr != nil {
 			s.revokeAgentToken(sessID)
