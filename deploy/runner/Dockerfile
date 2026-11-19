@@ -48,6 +48,13 @@ COPY --from=cli /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=cli /usr/local/lib/node_modules/@anthropic-ai/claude-code /usr/local/lib/node_modules/@anthropic-ai/claude-code
 COPY --from=cli /usr/local/lib/node_modules/@earendil-works/pi-coding-agent /usr/local/lib/node_modules/@earendil-works/pi-coding-agent
 
+# npm 全局可执行文件是指向包内文件的相对符号链接；跨阶段 COPY 会把它解引用成
+# 普通文件，ESM 的 bare import 随之按 /usr/local/bin 解析而失败。这里按原布局
+# 重建链接，保证 node/npm/pi 在镜像里的解析根与安装时一致。
+RUN ln -sfn ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -sfn ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && ln -sfn ../lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js /usr/local/bin/pi
+
 COPY deploy/runner/entry.sh /usr/local/bin/runner-entry.sh
 
 # Claude Code 拒绝 root 使用 --dangerously-skip-permissions，因此服务与 CLI 都以普通
