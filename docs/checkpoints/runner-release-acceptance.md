@@ -52,7 +52,8 @@
 
 - 批次判定：错误候选以 flag 探针结果为准（探针失败即未解出）；CLI 未在尝试时限内退出时，尝试终态记 `timeout`。`completed` 或退出码 0 都不计为通过。
 - 新镜像行为验证（2026-11-19，0 次模型调用）：假 CLI `thinking` 模式在 `cdec49081bff` 上落库 assistant 正文 = `thinking-fallback-e2e…` 且保留 1 个工具事件；runner/egress/forwarder 容器镜像 ID 与清单逐一一致。
-- 正式切换：当前本机没有 CTFTutor 正式栈在运行（8787 是旧 ARTEX，9787/9788 空闲），本次以「发布清单 + 部署手册」交付，未做线上切换；切换与回滚步骤见 `deploy/runner/README.md`。
+- 正式切换（2026-11-19）：已切到发布镜像 `ctftutor:cdec49081bff`（容器镜像 ID 与清单 `images.app.id` 一致），compose 正式栈（project `ctftutor`）在 `9787`（管理）/`9788`（traffic，仅回环）提供服务；`/api/health` = `version runner-release-cdec49081bff`、`/login` 200、`evaluation_*` 表 3 张（schema 已迁移）；8787 的旧 ARTEX 未触碰。首次启动生成新 JWT key，旧登录令牌失效需重新登录。
+- 恢复点：仓库外切换目录保存卷快照 `pgdata-volume-pre-switch.tar.gz`（12.7MB）、旧镜像 ID（`ctftutor:local` f8ff2e8a32aa）、`config.json` 副本与回滚步骤；回滚未执行，步骤见该目录 `README-switch.md`。
 
 ## 未证项与后续
 

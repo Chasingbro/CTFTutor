@@ -157,7 +157,7 @@ runner 自身不写 `ports`，也不挂 `host-gateway`。模型只能经固定�
 2. 选中上一份清单，`docker load` 该套镜像（`docker save` 产物，tag 随镜像恢复）。
 3. 在**独立恢复库**导入匹配备份，不复用开发库。
 4. 用旧清单身份起栈，`node scripts/verify-runner-release.mjs --no-images` 核对身份与编排摘要。
-5. 健康检查与最小运行检查通过后等待正式切换授权。
+5. 健康检查与最小运行检查通过后按切换记录执行正式切换（2026-11-19 已切到 `cdec49081bff`，记录见 checkpoint）。
 
 禁止事项：覆盖开发库或共享 `data/`、`skills/`；把旧应用直接挂回新 schema 的同一数据卷
 （兼容性未验证）；把 `ctftutor:local` 当作含 solve-run 的回滚证明；用停止容器代替单次运行的取消。

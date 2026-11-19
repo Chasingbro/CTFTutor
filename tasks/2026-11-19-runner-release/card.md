@@ -12,6 +12,7 @@ acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-pla
 - 未做：正式切换；真实批次 1/1/1 未达成已列为后续；真实回合正文已修复（thinking 回退）
 - 后续修复（2026-11-19，`87ddd5a`）：真实工具回合无 text 时以 thinking 落正文；`agenthub/cli` 单测 + server 回归 + 真实验证（Claude 9 条中 8 条非空；pi 5 条中 4 条非空，3 条仅来自 thinking）；发布物已重建为 `cdec49081bff`，并用假 CLI `thinking` 模式在新镜像实跑通过（0 次模型调用）
 - 验收：**2026-11-19 用户确认通过**；偏差接受（真实三题批次 1 passed + 2 timeout、真实 CLI 回合正文为空列为后续修复）
+- 正式切换：**done（2026-11-19）**；compose 正式栈 `ctftutor` 运行 `ctftutor:cdec49081bff`（9787 管理 / 9788 traffic 回环），健康/登录/schema 通过；8787 旧 ARTEX 未动；恢复点与回滚步骤在仓库外切换记录，待用户验收
 
 ## 单元进展
 
