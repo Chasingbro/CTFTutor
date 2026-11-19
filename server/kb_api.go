@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // ── 请求/响应 DTO ──────────────────────────────────────────────
@@ -24,25 +24,25 @@ type kbReviewReq struct {
 // kbStepPatch 的 writeup 字段用指针：老客户端不传这些字段时保持库里原值，
 // 传空字符串才表示显式清空。
 type kbStepPatch struct {
-	StepNo           int                 `json:"step_no"`
-	Title            string              `json:"title"`
-	Observation      string              `json:"observation"`
-	Hypothesis       string              `json:"hypothesis"`
-	Action           string              `json:"action"`
-	Result           string              `json:"result"`
-	ToolNodeID       string              `json:"tool_node_id"`
-	ConceptIDs       []string            `json:"concept_ids"`
-	ActivityIDs      []int64             `json:"activity_ids"`
-	IsKeyStep        bool                `json:"is_key_step"`
-	PredictionPrompt string              `json:"prediction_prompt"`
-	PredictionAnswer string              `json:"prediction_answer"`
-	Folded           bool                `json:"folded"`
-	Goal             *string             `json:"goal"`
-	Command          *string             `json:"command"`
-	LogFull          *string             `json:"log_full"`
-	LogTruncated     *bool               `json:"log_truncated"`
+	StepNo           int                `json:"step_no"`
+	Title            string             `json:"title"`
+	Observation      string             `json:"observation"`
+	Hypothesis       string             `json:"hypothesis"`
+	Action           string             `json:"action"`
+	Result           string             `json:"result"`
+	ToolNodeID       string             `json:"tool_node_id"`
+	ConceptIDs       []string           `json:"concept_ids"`
+	ActivityIDs      []int64            `json:"activity_ids"`
+	IsKeyStep        bool               `json:"is_key_step"`
+	PredictionPrompt string             `json:"prediction_prompt"`
+	PredictionAnswer string             `json:"prediction_answer"`
+	Folded           bool               `json:"folded"`
+	Goal             *string            `json:"goal"`
+	Command          *string            `json:"command"`
+	LogFull          *string            `json:"log_full"`
+	LogTruncated     *bool              `json:"log_truncated"`
 	LogFindings      *[]db.KBLogFinding `json:"log_findings"`
-	Decision         *string             `json:"decision"`
+	Decision         *string            `json:"decision"`
 }
 
 type kbNodePatch struct {

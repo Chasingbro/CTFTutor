@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // resultHasText 在 Result 的文本块里查找子串。
@@ -26,12 +26,12 @@ type fakeTool struct {
 	hit  *bool
 }
 
-func (f fakeTool) Name() string                  { return f.name }
-func (f fakeTool) Description() string           { return "fake" }
-func (f fakeTool) InputSchema() map[string]any   { return map[string]any{"type": "object"} }
-func (f fakeTool) Prompt() string                { return "" }
-func (f fakeTool) IsReadOnly(json.RawMessage) bool             { return false }
-func (f fakeTool) IsConcurrencySafe(json.RawMessage) bool      { return false }
+func (f fakeTool) Name() string                           { return f.name }
+func (f fakeTool) Description() string                    { return "fake" }
+func (f fakeTool) InputSchema() map[string]any            { return map[string]any{"type": "object"} }
+func (f fakeTool) Prompt() string                         { return "" }
+func (f fakeTool) IsReadOnly(json.RawMessage) bool        { return false }
+func (f fakeTool) IsConcurrencySafe(json.RawMessage) bool { return false }
 func (f fakeTool) CheckPermissions(context.Context, json.RawMessage, permission.Context) permission.Decision {
 	return permission.Allowed()
 }

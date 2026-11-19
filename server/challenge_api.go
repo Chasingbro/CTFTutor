@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/probe"
-	"github.com/Autumn-27/artex/score"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/probe"
+	"github.com/Chasingbro/ctftutor/score"
 )
 
 // taskForRequest 取路径里的 task 并做 A6 归属校验；越权与不存在同样 404。

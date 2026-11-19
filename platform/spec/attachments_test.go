@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/platform"
+	"github.com/Chasingbro/ctftutor/platform"
 )
 
 func signedURLSpec(base string) string {

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // blankRGBA 是一个只声明尺寸、不占像素内存的 image.Image：用来生成「像素超限」

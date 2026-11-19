@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // traineeToken 复用 owner 的 user 行（id=1）但声明 trainee 角色：

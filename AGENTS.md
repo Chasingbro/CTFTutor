@@ -75,7 +75,7 @@ Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与�
 - **Go 版本**：`go.mod` 声明 `go 1.26.3`，构建镜像用 `golang:1.26`。
 - **前端**：Next.js 16 + React 19，静态导出（`output: "export"`）；`_next/` 目录靠 `go:embed all:` 前缀才能内嵌。
 - **数据库迁移**：无需手动执行。每次启动幂等重跑 `schema.sql`，即「重启即迁移」。新增表/列一律用 `IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`；改 CHECK 约束照抄 [upstream/artex/db/schema.sql:204](upstream/artex/db/schema.sql) 的 `DO $$` 条件重建模式，不要写成裸 ALTER。
-- **启动入口**：必须用 `start.sh` / `start.bat`，不要直接跑 `artex` —— 它负责 SIGTERM 转发（否则 `docker stop` 10 秒后 SIGKILL 硬杀）与崩溃退避重启。
+- **启动入口**：必须用 `start.sh` / `start.bat`，不要直接跑 `ctftutor` —— 它负责 SIGTERM 转发（否则 `docker stop` 10 秒后 SIGKILL 硬杀）与崩溃退避重启。
 - **凭据**：`.env`、`jwt.key`、`config.json` 不得提交或写入文档正文。
 
 ## 与上游的关系
@@ -114,4 +114,4 @@ Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与�
 
 **验证命令**：`go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`。**测试必须指向独立库**
 （本机用容器内的 `artex_test`）——测试 Manager 会认领真实任务，跑在开发库上会接管用户正在跑的题；
-`ARTEX_PG_DSN` 不可达或库名不含 `test`/`e2e` 时整体 skip，细节与「假绿陷阱」见 architecture.md。
+`CTF_PG_DSN` 不可达或库名不含 `test`/`e2e` 时整体 skip，细节与「假绿陷阱」见 architecture.md。

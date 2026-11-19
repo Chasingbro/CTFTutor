@@ -3,7 +3,7 @@ package server
 import (
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // newTraineeToken 建一个真实学员账号（id != 1）并签发 token。种子任务归属

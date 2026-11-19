@@ -7,15 +7,15 @@ import (
 	"time"
 
 	"bytes"
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Chasingbro/ctftutor/agent"
 )
 
 // newDraftAssistantFakeLLM 起一个只回固定内容的 OpenAI 兼容假服务，返回 base URL。

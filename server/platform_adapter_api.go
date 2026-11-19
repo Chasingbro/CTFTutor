@@ -6,11 +6,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/platform/spec"
+	"github.com/Chasingbro/ctftutor/platform/spec"
 )
 
 func (s *Server) adaptersEnabled() bool {
-	return platformSwitch("ARTEX_PLATFORM_ADAPTERS_ENABLED", "platform.adapters_enabled", s.m.pg)
+	return platformSwitch("CTF_PLATFORM_ADAPTERS_ENABLED", "platform.adapters_enabled", s.m.pg)
 }
 
 // requireAdapters 是适配器路由的统一门槛：平台开关关回 503（与 D2 一致），

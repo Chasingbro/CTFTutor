@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/platform/tpl"
+	"github.com/Chasingbro/ctftutor/platform/tpl"
 )
 
 func TestVarsWhitelistIsClosed(t *testing.T) {

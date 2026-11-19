@@ -14,17 +14,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agenthub"
-	"github.com/Autumn-27/artex/agenthub/cli"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform/gateway"
+	"github.com/Chasingbro/ctftutor/agenthub"
+	"github.com/Chasingbro/ctftutor/agenthub/cli"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform/gateway"
 )
 
 // ---------- 功能开关 ----------
 
 // agentHubEnabled 控制线上 agent 平台接入枢纽；默认关（设计稿 §8.7）。
 func (s *Server) agentHubEnabled() bool {
-	return platformSwitch("ARTEX_AGENT_HUB_ENABLED", "agent_platforms.enabled", s.m.pg)
+	return platformSwitch("CTF_AGENT_HUB_ENABLED", "agent_platforms.enabled", s.m.pg)
 }
 
 func (s *Server) requireAgentHub(w http.ResponseWriter) bool {

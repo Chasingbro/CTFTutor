@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/probe"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/probe"
 )
 
 const (

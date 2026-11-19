@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/gateway"
-	"github.com/Autumn-27/artex/platform/tpl"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/gateway"
+	"github.com/Chasingbro/ctftutor/platform/tpl"
 )
 
 // APIError 让适配器错误进入既有 gateway 的熔断与流水统计。

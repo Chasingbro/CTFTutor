@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 func TestKBPublishIssuesV2RequiresReportAndLogFinding(t *testing.T) {
@@ -112,7 +112,7 @@ func TestKBPublishIssuesV2RequiresReasoningGoalAndDecision(t *testing.T) {
 
 func TestKBPublishIssuesV1Unchanged(t *testing.T) {
 	detail := &db.KBPackDetail{
-		Pack:  db.KBPack{PromptVersion: "kb-extract-v1"},
+		Pack: db.KBPack{PromptVersion: "kb-extract-v1"},
 		Steps: []db.KBStep{{
 			StepNo: 1, ActivityIDs: []int64{1}, LogFull: "HTTP/1.1 200 OK",
 		}},

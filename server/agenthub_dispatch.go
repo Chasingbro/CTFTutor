@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agenthub"
-	"github.com/Autumn-27/artex/agenthub/cli"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/probe"
+	"github.com/Chasingbro/ctftutor/agenthub"
+	"github.com/Chasingbro/ctftutor/agenthub/cli"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/probe"
 )
 
 // ahTaskForProbe 构造探针运行所需的 server Task 最小体（runCheckpoint 只用

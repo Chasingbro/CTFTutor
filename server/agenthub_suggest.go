@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Autumn-27/artex/agenthub"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Chasingbro/ctftutor/agenthub"
 )
 
 // ---------- LLM 一句话构建接入（P3） ----------

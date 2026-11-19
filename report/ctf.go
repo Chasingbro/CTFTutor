@@ -10,12 +10,12 @@ import (
 
 // WriteupInput 是解题模式 writeup 的全部素材。
 type WriteupInput struct {
-	Title     string
-	Category  string
-	Goal      string
-	Flag      string // 已通过探针校验的 flag；空表示未拿到
-	Build     []WriteupStep
-	Failures  []WriteupStep
+	Title       string
+	Category    string
+	Goal        string
+	Flag        string // 已通过探针校验的 flag；空表示未拿到
+	Build       []WriteupStep
+	Failures    []WriteupStep
 	GeneratedAt time.Time
 }
 
@@ -86,21 +86,21 @@ func kindLabel(kind string) string {
 
 // ReviewInput 是指导模式复盘报告的全部素材（一页四格）。
 type ReviewInput struct {
-	Title     string
-	CCI       float64
-	C         float64
-	E         float64
-	HintsUsed int
-	HintBudget int
+	Title       string
+	CCI         float64
+	C           float64
+	E           float64
+	HintsUsed   int
+	HintBudget  int
 	Checkpoints []ReviewCheckpoint
 	// BottleneckLabel / Evidence 来自 coach.Classify。
 	BottleneckLabel string
 	BottleneckType  string
 	Narrative       string
 	// RefSeq 是引用的轨迹行号（activity.id）。
-	RefSeq     int64
-	NextSteps  []string
-	ReviewDue  time.Time
+	RefSeq      int64
+	NextSteps   []string
+	ReviewDue   time.Time
 	GeneratedAt time.Time
 }
 

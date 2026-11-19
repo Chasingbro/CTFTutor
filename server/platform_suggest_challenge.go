@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
 )
 
 // ---------- LLM 一句话找题（P4） ----------

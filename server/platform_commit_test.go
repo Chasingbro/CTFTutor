@@ -6,15 +6,15 @@ import (
 	"time"
 
 	"fmt"
-	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/align"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/align"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform/ctf2"
-	"github.com/Autumn-27/artex/probe"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform/ctf2"
+	"github.com/Chasingbro/ctftutor/probe"
 )
 
 func fakeCTF2Commit(t *testing.T, withFile bool, fileStatus int) *httptest.Server {

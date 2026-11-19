@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Autumn-27/artex/platform/spec"
+	"github.com/Chasingbro/ctftutor/platform/spec"
 )
 
 // PlatformAdapter 是 platform_adapters 的一行。

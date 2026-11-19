@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/ctf2adapt"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/ctf2adapt"
 )
 
 // adapterKeyFor 决定账号走哪个适配器。空 platform 列按 ctf2 兜底：

@@ -6,9 +6,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/spec"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/spec"
 )
 
 // encodeCredentials 把多字段凭据整体 JSON 化后加密，存进既有 credential_enc 列。
@@ -42,7 +42,7 @@ func (s *Server) credsForAccount(a db.PlatformAccount) (map[string]string, error
 }
 
 func platformAllowLocalBase() bool {
-	v := strings.TrimSpace(os.Getenv("ARTEX_PLATFORM_ALLOW_LOCAL_BASE"))
+	v := strings.TrimSpace(os.Getenv("CTF_PLATFORM_ALLOW_LOCAL_BASE"))
 	return v == "1" || strings.EqualFold(v, "true")
 }
 

@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // compactIntents distills intents to {id, summary, state, asset_ids, parents,
@@ -1650,12 +1650,12 @@ func (t *ToolSet) addHint() actool.CoreTool {
 	return t.writeExpTool("add_hint", "把人类/主 agent 的战略提示挂到探索图，规划者下次生成意图时会读到它。\n"+
 		"★优先批量：多条提示放进 hints 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 hints 等长同序（失败项 id=0，详情见 errors）。单条则省略 hints 直接给顶层 text。",
 		obj(map[string]any{
-			"hints":        map[string]any{"type": "array", "description": "【优先用这个】要新增的提示数组，按顺序处理。每个元素字段同下方顶层字段（text/asset_ids/traffic_refs/level/unlocks）。返回 ids 与本数组等长、同序。", "items": obj(map[string]any{"text": str("提示内容"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "traffic_refs": HintTrafficSchema(), "level": map[string]any{"type": "integer", "description": "CTF 指导模式：hint 档位 1..4（1=方向 2=技术点 3=命令骨架 4=具体操作）"}, "unlocks": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "CTF 指导模式：本提示针对的 checkpoint id 列表；给 level 时必填"}, "requires_level": map[string]any{"type": "integer", "description": "CTF 指导模式：解锁本提示所需的上一档级别"}})},
-			"text":         str("[单条] 提示内容，如'重点挖认证后接口'"),
-			"traffic_refs": HintTrafficSchema(),
-			"asset_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "锚定的资产 id（可选，0/1/多个）"},
-			"level":        map[string]any{"type": "integer", "description": "CTF 指导模式：hint 档位 1..4"},
-			"unlocks":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "CTF 指导模式：绑定的 checkpoint id"},
+			"hints":          map[string]any{"type": "array", "description": "【优先用这个】要新增的提示数组，按顺序处理。每个元素字段同下方顶层字段（text/asset_ids/traffic_refs/level/unlocks）。返回 ids 与本数组等长、同序。", "items": obj(map[string]any{"text": str("提示内容"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "traffic_refs": HintTrafficSchema(), "level": map[string]any{"type": "integer", "description": "CTF 指导模式：hint 档位 1..4（1=方向 2=技术点 3=命令骨架 4=具体操作）"}, "unlocks": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "CTF 指导模式：本提示针对的 checkpoint id 列表；给 level 时必填"}, "requires_level": map[string]any{"type": "integer", "description": "CTF 指导模式：解锁本提示所需的上一档级别"}})},
+			"text":           str("[单条] 提示内容，如'重点挖认证后接口'"),
+			"traffic_refs":   HintTrafficSchema(),
+			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "锚定的资产 id（可选，0/1/多个）"},
+			"level":          map[string]any{"type": "integer", "description": "CTF 指导模式：hint 档位 1..4"},
+			"unlocks":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "CTF 指导模式：绑定的 checkpoint id"},
 			"requires_level": map[string]any{"type": "integer", "description": "CTF 指导模式：解锁本提示所需的上一档级别"},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {

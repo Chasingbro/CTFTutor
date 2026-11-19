@@ -13,10 +13,10 @@ curl -s localhost:9787/api/health
 docker compose ps
 ```
 
-预期：health 返回 `{"ok":true,"service":"artex","version":"..."}`；
-两个容器 `artex-artex-1`、`artex-postgres-1` 均为 Up（后者 healthy）。
+预期：health 返回 `{"ok":true,"service":"ctftutor","version":"..."}`；
+两个容器 `ctftutor-ctftutor-1`、`ctftutor-postgres-1` 均为 Up（后者 healthy）。
 
-出错：容器没起就先看 `docker compose logs --tail=50 artex`，按 [../deploy.md](../deploy.md) 的排障表处理。
+出错：容器没起就先看 `docker compose logs --tail=50 ctftutor`，按 [../deploy.md](../deploy.md) 的排障表处理。
 
 ## 第 1 步：配置 LLM
 

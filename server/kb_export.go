@@ -16,14 +16,14 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // 导出目录优先级：环境变量 > settings.knowledge_export_dir > 项目下 obsidian-note。
 // 导出物含解题剧透，目录必须在仓库里 gitignore，不随二进制分发。
 const (
 	settingKBExportDir = "knowledge_export_dir"
-	kbExportEnv        = "ARTEX_KB_EXPORT_DIR"
+	kbExportEnv        = "CTF_KB_EXPORT_DIR"
 	kbExportDefaultDir = "obsidian-note"
 )
 

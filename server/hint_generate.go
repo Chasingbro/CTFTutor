@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/coach"
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Chasingbro/ctftutor/agent"
+	"github.com/Chasingbro/ctftutor/coach"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 const (

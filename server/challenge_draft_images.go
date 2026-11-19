@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // 填题图片：只收 PNG / JPEG，按内容嗅探 + 解码尺寸双重校验，二进制落在

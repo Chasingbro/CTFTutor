@@ -139,7 +139,6 @@ const coachDefaultTmpl = `你是 CTF 教学系统的**教练**。做题的是人
 - 一次只推进一级；选手没准备好就不要抢跑。
 - 自检：如果选手把你的提示原样转给另一个模型就能拿到 flag，说明提示太具体了，降一级重写。`
 
-
 func BuiltinPromptSeeds() map[string]string {
 	return map[string]string{
 		"goals":     goalsDefaultTmpl,

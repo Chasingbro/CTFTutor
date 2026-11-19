@@ -276,4 +276,3 @@ ORDER BY due_at LIMIT `+strconv.Itoa(limit), userID, now)
 	}
 	return out, rows.Err()
 }
-

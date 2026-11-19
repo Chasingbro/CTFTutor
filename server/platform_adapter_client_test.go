@@ -4,10 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform/credential"
-	"github.com/Autumn-27/artex/platform/gateway"
-	"github.com/Autumn-27/artex/platform/spec"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform/credential"
+	"github.com/Chasingbro/ctftutor/platform/gateway"
+	"github.com/Chasingbro/ctftutor/platform/spec"
 )
 
 type nopRunRecorder struct{}

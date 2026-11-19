@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Chasingbro/ctftutor/agent"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 type scriptedLLMProvider struct {

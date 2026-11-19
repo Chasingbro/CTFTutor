@@ -34,12 +34,12 @@ func TestDSN() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(os.Getenv("ARTEX_ALLOW_DEV_DB_TESTS")) == "1" {
+	if strings.TrimSpace(os.Getenv("CTF_ALLOW_DEV_DB_TESTS")) == "1" {
 		return dsn, nil
 	}
 	name := strings.ToLower(testDBName(dsn))
 	if name == "" || (!strings.Contains(name, "test") && !strings.Contains(name, "e2e")) {
-		return "", fmt.Errorf("测试库隔离：当前数据库是 %q；测试只允许库名含 test 或 e2e（如 artex_test），或设置 ARTEX_ALLOW_DEV_DB_TESTS=1 强制放行", name)
+		return "", fmt.Errorf("测试库隔离：当前数据库是 %q；测试只允许库名含 test 或 e2e（如 artex_test），或设置 CTF_ALLOW_DEV_DB_TESTS=1 强制放行", name)
 	}
 	return dsn, nil
 }

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 func mcpPost(t *testing.T, s *Server, token, method string, params any) (int, map[string]any) {

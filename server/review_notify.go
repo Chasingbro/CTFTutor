@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/notify"
+	"github.com/Chasingbro/ctftutor/notify"
 )
 
 // reviewReminderMessage 复用 notify 渠道渲染一条「该复习了」消息（计划书 Q5 / D9）。
@@ -19,9 +19,9 @@ func reviewReminderMessage(items []reviewReminderItem) notify.Message {
 	for _, it := range items {
 		m.Items = append(m.Items, notify.Item{
 			// FindingID 置 0：这条消息不对应任何漏洞详情页。
-			Name:     "复习提醒：" + it.Name,
+			Name:      "复习提醒：" + it.Name,
 			VulnClass: "复习",
-			Severity: "low",
+			Severity:  "low",
 			Summary: fmt.Sprintf("知识节点 %s（%s）已到复习时间，间隔 %d 天。",
 				it.NodeID, it.Category, it.IntervalDays),
 		})

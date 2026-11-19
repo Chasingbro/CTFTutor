@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/platform"
+	"github.com/Chasingbro/ctftutor/platform"
 )
 
 // 证据闸门必须覆盖 attachments（review finding 3）。

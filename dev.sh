@@ -19,7 +19,7 @@ validate_port() {
 	local numeric_port
 	numeric_port=$((10#$2))
 	if [ "$numeric_port" -lt 1024 ] || [ "$numeric_port" -gt 65535 ] || [ "$numeric_port" -eq 8787 ] || [ "$numeric_port" -eq 8788 ]; then
-		echo "[dev] $1 端口无效或与 ARTEX 冲突：$2" >&2
+		echo "[dev] $1 端口无效或与上游 ARTEX 端口冲突：$2" >&2
 		exit 2
 	fi
 }
@@ -131,12 +131,12 @@ fi
 if command -v air >/dev/null 2>&1; then
 	BACK_HINT="air 热重载，保存 .go 自动重启"
 	air -c .air.toml \
-		-build.entrypoint "./artex-dev.exe" \
+		-build.entrypoint "./ctftutor-dev.exe" \
 		-build.entrypoint "-addr" -build.entrypoint ":$HTTP_PORT" \
 		-build.entrypoint "-proxy" -build.entrypoint "127.0.0.1:$PROXY_PORT" &
 else
 	BACK_HINT="未装 air，Go 改动需 Ctrl-C 重跑"
-	go run ./cmd/artex -addr ":$HTTP_PORT" -proxy "127.0.0.1:$PROXY_PORT" &
+	go run ./cmd/ctftutor -addr ":$HTTP_PORT" -proxy "127.0.0.1:$PROXY_PORT" &
 fi
 BACK_PID=$!
 

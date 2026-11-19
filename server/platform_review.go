@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/ctf2"
-	"github.com/Autumn-27/artex/platform/gateway"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/ctf2"
+	"github.com/Chasingbro/ctftutor/platform/gateway"
 )
 
 func (s *Server) loadSubmissionForManager(w http.ResponseWriter, r *http.Request) (db.PlatformSubmission, bool) {

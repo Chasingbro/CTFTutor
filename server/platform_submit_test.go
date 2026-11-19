@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // seedPlatformTask 直接建平台账本 + 本地 solve 任务（不启动引擎）。

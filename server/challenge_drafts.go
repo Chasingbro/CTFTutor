@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // 草稿是「预览 → 建题 → 指派」的第一步：本文件只做 CRUD 与纯预览，预览

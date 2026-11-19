@@ -1,6 +1,6 @@
 # 构建产物（内嵌前端的二进制、Go 编译输出）
-/artex
-/artex-dev.exe
+/ctftutor
+/ctftutor-dev.exe
 /build-errors.log
 /dist/
 /bench/

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 func serverUniqueSuffix() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }

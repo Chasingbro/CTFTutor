@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // 草稿提交：把「预览通过的草稿」变成唯一一个任务，并把草稿冻结在该任务上。

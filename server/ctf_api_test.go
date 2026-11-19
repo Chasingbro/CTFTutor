@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // newCTFTestServer 建一个带 owner 的测试服务器与 API 调用闭包。

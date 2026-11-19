@@ -3,8 +3,8 @@ package server
 import (
 	"net/http"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/probe"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/probe"
 )
 
 // redactChallengeCard 返回对外可见的卡片：flag_hash 永不返回（只给 has_flag）；

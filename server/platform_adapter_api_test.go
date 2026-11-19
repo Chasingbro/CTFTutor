@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/align"
-	"github.com/Autumn-27/artex/platform/spec"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/align"
+	"github.com/Chasingbro/ctftutor/platform/spec"
 )
 
 func TestAdapterRoutesAre404WhenSwitchOff(t *testing.T) {

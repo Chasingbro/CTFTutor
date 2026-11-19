@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Chasingbro/ctftutor/agent"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // 视觉适配层：norma v0.4.3 的 ContentBlock 没有 image 字段，所以这一条边界自己

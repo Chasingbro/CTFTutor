@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/ctf2"
 )
 
 func TestToChallengeMapsFlexStringAndRawDescription(t *testing.T) {

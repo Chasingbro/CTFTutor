@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/probe"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/probe"
 )
 
 // shouldSubmitFlagTool 决定 worker 是否能看到 submit_flag：只有 solve 且

@@ -87,8 +87,8 @@ func TestMCPBaseURLResolution(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("ARTEX_MCP_BASE_URL", c.base)
-			t.Setenv("ARTEX_HTTP_ADDR", c.addr)
+			t.Setenv("CTF_MCP_BASE_URL", c.base)
+			t.Setenv("CTF_HTTP_ADDR", c.addr)
 			s := &Server{}
 			if got := s.mcpBaseURL(); got != c.want {
 				t.Fatalf("mcpBaseURL() = %q, want %q", got, c.want)

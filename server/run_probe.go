@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // shouldRunProbeTool reports whether this task is a CTF task (solve or coach).

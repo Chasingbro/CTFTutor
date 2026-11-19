@@ -48,13 +48,13 @@ type Probe struct {
 
 // Result 是探针执行结果。Observed 会被截断，避免把大文件内容灌进 DB。
 type Result struct {
-	ProbeID  string        `json:"probe_id"`
-	Type     string        `json:"type"`
-	Pass     bool          `json:"pass"`
-	Observed string        `json:"observed"`
-	Elapsed  time.Duration `json:"-"`
-	ElapsedMs int          `json:"elapsed_ms"`
-	Error    string        `json:"error,omitempty"`
+	ProbeID   string        `json:"probe_id"`
+	Type      string        `json:"type"`
+	Pass      bool          `json:"pass"`
+	Observed  string        `json:"observed"`
+	Elapsed   time.Duration `json:"-"`
+	ElapsedMs int           `json:"elapsed_ms"`
+	Error     string        `json:"error,omitempty"`
 }
 
 // maxObserved 是 Observed 的截断长度。诊断只需要看个开头，存全量只会撑大表。

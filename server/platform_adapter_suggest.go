@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Autumn-27/artex/platform/spec"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Chasingbro/ctftutor/platform/spec"
 )
 
 // platformSuggestSystemPrompt 只放常量知识：spec 的结构、变量白名单、证据规则。

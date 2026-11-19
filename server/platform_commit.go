@@ -18,10 +18,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/ctf2"
-	"github.com/Autumn-27/artex/platform/spec"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/ctf2"
+	"github.com/Chasingbro/ctftutor/platform/spec"
 )
 
 // ---------- commit 建题（spec §7.3） ----------

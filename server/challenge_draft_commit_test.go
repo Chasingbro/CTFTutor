@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // PostgreSQL advisory 锁屏障停在任务元数据写入，避免靠请求调度或 sleep 猜交错。

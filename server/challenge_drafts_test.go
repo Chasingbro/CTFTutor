@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // draftCall 用指定 token 发一次请求；raw 为空表示没有请求体。
@@ -364,7 +364,7 @@ func TestChallengeDraftConnectionBindingOwnership(t *testing.T) {
 	s, do := newCTFTestServer(t)
 
 	connID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
-		Label: fmt.Sprintf("owner-conn-%d", time.Now().UnixNano()),
+		Label:       fmt.Sprintf("owner-conn-%d", time.Now().UnixNano()),
 		AdapterKind: "custom-cli", Command: "true", CreatedBy: 1,
 	})
 	if err != nil {
@@ -434,7 +434,7 @@ func TestChallengeDraftConnectionBindingOwnership(t *testing.T) {
 		t.Fatalf("missing connection = %d %v, want 400", code, out)
 	}
 	disabledID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
-		Label: fmt.Sprintf("disabled-conn-%d", time.Now().UnixNano()),
+		Label:       fmt.Sprintf("disabled-conn-%d", time.Now().UnixNano()),
 		AdapterKind: "custom-cli", Command: "true", CreatedBy: 1,
 	})
 	if err != nil {

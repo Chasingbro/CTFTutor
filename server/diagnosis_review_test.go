@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/coach"
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/coach"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 func TestDiagnosisReviewRejectsClassified(t *testing.T) {

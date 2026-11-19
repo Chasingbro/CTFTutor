@@ -9,13 +9,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/align"
-	"github.com/Autumn-27/artex/platform/credential"
-	"github.com/Autumn-27/artex/platform/ctf2"
-	"github.com/Autumn-27/artex/platform/gateway"
-	"github.com/Autumn-27/artex/platform/spec"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/align"
+	"github.com/Chasingbro/ctftutor/platform/credential"
+	"github.com/Chasingbro/ctftutor/platform/ctf2"
+	"github.com/Chasingbro/ctftutor/platform/gateway"
+	"github.com/Chasingbro/ctftutor/platform/spec"
 )
 
 // ---------- 功能开关（settings 直读 + 环境变量覆盖，spec §15） ----------
@@ -32,19 +32,19 @@ func platformSwitch(envName, settingKey string, pg *db.DB) bool {
 }
 
 func (s *Server) platformEnabled() bool {
-	return platformSwitch("ARTEX_PLATFORM_ENABLED", "platform.enabled", s.m.pg)
+	return platformSwitch("CTF_PLATFORM_ENABLED", "platform.enabled", s.m.pg)
 }
 
 func (s *Server) pullEnabled() bool {
-	return platformSwitch("ARTEX_PLATFORM_PULL_ENABLED", "platform.pull_enabled", s.m.pg)
+	return platformSwitch("CTF_PLATFORM_PULL_ENABLED", "platform.pull_enabled", s.m.pg)
 }
 
 func (s *Server) submitEnabled() bool {
-	return platformSwitch("ARTEX_PLATFORM_SUBMIT_ENABLED", "platform.submit_enabled", s.m.pg)
+	return platformSwitch("CTF_PLATFORM_SUBMIT_ENABLED", "platform.submit_enabled", s.m.pg)
 }
 
 func (s *Server) inboundEnabled() bool {
-	return platformSwitch("ARTEX_MCP_INBOUND_ENABLED", "mcp.inbound_enabled", s.m.pg)
+	return platformSwitch("CTF_MCP_INBOUND_ENABLED", "mcp.inbound_enabled", s.m.pg)
 }
 
 func (s *Server) requirePlatform(w http.ResponseWriter) bool {

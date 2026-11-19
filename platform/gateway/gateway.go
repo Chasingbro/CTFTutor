@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Chasingbro/ctftutor/platform/ctf2"
 )
 
 var ErrCircuitOpen = errors.New("平台熔断中，请稍后重试")

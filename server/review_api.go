@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/coach"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/score"
+	"github.com/Chasingbro/ctftutor/coach"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/score"
 )
 
 // GET /api/kb/nodes — 知识节点列表（可按 category 过滤）。

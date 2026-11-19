@@ -76,7 +76,7 @@ node scripts/kb_metrics.mjs --pack <pack.json> --gold <gold.json>
 cd web && NEXT_EXPORT=1 npm run build:static
 
 # 单二进制编译（必须先导出前端并拷入 server/webui/dist）
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o ctftutor ./cmd/ctftutor
 
 # Docker 部署
 docker compose up -d
@@ -86,7 +86,7 @@ Docker 验收/演示另有 `./scripts/start.sh` 一套栈，见 [deploy.md](depl
 
 ## 验证命令
 
-先在本机私下配置 `ARTEX_PG_DSN` 指向独立 test/e2e 库；不要打印连接串，不启用开发库强制放行。
+先在本机私下配置 `CTF_PG_DSN` 指向独立 test/e2e 库；不要打印连接串，不启用开发库强制放行。
 测试 Manager 会认领真实任务，禁连开发库。含数据库的包串行执行，或每包独立库。
 下面每次只运行一个包；依次对 probe、score、coach、report、db、server 复验，不能用包级 PASS 冒充用例计数。
 

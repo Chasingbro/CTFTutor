@@ -7,11 +7,11 @@
 #   ./build.sh --target linux/amd64   编译一个指定目标
 #
 # 环境变量：
-#   ARTEX_BUILD_VERSION=v0.3.3        注入二进制的版本号（默认 git describe）
-#   ARTEX_OUTPUT=/path/to/artex       显式二进制输出路径
-#   ARTEX_OUTPUT_DIR=dist             默认输出目录
-#   ARTEX_SKIP_FRONTEND=1             复用已有 server/webui/dist
-#   ARTEX_SKIP_NPM_CI=1               重建前端时跳过 npm ci
+#   CTF_BUILD_VERSION=v0.3.3        注入二进制的版本号（默认 git describe）
+#   CTF_OUTPUT=/path/to/ctftutor       显式二进制输出路径
+#   CTF_OUTPUT_DIR=dist             默认输出目录
+#   CTF_SKIP_FRONTEND=1             复用已有 server/webui/dist
+#   CTF_SKIP_NPM_CI=1               重建前端时跳过 npm ci
 set -euo pipefail
 
 cd "$(cd "$(dirname "$0")" && pwd)"
@@ -48,23 +48,23 @@ done
 
 command -v go >/dev/null 2>&1 || die "未检测到 Go（项目需要 Go 1.26 或更高版本）"
 
-if [ -z "${ARTEX_BUILD_VERSION:-}" ]; then
+if [ -z "${CTF_BUILD_VERSION:-}" ]; then
   if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    ARTEX_BUILD_VERSION="$(git describe --tags --always --dirty)"
+    CTF_BUILD_VERSION="$(git describe --tags --always --dirty)"
   else
-    ARTEX_BUILD_VERSION="dev"
+    CTF_BUILD_VERSION="dev"
   fi
 fi
-ARTEX_BUILD_VERSION="${ARTEX_BUILD_VERSION#v}"
-ARTEX_OUTPUT_DIR="${ARTEX_OUTPUT_DIR:-dist}"
+CTF_BUILD_VERSION="${CTF_BUILD_VERSION#v}"
+CTF_OUTPUT_DIR="${CTF_OUTPUT_DIR:-dist}"
 
-if [ "${ARTEX_SKIP_FRONTEND:-0}" = "1" ]; then
-  [ -d server/webui/dist ] || die "ARTEX_SKIP_FRONTEND=1 但 server/webui/dist 不存在"
+if [ "${CTF_SKIP_FRONTEND:-0}" = "1" ]; then
+  [ -d server/webui/dist ] || die "CTF_SKIP_FRONTEND=1 但 server/webui/dist 不存在"
 else
   command -v npm >/dev/null 2>&1 || die "未检测到 npm（前端静态构建需要 Node.js/npm）"
   command -v rsync >/dev/null 2>&1 || die "未检测到 rsync"
   info "构建前端静态资源"
-  if [ "${ARTEX_SKIP_NPM_CI:-0}" != "1" ]; then
+  if [ "${CTF_SKIP_NPM_CI:-0}" != "1" ]; then
     (cd web && npm ci)
   fi
   (cd web && npm run build:static)
@@ -80,21 +80,21 @@ case "$goos" in
   *) die "不支持的系统：$goos（支持 linux、darwin、windows）" ;;
 esac
 
-binary_name="artex"
-[ "$goos" = "windows" ] && binary_name="artex.exe"
-output="${ARTEX_OUTPUT:-${ARTEX_OUTPUT_DIR}/artex-${goos}-${goarch}/${binary_name}}"
+binary_name="ctftutor"
+[ "$goos" = "windows" ] && binary_name="ctftutor.exe"
+output="${CTF_OUTPUT:-${CTF_OUTPUT_DIR}/ctftutor-${goos}-${goarch}/${binary_name}}"
 mkdir -p "$(dirname "$output")"
 
-info "编译 ${goos}/${goarch}，版本 ${ARTEX_BUILD_VERSION}"
+info "编译 ${goos}/${goarch}，版本 ${CTF_BUILD_VERSION}"
 CGO_ENABLED=0 \
 GOOS="$goos" \
 GOARCH="$goarch" \
 go build \
   -tags embedui \
   -trimpath \
-  -ldflags "-s -w -buildid= -X main.version=${ARTEX_BUILD_VERSION}" \
+  -ldflags "-s -w -buildid= -X main.version=${CTF_BUILD_VERSION}" \
   -o "$output" \
-  ./cmd/artex
+  ./cmd/ctftutor
 
 if command -v file >/dev/null 2>&1; then file "$output"; fi
 ok "编译完成：$output"

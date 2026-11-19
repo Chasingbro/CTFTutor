@@ -3,7 +3,7 @@ package align
 import (
 	"testing"
 
-	"github.com/Autumn-27/artex/platform"
+	"github.com/Chasingbro/ctftutor/platform"
 )
 
 func challengeFixture(cat, diff string) platform.Challenge {

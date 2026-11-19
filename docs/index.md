@@ -18,7 +18,7 @@
 | [checkpoints/2026-11-16-nssctf-probe.md](checkpoints/2026-11-16-nssctf-probe.md) | 验证记录 | NSSCTF Agent Arena 官方协议实测：token 认证通过、探活 ok=true、领题/提交流程与待授权项 |
 | [plans/2026-11-16-unified-challenge-workspace.md](plans/2026-11-16-unified-challenge-workspace.md) | 计划 | 最新案例驱动的状态修复、统一建题四步、文字/图片填题助手、题库与执行视图合并、精简导航 |
 | [plans/2026-11-16-unified-challenge-workspace-impl.md](plans/2026-11-16-unified-challenge-workspace-impl.md) | 实施计划 | 13 个任务：草稿/幂等建题、文字图片助手、执行区与导航收口；3 批验收 |
-| [plans/2026-11-16-de-upstream-self-hosted-image.md](plans/2026-11-16-de-upstream-self-hosted-image.md) | 计划 | 去上游自建镜像：norma 本地固化、多阶段 Dockerfile、移除 selfupdate、CTF_* 环境变量硬切、模块路径重命名（P0/P1 已落地，P2–P3 待执行） |
+| [plans/2026-11-16-de-upstream-self-hosted-image.md](plans/2026-11-16-de-upstream-self-hosted-image.md) | 计划 | 去上游自建镜像：norma 本地固化、多阶段 Dockerfile、移除 selfupdate、CTF_* 环境变量硬切、模块路径与品牌重命名、图标重做（P0–P2 已落地，P3 待执行） |
 | [plans/2026-11-18-lean-and-doc-consolidation.md](plans/2026-11-18-lean-and-doc-consolidation.md) | 计划 | 项目精简与收口：磁盘释放清单（删/保护/正式测试边界）、文档体系登记、收尾清理协议；上游计划的执行配套轮 |
 | [checkpoints/2026-11-17-unified-workspace-acceptance.md](checkpoints/2026-11-17-unified-workspace-acceptance.md) | 验收清单 | 手填、文字助手、图片、平台选题四条路径；状态重试、归属隔离、三档布局及反馈模板 |
 

@@ -6,8 +6,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Autumn-27/artex/platform/align"
-	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Chasingbro/ctftutor/platform/align"
+	"github.com/Chasingbro/ctftutor/platform/ctf2"
 )
 
 // 平台题的卡片/checkpoint 派生（D2 spec §7.3.2）。

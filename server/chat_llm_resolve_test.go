@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // TestChatUnavailableReasonDistinguishesStates pins the operator-facing message
@@ -24,9 +24,9 @@ func TestChatUnavailableReasonDistinguishesStates(t *testing.T) {
 
 	// This case needs an empty profile table. Deleting whatever is there would wipe
 	// the operator's real LLM config whenever tests run against the dev database
-	// (config.json is the fallback when ARTEX_PG_DSN is unset), so skip instead.
+	// (config.json is the fallback when CTF_PG_DSN is unset), so skip instead.
 	if existing, _ := m.pg.ListProfiles(); len(existing) > 0 {
-		t.Skip("llm_profiles is not empty; use an isolated ARTEX_PG_DSN to run this case")
+		t.Skip("llm_profiles is not empty; use an isolated CTF_PG_DSN to run this case")
 	}
 
 	if reason := s.chatUnavailableReason(); !strings.Contains(reason, "尚未配置") {

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/coach"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/report"
-	"github.com/Autumn-27/artex/score"
+	"github.com/Chasingbro/ctftutor/coach"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/report"
+	"github.com/Chasingbro/ctftutor/score"
 )
 
 // GET /api/tasks/{id}/writeup — 解题模式的 writeup（计划书 §7.7）。
@@ -169,11 +169,11 @@ func (s *Server) taskReviewReport(w http.ResponseWriter, r *http.Request) {
 	out := report.RenderReview(report.ReviewInput{
 		Title: title, CCI: bd.CCI, C: bd.C, E: bd.E,
 		HintsUsed: bd.HintsUsed, HintBudget: bd.HintBudget,
-		Checkpoints: reviewCps,
+		Checkpoints:     reviewCps,
 		BottleneckLabel: diag.Label, BottleneckType: string(diag.Type),
-		Narrative: narrative,
-		RefSeq:    refSeq,
-		NextSteps: nextSteps,
+		Narrative:   narrative,
+		RefSeq:      refSeq,
+		NextSteps:   nextSteps,
 		GeneratedAt: time.Now(),
 	})
 	writeJSON(w, 200, map[string]any{

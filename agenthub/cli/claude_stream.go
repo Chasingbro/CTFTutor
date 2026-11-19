@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/Autumn-27/artex/agenthub"
+	"github.com/Chasingbro/ctftutor/agenthub"
 )
 
 // claude headless `--output-format stream-json --verbose` 的行事件。

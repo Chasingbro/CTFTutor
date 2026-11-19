@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/platform"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Chasingbro/ctftutor/agent"
+	"github.com/Chasingbro/ctftutor/platform"
 )
 
 func TestFilterSuggestCandidates(t *testing.T) {
@@ -32,8 +32,8 @@ type fakeSuggestClient struct {
 	items []platform.Challenge
 }
 
-func (f *fakeSuggestClient) AdapterKey() string       { return "ctfd" }
-func (f *fakeSuggestClient) Capabilities() []string   { return []string{"list_challenges"} }
+func (f *fakeSuggestClient) AdapterKey() string     { return "ctfd" }
+func (f *fakeSuggestClient) Capabilities() []string { return []string{"list_challenges"} }
 func (f *fakeSuggestClient) ListCollections(ctx context.Context, limit int, search string) ([]platform.Collection, error) {
 	return nil, nil
 }

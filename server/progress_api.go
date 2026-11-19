@@ -9,23 +9,23 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/report"
-	"github.com/Autumn-27/artex/score"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/report"
+	"github.com/Chasingbro/ctftutor/score"
 )
 
 // progressRow 是一名选手在某道题上的进度摘要（E2 选手进度总览）。
 type progressRow struct {
-	TaskID       string  `json:"task_id"`
-	TaskName     string  `json:"task_name"`
-	Category     string  `json:"category"`
-	Mode         string  `json:"mode"`
-	CCI          float64 `json:"cci"`
-	CheckpointsHit int   `json:"checkpoints_hit"`
-	CheckpointsTotal int `json:"checkpoints_total"`
-	HintsUsed    int     `json:"hints_used"`
-	HintBudget   int     `json:"hint_budget"`
-	Completed    bool    `json:"completed"`
+	TaskID           string  `json:"task_id"`
+	TaskName         string  `json:"task_name"`
+	Category         string  `json:"category"`
+	Mode             string  `json:"mode"`
+	CCI              float64 `json:"cci"`
+	CheckpointsHit   int     `json:"checkpoints_hit"`
+	CheckpointsTotal int     `json:"checkpoints_total"`
+	HintsUsed        int     `json:"hints_used"`
+	HintBudget       int     `json:"hint_budget"`
+	Completed        bool    `json:"completed"`
 }
 
 // GET /api/users/{id}/progress — 选手进度总览。owner 看全部，coach 只看被指派学员。
@@ -281,7 +281,7 @@ func (s *Server) buildReviewMarkdownByID(taskID int64) (string, error) {
 	return report.RenderReview(report.ReviewInput{
 		Title: title, CCI: bd.CCI, C: bd.C, E: bd.E,
 		HintsUsed: bd.HintsUsed, HintBudget: bd.HintBudget,
-		Checkpoints: reviewCps,
+		Checkpoints:     reviewCps,
 		BottleneckLabel: diag.Label, BottleneckType: string(diag.Type),
 		Narrative: narrative, RefSeq: refSeq,
 		GeneratedAt: time.Now(),

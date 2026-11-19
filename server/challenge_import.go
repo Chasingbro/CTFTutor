@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // 计划书 §12.3：手填为主路径，CTFd 导出 JSON 与原生 ChallengeCard JSON 为批量

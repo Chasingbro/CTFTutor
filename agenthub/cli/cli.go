@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agenthub"
+	"github.com/Chasingbro/ctftutor/agenthub"
 )
 
 // KnownKind 判断是否 CLI 型智能体。

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sort"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // HintGate 是 hint ladder 的硬约束（计划书 §6.2）。三条规则必须由代码强制，

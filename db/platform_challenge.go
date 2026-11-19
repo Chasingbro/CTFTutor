@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Autumn-27/artex/platform"
-	"github.com/Autumn-27/artex/platform/align"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/align"
 )
 
 // payloadHash 用规范化 JSON（Go map 的 key 排序）做 sha256，避免字段顺序造成假变更。

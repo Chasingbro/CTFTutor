@@ -13,9 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform/ctf2"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform/ctf2"
 )
 
 var (

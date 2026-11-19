@@ -5,7 +5,7 @@ package align
 import (
 	"strings"
 
-	"github.com/Autumn-27/artex/platform"
+	"github.com/Chasingbro/ctftutor/platform"
 )
 
 type FieldStatus string

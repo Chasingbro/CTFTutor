@@ -7,7 +7,7 @@
 # docker compose build。
 #
 # --no-image：快速迭代路径。不建镜像，用 golang:1.26 作底座，宿主机容器内
-# 编译 dist/artex 后挂载进容器（该底座无 node/playwright/nmap，browser MCP
+# 编译 dist/ctftutor 后挂载进容器（该底座无 node/playwright/nmap，browser MCP
 # 与外部工具不可用，只适合改 Go 代码时快速重启）。
 #
 # 用法：
@@ -102,9 +102,9 @@ build_binary() {
 		-v "ctftutor-gocache:/root/.cache/go-build" \
 		-e CGO_ENABLED=0 \
 		"$GO_IMAGE" \
-		go build -tags embedui -trimpath -ldflags "-s -w" -o dist/artex ./cmd/artex
-	[ -f dist/artex ] || c_die "构建失败：dist/artex 不存在"
-	c_ok "构建完成：dist/artex（$(du -h dist/artex | cut -f1)）"
+		go build -tags embedui -trimpath -ldflags "-s -w" -o dist/ctftutor ./cmd/ctftutor
+	[ -f dist/ctftutor ] || c_die "构建失败：dist/ctftutor 不存在"
+	c_ok "构建完成：dist/ctftutor（$(du -h dist/ctftutor | cut -f1)）"
 }
 
 # 自建镜像：不存在就构建。基础镜像需先经 docker.1ms.run 预拉重 tag（见 Dockerfile 头部）。
@@ -143,7 +143,7 @@ start_pg() {
 	c_die "数据库 60 秒内未就绪，查看：docker logs $PG"
 }
 
-# 用仓库自带的 start.sh 作入口：它负责把 SIGTERM 转发给 artex（否则 docker stop
+# 用仓库自带的 start.sh 作入口：它负责把 SIGTERM 转发给 ctftutor（否则 docker stop
 # 只能等 10 秒后 SIGKILL 硬杀）并在进程崩溃后退避重启。直接跑二进制两者都会失效。
 start_app() {
 	mkdir -p "$DATA_DIR"
@@ -165,19 +165,19 @@ start_app() {
 	fi
 
 	if ! docker ps -a --format '{{.Names}}' | grep -qx "$APP"; then
-		port_free "$HTTP_PORT" || c_die "端口 $HTTP_PORT 已被占用（可能是另一个 ARTEX 部署），请用 --port 换端口。"
+		port_free "$HTTP_PORT" || c_die "端口 $HTTP_PORT 已被占用（可能是另一个 CTFTutor 部署），请用 --port 换端口。"
 		c_info "启动服务容器 $APP（宿主端口 $HTTP_PORT，底座 $want_image）"
 		# -proxy 传空串：容器内不额外监听流量录制代理端口。需要录制 web 题流量时，
 		# 改成 -proxy 0.0.0.0:8788 并额外 -p 127.0.0.1:9788:8788。
 		if [ "$NO_IMAGE" = "1" ]; then
 			docker run -d --name "$APP" --network "$NET" \
 				-p "$HTTP_PORT:8787" \
-				-v "$ROOT/dist/artex:/app/artex:ro" \
+				-v "$ROOT/dist/ctftutor:/app/ctftutor:ro" \
 				-v "$ROOT/start.sh:/app/start.sh:ro" \
 				-v "$DATA_DIR:/app/data" \
 				-v "$ROOT/skills:/app/skills:ro" \
 				-w /app \
-				-e ARTEX_PG_DSN="postgres://$PG_USER:$PG_PASS@$PG:5432/$PG_DB?sslmode=disable" \
+				-e CTF_PG_DSN="postgres://$PG_USER:$PG_PASS@$PG:5432/$PG_DB?sslmode=disable" \
 				--entrypoint sh "$GO_IMAGE" \
 				-c 'chmod +x /app/start.sh 2>/dev/null; cd /app && exec ./start.sh -addr :8787 -data /app/data -proxy ""' >/dev/null
 		else
@@ -185,7 +185,7 @@ start_app() {
 				-p "$HTTP_PORT:8787" \
 				-v "$DATA_DIR:/app/data" \
 				-v "$ROOT/skills:/app/skills:ro" \
-				-e ARTEX_PG_DSN="postgres://$PG_USER:$PG_PASS@$PG:5432/$PG_DB?sslmode=disable" \
+				-e CTF_PG_DSN="postgres://$PG_USER:$PG_PASS@$PG:5432/$PG_DB?sslmode=disable" \
 				"$APP_IMAGE" \
 				-addr :8787 -data /app/data -proxy "" >/dev/null
 		fi
@@ -277,7 +277,7 @@ case "$CMD" in
 			ensure_network
 			build_binary
 			if [ "$CMD" = "build-only" ]; then
-				c_ok "仅构建完成：dist/artex"
+				c_ok "仅构建完成：dist/ctftutor"
 				exit 0
 			fi
 		else

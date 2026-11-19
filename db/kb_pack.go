@@ -76,11 +76,11 @@ type KBPackNode struct {
 
 // KBPackDetail 是审阅/阅读页需要的聚合。
 type KBPackDetail struct {
-	Pack      KBPack      `json:"pack"`
-	Steps     []KBStep    `json:"steps"`
-	Nodes     []KBNode    `json:"nodes"`
+	Pack      KBPack       `json:"pack"`
+	Steps     []KBStep     `json:"steps"`
+	Nodes     []KBNode     `json:"nodes"`
 	PackNodes []KBPackNode `json:"pack_nodes"`
-	Edges     []KBEdge    `json:"edges"`
+	Edges     []KBEdge     `json:"edges"`
 }
 
 // KBStepInput 是提取产物写入步骤的输入。
@@ -602,7 +602,7 @@ LIMIT $2`, nodeID, limit)
 
 // ListPublishedPacks 返回全部已发布 pack（导出用）。
 func (d *DB) ListPublishedPacks() ([]KBPack, error) {
-	rows, err := d.Query(`SELECT `+kbPackCols+` FROM kb_packs WHERE status='published' ORDER BY task_id, version DESC`)
+	rows, err := d.Query(`SELECT ` + kbPackCols + ` FROM kb_packs WHERE status='published' ORDER BY task_id, version DESC`)
 	if err != nil {
 		return nil, err
 	}

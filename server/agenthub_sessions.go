@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/agenthub"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/platform/gateway"
+	"github.com/Chasingbro/ctftutor/agenthub"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform/gateway"
 )
 
 // ---------- 会话 API（P1） ----------

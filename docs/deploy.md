@@ -97,12 +97,12 @@ docker compose build && docker compose up -d
 ./scripts/start.sh                 # 确保镜像存在 + 前台启动，默认 http://127.0.0.1:9787
 ./scripts/start.sh -d              # 后台启动
 ./scripts/start.sh -d --port 9887  # 换 HTTP 端口（默认 9787 被占用时）
-./scripts/start.sh --no-image      # 不建镜像：容器内编译 dist/artex 挂载运行（快速迭代，无工具链）
+./scripts/start.sh --no-image      # 不建镜像：容器内编译 dist/ctftutor 挂载运行（快速迭代，无工具链）
 ./scripts/start.sh status          # 看容器状态与实际访问地址
 ./scripts/start.sh logs            # 跟随日志
 ./scripts/start.sh stop            # 停止，数据保留（再 start 即恢复）
 ./scripts/start.sh clean           # 销毁容器 + 数据库卷 + data/（会丢账号与题库）
-./scripts/start.sh build-only      # 只构建（默认镜像；--no-image 时产 dist/artex），不启动
+./scripts/start.sh build-only      # 只构建（默认镜像；--no-image 时产 dist/ctftutor），不启动
 ```
 
 首次启动后访问 `/setup` 设置管理员用户名与密码；之后 `/login` 用该账号登录。PG 默认映射到宿主机

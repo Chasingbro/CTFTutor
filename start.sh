@@ -3,10 +3,10 @@
 #
 # 用法：
 #   ./start.sh                       前台运行（Ctrl-C 停止）
-#   nohup ./start.sh >artex.log 2>&1 &   后台常驻
-#   ./start.sh -addr :9000           额外参数原样透传给 artex
+#   nohup ./start.sh >ctftutor.log 2>&1 &   后台常驻
+#   ./start.sh -addr :9000           额外参数原样透传给 ctftutor
 #
-# 它只做两件事：把 artex 跑起来，进程退出后按退出码决定要不要再拉起。
+# 它只做两件事：把 ctftutor 跑起来，进程退出后按退出码决定要不要再拉起。
 #
 #   0      用户正常停止        → 退出循环
 #   其他   崩溃                → 退避后重跑（1→2→4…最多 60 秒）
@@ -17,18 +17,18 @@ set -u
 
 cd "$(dirname "$0")" || exit 1
 
-BIN=./artex
-[ -x "$BIN" ] || { echo "[artex] 找不到可执行文件 $BIN" >&2; exit 1; }
+BIN=./ctftutor
+[ -x "$BIN" ] || { echo "[ctftutor] 找不到可执行文件 $BIN" >&2; exit 1; }
 
 MAX_DELAY=60
 
 child=0
 stopping=0
 
-# 转发停止信号给 artex 本体。
+# 转发停止信号给 ctftutor 本体。
 #
 # Docker 下这是必需的：docker stop 只把 SIGTERM 发给 PID 1（也就是本脚本），
-# 不会发给子进程。不转发的话 artex 收不到信号、做不了优雅关闭，10 秒后被 SIGKILL
+# 不会发给子进程。不转发的话 ctftutor 收不到信号、做不了优雅关闭，10 秒后被 SIGKILL
 # 硬杀，正在跑的任务直接断在半路。
 forward() {
 	stopping=1
@@ -54,17 +54,17 @@ while :; do
 	child=0
 
 	if [ "$stopping" -eq 1 ]; then
-		echo "[artex] 已停止"
+		echo "[ctftutor] 已停止"
 		exit 0
 	fi
 
 	case "$code" in
 		0)
-			echo "[artex] 正常退出"
+			echo "[ctftutor] 正常退出"
 			exit 0
 			;;
 		*)
-			echo "[artex] 异常退出 (code=$code)，${delay}s 后重启" >&2
+			echo "[ctftutor] 异常退出 (code=$code)，${delay}s 后重启" >&2
 			sleep "$delay"
 			delay=$((delay * 2))
 			[ "$delay" -gt "$MAX_DELAY" ] && delay=$MAX_DELAY

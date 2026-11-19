@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/platform/ctf2"
+	"github.com/Chasingbro/ctftutor/platform/ctf2"
 )
 
 type fakeRec struct{ runs []RunRecord }

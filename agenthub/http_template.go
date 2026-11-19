@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/platform/tpl"
+	"github.com/Chasingbro/ctftutor/platform/tpl"
 )
 
 // KindHTTPTemplate 是规则适配：任意 HTTP 端点用模板声明请求与回复提取，

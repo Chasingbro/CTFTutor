@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // ip 行存的是 Net，投影必须带上它；否则正常登记 IP 靶机的题会全部报「不在授权范围」。

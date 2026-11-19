@@ -41,12 +41,12 @@ type ChallengeCard struct {
 // Checkpoint 是题目的一步可判定进度（计划书 §5.3）。以 fact 节点 +
 // payload.checkpoint_id 落在探索图里，这里只存定义本身。
 type Checkpoint struct {
-	ID     string          `json:"id"`
-	Title  string          `json:"title"`
-	Weight float64         `json:"weight"`
-	Concept string         `json:"concept,omitempty"`
-	Probe  json.RawMessage `json:"probe"`
-	Order  int             `json:"order,omitempty"`
+	ID      string          `json:"id"`
+	Title   string          `json:"title"`
+	Weight  float64         `json:"weight"`
+	Concept string          `json:"concept,omitempty"`
+	Probe   json.RawMessage `json:"probe"`
+	Order   int             `json:"order,omitempty"`
 }
 
 // ChallengeFile 是题目附件元数据（计划书 §7.2）。实体在磁盘上，DB 只存

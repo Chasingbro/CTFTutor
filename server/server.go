@@ -19,18 +19,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/llmpool"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/artex/platform/credential"
-	platformgateway "github.com/Autumn-27/artex/platform/gateway"
-	"github.com/Autumn-27/artex/report"
-	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/Chasingbro/ctftutor/agent"
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/intercept"
+	"github.com/Chasingbro/ctftutor/llmpool"
+	"github.com/Chasingbro/ctftutor/llmrec"
+	"github.com/Chasingbro/ctftutor/platform/credential"
+	platformgateway "github.com/Chasingbro/ctftutor/platform/gateway"
+	"github.com/Chasingbro/ctftutor/report"
+	"github.com/Chasingbro/ctftutor/traffic"
 )
 
 // BuildVersion is the backend application version, injected from cmd/artex at
@@ -38,7 +38,7 @@ import (
 // Defaults to "dev" for local builds. Exposed to the frontend via GET /api/health.
 var BuildVersion = "dev"
 
-// Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
+// Server exposes the CTFTutor backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
 	m      *Manager
@@ -993,7 +993,7 @@ func (s *Server) Handler() http.Handler {
 // --- handlers ---
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"ok": true, "service": "artex", "version": BuildVersion})
+	writeJSON(w, 200, map[string]any{"ok": true, "service": "ctftutor", "version": BuildVersion})
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
@@ -4207,21 +4207,21 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 }
 
 // mcpBaseURL 返回 CLI 智能体连回本机 MCP 端点的基址（不含 /mcp）。
-// ARTEX_MCP_BASE_URL 显式覆盖；否则把监听地址归一成客户端可达的回环地址
+// CTF_MCP_BASE_URL 显式覆盖；否则把监听地址归一成客户端可达的回环地址
 // （通配监听 0.0.0.0/[::] 不能直接给客户端用）。
 func (s *Server) mcpBaseURL() string {
 	// 覆盖值只接受回环地址：CLI 子进程会把会话令牌发给这个地址，
 	// 误配/注入成外部 host 等于把令牌送出去。
-	if v := strings.TrimSpace(os.Getenv("ARTEX_MCP_BASE_URL")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CTF_MCP_BASE_URL")); v != "" {
 		if u, err := url.Parse(strings.TrimRight(v, "/")); err == nil {
 			switch u.Hostname() {
 			case "127.0.0.1", "localhost", "::1":
 				return strings.TrimRight(v, "/")
 			}
 		}
-		log.Printf("[agenthub] ARTEX_MCP_BASE_URL 不是回环地址，已忽略")
+		log.Printf("[agenthub] CTF_MCP_BASE_URL 不是回环地址，已忽略")
 	}
-	addr := strings.TrimSpace(os.Getenv("ARTEX_HTTP_ADDR"))
+	addr := strings.TrimSpace(os.Getenv("CTF_HTTP_ADDR"))
 	if addr == "" {
 		return "http://127.0.0.1:8787"
 	}

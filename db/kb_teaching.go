@@ -16,13 +16,13 @@ type KBTeachingExample struct {
 
 // KBTeaching 是 kb_nodes.teaching 的结构（计划书 §6.3 / §6.8）。
 type KBTeaching struct {
-	Definition string             `json:"definition"`
-	Recognition []string          `json:"recognition"`
-	Procedure  []string           `json:"procedure"`
-	Tools      []string           `json:"tools"`
-	Pitfalls   []string           `json:"pitfalls"`
-	Examples   []KBTeachingExample `json:"examples"`
-	Confidence float64            `json:"confidence,omitempty"`
+	Definition  string              `json:"definition"`
+	Recognition []string            `json:"recognition"`
+	Procedure   []string            `json:"procedure"`
+	Tools       []string            `json:"tools"`
+	Pitfalls    []string            `json:"pitfalls"`
+	Examples    []KBTeachingExample `json:"examples"`
+	Confidence  float64             `json:"confidence,omitempty"`
 }
 
 // ParseKBTeaching 解析 teaching JSON；非法 JSON 返回空结构。

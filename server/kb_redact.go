@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // kbFlagRe 兜底识别常见赛题 flag 形态；卡片的 FlagRegex 优先。
@@ -19,9 +19,9 @@ var kbSecretAssignRe = regexp.MustCompile(`(?i)\b(authorization|proxy-authorizat
 // kbRedactor 对进入 LLM、落库、导出三个环节的文本做同构脱敏。
 // 只替换秘密值，保留命令结构与 payload 形态。
 type kbRedactor struct {
-	flagRes     []*regexp.Regexp
-	targets     []string
-	verified    string
+	flagRes  []*regexp.Regexp
+	targets  []string
+	verified string
 }
 
 func newKBRedactor(card db.ChallengeCard) *kbRedactor {

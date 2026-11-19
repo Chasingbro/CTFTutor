@@ -365,6 +365,23 @@ docker compose build && docker compose up -d
 
 **验收**：`grep -rniE "artex" --exclude-dir={upstream,.git,node_modules,.superpowers,data,dist,evidence,screenshots,obsidian-note,CHANGELOG.md} .` 的残留逐条确认属于以下三类之一：① 数据面标识（PG 库名/用户名/卷名、`artex_test`）② AGPL 署名与 LICENSE ③ `third_party/norma` 的来源记录与历史层文档。
 
+> **P2 执行记录（2026-11-19）**：L1–L4 全部完成，另按用户授权重做图标。关键事实：
+>
+> - **L1**：module path → `github.com/Chasingbro/ctftutor`（395 个 .go 文件 import 改写，改后 gofmt 重排了 134 个文件的导入组以恢复字典序）；`cmd/artex` → `cmd/ctftutor`；二进制与产物名全链路改名（Dockerfile、start.sh/start.bat、scripts/start.sh、dev.sh、build.sh、.air.toml、.gitignore）。
+> - **L2**：实际 29 个 `ARTEX_*` → `CTF_*`（比计划估计的 19 个多，额外含 `CTF_OUTPUT`/`CTF_OUTPUT_DIR`/`CTF_SKIP_FRONTEND`/`CTF_SKIP_NPM_CI`/`CTF_BUILD_VERSION`/`CTF_HTTP_ADDR`/`CTF_MCP_BASE_URL`/`CTF_RESET_NEWPASS`/`CTF_PLATFORM_ADAPTERS_ENABLED`/`CTF_PLATFORM_ALLOW_LOCAL_BASE`）。硬切无兼容；本地 `.env`/`config.json` 若用了旧名需手工改。
+> - **L3**：前端 20 个文件 41 处处理完毕；页面标题/描述改为「CTFTutor — CTF 解题与教学平台」。后端品牌字样同步：启动 banner、健康检查 `service` 字段改 `ctftutor`、guard 拦截提示、通知测试文案、reset-password.sh。
+> - **图标（新增范围）**：手写 SVG 标记——圆角徽章 + 终端提示符 `>_`（紫渐变），侧栏/登录页用内联 `BrandMark` 组件（登录页 mono 白描版），`web/src/app/icon.svg` 作站点图标；删除旧 `logo.png`/`logo.svg`/`favicon.ico`/`icon.png`。
+> - **数据面例外（刻意保留）**：默认登录用户名与 `db.LegacyAdminUsername` 保持 `ARTEX`（用户拍板，避免数据迁移）；`artex_token`（cookie/localStorage）、localStorage 偏好键（`artex_*`）、PG 库名/用户名 `artex`、测试库 `artex_test` 均不改。
+> - **历史层不追改**：`CHANGELOG.md`、`changelog/`、`docs/plans/`（除本计划外）、`docs/checkpoints/`、`docs/research/`、`plans/`、`tasks/`、`feedback/` 中的旧名保留原文。
+>
+> 验收证据：
+>
+> - `go build` / `go vet`（排除运行期 `data/` 的 29 个包）绿；`gofmt -l` 清零；`go test` 9 组包全过（server 197.5s，config/notify/platform×8/evidence/guard/intercept/cmd；独立库 `ctftutor_p2_test`，跑完即删）。
+> - `grep ARTEX_` 在代码、脚本、compose、示例与当前态文档中归零；`grep -i artex` 残留逐条归类，全部落在数据面例外或历史层。
+> - 前端 `tsc --noEmit` 0 错；`NEXT_EXPORT=1 next build` 成功（40 页，输出 `icon.svg`）；biome 无新增违规（既有的整文件格式红基线与 `SidebarSupportCard` 未用告警属存量）。
+> - `dev.sh`（`CTF_DEV_*` 换端口段）起栈成功：`/api/health` 返回 `service=ctftutor`，前端 307 → `/login`。
+> - 镜像 `ctftutor:p2-verify` 7.42GB 构建成功；`docker compose`（独立 project + 端口 override，避开验收栈）`up -d` 后健康检查 200；Playwright 真实浏览器核对登录页/题库页/系统设置页：标题为「CTFTutor — CTF 解题与教学平台」，侧栏与登录页均显示新 `>_` 标记，品牌文案全换、无旧品牌残留。
+
 ---
 
 ## 7. P3：文档与契约收口

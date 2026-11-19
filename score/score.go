@@ -19,8 +19,8 @@ type Weights struct {
 
 // 权重档位（计划书 §7.4，沿用路线图的调整区间）。
 var (
-	WeightsBeginner = Weights{C: 0.50, E: 0.10, H: 0.40} // 入门
-	WeightsDefault  = Weights{C: 0.60, E: 0.20, H: 0.20} // 默认
+	WeightsBeginner    = Weights{C: 0.50, E: 0.10, H: 0.40} // 入门
+	WeightsDefault     = Weights{C: 0.60, E: 0.20, H: 0.20} // 默认
 	WeightsCompetition = Weights{C: 0.55, E: 0.35, H: 0.10} // 备赛
 )
 
@@ -54,15 +54,15 @@ type Input struct {
 
 // Breakdown 是 CCI 的中间量，展示与复盘都需要逐项可见。
 type Breakdown struct {
-	CCI       float64 `json:"cci"`
-	C         float64 `json:"c"`
-	E         float64 `json:"e"`
-	H         float64 `json:"h"`
-	HintsUsed int     `json:"hints_used"`
-	HintBudget int    `json:"hint_budget"`
-	Steps     int     `json:"steps"`
-	ShortestPath int  `json:"shortest_path"`
-	Capped    bool    `json:"capped"`
+	CCI          float64 `json:"cci"`
+	C            float64 `json:"c"`
+	E            float64 `json:"e"`
+	H            float64 `json:"h"`
+	HintsUsed    int     `json:"hints_used"`
+	HintBudget   int     `json:"hint_budget"`
+	Steps        int     `json:"steps"`
+	ShortestPath int     `json:"shortest_path"`
+	Capped       bool    `json:"capped"`
 }
 
 // hintCapCCI 是提示相关的总分上限（计划书 §6.2）。

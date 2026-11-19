@@ -44,7 +44,7 @@ cd ..
 
 ## 配置
 
-- 数据库：`config.json` 的 `database` 段，或用环境变量 `ARTEX_PG_DSN` 覆盖；模板见 `config.example.json`。
+- 数据库：`config.json` 的 `database` 段，或用环境变量 `CTF_PG_DSN` 覆盖；模板见 `config.example.json`。
 - LLM：设置 `ANTHROPIC_API_KEY` 或 `OPENAI_API_KEY`，也可在「系统 → LLM」页面配置。
 - `config.json`、`jwt.key`、`.env` 属于本地凭据，不提交。
 
@@ -80,7 +80,7 @@ node web/node_modules/typescript/bin/tsc --project web/tsconfig.json --noEmit --
 ```
 
 先确认前端依赖已安装；缺本地 TypeScript CLI 时记 blocked，不自动安装。
-Go/数据库测试按 [逐包 JSON 验证步骤](docs/architecture.md#验证命令) 执行：私下配置 `ARTEX_PG_DSN` 指向独立 test/e2e 库，禁止连开发库或启用开发库强制放行；逐包 `-json -count=1`，记录真实退出码与 PASS/FAIL/SKIP。不可达或全 SKIP 不算通过，不用管道截断掩盖失败。
+Go/数据库测试按 [逐包 JSON 验证步骤](docs/architecture.md#验证命令) 执行：私下配置 `CTF_PG_DSN` 指向独立 test/e2e 库，禁止连开发库或启用开发库强制放行；逐包 `-json -count=1`，记录真实退出码与 PASS/FAIL/SKIP。不可达或全 SKIP 不算通过，不用管道截断掩盖失败。
 
 ## 合规边界
 

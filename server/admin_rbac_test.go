@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // newRoleToken 建一个指定角色的真实用户并签发 token。角色以数据库里的用户行为准：

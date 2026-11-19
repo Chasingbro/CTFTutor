@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/platform"
+	"github.com/Chasingbro/ctftutor/platform"
 )
 
 // TestEmbeddedCTFdPresetEndToEnd 用内嵌的 ctfd 预设跑通「列表 → 详情 → 提交 → 附件」，

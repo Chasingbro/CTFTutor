@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/platform/tpl"
+	"github.com/Chasingbro/ctftutor/platform/tpl"
 )
 
 type Spec struct {
@@ -203,7 +203,7 @@ func (s *Spec) Validate() []error {
 	}
 	// base_url 允许暂空（预设留空、用户填实例地址）。这里只查 URL 形态；
 	// 私网/回环是否放行是运行期策略，由 specClientForAdapter 按
-	// ARTEX_PLATFORM_ALLOW_LOCAL_BASE 决定（自托管实例常在内网）。
+	// CTF_PLATFORM_ALLOW_LOCAL_BASE 决定（自托管实例常在内网）。
 	if strings.TrimSpace(s.BaseURL) != "" {
 		if err := validateBaseURLShape(s.BaseURL); err != nil {
 			add("base_url: %v", err)

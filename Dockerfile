@@ -29,7 +29,7 @@ COPY . .
 COPY --from=web-builder /src/web/out server/webui/dist
 ARG VER=dev
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embedui -trimpath \
-      -ldflags "-s -w -buildid= -X main.version=${VER}" -o /out/ctftutor ./cmd/artex
+      -ldflags "-s -w -buildid= -X main.version=${VER}" -o /out/ctftutor ./cmd/ctftutor
 
 # ---------- 运行时 ----------
 FROM python:3.12-slim-bookworm AS runtime
@@ -117,12 +117,12 @@ RUN curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /
 #     与 playwright@1.65.1 自带的 chromium-1255 不同版；按 MCP 自身版本补装。
 RUN npx -y @playwright/mcp install-browser chrome-for-testing
 
-# 8-9. 二进制与守护脚本（P0 阶段二进制名仍叫 artex，P2 才改名）。
-#    start.sh 负责退出后按退出码重新拉起，并把 SIGTERM 转发给 artex。
+# 8-9. 二进制与守护脚本（P0 阶段二进制名改为 ctftutor）。
+#    start.sh 负责退出后按退出码重新拉起，并把 SIGTERM 转发给 ctftutor。
 WORKDIR /app
-COPY --from=go-builder /out/ctftutor /app/artex
+COPY --from=go-builder /out/ctftutor /app/ctftutor
 COPY start.sh /app/start.sh
-RUN chmod +x /app/artex /app/start.sh
+RUN chmod +x /app/ctftutor /app/start.sh
 COPY skills/ /app/skills/
 
 # 10. data/（SQLite + jwt.key）持久化点
