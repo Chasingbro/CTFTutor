@@ -636,6 +636,56 @@ func TestCLIExitCheckpointCompletion(t *testing.T) {
 	}
 }
 
+// 真实 2.1.326 的工具驱动回合只有 thinking + tool_use（text 块缺席）：
+// 落库正文必须回退为 thinking，而不是留下空的 assistant 回合。
+func TestCLIStreamThinkingFallbackPersists(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	id := createTestCLISession(t, s)
+	reader, writer := io.Pipe()
+	finished := make(chan struct{})
+	go func() {
+		s.readCLIStream(id, reader)
+		close(finished)
+	}()
+	defer func() {
+		_ = writer.Close()
+		<-finished
+	}()
+	for _, line := range []string{
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"先读题面再调工具"}]},"session_id":"s1"}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]},"session_id":"s1"}`,
+		`{"type":"result","subtype":"success","result":""}`,
+	} {
+		if _, err := fmt.Fprintln(writer, line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		turns, err := s.m.pg.ListAgentTurns(id, 0, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, turn := range turns {
+			if turn.Content != "先读题面再调工具" {
+				continue
+			}
+			found = true
+			var events []agenthub.ToolEvent
+			_ = json.Unmarshal(turn.ToolEvents, &events)
+			if len(events) != 1 || events[0].Name != "Bash" {
+				t.Fatalf("工具事件=%+v", events)
+			}
+		}
+		if found {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("thinking 回退的 assistant 正文未落库")
+}
+
 func TestCLIStreamPublishesBeforeExit(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	id := createTestCLISession(t, s)

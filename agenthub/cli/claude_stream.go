@@ -42,10 +42,11 @@ type claudeStreamLine struct {
 	// 以整条 assistant 消息给出，而不是 stream_event 增量。
 	Message struct {
 		Content []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text"`
-			Name  string          `json:"name"`
-			Input json.RawMessage `json:"input"`
+			Type     string          `json:"type"`
+			Text     string          `json:"text"`
+			Thinking string          `json:"thinking"`
+			Name     string          `json:"name"`
+			Input    json.RawMessage `json:"input"`
 		} `json:"content"`
 	} `json:"message"`
 }
@@ -69,6 +70,12 @@ func ParseClaudeLine(line []byte) (ClaudeEvent, bool, error) {
 			case "text":
 				if blk.Text != "" {
 					blocks = append(blocks, ClaudeEvent{Type: "text", Text: blk.Text})
+				}
+			case "thinking":
+				// 真实 2.1.326 在工具驱动回合常只发 thinking + tool_use；
+				// thinking 单独聚合，由 TurnAccumulator 在无 text 时回退为正文。
+				if blk.Thinking != "" {
+					blocks = append(blocks, ClaudeEvent{Type: "thinking", Text: blk.Thinking})
 				}
 			case "tool_use":
 				if blk.Name != "" {
@@ -113,10 +120,11 @@ type TurnRecord struct {
 
 // TurnAccumulator 把一行行事件聚合成回合记录；Flush 后重置。
 type TurnAccumulator struct {
-	text   strings.Builder
-	tools  []agenthub.ToolEvent
-	result string
-	isErr  bool
+	text     strings.Builder
+	thinking strings.Builder
+	tools    []agenthub.ToolEvent
+	result   string
+	isErr    bool
 }
 
 func (a *TurnAccumulator) Feed(ev ClaudeEvent) {
@@ -127,6 +135,8 @@ func (a *TurnAccumulator) Feed(ev ClaudeEvent) {
 		}
 	case "text":
 		a.text.WriteString(ev.Text)
+	case "thinking":
+		a.thinking.WriteString(ev.Text)
 	case "tool":
 		a.tools = append(a.tools, agenthub.ToolEvent{Name: ev.ToolName, Input: ev.ToolInput})
 	case "result":
@@ -135,10 +145,13 @@ func (a *TurnAccumulator) Feed(ev ClaudeEvent) {
 	}
 }
 
-// Flush 返回本轮记录：有文本或工具事件即产出 assistant 记录；
-// 纯 result 错误在 Unerrored 为 false 时由调用方决定是否落一条 error 回合。
+// Flush 返回本轮记录：正文优先用 text；没有 text 时回退 thinking（真实工具
+// 驱动回合常见只有 thinking+tool_use），避免 assistant 回合正文为空。
 func (a *TurnAccumulator) Flush() []TurnRecord {
 	content := a.text.String()
+	if content == "" {
+		content = a.thinking.String()
+	}
 	if content == "" && len(a.tools) == 0 {
 		a.Reset()
 		return nil
@@ -154,6 +167,7 @@ func (a *TurnAccumulator) ResultIsError() bool { return a.isErr }
 // Reset 清空累计状态。
 func (a *TurnAccumulator) Reset() {
 	a.text.Reset()
+	a.thinking.Reset()
 	a.tools = nil
 	a.result = ""
 	a.isErr = false

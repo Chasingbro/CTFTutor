@@ -38,6 +38,7 @@ type piMessage struct {
 type piContentBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
 	Name      string          `json:"name"`
 	ToolName  string          `json:"toolName"`
 	Input     json.RawMessage `json:"input"`
@@ -102,11 +103,15 @@ func piContent(raw json.RawMessage) (string, []agenthub.ToolEvent) {
 		return "", nil
 	}
 	var b strings.Builder
+	var think strings.Builder
 	tools := []agenthub.ToolEvent{}
 	for _, blk := range blocks {
 		switch blk.Type {
 		case "text":
 			b.WriteString(blk.Text)
+		case "thinking":
+			// 工具驱动回合常只有 thinking + toolCall；无 text 时回退为正文。
+			think.WriteString(blk.Thinking)
 		case "toolCall", "tool_call", "tool_use":
 			name := blk.Name
 			if name == "" {
@@ -122,7 +127,11 @@ func piContent(raw json.RawMessage) (string, []agenthub.ToolEvent) {
 			tools = append(tools, agenthub.ToolEvent{Name: name, Input: string(input)})
 		}
 	}
-	return b.String(), tools
+	text := b.String()
+	if text == "" {
+		text = think.String()
+	}
+	return text, tools
 }
 
 // PiCollector 聚合一次 pi 输出的助手消息与工具事件。

@@ -82,3 +82,22 @@ func TestPiCollectorMergesToolsAndTracksSettled(t *testing.T) {
 		t.Fatalf("settled=%v aborted=%v", settled, aborted)
 	}
 }
+
+// pi 1.5.2 的 thinking 块形态为 {"type":"thinking","thinking":"..."}；
+// 无 text 时正文回退 thinking，有 text 时 text 优先。
+func TestPiThinkingFallback(t *testing.T) {
+	t.Run("thinking with tool call", func(t *testing.T) {
+		line := `{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"先看任务"},{"type":"toolCall","toolName":"bash","arguments":{"command":"ls"}}]}}`
+		ev, ok := ParsePiLine([]byte(line))
+		if !ok || ev.Text != "先看任务" || len(ev.Tools) != 1 {
+			t.Fatalf("ev=%+v ok=%v", ev, ok)
+		}
+	})
+	t.Run("text wins", func(t *testing.T) {
+		line := `{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"内部推理"},{"type":"text","text":"最终答复"}]}}`
+		ev, ok := ParsePiLine([]byte(line))
+		if !ok || ev.Text != "最终答复" {
+			t.Fatalf("ev=%+v ok=%v", ev, ok)
+		}
+	})
+}
