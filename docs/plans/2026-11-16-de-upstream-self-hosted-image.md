@@ -399,6 +399,17 @@ docker compose build && docker compose up -d
 
 收尾跑 doc-keeper lint：`node "$HOME/.agents/skills/doc-keeper/scripts/lint_docs.mjs" --root .`，新增错误不算完成。
 
+> **P3 执行记录（2026-11-19）**：
+>
+> - `AGENTS.md`：「常用命令」补 `docker compose build && up -d` 的验收路径；「启动入口」理由与「已知约束」已在 P1 改毕；「与上游的关系」改为「已完全脱钩：无镜像、无发布、无构建期网络依赖，norma 固化为 `third_party/`」。为守住 8KB 预算（实测 8185B），同步压缩了目录结构/常用命令里的重复表述。
+> - `docs/deploy.md`：P0 已含自建镜像流程（基础镜像预拉 → `.env` → `docker compose build` → `up -d` → 排障表）；本轮新增「镜像备份与迁移」（`docker save`/`docker load`，并注明镜像不含 `data/` 与数据库导出）。
+> - `README.md`：已无「部署源失效」表述，快速开始即指向 `scripts/start.sh` 与部署手册（P0 已改，本轮复核通过）。
+> - `docs/index.md`：本计划状态改为「P0–P3 已落地」；platform-adapter 两行此前已存在，无需修正。
+> - `skills/ctf-rev/SKILL.md`：IDA 行改为「Ghidra / rizin 为主（IDA 仅宿主机人工使用，镜像内不提供）」。
+> - `CHANGELOG.md`：追加 P3 条目；`.context/PROJECT_STATE.md` 已刷新待提交（与并行会话共用工作树，按单写者约定随其下一笔提交落盘）。
+> - 文档门禁：`node scripts/check-docs.mjs` PASS（errors=0）；doc-keeper `lint_docs.mjs` 0 error 0 warning。
+> - **P3-T5 部分完成**：创建 tag `deupstream-p3`；**镜像 tar 备份本轮未做**——本机 D: 盘仅剩约 1.8GB，无法容纳 7.42GB 镜像导出，待用户指定落盘位置（C: 尚有约 51GB 可用）后执行 `docker save ctftutor:local | gzip > <路径>`。
+
 ---
 
 ## 8. 合理性评估

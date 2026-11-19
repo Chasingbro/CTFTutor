@@ -15,7 +15,7 @@ description: CTF Reverse 赛道解题 playbook。遇到需要逆推校验逻辑�
 
 | 类型 | 工具 |
 |---|---|
-| C / C++ ELF | IDA / Ghidra / rizin 反编译主函数与校验函数 |
+| C / C++ ELF | Ghidra / rizin 反编译主函数与校验函数（IDA 仅宿主机人工使用，镜像内不提供） |
 | Python pyc | `uncompyle6` / `decompyle3`；高版本用 `pycdc` |
 | Go 二进制 | 先找 `main.main`；符号通常保留 |
 | Java / jar | `jadx` 反编译 |

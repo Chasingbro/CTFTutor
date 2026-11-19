@@ -88,6 +88,18 @@ docker compose build && docker compose up -d
 工具层在前、二进制在后的分层顺序保证改代码只重跑末几层。
 `docker compose up -d` 检测到镜像 ID 变化会自动重建容器。
 
+## 镜像备份与迁移
+
+自建镜像没有远程 registry，离线备份/迁移用 `docker save` / `docker load`：
+
+```bash
+docker save ctftutor:local | gzip > ctftutor-image.tar.gz   # tag 随镜像一起保存
+docker load < ctftutor-image.tar.gz                        # 目标机恢复同名 tag
+```
+
+镜像 tar 只含程序与工具链，不含业务数据：迁移或回滚时另带 `data/`（含 `jwt.key`）
+与数据库导出（`docker exec ctftutor-postgres pg_dump -U artex artex | gzip > pg.sql.gz`）。
+
 ## 一键脚本 `scripts/start.sh`
 
 `scripts/start.sh` 把镜像构建、PG 启动、健康检查封装起来，用于**验收与演示**。
