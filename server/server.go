@@ -83,6 +83,10 @@ type Server struct {
 	cliSupMu  sync.Mutex
 	cliSupVal *cliSupervisor
 
+	// evalSpawnLocks 按批次串行化「取消」与「启动尝试」：取消提交后不得再拉起
+	// 新进程，已拉起的必须进入取消清单（KTD6）。
+	evalSpawnLocks keyedMutex
+
 	// instanceID 标识本次服务进程；运行租约以它为 owner，重启后旧租约不再续，
 	// 过期即被清扫为 interrupted（不会自动复活执行）。
 	instanceID string
@@ -201,12 +205,30 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		agentTokens: map[string]agentTokenEntry{}}
 	s.initSideQuestions()
 	go s.evaluationLoop()
-	// 启动即回收上一实例遗留的过期租约：执行不会自动复活，只会显示 interrupted。
+	// 服务关闭：停掉所有在跑的 CLI 进程树，否则停栈后仍有监听/写入。
+	go s.stopCLIOnShutdown()
+	// 启动即回收上一实例遗留的凭据副本与运行租约：执行不会自动复活，只会显示
+	// interrupted——包括旧实例尚未过期的租约，避免两个实例同时调度同一批次。
+	if n, err := purgeStaleCLISecrets(dataDir); err != nil {
+		log.Printf("[agenthub] 清理遗留临时凭据副本失败: %v", err)
+	} else if n > 0 {
+		log.Printf("[agenthub] 已清理 %d 个遗留临时凭据副本", n)
+	}
 	if m.pg != nil {
+		if ids, err := m.pg.InterruptForeignEvaluationBatches(s.instanceID); err != nil {
+			log.Printf("[evaluation] 回收其它实例的批次租约失败: %v", err)
+		} else if len(ids) > 0 {
+			log.Printf("[evaluation] 已将 %d 个由其它实例调度的批次置为 interrupted: %v", len(ids), ids)
+		}
 		if ids, err := m.pg.InterruptExpiredEvaluationBatches(); err != nil {
 			log.Printf("[evaluation] 回收过期批次租约失败: %v", err)
 		} else if len(ids) > 0 {
 			log.Printf("[evaluation] 已将 %d 个调度租约过期的批次置为 interrupted: %v", len(ids), ids)
+		}
+		if ids, err := m.pg.InterruptForeignCLIRuns(s.instanceID); err != nil {
+			log.Printf("[agenthub] 回收其它实例的运行租约失败: %v", err)
+		} else if len(ids) > 0 {
+			log.Printf("[agenthub] 已将 %d 个由其它实例持有的 cli 运行置为 interrupted: %v", len(ids), ids)
 		}
 		if ids, err := m.pg.InterruptExpiredCLIRuns(); err != nil {
 			log.Printf("[agenthub] 回收过期运行租约失败: %v", err)

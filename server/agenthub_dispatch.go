@@ -623,16 +623,23 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 		// 来源目录），不自动继承用户整个 home。缺凭据时 pi 会以错误退出并留下 stderr。
 		if seed := strings.TrimSpace(os.Getenv("CTF_PI_CONFIG_SEED")); seed != "" {
 			if err := seedPiConfig(seed, piDir); err != nil {
+				clearPiSeededConfig(piDir) // 部分复制失败也要回收已写入的副本
 				s.revokeAgentToken(sessID)
 				return err
 			}
 		}
 		_, clean, cerr := writePiMCPConfig(mcpBase, workdir, tok)
 		if cerr != nil {
+			clearPiSeededConfig(piDir)
 			s.revokeAgentToken(sessID)
 			return cerr
 		}
-		cleanup = clean
+		piClean := clean
+		// 退出/取消/重启都不许把登录态副本留在业务卷里（KTD5）：进程收尾时一并删除。
+		cleanup = func() {
+			piClean()
+			clearPiSeededConfig(piDir)
+		}
 		env = append(env, "PI_CODING_AGENT_DIR="+piDir)
 		if !hasArg(argv, "--mode") {
 			argv = append(argv, "--mode", "json")

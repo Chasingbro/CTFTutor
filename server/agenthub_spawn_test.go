@@ -3,10 +3,13 @@ package server
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 func TestCliSupervisorEchoAndCancel(t *testing.T) {
@@ -94,5 +97,133 @@ func TestMCPBaseURLResolution(t *testing.T) {
 				t.Fatalf("mcpBaseURL() = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// 子进程只继承 OS 必需环境：后端数据库口令、模型密钥与 pi 播种来源都不可见；
+// 连接自定义 env 属于显式授权，仍要下发（KTD5 / R1）。
+func TestCliChildEnvExcludesBackendSecrets(t *testing.T) {
+	t.Setenv("CTF_PG_DSN", "postgres://artex:pw@127.0.0.1:5433/ctf_probe_test?sslmode=disable")
+	t.Setenv("CTF_LLM_API_KEY", "secret-llm-key")
+	t.Setenv("ANTHROPIC_API_KEY", "secret-anthropic-key")
+	t.Setenv("OPENAI_API_KEY", "secret-openai-key")
+	t.Setenv("CTF_PI_CONFIG_SEED", "/run/pi-seed")
+	argv := []string{"sh", "-c", "env"}
+	if runtime.GOOS == "windows" {
+		argv = []string{"cmd", "/c", "set"}
+	}
+	sup := newCliSupervisor()
+	out, err := sup.Start(1, SpawnConfig{Argv: argv, Timeout: 30 * time.Second,
+		Env: []string{"CTF_TEST_MARKER=1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(out)
+	text := string(b)
+	for _, blocked := range []string{"CTF_PG_DSN", "secret-llm-key", "secret-anthropic-key",
+		"secret-openai-key", "CTF_PI_CONFIG_SEED"} {
+		if strings.Contains(text, blocked) {
+			t.Fatalf("子进程环境泄漏 %q", blocked)
+		}
+	}
+	if !strings.Contains(text, "CTF_TEST_MARKER=1") {
+		t.Fatal("连接自定义 env 应下发给子进程")
+	}
+	// CLI 启动必需变量必须保留，否则 claude/pi 在 Windows 上直接起不来。
+	needed := "PATH="
+	if runtime.GOOS == "windows" {
+		needed = "USERPROFILE="
+	}
+	if !strings.Contains(strings.ToUpper(text), needed) {
+		t.Fatalf("子进程缺少 OS 必需变量 %s", needed)
+	}
+}
+
+// 启动扫除：上一实例遗留的 pi 登录态与 MCP 令牌副本必须删除，非秘密文件保留。
+func TestPurgeStaleCLISecrets(t *testing.T) {
+	dir := t.TempDir()
+	piDir := filepath.Join(dir, "agent-pi", "sess-1")
+	mcpDir := filepath.Join(dir, "agent-mcp")
+	for _, d := range []string{piDir, mcpDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secrets := []string{
+		filepath.Join(piDir, "auth.json"),
+		filepath.Join(piDir, "settings.json"),
+		filepath.Join(mcpDir, "sess-1.json"),
+	}
+	for _, p := range secrets {
+		if err := os.WriteFile(p, []byte(`{"stub":"placeholder"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep := []string{
+		filepath.Join(piDir, "session.jsonl"),
+		filepath.Join(dir, "agent-mcp", "readme.txt"),
+	}
+	for _, p := range keep {
+		if err := os.WriteFile(p, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := purgeStaleCLISecrets(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != len(secrets) {
+		t.Fatalf("清理数量 = %d，应为 %d", n, len(secrets))
+	}
+	for _, p := range secrets {
+		if _, err := os.Stat(p); err == nil {
+			t.Fatalf("%s 未被清理", filepath.Base(p))
+		}
+	}
+	for _, p := range keep {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s 不应被清理: %v", filepath.Base(p), err)
+		}
+	}
+}
+
+// pi 播种的登录态副本在进程收尾时删除：运行期存在，退出后不残留。
+func TestPiSeedCopyCleanedOnExit(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	seedDir := t.TempDir()
+	for _, name := range []string{"auth.json", "settings.json"} {
+		if err := os.WriteFile(filepath.Join(seedDir, name), []byte(`{"stub":"placeholder"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CTF_PI_CONFIG_SEED", seedDir)
+	const sessID int64 = 424242
+	piDir := filepath.Join(s.dataDir, "agent-pi", "sess-424242")
+	conn := db.AgentConnection{AdapterKind: "pi-cli", Command: writeCLIHelper(t, `time.Sleep(1500 * time.Millisecond)`)}
+	if err := s.startCLIProcess(sessID, conn, "probe", cliRun{SessionID: sessID, Owner: "test-inst", Epoch: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// 播种确实发生：运行期间副本存在。
+	seeded := false
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) && !seeded {
+		if _, err := os.Stat(filepath.Join(piDir, "auth.json")); err == nil {
+			seeded = true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !seeded {
+		t.Fatal("pi 登录态未被播种，用例前提不成立")
+	}
+	for time.Now().Before(deadline) && s.cliSup().Running(sessID) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if s.cliSup().Running(sessID) {
+		t.Fatal("假 CLI 未退出")
+	}
+	for _, name := range []string{"auth.json", "settings.json"} {
+		if _, err := os.Stat(filepath.Join(piDir, name)); err == nil {
+			t.Fatalf("%s 副本在进程退出后仍未清理", name)
+		}
 	}
 }

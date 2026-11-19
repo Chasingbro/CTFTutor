@@ -14,7 +14,10 @@ func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
 
 const DefaultEvaluationLeaseTTL = 2 * time.Minute
 
-var ErrBatchNotRunnable = errors.New("批次当前不可调度")
+var (
+	ErrBatchNotRunnable  = errors.New("批次当前不可调度")
+	ErrAttemptNotRunning = errors.New("尝试已不在运行中")
+)
 
 type EvaluationBatch struct {
 	ID                    int64      `json:"id"`
@@ -140,13 +143,49 @@ func (d *DB) CreateEvaluationBatch(req CreateEvaluationBatchReq) (int64, error) 
 }
 
 // ClaimEvaluationAttempt 原子取一个待运行题项并建一次尝试（跨实例安全）。
-// 返回尝试与题项快照；没有可调度项返回 ErrBatchNotRunnable。
+// 返回尝试与题项快照；批次不可调度（非 pending/running、已过截止、并发已满、
+// 没有待运行题项）返回 ErrBatchNotRunnable。
 func (d *DB) ClaimEvaluationAttempt(batchID int64) (EvaluationAttempt, EvaluationItem, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return EvaluationAttempt{}, EvaluationItem{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	// 先锁批次行：状态、截止与并发上限在同一事务里判定，多个调度者因此串行化，
+	// 不会越过 max_concurrency，也抢不到已截止或已终止的批次。
+	var (
+		batchStatus string
+		maxConc     int
+		open        bool
+	)
+	err = tx.QueryRow(`SELECT status, max_concurrency,
+			(batch_deadline_at IS NULL OR batch_deadline_at > now())
+		FROM evaluation_batches WHERE id=$1 FOR UPDATE`, batchID).
+		Scan(&batchStatus, &maxConc, &open)
+	if errors.Is(err, sql.ErrNoRows) {
+		return EvaluationAttempt{}, EvaluationItem{}, ErrBatchNotRunnable
+	}
+	if err != nil {
+		return EvaluationAttempt{}, EvaluationItem{}, err
+	}
+	if batchStatus != "pending" && batchStatus != "running" {
+		return EvaluationAttempt{}, EvaluationItem{}, ErrBatchNotRunnable
+	}
+	if !open {
+		return EvaluationAttempt{}, EvaluationItem{}, ErrBatchNotRunnable
+	}
+	if maxConc <= 0 {
+		maxConc = 1
+	}
+	var running int
+	if err := tx.QueryRow(`SELECT count(*) FROM evaluation_attempts
+		WHERE batch_id=$1 AND status='running'`, batchID).Scan(&running); err != nil {
+		return EvaluationAttempt{}, EvaluationItem{}, err
+	}
+	if running >= maxConc {
+		return EvaluationAttempt{}, EvaluationItem{}, ErrBatchNotRunnable
+	}
 
 	var itemID int64
 	err = tx.QueryRow(`SELECT id FROM evaluation_items
@@ -185,10 +224,21 @@ func (d *DB) ClaimEvaluationAttempt(batchID int64) (EvaluationAttempt, Evaluatio
 }
 
 // AttachAttemptTask 把独立建好的任务与会话挂到尝试上（守卫只允许 running）。
+// 零行更新说明尝试已被取消/结算，返回 ErrAttemptNotRunning，调用方不得再启动进程。
 func (d *DB) AttachAttemptTask(attemptID, taskID, sessionID int64) error {
-	_, err := d.Exec(`UPDATE evaluation_attempts SET task_id=$2, session_id=$3
+	res, err := d.Exec(`UPDATE evaluation_attempts SET task_id=$2, session_id=$3
 		WHERE id=$1 AND status='running'`, attemptID, taskID, sessionID)
-	return err
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrAttemptNotRunning
+	}
+	return nil
 }
 
 // FinishEvaluationAttempt 落尝试终态，返回是否由本次写入（终态只写一次）。
@@ -228,6 +278,16 @@ func (d *DB) ListBatchAttempts(batchID int64) ([]EvaluationAttempt, error) {
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// EvaluationAttemptByID 读取单次尝试（启动前的二次检查用）。
+func (d *DB) EvaluationAttemptByID(id int64) (EvaluationAttempt, error) {
+	var a EvaluationAttempt
+	err := d.QueryRow(`SELECT id,batch_id,item_id,attempt_no,task_id,session_id,status,terminal_reason,
+		deadline_at,started_at,ended_at FROM evaluation_attempts WHERE id=$1`, id).
+		Scan(&a.ID, &a.BatchID, &a.ItemID, &a.AttemptNo, &a.TaskID, &a.SessionID,
+			&a.Status, &a.Reason, &a.DeadlineAt, &a.StartedAt, &a.EndedAt)
+	return a, err
 }
 
 // EvaluationBatchByID 读取批次。
@@ -325,6 +385,32 @@ func (d *DB) InterruptExpiredEvaluationBatches() ([]int64, error) {
 		    block_reason=CASE WHEN block_reason='' THEN 'scheduler_lost' ELSE block_reason END
 		WHERE status='running' AND lease_expires_at IS NOT NULL AND lease_expires_at < now()
 		RETURNING id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// InterruptForeignEvaluationBatches 在服务启动时把由其它实例调度且租约尚未过期的
+// running 批次置为 interrupted：旧实例的进程已不在，无论租约是否到期都不能静默
+// 续跑。已过期的那部分留给 InterruptExpiredEvaluationBatches，两者在启动时都跑。
+// 返回被处置的批次 id。
+func (d *DB) InterruptForeignEvaluationBatches(self string) ([]int64, error) {
+	rows, err := d.Query(`UPDATE evaluation_batches
+		SET status='interrupted', lease_expires_at=NULL, ended_at=now(),
+		    block_reason=CASE WHEN block_reason='' THEN 'scheduler_lost' ELSE block_reason END
+		WHERE status='running' AND scheduler_owner <> '' AND scheduler_owner <> $1
+		  AND (lease_expires_at IS NULL OR lease_expires_at >= now())
+		RETURNING id`, self)
 	if err != nil {
 		return nil, err
 	}

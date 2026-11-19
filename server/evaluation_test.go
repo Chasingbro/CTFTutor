@@ -3,7 +3,13 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/probe"
@@ -203,4 +209,290 @@ func TestEvaluationSummary(t *testing.T) {
 		t.Fatal("summary 不可序列化")
 	}
 	_ = fmt.Sprint(raw)
+}
+
+// cliMarkerCommand 生成留下启动痕迹的假 CLI：先追加 marker 再长跑。
+// 启动次数可由 marker 行数核对，用来证明「取消后零 spawn」。
+func cliMarkerCommand(t *testing.T, marker string) string {
+	t.Helper()
+	body := "f, _ := os.OpenFile(" + strconv.Quote(filepath.ToSlash(marker)) + ", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)\n" +
+		"if f != nil { _, _ = f.WriteString(\"spawn\\n\"); _ = f.Close() }\n" +
+		"time.Sleep(30 * time.Second)"
+	return writeCLIHelper(t, body)
+}
+
+func markerSpawns(t *testing.T, marker string) int {
+	t.Helper()
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0
+		}
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "spawn")
+}
+
+// assertNoSpawns 在一个静默窗口内确认没有 CLI 启动：假 CLI 是 go run，
+// 启动痕迹会滞后数百毫秒，只看调用瞬间会漏掉刚起的进程。
+func assertNoSpawns(t *testing.T, marker string, window time.Duration) {
+	t.Helper()
+	time.Sleep(window)
+	if n := markerSpawns(t, marker); n != 0 {
+		t.Fatalf("不应启动 CLI，实际 %d 次", n)
+	}
+}
+
+// mustClaimBatch 让测试自己成为调度者，等价于 start 接口的效果。
+func mustClaimBatch(t *testing.T, s *Server, batchID int64) {
+	t.Helper()
+	ok, err := s.m.pg.ClaimEvaluationBatch(batchID, s.instanceID, db.DefaultEvaluationLeaseTTL)
+	if err != nil || !ok {
+		t.Fatalf("claim 批次失败: ok=%v err=%v", ok, err)
+	}
+}
+
+// AE5：claim 之后取消提交，启动流程不得拉起进程，尝试按取消完整结算。
+func TestEvaluationCancelAfterClaimSpawnsNothing(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	templateID := seedEvaluationTemplate(t, s, "flag{barrier-claim}")
+	marker := filepath.Join(t.TempDir(), "spawned.log")
+	connID := seedEvaluationConnection(t, s, cliMarkerCommand(t, marker))
+	batchID := seedBatchWithSnapshot(t, s, templateID, connID, "")
+	mustClaimBatch(t, s, batchID)
+
+	evalAttemptBarrier = func(stage string, bid, aid int64) {
+		if stage == evalBarrierAfterClaim {
+			_ = s.m.pg.SetEvaluationBatchStatus(bid, "canceled", "user_canceled")
+		}
+	}
+	t.Cleanup(func() { evalAttemptBarrier = nil })
+
+	if _, err := s.startEvaluationAttempt(mustReloadBatch(t, s, batchID)); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSpawns(t, marker, 2*time.Second)
+	attempts, err := s.m.pg.ListBatchAttempts(batchID)
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("attempts=%v err=%v", attempts, err)
+	}
+	if attempts[0].SessionID == nil {
+		t.Fatal("尝试应已登记会话，否则运行不可追踪")
+	}
+	if s.cliSup().Running(*attempts[0].SessionID) {
+		t.Fatal("取消后不应有活跃进程")
+	}
+	final, err := s.m.pg.EvaluationAttemptByID(attempts[0].ID)
+	if err != nil || final.Status != "canceled" {
+		t.Fatalf("尝试终态 = %s err=%v", final.Status, err)
+	}
+	sess, err := s.m.pg.AgentSessionByID(*attempts[0].SessionID)
+	if err != nil || sess.Status != "canceled" {
+		t.Fatalf("会话终态 = %s err=%v", sess.Status, err)
+	}
+	items, _ := s.m.pg.ListBatchItems(batchID)
+	if items[0].Status != "canceled" {
+		t.Fatalf("题项终态 = %s", items[0].Status)
+	}
+}
+
+// AE5：最终检查通过但取消随后提交（spawn 边界），同样不得启动。
+func TestEvaluationCancelAtSpawnBoundarySpawnsNothing(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	templateID := seedEvaluationTemplate(t, s, "flag{barrier-boundary}")
+	marker := filepath.Join(t.TempDir(), "spawned.log")
+	connID := seedEvaluationConnection(t, s, cliMarkerCommand(t, marker))
+	batchID := seedBatchWithSnapshot(t, s, templateID, connID, "")
+	mustClaimBatch(t, s, batchID)
+
+	evalAttemptBarrier = func(stage string, bid, aid int64) {
+		if stage != evalBarrierBeforeSpawn {
+			return
+		}
+		_, _ = s.m.pg.FinishEvaluationAttempt(aid, "canceled", "batch_canceled")
+		_ = s.m.pg.SetEvaluationBatchStatus(bid, "canceled", "user_canceled")
+	}
+	t.Cleanup(func() { evalAttemptBarrier = nil })
+
+	if _, err := s.startEvaluationAttempt(mustReloadBatch(t, s, batchID)); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSpawns(t, marker, 2*time.Second)
+	attempts, _ := s.m.pg.ListBatchAttempts(batchID)
+	if attempts[0].SessionID == nil || s.cliSup().Running(*attempts[0].SessionID) {
+		t.Fatal("spawn 边界取消后不应有活跃进程")
+	}
+	final, _ := s.m.pg.EvaluationAttemptByID(attempts[0].ID)
+	if final.Status == "running" {
+		t.Fatal("尝试不应停在 running")
+	}
+}
+
+// 挂接零行（尝试已被结算）：不启动，任务/会话/尝试/题项全部可追踪结算。
+func TestEvaluationAttachFailureLeavesNoRun(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	templateID := seedEvaluationTemplate(t, s, "flag{attach-zero}")
+	marker := filepath.Join(t.TempDir(), "spawned.log")
+	connID := seedEvaluationConnection(t, s, cliMarkerCommand(t, marker))
+	batchID := seedBatchWithSnapshot(t, s, templateID, connID, "")
+	mustClaimBatch(t, s, batchID)
+
+	evalAttemptBarrier = func(stage string, bid, aid int64) {
+		if stage == evalBarrierBeforeAttach {
+			_, _ = s.m.pg.FinishEvaluationAttempt(aid, "error", "zombie_attempt")
+		}
+	}
+	t.Cleanup(func() { evalAttemptBarrier = nil })
+
+	if _, err := s.startEvaluationAttempt(mustReloadBatch(t, s, batchID)); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSpawns(t, marker, 2*time.Second)
+	var openSessions int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM agent_sessions
+		WHERE connection_id=$1 AND status IN ('open','awaiting_reply')`, connID).Scan(&openSessions); err != nil {
+		t.Fatal(err)
+	}
+	if openSessions != 0 {
+		t.Fatalf("仍留 %d 个活跃会话", openSessions)
+	}
+	// 已建任务必须结算，不能停在 queued/running 变成不可定位运行。
+	var taskID int64
+	if err := s.m.pg.QueryRow(`SELECT task_id FROM agent_sessions WHERE connection_id=$1
+		ORDER BY id DESC LIMIT 1`, connID).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.m.pg.GetTask(taskID)
+	if err != nil || task == nil {
+		t.Fatalf("任务不可追踪: %v", err)
+	}
+	if task.Status == "queued" || task.Status == "running" {
+		t.Fatalf("任务停在 %s", task.Status)
+	}
+	items, _ := s.m.pg.ListBatchItems(batchID)
+	if items[0].Status != "error" {
+		t.Fatalf("题项终态 = %s", items[0].Status)
+	}
+}
+
+// 多个调度者并发领取不能越过批次并发上限。
+func TestEvaluationConcurrentClaimsRespectConcurrency(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	templateA := seedEvaluationTemplate(t, s, "flag{conc-a}")
+	templateB := seedEvaluationTemplate(t, s, "flag{conc-b}")
+	marker := filepath.Join(t.TempDir(), "spawned.log")
+	connID := seedEvaluationConnection(t, s, cliMarkerCommand(t, marker))
+	snapA, err := s.buildEvaluationSnapshot(templateA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapB, err := s.buildEvaluationSnapshot(templateB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchID, err := s.m.pg.CreateEvaluationBatch(db.CreateEvaluationBatchReq{
+		OwnerID: 1, Title: "conc", ConnectionID: connID, RuntimeKind: "claude",
+		MaxConcurrency: 1, MaxAttempts: 1, AttemptTimeoutSeconds: 120, BatchSeconds: 600,
+		Items: []db.EvaluationItemSnapshot{snapA, snapB},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustClaimBatch(t, s, batchID)
+	batch := mustReloadBatch(t, s, batchID)
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = s.startEvaluationAttempt(batch)
+		}()
+	}
+	wg.Wait()
+	running, err := s.m.pg.RunningAttemptsForBatch(batchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(running) != 1 {
+		t.Fatalf("并发上限 1，实际在途 %d", len(running))
+	}
+	// go run 需要编译，CLI 启动痕迹会稍后出现；等它出现再核对唯一性。
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) && markerSpawns(t, marker) == 0 {
+		time.Sleep(100 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := markerSpawns(t, marker); n != 1 {
+		t.Fatalf("启动了 %d 次 CLI，应为 1", n)
+	}
+	s.cancelRunningAttempts(batchID)
+}
+
+// 批次截止后不再领取新尝试。
+func TestEvaluationDeadlineBlocksNewClaims(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	templateID := seedEvaluationTemplate(t, s, "flag{deadline}")
+	marker := filepath.Join(t.TempDir(), "spawned.log")
+	connID := seedEvaluationConnection(t, s, cliMarkerCommand(t, marker))
+	batchID := seedBatchWithSnapshot(t, s, templateID, connID, "")
+	if _, err := s.m.pg.Exec(`UPDATE evaluation_batches
+		SET batch_deadline_at = now() - interval '1 minute' WHERE id=$1`, batchID); err != nil {
+		t.Fatal(err)
+	}
+	mustClaimBatch(t, s, batchID)
+	started, err := s.startEvaluationAttempt(mustReloadBatch(t, s, batchID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started {
+		t.Fatal("截止后不应再领取尝试")
+	}
+	attempts, _ := s.m.pg.ListBatchAttempts(batchID)
+	if len(attempts) != 0 {
+		t.Fatalf("截止后仍建了 %d 次尝试", len(attempts))
+	}
+	assertNoSpawns(t, marker, 2*time.Second)
+}
+
+// 取消后的终态不被迟到的进程退出覆盖。
+func TestEvaluationCanceledNotOverwrittenByLateExit(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	templateID := seedEvaluationTemplate(t, s, "flag{late-exit}")
+	marker := filepath.Join(t.TempDir(), "spawned.log")
+	connID := seedEvaluationConnection(t, s, cliMarkerCommand(t, marker))
+	batchID := seedBatchWithSnapshot(t, s, templateID, connID, "")
+	s.advanceEvaluation(mustReloadBatch(t, s, batchID))
+	running, err := s.m.pg.RunningAttemptsForBatch(batchID)
+	if err != nil || len(running) != 1 {
+		t.Fatalf("running=%v err=%v", running, err)
+	}
+	if running[0].TaskID == nil || running[0].SessionID == nil {
+		t.Fatal("启动后尝试应带任务与会话")
+	}
+	s.cancelRunningAttempts(batchID)
+	sessID := *running[0].SessionID
+	taskID := *running[0].TaskID
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) && s.cliSup().Running(sessID) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	// 迟到的退出回调：会话已 canceled，守卫必须拒绝改写。
+	wonLate, err := s.m.pg.CloseAgentRun(sessID, s.instanceID, 1, "failed", "late_exit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wonLate {
+		t.Fatal("迟到退出不应改写已取消的会话")
+	}
+	final, _ := s.m.pg.EvaluationAttemptByID(running[0].ID)
+	if final.Status != "canceled" {
+		t.Fatalf("尝试终态被改写为 %s", final.Status)
+	}
+	sess, _ := s.m.pg.AgentSessionByID(sessID)
+	if sess.Status != "canceled" {
+		t.Fatalf("会话终态被改写为 %s", sess.Status)
+	}
+	if task, err := s.m.pg.GetTask(taskID); err != nil || task == nil {
+		t.Fatalf("任务不可追踪: %v", err)
+	}
 }

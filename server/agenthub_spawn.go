@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -15,8 +15,9 @@ import (
 
 // ---------- CLI 进程 supervisor（P3） ----------
 //
-// argv 直构（不经 shell）；进程表按 session 去重；取消在 Windows 用
-// taskkill /T 杀整棵进程树（air/next 风格的子进程不会残留）。
+// argv 直构（不经 shell）；进程表按 session 去重；终止统一走
+// agenthub_process_{unix,windows}.go：unix 建独立进程组并补杀脱组后代，
+// Windows 沿用 taskkill /T 的整棵树语义。
 
 type SpawnConfig struct {
 	Argv    []string
@@ -75,7 +76,8 @@ func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error
 		timeout = 30 * time.Minute
 	}
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
-	cmd.Env = append(os.Environ(), cfg.Env...)
+	cmd.Env = append(cliBaseEnv(), cfg.Env...)
+	cmd.SysProcAttr = cliSysProcAttr()
 	if cfg.Workdir != "" {
 		cmd.Dir = cfg.Workdir
 	}
@@ -118,6 +120,8 @@ func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error
 	// Wait 只在父进程退出时返回（不受孙进程持有 stdout 影响），收尾幂等。
 	go func() {
 		err := cmd.Wait()
+		// 父进程退出不等于后代退出：后台子进程会继续持有 stdout 并监听/写文件。
+		killCLILeftovers(cmd.Process.Pid)
 		if stderrFile != nil {
 			_ = stderrFile.Close()
 		}
@@ -144,7 +148,8 @@ func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error
 	return pr, nil
 }
 
-// Cancel 终止会话进程（Windows 杀整棵树）；不存在返回 false。
+// Cancel 终止会话进程树（unix 按进程组+后代，Windows 按 taskkill /T）；
+// 不存在返回 false。
 func (sup *cliSupervisor) Cancel(sessID int64) bool {
 	sup.mu.Lock()
 	p, ok := sup.procs[sessID]
@@ -152,13 +157,100 @@ func (sup *cliSupervisor) Cancel(sessID int64) bool {
 	if !ok || p.cmd.Process == nil {
 		return false
 	}
-	if runtime.GOOS == "windows" {
-		kill := exec.Command("taskkill", "/T", "/F", "/PID", fmt.Sprint(p.cmd.Process.Pid))
-		_ = kill.Run()
-	} else {
-		_ = p.cmd.Process.Kill()
-	}
+	killCLITree(p.cmd.Process.Pid)
 	return true
+}
+
+// CancelAll 终止进程表里的所有 CLI 进程树，返回处理的会话数。
+// 服务关闭时调用：HTTP 关闭只停接入层，后台 CLI 子进程必须显式收尾。
+func (sup *cliSupervisor) CancelAll() int {
+	sup.mu.Lock()
+	pids := make([]int, 0, len(sup.procs))
+	for _, p := range sup.procs {
+		if p.cmd.Process != nil {
+			pids = append(pids, p.cmd.Process.Pid)
+		}
+	}
+	sup.mu.Unlock()
+	for _, pid := range pids {
+		killCLITree(pid)
+	}
+	return len(pids)
+}
+
+// stopCLIOnShutdown 在服务上下文结束时终止所有在跑的 CLI 进程树。
+func (s *Server) stopCLIOnShutdown() {
+	<-s.ctx.Done()
+	if n := s.cliSup().CancelAll(); n > 0 {
+		log.Printf("[agenthub] 服务关闭：已终止 %d 个 CLI 进程树", n)
+	}
+}
+
+// cliBaseEnv 返回 CLI 子进程继承的父环境：只保留 OS/客户端启动需要的变量，
+// 去掉后端自身的数据库口令、模型密钥与运行配置。CLI 是受信任执行主体，但不能
+// 顺手读到后端凭据（发布合同 R1）。
+func cliBaseEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if cliEnvBlocked(name) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// cliEnvBlocked 判定后端秘密类环境变量；连接自定义 env 由调用方在其后追加，
+// 属于显式授权，不在此过滤范围。
+func cliEnvBlocked(name string) bool {
+	up := strings.ToUpper(name)
+	switch up {
+	case "CTF_PG_DSN", "CTF_PG_URL", "DATABASE_URL", "PGPASSWORD",
+		"ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+		// runner 的 pi 登录态来源目录只由后端读取并播种，不是客户端配置。
+		"CTF_PI_CONFIG_SEED":
+		return true
+	}
+	return strings.HasPrefix(up, "CTF_LLM_") || strings.HasPrefix(up, "CTF_PG_")
+}
+
+// purgeStaleCLISecrets 清理上一实例遗留的临时秘密副本：CLI 进程已随旧服务退出，
+// 这些文件不会自己回收；不清理就会在业务卷里留下登录态与 MCP 令牌副本（KTD5）。
+func purgeStaleCLISecrets(dataDir string) (int, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		return 0, nil
+	}
+	patterns := []string{
+		filepath.Join(dataDir, "agent-pi", "*", "auth.json"),
+		filepath.Join(dataDir, "agent-pi", "*", "settings.json"),
+		filepath.Join(dataDir, "agent-mcp", "*.json"),
+	}
+	removed := 0
+	for _, pat := range patterns {
+		paths, err := filepath.Glob(pat)
+		if err != nil {
+			return removed, err
+		}
+		for _, path := range paths {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return removed, err
+			}
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// clearPiSeededConfig 删除本会话播种的 pi 登录态副本；清理失败只记录，
+// 不阻断进程收尾。
+func clearPiSeededConfig(dir string) {
+	for _, name := range []string{"auth.json", "settings.json"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+			log.Printf("[agenthub] 清理 pi 配置副本失败(%s): %v", name, err)
+		}
+	}
 }
 
 // Running 报告会话是否有在跑的进程。

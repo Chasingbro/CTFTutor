@@ -22,6 +22,23 @@ import (
 
 const evaluationTickInterval = 5 * time.Second
 
+// 启动屏障的插入点：仅测试注入，生产路径不设钩子。
+const (
+	evalBarrierAfterClaim   = "after_claim"
+	evalBarrierBeforeAttach = "before_attach"
+	evalBarrierBeforeSpawn  = "before_spawn"
+)
+
+// evalAttemptBarrier 让测试在启动流程的关键点插入取消/故障（生产为 nil）。
+// 它只接收插入点与 id，不参与任何决策。
+var evalAttemptBarrier func(stage string, batchID, attemptID int64)
+
+func evalBarrierHook(stage string, batchID, attemptID int64) {
+	if evalAttemptBarrier != nil {
+		evalAttemptBarrier(stage, batchID, attemptID)
+	}
+}
+
 type evaluationCreateReq struct {
 	Title                 string  `json:"title"`
 	ConnectionID          int64   `json:"connection_id"`
@@ -291,7 +308,11 @@ func evaluationSummary(items []db.EvaluationItem, attempts []db.EvaluationAttemp
 }
 
 // cancelRunningAttempts 取消批次在途尝试：会话按租约守卫取消并停进程树。
+// 与 startEvaluationAttempt 共用批次锁：取消先提交则启动流程看不到 running
+// 尝试，取消后提交则会停掉刚启动的进程。
 func (s *Server) cancelRunningAttempts(batchID int64) {
+	unlock := s.evalSpawnLocks.lock(batchID)
+	defer unlock()
 	attempts, err := s.m.pg.RunningAttemptsForBatch(batchID)
 	if err != nil {
 		log.Printf("[evaluation] 读取在途尝试失败: %v", err)
@@ -445,7 +466,11 @@ func (s *Server) reconcileAttempt(attempt db.EvaluationAttempt) {
 	}
 }
 
-// startEvaluationAttempt 取一个待运行题项，建独立任务与会话后启动 CLI。
+// startEvaluationAttempt 取一个待运行题项，建独立任务与会话，先挂接再启动 CLI。
+//
+// 顺序是 KTD6 的关键：claim → 建任务 → AdmitCLIRun → AttachAttemptTask（零行即
+// 失败）→ 二次检查 → spawn。进程出现之前尝试已经指向本任务/会话，任何一步失败
+// 都按取消/错误完整结算，不留无法定位的活跃运行。
 func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) {
 	attempt, item, err := s.m.pg.ClaimEvaluationAttempt(batch.ID)
 	if err != nil {
@@ -454,23 +479,21 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 		}
 		return false, err
 	}
+	evalBarrierHook(evalBarrierAfterClaim, batch.ID, attempt.ID)
 	var snap db.EvaluationItemSnapshot
 	if err := json.Unmarshal(item.Snapshot, &snap); err != nil {
-		_, _ = s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "snapshot_corrupt")
-		_ = s.m.pg.FinishEvaluationItem(item.ID, "error")
+		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "snapshot_corrupt")
 		return true, nil
 	}
 	conn, err := s.m.pg.AgentConnectionByID(*batch.ConnectionID)
 	if err != nil || conn.Status == "disabled" {
 		s.blockBatch(batch.ID, "connection_unavailable")
-		_, _ = s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "connection_unavailable")
-		_ = s.m.pg.FinishEvaluationItem(item.ID, "error")
+		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "connection_unavailable")
 		return false, nil
 	}
 	taskID, err := s.createAttemptTask(snap, batch.OwnerID)
 	if err != nil {
-		_, _ = s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "task_create_failed")
-		_ = s.m.pg.FinishEvaluationItem(item.ID, "error")
+		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "task_create_failed")
 		return true, nil
 	}
 	sessID, err := s.m.pg.AdmitCLIRun(db.AdmitCLIRunReq{
@@ -479,24 +502,88 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 		Owner: s.instanceID, RequestID: fmt.Sprintf("eval-%d", attempt.ID),
 	})
 	if err != nil {
-		_, _ = s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "admission_failed")
-		_ = s.m.pg.FinishEvaluationItem(item.ID, "error")
+		s.settleEvaluationRun(taskID, 0, attempt.ID, item.ID, cliRun{}, "", "error", "admission_failed")
 		return true, nil
 	}
 	run := cliRun{SessionID: sessID, Owner: s.instanceID, Epoch: 1}
+	evalBarrierHook(evalBarrierBeforeAttach, batch.ID, attempt.ID)
+	if err := s.m.pg.AttachAttemptTask(attempt.ID, taskID, sessID); err != nil {
+		log.Printf("[evaluation] 尝试 %d 挂接任务/会话失败: %v", attempt.ID, err)
+		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "attach_failed")
+		return true, nil
+	}
+	evalBarrierHook(evalBarrierBeforeSpawn, batch.ID, attempt.ID)
 	promptTask := &db.Task{ID: taskID, Name: snap.Name, Description: snap.Description, Goal: snap.Goal}
 	card := db.ChallengeCard{Category: snap.Category, Difficulty: snap.Difficulty, ConnectionInfo: snap.ConnectionInfo, VerifyMode: snap.VerifyMode}
-	if err := s.startCLIProcess(sessID, conn, buildCLIDispatchPrompt(promptTask, card, snap.Checkpoints), run); err != nil {
-		_, _ = s.m.pg.CloseAgentRun(sessID, run.Owner, run.Epoch, "failed", "spawn_error")
-		_, _ = s.m.pg.FinishEvaluationAttempt(attempt.ID, "error", "spawn_error")
-		_ = s.m.pg.FinishEvaluationItem(item.ID, "error")
+	prompt := buildCLIDispatchPrompt(promptTask, card, snap.Checkpoints)
+
+	// 二次检查与 spawn 在同一把批次锁里：取消提交在锁之前则这里看到终态不启动；
+	// 取消提交在锁之后则它要等 spawn 完成，再由取消清单停掉已启动的进程。
+	unlock := s.evalSpawnLocks.lock(batch.ID)
+	checkErr := s.evaluationAttemptRunnable(batch.ID, attempt.ID)
+	var spawnErr error
+	if checkErr == nil {
+		spawnErr = s.startCLIProcess(sessID, conn, prompt, run)
+	}
+	unlock()
+	if checkErr != nil {
+		if errors.Is(checkErr, db.ErrBatchNotRunnable) || errors.Is(checkErr, db.ErrAttemptNotRunning) {
+			s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "canceled", "canceled", "canceled_before_spawn")
+			return true, nil
+		}
+		log.Printf("[evaluation] 尝试 %d 启动前检查失败: %v", attempt.ID, checkErr)
+		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "precheck_failed")
+		return true, nil
+	}
+	if spawnErr != nil {
+		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "spawn_error")
 		return true, nil
 	}
 	go s.watchAgentLease(run)
-	if err := s.m.pg.AttachAttemptTask(attempt.ID, taskID, sessID); err != nil {
-		log.Printf("[evaluation] 尝试 %d 挂接任务失败: %v", attempt.ID, err)
-	}
 	return true, nil
+}
+
+// evaluationAttemptRunnable 是启动前的二次检查：批次仍可调度且未过截止，
+// 尝试仍处于 running。返回 ErrBatchNotRunnable / ErrAttemptNotRunning 表示
+// 取消或截止已经生效，调用方不得启动进程。
+func (s *Server) evaluationAttemptRunnable(batchID, attemptID int64) error {
+	batch, err := s.m.pg.EvaluationBatchByID(batchID)
+	if err != nil {
+		return err
+	}
+	if batch.Status != "running" && batch.Status != "pending" {
+		return db.ErrBatchNotRunnable
+	}
+	if batch.BatchDeadlineAt != nil && time.Now().After(*batch.BatchDeadlineAt) {
+		return db.ErrBatchNotRunnable
+	}
+	attempt, err := s.m.pg.EvaluationAttemptByID(attemptID)
+	if err != nil {
+		return err
+	}
+	if attempt.Status != "running" {
+		return db.ErrAttemptNotRunning
+	}
+	return nil
+}
+
+// settleEvaluationRun 完整结算一次未启动或启动失败的尝试：任务、会话、尝试、
+// 题项都落终态。id 为 0 的环节表示尚未创建，跳过即可。
+func (s *Server) settleEvaluationRun(taskID, sessID, attemptID, itemID int64, run cliRun, runStatus, attemptStatus, reason string) {
+	if sessID > 0 {
+		if _, err := s.m.pg.CloseAgentRun(sessID, run.Owner, run.Epoch, runStatus, reason); err != nil {
+			log.Printf("[evaluation] 会话 %d 结算失败: %v", sessID, err)
+		}
+	}
+	if taskID > 0 {
+		if err := s.m.SetTaskStatus(strconv.FormatInt(taskID, 10), "failed"); err != nil {
+			log.Printf("[evaluation] 任务 %d 结算失败: %v", taskID, err)
+		}
+	}
+	if _, err := s.m.pg.FinishEvaluationAttempt(attemptID, attemptStatus, reason); err != nil {
+		log.Printf("[evaluation] 尝试 %d 结算失败: %v", attemptID, err)
+	}
+	_ = s.m.pg.FinishEvaluationItem(itemID, attemptStatus)
 }
 
 func (s *Server) blockBatch(batchID int64, reason string) {
