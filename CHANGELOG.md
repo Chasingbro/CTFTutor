@@ -13,6 +13,7 @@
 
 ### 移除
 
+- **去上游 P1：拆除一键更新（2026-11-19，[计划书](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)）**：删除 `selfupdate` 包与 `/api/update/*` 四条路由、main 的换装自举与 Settle 计数、前端「版本与更新」卡片与顶栏「新版本」角标、`admin_rbac_test.go` 的换装测试桩；`start.sh`/`start.bat` 去掉退出码 75 语义，保留 SIGTERM 转发与崩溃退避重启。程序更新改为重建镜像重建容器（`docker compose build && docker compose up -d`），数据库靠启动幂等迁移。验收证据见计划书 §5.4。
 - **清理上游与本轮残留，释放磁盘约 14.2GB**（精简与收口轮，[计划书](docs/plans/2026-11-18-lean-and-doc-consolidation.md)）：删除 artex compose 栈（容器 `artex-artex-1`/`artex-postgres-1` + 卷 `artex_pgdata`）、五份 `autumn27/*` 镜像与 `artex:local` 族三份、DVWA 两容器（镜像保留）、三个临时 e2e/uiverify/fixture 容器、封存 `ctftutor` 容器与 7 个无引用匿名卷、`.superpowers/sdd/`（4.8GB）、`dist/` `screenshots/` `.archify/`；`data/pg-backup-2026-11-12-pre-cleanup.sql` gzip 归档至 `data/archives/`（50.8MB→12.9MB，约 2026-12-18 删）。正式测试与 `scripts/` 零触碰；当前开发库 `ctftutor-postgres` 与构建缓存卷保留；收尾协议固化为 [收尾清理手册](docs/playbooks/end-of-round-cleanup.md)。
 
 ### 新增的功能

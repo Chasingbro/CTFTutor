@@ -2,15 +2,12 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/selfupdate"
 )
 
 // newRoleToken 建一个指定角色的真实用户并签发 token。角色以数据库里的用户行为准：
@@ -52,14 +49,6 @@ func doAsToken(s *Server, tok, method, path string, body any) int {
 func TestAdminRoutesRequireOwner(t *testing.T) {
 	s, doOwner := newCTFTestServer(t)
 
-	// POST /api/update/apply 为 owner 放行后会去查 GitHub（20s 上限）。测试里换成
-	// 固定失败的上游，既保持离线也让断言稳定；结束时还原全局缓存。
-	origCache := relCache
-	relCache = newTestCache(func(context.Context, *http.Client) (*selfupdate.Release, error) {
-		return nil, errors.New("离线测试")
-	})
-	t.Cleanup(func() { relCache = origCache })
-
 	trainee := newRoleToken(t, s, "rbac-trainee", db.RoleTrainee)
 
 	cases := []struct {
@@ -78,7 +67,6 @@ func TestAdminRoutesRequireOwner(t *testing.T) {
 		{"createNotifyChannel", "POST", "/api/notify/channels", map[string]any{}},
 		{"setLLM", "POST", "/api/llm", map[string]any{}},
 		{"saveLLMProfile", "POST", "/api/llm/profiles", map[string]any{}},
-		{"updateApply", "POST", "/api/update/apply", map[string]any{}},
 		{"gc", "POST", "/api/gc", map[string]any{}},
 	}
 	for _, c := range cases {

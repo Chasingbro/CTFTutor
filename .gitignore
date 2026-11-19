@@ -2,11 +2,6 @@
 /artex
 /artex-dev.exe
 /build-errors.log
-/artex.new
-/artex.new.sha256
-/artex.old
-/artex.failed
-/artex.upgrade.json
 /dist/
 /bench/
 

@@ -306,6 +306,16 @@ docker compose build && docker compose up -d
 - `docker stop <容器>` 后日志显示优雅关闭（不是 10 秒超时被杀）；
 - 进程崩溃（`kill -9` 子进程）后守护脚本仍按退避重启。
 
+> **P1 执行记录（2026-11-19）**：`selfupdate/` 整包、`server/update.go`、`server/update_test.go`、四条 `/api/update*` 路由、main 的 Bootstrap/Settle 注入、`admin_rbac_test.go` 的 `relCache` 桩与 `updateApply` 用例、`.gitignore` 五行已删。计划外发现顶栏 `_components/update-badge.tsx` 也消费 `checkUpdate`，一并删除并解除 `main-content.tsx` 挂载。验收证据：
+>
+> - `go build` / `go vet`（排除运行期 `data/` 目录后的 29 个包）绿；`go test ./server/ ./cmd/...` 全过（server 290.5s、cmd 0.27s；独立库 `ctftutor_p1_test`，跑完即删）。
+> - `grep -rn "selfupdate\|ExitRestart\|/api/update"`（.go/.ts/.tsx/.sh/.bat，排除 upstream）归零；`sh -n start.sh` / `bash -n scripts/start.sh` 通过。
+> - 前端：`tsc --noEmit` 0 错误；`NEXT_EXPORT=1 next build` 成功（40 静态页）；biome 仅剩 master 既有的整文件格式化红基线（3 error、0 新增 lint 违规）。
+> - 镜像 `ctftutor:p1-verify`（同 Dockerfile 构建，7.42GB）实测：`docker stop` 0 秒退出、exit 0，日志含 `shutting down...` 与 `[artex] 已停止`；`kill -9` 子进程后日志 `[artex] 异常退出 (code=137)，1s 后重启`，健康检查随即恢复。
+> - 真实浏览器（容器内 Playwright，1440×900，带登录态）打开系统设置页：正常渲染，`HAS_UPDATE_CARD=false`（无「版本与更新」卡），顶栏无新版本角标。
+>
+> 说明：`go build ./...` 会撞上 `.gitignore` 的运行期目录 `data/tasks/**` 里的用户任务文件（两个 `main` 同包），属本地状态而非本轮改动，验证统一用排除 `data/` 的包集。
+
 ---
 
 ## 6. P2：品牌重命名

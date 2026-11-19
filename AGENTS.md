@@ -75,7 +75,7 @@ Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与�
 - **Go 版本**：`go.mod` 声明 `go 1.26.3`，构建镜像用 `golang:1.26`。
 - **前端**：Next.js 16 + React 19，静态导出（`output: "export"`）；`_next/` 目录靠 `go:embed all:` 前缀才能内嵌。
 - **数据库迁移**：无需手动执行。每次启动幂等重跑 `schema.sql`，即「重启即迁移」。新增表/列一律用 `IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`；改 CHECK 约束照抄 [upstream/artex/db/schema.sql:204](upstream/artex/db/schema.sql) 的 `DO $$` 条件重建模式，不要写成裸 ALTER。
-- **启动入口**：必须用 `start.sh` / `start.bat`，不要直接跑 `artex` —— 页面「一键更新」依赖守护脚本在退出后重新拉起（退出码 75 = 请求重启）。
+- **启动入口**：必须用 `start.sh` / `start.bat`，不要直接跑 `artex` —— 它负责 SIGTERM 转发（否则 `docker stop` 10 秒后 SIGKILL 硬杀）与崩溃退避重启。
 - **凭据**：`.env`、`jwt.key`、`config.json` 不得提交或写入文档正文。
 
 ## 与上游的关系
@@ -104,7 +104,7 @@ Docker 验收/演示走 `./scripts/start.sh`（子命令、compose 栈差异与�
 ## 已知约束
 
 - 未配置 LLM 时后端 `engine idle`：能登录、看界面，但任务不会真正执行。
-- 单二进制内的 Playwright 浏览器、nmap 等工具链随镜像固定；页面「一键更新」只换二进制，不换工具链。CTF 需要的额外工具用 `customtool` 的 `shell` kind 补，或整体升级镜像。
+- 单二进制内的 Playwright 浏览器、nmap 等工具链随镜像固定；更新 = 重建镜像重建容器。CTF 额外工具用 `customtool` 的 `shell` kind 补，或改 Dockerfile 升级镜像。
 - 上游快照不含 `node_modules`，前端需先 `npm ci`。
 
 ## 实现落点导航

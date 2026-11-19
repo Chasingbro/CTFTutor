@@ -143,8 +143,8 @@ start_pg() {
 	c_die "数据库 60 秒内未就绪，查看：docker logs $PG"
 }
 
-# 用仓库自带的 start.sh 作入口：它会在 artex 以退出码 75 退出时重启进程，
-# 页面「一键更新 / 回滚」正是依赖这个语义。直接跑二进制会让更新后起不来。
+# 用仓库自带的 start.sh 作入口：它负责把 SIGTERM 转发给 artex（否则 docker stop
+# 只能等 10 秒后 SIGKILL 硬杀）并在进程崩溃后退避重启。直接跑二进制两者都会失效。
 start_app() {
 	mkdir -p "$DATA_DIR"
 	local want_image="$APP_IMAGE"
