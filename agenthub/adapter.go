@@ -15,6 +15,7 @@ const (
 	KindAnthropic  = "anthropic"
 	// CLI 型智能体：不走上面的 HTTP adapter 接口，由 server 侧 spawn 子进程。
 	KindClaudeCLI = "claude-cli"
+	KindPiCLI     = "pi-cli"
 	KindCustomCLI = "custom-cli"
 )
 

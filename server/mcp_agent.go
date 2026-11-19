@@ -85,6 +85,10 @@ func (s *Server) consumeAgentToken(tok string) (int64, bool) {
 	default:
 		return 0, false
 	}
+	// 租约过期说明执行权已失效（实例崩溃/被新运行取代），在途令牌必须立即停用。
+	if sess.LeaseExpiresAt != nil && time.Now().After(*sess.LeaseExpiresAt) {
+		return 0, false
+	}
 	// 连接被停用时，在途会话的令牌也必须立即失效（否则禁用智能体停不住它）。
 	conn, err := s.m.pg.AgentConnectionByID(sess.ConnectionID)
 	if err != nil || conn.Status == "disabled" {

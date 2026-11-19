@@ -25,6 +25,8 @@ type SpawnConfig struct {
 	Env     []string
 	Timeout time.Duration
 	OnExit  func(error)
+	// StderrPath 非空时把客户端诊断写独立文件（0600），不与 stdout 事件流混合。
+	StderrPath string
 }
 
 type cliProc struct {
@@ -86,8 +88,22 @@ func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error
 		return nil, err
 	}
 	cmd.Stdout = pw
-	cmd.Stderr = pw
+	var stderrFile *os.File
+	if cfg.StderrPath != "" {
+		f, ferr := os.OpenFile(cfg.StderrPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if ferr == nil {
+			stderrFile = f
+			cmd.Stderr = f
+		} else {
+			cmd.Stderr = pw
+		}
+	} else {
+		cmd.Stderr = pw
+	}
 	if err := cmd.Start(); err != nil {
+		if stderrFile != nil {
+			_ = stderrFile.Close()
+		}
 		sup.mu.Unlock()
 		_ = pr.Close()
 		_ = pw.Close()
@@ -102,6 +118,9 @@ func (sup *cliSupervisor) Start(sessID int64, cfg SpawnConfig) (io.Reader, error
 	// Wait 只在父进程退出时返回（不受孙进程持有 stdout 影响），收尾幂等。
 	go func() {
 		err := cmd.Wait()
+		if stderrFile != nil {
+			_ = stderrFile.Close()
+		}
 		p.once.Do(func() {
 			close(p.done)
 			sup.mu.Lock()
@@ -181,4 +200,55 @@ func writeAgentMCPConfig(baseURL, dataDir string, sessID int64, token string) (s
 	_ = os.Chmod(path, 0o600)
 	cleanup := func() { _ = os.Remove(path) }
 	return path, cleanup, nil
+}
+
+// writePiMCPConfig 在本次运行的独有工作目录里写项目级 .pi/mcp.json（0600）。
+// 工作目录由服务端创建、每会话独立，不含用户项目扩展；令牌只在这里与进程内。
+func writePiMCPConfig(baseURL, workdir, token string) (string, func(), error) {
+	dir := filepath.Join(workdir, ".pi")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", nil, err
+	}
+	cfg := map[string]any{
+		"mcpServers": map[string]any{
+			"ctftutor": map[string]any{
+				"url":     baseURL + "/mcp",
+				"headers": map[string]string{"Authorization": "Bearer " + token},
+			},
+		},
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return "", nil, err
+	}
+	path := filepath.Join(dir, "mcp.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", nil, err
+	}
+	_ = os.Chmod(path, 0o600)
+	cleanup := func() { _ = os.Remove(path) }
+	return path, cleanup, nil
+}
+
+// readRedactedStderr 读取客户端诊断的有限片段并打码；超长只保留开头，避免把
+// 令牌或 flag 形态明文写进 turns。文件不存在或为空返回空串。
+func readRedactedStderr(path string, limit int64) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	fh, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer fh.Close()
+	buf := make([]byte, limit)
+	n, _ := io.ReadFull(fh, buf)
+	if n == 0 {
+		return ""
+	}
+	text := strings.TrimSpace(redactToolText(string(buf[:n])))
+	if text == "" {
+		return ""
+	}
+	return text
 }

@@ -16,11 +16,30 @@ import (
 
 // KnownKind 判断是否 CLI 型智能体。
 func KnownKind(kind string) bool {
-	return kind == agenthub.KindClaudeCLI || kind == agenthub.KindCustomCLI
+	return kind == agenthub.KindClaudeCLI || kind == agenthub.KindPiCLI || kind == agenthub.KindCustomCLI
 }
 
 // IsCLIKind 与 KnownKind 同义，保留两个名字以贴近计划与调用点语义。
 func IsCLIKind(kind string) bool { return KnownKind(kind) }
+
+// RuntimeKindFor 把连接型别映射为会话的运行协议标识；空值表示未声明协议，
+// 此类连接不允许进入无人值守评测，但保留人工派题的既有能力。
+func RuntimeKindFor(adapterKind string) string {
+	switch adapterKind {
+	case agenthub.KindClaudeCLI:
+		return "claude"
+	case agenthub.KindPiCLI:
+		return "pi"
+	case agenthub.KindCustomCLI:
+		return "custom"
+	}
+	return ""
+}
+
+// EvaluableRuntime 报告该协议能否进入无人值守评测：只接受已经过真机验收的解析器。
+func EvaluableRuntime(runtime string) bool {
+	return runtime == "claude" || runtime == "pi"
+}
 
 // ParseCommand 把连接上登记的 command 模板拆成 argv；不支持引号参数。
 func ParseCommand(cmd string) ([]string, error) {

@@ -1964,10 +1964,10 @@ DECLARE cur text;
 BEGIN
     SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
      WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_adapter_kind_check';
-    IF cur IS NULL OR cur NOT LIKE '%custom-cli%' THEN
+    IF cur IS NULL OR cur NOT LIKE '%custom-cli%' OR cur NOT LIKE '%pi-cli%' THEN
         EXECUTE 'ALTER TABLE agent_connections DROP CONSTRAINT IF EXISTS agent_connections_adapter_kind_check';
         ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_adapter_kind_check
-            CHECK (adapter_kind IN ('openai-chat','anthropic','http-template','claude-cli','custom-cli'));
+            CHECK (adapter_kind IN ('openai-chat','anthropic','http-template','claude-cli','pi-cli','custom-cli'));
     END IF;
 END $$;
 DO $$
@@ -1982,19 +1982,24 @@ BEGIN
     END IF;
     SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
      WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_credential_any_check';
-    IF cur IS NULL THEN
+    IF cur IS NULL OR cur NOT LIKE '%pi-cli%' THEN
+        EXECUTE 'ALTER TABLE agent_connections DROP CONSTRAINT IF EXISTS agent_connections_credential_any_check';
         ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_credential_any_check
-            CHECK (adapter_kind IN ('claude-cli','custom-cli') OR credential_enc <> '' OR credential_ref <> '');
+            CHECK (adapter_kind IN ('claude-cli','pi-cli','custom-cli') OR credential_enc <> '' OR credential_ref <> '');
     END IF;
     SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
      WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_cli_command_check';
-    IF cur IS NULL THEN
+    IF cur IS NULL OR cur NOT LIKE '%pi-cli%' THEN
+        EXECUTE 'ALTER TABLE agent_connections DROP CONSTRAINT IF EXISTS agent_connections_cli_command_check';
         ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_cli_command_check
-            CHECK (adapter_kind NOT IN ('claude-cli','custom-cli') OR command <> '');
+            CHECK (adapter_kind NOT IN ('claude-cli','pi-cli','custom-cli') OR command <> '');
     END IF;
 END $$;
 INSERT INTO agent_connections(label, adapter_kind, base_url, command, status)
     VALUES ('claude-cli','claude-cli','','claude -p --output-format stream-json --verbose','unverified')
+    ON CONFLICT (label) DO NOTHING;
+INSERT INTO agent_connections(label, adapter_kind, base_url, command, status)
+    VALUES ('pi-cli','pi-cli','','pi --mode json','unverified')
     ON CONFLICT (label) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS agent_sessions (
@@ -2037,6 +2042,24 @@ BEGIN
     END IF;
 END $$;
 
+-- 运行租约与客户端协议：一次外部执行 = 一个 agent_sessions 行（前端称 run_id）。
+-- 存量行按空值保留；新 CLI 会话由 AdmitCLIRun 原子占用并写 owner/epoch。
+ALTER TABLE agent_sessions
+    ADD COLUMN IF NOT EXISTS runtime_kind       TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS native_session_id  TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS execution_owner    TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS lease_epoch        BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS lease_expires_at   TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS started_at         TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS ended_at           TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS last_output_at     TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS terminal_reason    TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS client_request_id  TEXT NOT NULL DEFAULT '';
+-- 幂等键：同一任务下同一请求只对应一个会话（空值不参与唯一约束）。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_sessions_request
+    ON agent_sessions(task_id, client_request_id)
+    WHERE client_request_id <> '' AND task_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS agent_session_turns (
     id         BIGSERIAL PRIMARY KEY,
     session_id BIGINT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
@@ -2047,6 +2070,65 @@ CREATE TABLE IF NOT EXISTS agent_session_turns (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_agent_session_turns_session ON agent_session_turns(session_id, id);
+
+-- 固定评测集：批次 → 冻结题项 → 每次独立尝试。模板题只作来源，
+-- 每次尝试另建任务/会话，不复制历史证据、平台账本或探索图。
+CREATE TABLE IF NOT EXISTS evaluation_batches (
+    id              BIGSERIAL PRIMARY KEY,
+    owner_id        BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    title           TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending','running','completed','canceled','interrupted','blocked')),
+    connection_id   BIGINT REFERENCES agent_connections(id) ON DELETE SET NULL,
+    runtime_kind    TEXT NOT NULL DEFAULT '',
+    max_concurrency INT NOT NULL DEFAULT 1,
+    max_attempts    INT NOT NULL DEFAULT 1,
+    attempt_timeout_seconds INT NOT NULL,
+    batch_deadline_at TIMESTAMPTZ,
+    scheduler_owner TEXT NOT NULL DEFAULT '',
+    lease_expires_at TIMESTAMPTZ,
+    block_reason    TEXT NOT NULL DEFAULT '',
+    request_id      TEXT NOT NULL DEFAULT '',
+    started_at      TIMESTAMPTZ,
+    ended_at        TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_evaluation_batches_request
+    ON evaluation_batches(owner_id, request_id) WHERE request_id <> '';
+
+CREATE TABLE IF NOT EXISTS evaluation_items (
+    id             BIGSERIAL PRIMARY KEY,
+    batch_id       BIGINT NOT NULL REFERENCES evaluation_batches(id) ON DELETE CASCADE,
+    ordinal        INT NOT NULL,
+    source_task_id BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    name           TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'pending'
+                   CHECK (status IN ('pending','running','passed','failed','error','timeout','canceled','interrupted','blocked')),
+    snapshot       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    snapshot_sha256 TEXT NOT NULL DEFAULT '',
+    attempt_count  INT NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (batch_id, ordinal)
+);
+
+CREATE TABLE IF NOT EXISTS evaluation_attempts (
+    id            BIGSERIAL PRIMARY KEY,
+    batch_id      BIGINT NOT NULL REFERENCES evaluation_batches(id) ON DELETE CASCADE,
+    item_id       BIGINT NOT NULL REFERENCES evaluation_items(id) ON DELETE CASCADE,
+    attempt_no    INT NOT NULL,
+    task_id       BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    session_id    BIGINT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+    status        TEXT NOT NULL DEFAULT 'running'
+                  CHECK (status IN ('running','passed','failed','error','timeout','canceled','interrupted')),
+    terminal_reason TEXT NOT NULL DEFAULT '',
+    deadline_at   TIMESTAMPTZ,
+    started_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ended_at      TIMESTAMPTZ,
+    UNIQUE (item_id, attempt_no)
+);
+CREATE INDEX IF NOT EXISTS idx_evaluation_attempts_running
+    ON evaluation_attempts(batch_id, status);
 
 CREATE TABLE IF NOT EXISTS agent_connection_runs (
     id            BIGSERIAL PRIMARY KEY,

@@ -213,6 +213,13 @@ type AgentSession struct {
 	CreatedBy     int64     `json:"created_by"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+	// 运行租约：owner+epoch 标识当前执行权，用于守卫终态/回合/证据写入。
+	RuntimeKind     string     `json:"runtime_kind"`
+	NativeSessionID string     `json:"native_session_id"`
+	ExecutionOwner  string     `json:"-"`
+	LeaseEpoch      int64      `json:"-"`
+	LeaseExpiresAt  *time.Time `json:"lease_expires_at"`
+	TerminalReason  string     `json:"terminal_reason"`
 }
 
 type AgentSessionRow struct {
@@ -238,9 +245,12 @@ func (d *DB) CreateAgentSession(connID int64, taskID int64, kind, title, externa
 func (d *DB) AgentSessionByID(id int64) (AgentSession, error) {
 	var s AgentSession
 	err := d.QueryRow(`SELECT id,connection_id,task_id,kind,title,external_key,status,flag_candidate,flag_probe_id,
-		COALESCE(created_by,0),created_at,updated_at FROM agent_sessions WHERE id=$1`, id).
+		COALESCE(created_by,0),created_at,updated_at,runtime_kind,native_session_id,
+		execution_owner,lease_epoch,lease_expires_at,terminal_reason
+		FROM agent_sessions WHERE id=$1`, id).
 		Scan(&s.ID, &s.ConnectionID, &s.TaskID, &s.Kind, &s.Title, &s.ExternalKey, &s.Status,
-			&s.FlagCandidate, &s.FlagProbeID, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt)
+			&s.FlagCandidate, &s.FlagProbeID, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt,
+			&s.RuntimeKind, &s.NativeSessionID, &s.ExecutionOwner, &s.LeaseEpoch, &s.LeaseExpiresAt, &s.TerminalReason)
 	return s, err
 }
 
@@ -344,6 +354,41 @@ func (d *DB) ListAgentTurns(sessionID int64, sinceID int64, limit int) ([]AgentT
 	return out, rows.Err()
 }
 
+// ListAgentTurnsBefore 按 id 倒序取 beforeID 之前的一页（beforeID=0 表示最新一页），
+// 返回升序结果与是否还有更早的回合。用于长历史的游标分页。
+func (d *DB) ListAgentTurnsBefore(sessionID, beforeID int64, limit int) ([]AgentTurn, bool, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	rows, err := d.Query(`SELECT id,session_id,role,content,tool_events,elapsed_ms,created_at
+		FROM agent_session_turns
+		WHERE session_id=$1 AND ($2 = 0 OR id < $2)
+		ORDER BY id DESC LIMIT $3`, sessionID, beforeID, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	out := []AgentTurn{}
+	for rows.Next() {
+		var t AgentTurn
+		if err := rows.Scan(&t.ID, &t.SessionID, &t.Role, &t.Content, &t.ToolEvents, &t.ElapsedMs, &t.CreatedAt); err != nil {
+			return nil, false, err
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, hasMore, nil
+}
+
 // AgentSessionChatHistory 取 user/assistant 文本回合，重建 adapter 历史。
 func (d *DB) AgentSessionChatHistory(sessionID int64) ([]AgentTurn, error) {
 	turns, err := d.ListAgentTurns(sessionID, 0, 500)
@@ -409,7 +454,8 @@ func (d *DB) ListActiveCLISessionIDs(taskID, exceptSessionID int64) ([]int64, er
 // 由调用方按当前 checkpoint 集合重验。
 func (d *DB) ListDoneCLISessionsWithEvidence(taskID int64) ([]AgentSession, error) {
 	rows, err := d.Query(`SELECT id,connection_id,task_id,kind,title,external_key,status,flag_candidate,flag_probe_id,
-		COALESCE(created_by,0),created_at,updated_at
+		COALESCE(created_by,0),created_at,updated_at,runtime_kind,native_session_id,
+		execution_owner,lease_epoch,lease_expires_at,terminal_reason
 		FROM agent_sessions WHERE task_id=$1 AND kind='cli' AND status='done' ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
@@ -419,7 +465,8 @@ func (d *DB) ListDoneCLISessionsWithEvidence(taskID int64) ([]AgentSession, erro
 	for rows.Next() {
 		var s AgentSession
 		if err := rows.Scan(&s.ID, &s.ConnectionID, &s.TaskID, &s.Kind, &s.Title, &s.ExternalKey,
-			&s.Status, &s.FlagCandidate, &s.FlagProbeID, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt); err != nil {
+			&s.Status, &s.FlagCandidate, &s.FlagProbeID, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt,
+			&s.RuntimeKind, &s.NativeSessionID, &s.ExecutionOwner, &s.LeaseEpoch, &s.LeaseExpiresAt, &s.TerminalReason); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

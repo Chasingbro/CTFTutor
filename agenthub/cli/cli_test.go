@@ -31,14 +31,32 @@ func TestBuildClaudeArgs(t *testing.T) {
 }
 
 func TestKnownKind(t *testing.T) {
-	for _, k := range []string{"claude-cli", "custom-cli"} {
+	for _, k := range []string{"claude-cli", "pi-cli", "custom-cli"} {
 		if !KnownKind(k) || !IsCLIKind(k) {
 			t.Fatalf("%s 应被识别为 CLI 型", k)
 		}
 	}
-	for _, k := range []string{"openai-chat", "anthropic", "http-template", "pi-cli", ""} {
+	for _, k := range []string{"openai-chat", "anthropic", "http-template", ""} {
 		if KnownKind(k) {
 			t.Fatalf("%s 不应被识别为 CLI 型", k)
 		}
+	}
+}
+
+func TestRuntimeKindFor(t *testing.T) {
+	cases := map[string]string{
+		"claude-cli": "claude",
+		"pi-cli":     "pi",
+		"custom-cli": "custom",
+		"anthropic":  "",
+	}
+	for kind, want := range cases {
+		if got := RuntimeKindFor(kind); got != want {
+			t.Fatalf("RuntimeKindFor(%q)=%q，want %q", kind, got, want)
+		}
+	}
+	// 只有经真机验收过的协议可进入无人值守评测。
+	if EvaluableRuntime("custom") || !EvaluableRuntime("claude") || !EvaluableRuntime("pi") {
+		t.Fatal("EvaluableRuntime 判定错误")
 	}
 }

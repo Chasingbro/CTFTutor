@@ -275,7 +275,8 @@ func TestAgentConnectionLegacySchemaUpgrade(t *testing.T) {
 	d := openTestDB(t)
 	t.Cleanup(func() { d.Close() })
 	// seed 行与此前用例残留的 CLI 行都不满足三值旧约束；先清掉，Open 会重新 seed。
-	if _, err := d.Exec(`DELETE FROM agent_connections WHERE adapter_kind IN ('claude-cli','custom-cli') OR label='claude-cli'`); err != nil {
+	if _, err := d.Exec(`DELETE FROM agent_connections
+		WHERE adapter_kind IN ('claude-cli','pi-cli','custom-cli') OR label IN ('claude-cli','pi-cli')`); err != nil {
 		t.Fatal(err)
 	}
 	legacy := []string{
@@ -304,8 +305,8 @@ func TestAgentConnectionLegacySchemaUpgrade(t *testing.T) {
 		WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_adapter_kind_check'`).Scan(&def); err != nil {
 		t.Fatalf("adapter_kind 约束缺失: %v", err)
 	}
-	if !strings.Contains(def, "custom-cli") {
-		t.Fatalf("迁移未扩五值: %s", def)
+	if !strings.Contains(def, "custom-cli") || !strings.Contains(def, "pi-cli") {
+		t.Fatalf("迁移未扩到 pi-cli: %s", def)
 	}
 	var legacyN int
 	if err := d2.QueryRow(`SELECT count(*) FROM pg_constraint

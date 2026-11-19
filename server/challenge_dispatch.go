@@ -134,6 +134,11 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "任务已在执行中，不能重复派发")
 		return
 	}
+	// 跨实例检查：同一任务的 CLI 运行未结束时，内置引擎不得再启动。
+	if active, err := s.m.pg.HasActiveCLIRun(taskID); err == nil && active {
+		writeErr(w, http.StatusConflict, "任务已有进行中的 CLI 运行，不能同时启动内置引擎")
+		return
+	}
 	if dErr := s.ensureChallengeScope(task, card, req.TargetAuthorized); dErr != nil {
 		out := map[string]any{"error": dErr.message}
 		if dErr.host != "" {

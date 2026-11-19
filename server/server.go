@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +40,15 @@ import (
 // Defaults to "dev" for local builds. Exposed to the frontend via GET /api/health.
 var BuildVersion = "dev"
 
+// newInstanceID 生成本进程的执行租约 owner 标识（重启后不同）。
+func newInstanceID() string {
+	buf := make([]byte, 8)
+	if _, err := cryptorand.Read(buf); err != nil {
+		return fmt.Sprintf("inst-%d", time.Now().UnixNano())
+	}
+	return "inst-" + hex.EncodeToString(buf)
+}
+
 // Server exposes the CTFTutor backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
@@ -71,6 +82,10 @@ type Server struct {
 	// cliSup 是 CLI 智能体进程表（懒初始化）。
 	cliSupMu  sync.Mutex
 	cliSupVal *cliSupervisor
+
+	// instanceID 标识本次服务进程；运行租约以它为 owner，重启后旧租约不再续，
+	// 过期即被清扫为 interrupted（不会自动复活执行）。
+	instanceID string
 
 	// vpnSup 是 VPN sidecar 生命周期管理器（懒初始化，每平台账号一个独立 netns 容器）。
 	vpnMu     sync.Mutex
@@ -176,7 +191,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, keyDir: keyDir, dataDir: dataDir, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, keyDir: keyDir, dataDir: dataDir,
+		instanceID: newInstanceID(), chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -184,6 +200,20 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		agentTokens: map[string]agentTokenEntry{}}
 	s.initSideQuestions()
+	go s.evaluationLoop()
+	// 启动即回收上一实例遗留的过期租约：执行不会自动复活，只会显示 interrupted。
+	if m.pg != nil {
+		if ids, err := m.pg.InterruptExpiredEvaluationBatches(); err != nil {
+			log.Printf("[evaluation] 回收过期批次租约失败: %v", err)
+		} else if len(ids) > 0 {
+			log.Printf("[evaluation] 已将 %d 个调度租约过期的批次置为 interrupted: %v", len(ids), ids)
+		}
+		if ids, err := m.pg.InterruptExpiredCLIRuns(); err != nil {
+			log.Printf("[agenthub] 回收过期运行租约失败: %v", err)
+		} else if len(ids) > 0 {
+			log.Printf("[agenthub] 已将 %d 个过期租约的 cli 运行置为 interrupted: %v", len(ids), ids)
+		}
+	}
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
 	s.applyRetryPolicy()
@@ -983,6 +1013,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerChallengeDraftRoutes(mux)
 	s.registerPlatformRoutes(mux)
 	s.registerAgentHubRoutes(mux)
+	s.registerEvaluationRoutes(mux)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the

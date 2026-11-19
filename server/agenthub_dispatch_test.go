@@ -584,7 +584,7 @@ func TestCLIExitCheckpointCompletion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.startCLIProcess(sessID, conn, ""); err != nil {
+			if err := s.startCLIProcess(sessID, conn, "", cliRun{SessionID: sessID, Owner: s.instanceID}); err != nil {
 				t.Fatal(err)
 			}
 			deadline := time.Now().Add(30 * time.Second)
@@ -705,7 +705,7 @@ func reconcileSession(t *testing.T, s *Server, sessID int64) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s.reconcileCLISessionCompletion(sess)
+	return s.reconcileCLISessionCompletion(sess, cliRun{SessionID: sess.ID, Owner: s.instanceID})
 }
 
 func TestReconcileCLISessionSingleRunCompletes(t *testing.T) {
@@ -762,7 +762,7 @@ func TestReconcileCLISessionLiveRunBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.startCLIProcess(liveID, conn, ""); err != nil {
+	if err := s.startCLIProcess(liveID, conn, "", cliRun{SessionID: liveID, Owner: s.instanceID}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.cliSup().Cancel(liveID) })
@@ -836,7 +836,7 @@ func TestCLIExitUsesSiblingEvidenceToSettleTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.startCLIProcess(newID, conn, ""); err != nil {
+	if err := s.startCLIProcess(newID, conn, "", cliRun{SessionID: newID, Owner: s.instanceID}); err != nil {
 		t.Fatal(err)
 	}
 	if !s.cliSup().Running(newID) {
@@ -913,4 +913,66 @@ func TestRedactToolText(t *testing.T) {
 	if events[0].Output != "" || strings.Contains(events[0].Input, "secret-x") {
 		t.Fatalf("事件脱敏不符: %+v", events[0])
 	}
+}
+
+// pi JSONL 端到端解析（假 CLI，不调模型）：message_end 落 assistant 回合，
+// 工具事件保留，原生 session id 写进租约匹配的会话行。
+func TestPiStreamPersistsTurns(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	id := createTestCLISession(t, s)
+	if _, err := s.m.pg.Exec(`UPDATE agent_sessions SET execution_owner='inst-pi', lease_epoch=1,
+		lease_expires_at=now()+interval '5 minutes' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := io.Pipe()
+	finished := make(chan struct{})
+	go func() {
+		s.readPiStream(id, reader, cliRun{SessionID: id, Owner: "inst-pi", Epoch: 1})
+		close(finished)
+	}()
+	defer func() {
+		_ = writer.Close()
+		<-finished
+	}()
+	for _, line := range []string{
+		`{"type":"session","version":3,"id":"pi-native-1"}`,
+		`{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"ls"}}`,
+		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"pi progress"}]}}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ignored"}}`,
+		`{"type":"agent_settled","aborted":false}`,
+	} {
+		if _, err := fmt.Fprintln(writer, line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		turns, err := s.m.pg.ListAgentTurns(id, 0, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, turn := range turns {
+			if turn.Content == "pi progress" {
+				found = true
+				var events []agenthub.ToolEvent
+				_ = json.Unmarshal(turn.ToolEvents, &events)
+				if len(events) != 1 || events[0].Name != "bash" {
+					t.Fatalf("工具事件=%+v", events)
+				}
+			}
+			if strings.Contains(turn.Content, "ignored") {
+				t.Fatal("delta 不应单独落库")
+			}
+		}
+		if found {
+			sess, _ := s.m.pg.AgentSessionByID(id)
+			if sess.NativeSessionID != "pi-native-1" {
+				t.Fatalf("native_session_id=%q", sess.NativeSessionID)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("pi assistant 回合未落库")
 }

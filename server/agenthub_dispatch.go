@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -213,8 +214,9 @@ func (s *Server) ahDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ConnectionID int64 `json:"connection_id"`
-		TaskID       int64 `json:"task_id"`
+		ConnectionID int64  `json:"connection_id"`
+		TaskID       int64  `json:"task_id"`
+		RequestID    string `json:"request_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "请求格式错误")
@@ -253,7 +255,7 @@ func (s *Server) ahDispatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if cli.IsCLIKind(conn.AdapterKind) {
-		s.ahDispatchCLI(w, r, conn, req.TaskID)
+		s.ahDispatchCLI(w, r, conn, req.TaskID, req.RequestID)
 		return
 	}
 	dbTask, err := s.m.pg.GetTask(req.TaskID)
@@ -523,31 +525,80 @@ func (s *Server) completeTaskIfEvidenceDone(taskID, exceptSessionID int64) bool 
 
 // reconcileCLISessionCompletion 先把自己的 checkpoint 证据落成 done，再把任务
 // 交给「任一已结算会话」的证据池收尾。
-func (s *Server) reconcileCLISessionCompletion(sess db.AgentSession) bool {
+func (s *Server) reconcileCLISessionCompletion(sess db.AgentSession, run cliRun) bool {
 	if !s.verifyCLICompletionEvidence(sess) {
 		return false
 	}
-	if err := s.m.pg.SetAgentSessionStatusIfActive(sess.ID, "done"); err != nil {
+	// 证据成立也要按租约守卫落 done：丢失租约的旧运行不能再宣布完成。
+	// 会话已在 submit_flag 命中时落 done 的，视为同一终态，继续尝试任务结算。
+	won, err := s.m.pg.CloseAgentRun(sess.ID, run.Owner, run.Epoch, "done", "evidence_verified")
+	if err != nil {
 		return false
 	}
-	current, err := s.m.pg.AgentSessionByID(sess.ID)
-	if err != nil || current.Status != "done" {
-		return false
+	if !won {
+		current, gerr := s.m.pg.AgentSessionByID(sess.ID)
+		if gerr != nil || current.Status != "done" {
+			return false
+		}
 	}
 	s.completeTaskIfEvidenceDone(*sess.TaskID, sess.ID)
 	return true
 }
 
+// cliRun 是一次 CLI 执行的租约身份：owner 是服务实例，epoch 在取得执行权时分配。
+type cliRun struct {
+	SessionID int64
+	Owner     string
+	Epoch     int64
+}
+
+// agentLeaseRenew 是租约续期间隔；TTL 是它的数倍，短暂抖动不会误判失租。
+const agentLeaseRenew = time.Minute
+
+// watchAgentLease 在进程存活期间续租；续租失败说明运行已被取消/取代，停止进程树。
+func (s *Server) watchAgentLease(run cliRun) {
+	ticker := time.NewTicker(agentLeaseRenew)
+	defer ticker.Stop()
+	for range ticker.C {
+		if !s.cliSup().Running(run.SessionID) {
+			return
+		}
+		ok, err := s.m.pg.RenewAgentLease(run.SessionID, run.Owner, run.Epoch, db.DefaultAgentLeaseTTL)
+		if err != nil {
+			continue
+		}
+		if !ok {
+			log.Printf("[agenthub] 会话 %d 失去租约，停止进程", run.SessionID)
+			s.cliSup().Cancel(run.SessionID)
+			return
+		}
+	}
+}
+
 // startCLIProcess 只负责解析命令/拼 argv/拉起进程（测试友好）。
-func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt string) error {
+func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt string, run cliRun) error {
 	argv, err := cli.ParseCommand(conn.Command)
 	if err != nil {
 		return err
 	}
 	tok := s.issueAgentToken(sessID)
 	mcpBase := s.mcpBaseURL()
+	runtime := cli.RuntimeKindFor(conn.AdapterKind)
 	var cleanup = func() {}
-	if conn.AdapterKind == agenthub.KindClaudeCLI {
+	env := cliProcessEnv(conn, tok, mcpBase)
+	workdir := strings.TrimSpace(conn.Workdir)
+	if workdir == "" {
+		// 工作目录绝不能是 taskProbeDir（checkpoint 探针按该目录找 agent 产物），
+		// 否则 agent 写文件即可自证 checkpoint。
+		workdir = filepath.Join(s.dataDir, "agent-work", fmt.Sprintf("sess-%d", sessID))
+		if err := os.MkdirAll(workdir, 0o755); err != nil {
+			s.revokeAgentToken(sessID)
+			return err
+		}
+	}
+	stderrPath := ""
+	switch runtime {
+	case "claude":
 		cfgPath, clean, cerr := writeAgentMCPConfig(mcpBase, s.dataDir, sessID, tok)
 		if cerr != nil {
 			s.revokeAgentToken(sessID)
@@ -560,25 +611,36 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 		if conn.BypassPerms && !hasArg(argv, "--dangerously-skip-permissions") {
 			argv = append(argv, "--dangerously-skip-permissions")
 		}
-	}
-	env := cliProcessEnv(conn, tok, mcpBase)
-	workdir := strings.TrimSpace(conn.Workdir)
-	if workdir == "" {
-		// 工作目录绝不能是 taskProbeDir（checkpoint 探针按该目录找 agent 产物），
-		// 否则 agent 写文件即可自证 checkpoint。
-		workdir = filepath.Join(s.dataDir, "agent-work", fmt.Sprintf("sess-%d", sessID))
-		if err := os.MkdirAll(workdir, 0o755); err != nil {
-			cleanup()
+	case "pi":
+		// 运行专属配置目录：不继承用户的会话/登录/扩展发现。MCP 走项目级 .pi/mcp.json，
+		// 工作目录是本次运行独有且不含用户项目扩展。
+		piDir := filepath.Join(s.dataDir, "agent-pi", fmt.Sprintf("sess-%d", sessID))
+		if err := os.MkdirAll(piDir, 0o700); err != nil {
 			s.revokeAgentToken(sessID)
 			return err
 		}
+		_, clean, cerr := writePiMCPConfig(mcpBase, workdir, tok)
+		if cerr != nil {
+			s.revokeAgentToken(sessID)
+			return cerr
+		}
+		cleanup = clean
+		env = append(env, "PI_CODING_AGENT_DIR="+piDir)
+		if !hasArg(argv, "--mode") {
+			argv = append(argv, "--mode", "json")
+		}
+		// 项目级 .pi/mcp.json 需显式信任（-a）；本项目目录只含本会话的 MCP 配置。
+		if !hasArg(argv, "-a") && !hasArg(argv, "--approve") {
+			argv = append(argv, "-a")
+		}
+		stderrPath = filepath.Join(workdir, "client-stderr.log")
 	}
 	timeout := time.Duration(conn.TimeoutMs) * time.Millisecond
 	if conn.TimeoutMs <= 0 {
 		timeout = 30 * time.Minute
 	}
 	stdout, err := s.cliSup().Start(sessID, SpawnConfig{
-		Argv: argv, Stdin: prompt, Workdir: workdir, Env: env, Timeout: timeout,
+		Argv: argv, Stdin: prompt, Workdir: workdir, Env: env, Timeout: timeout, StderrPath: stderrPath,
 		OnExit: func(exitErr error) {
 			cleanup()
 			s.revokeAgentToken(sessID)
@@ -586,25 +648,34 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 			if gerr != nil {
 				return
 			}
-			if s.reconcileCLISessionCompletion(sess) {
+			if s.reconcileCLISessionCompletion(sess, run) {
 				return
 			}
 			switch sess.Status {
 			case "done", "canceled", "interrupted":
 				return // 裁决/取消路径已定终态
 			}
+			// 终态按 owner+epoch 守卫：旧实例或迟到回调不能覆盖新运行。
+			reason := "not_solved"
+			if exitErr != nil {
+				reason = "process_error"
+			}
+			won, err := s.m.pg.CloseAgentRun(sessID, run.Owner, run.Epoch, "failed", reason)
+			if err != nil || !won {
+				return
+			}
+			if excerpt := readRedactedStderr(stderrPath, 4096); excerpt != "" {
+				_, _ = s.m.pg.InsertAgentTurn(sessID, "system", "客户端 stderr:\n"+excerpt, nil, 0)
+			}
 			if exitErr != nil {
 				_, _ = s.m.pg.InsertAgentTurn(sessID, "system", "CLI 进程异常退出", nil, 0)
 			} else {
 				_, _ = s.m.pg.InsertAgentTurn(sessID, "system", "CLI 进程退出但未确认全部 checkpoint 通过", nil, 0)
 			}
-			// 兄弟会话可能已持有完整证据：任务由那份证据结算，本会话自身没通过，
-			// 仍按 failed 记录，但不让任务永久停在未完成。
-			if sess.TaskID != nil && s.completeTaskIfEvidenceDone(*sess.TaskID, sessID) {
-				_ = s.m.pg.SetAgentSessionStatusIfActive(sessID, "failed")
-				return
+			// 兄弟会话可能已持有完整证据：任务由那份证据结算，本会话自身没通过。
+			if sess.TaskID != nil {
+				s.completeTaskIfEvidenceDone(*sess.TaskID, sessID)
 			}
-			_ = s.m.pg.SetAgentSessionStatusIfActive(sessID, "failed")
 		},
 	})
 	if err != nil {
@@ -612,8 +683,46 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 		s.revokeAgentToken(sessID)
 		return err
 	}
-	go s.readCLIStream(sessID, stdout)
+	go s.readCLIStreamFor(sessID, runtime, stdout, run)
 	return nil
+}
+
+// readCLIStreamFor 按运行协议分流解析；未声明协议的 custom 命令沿用 Claude 解析（既有能力）。
+func (s *Server) readCLIStreamFor(sessID int64, runtime string, stdout io.Reader, run cliRun) {
+	if runtime == "pi" {
+		s.readPiStream(sessID, stdout, run)
+		return
+	}
+	s.readCLIStream(sessID, stdout)
+}
+
+// readPiStream 解析 pi JSONL：session 头记原生 id，message_end 落 assistant 回合。
+func (s *Server) readPiStream(sessID int64, stdout io.Reader, run cliRun) {
+	col := &cli.PiCollector{}
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		ev, ok := cli.ParsePiLine(sc.Bytes())
+		if !ok {
+			continue
+		}
+		if ev.Type == "session" && run.Owner != "" {
+			_ = s.m.pg.SetAgentNativeSessionID(sessID, run.Owner, run.Epoch, ev.SessionID)
+		}
+		for _, rec := range col.Feed(ev) {
+			var events []byte
+			if len(rec.ToolEvents) > 0 {
+				events, _ = json.Marshal(redactToolEvents(rec.ToolEvents))
+			}
+			_, _ = s.m.pg.InsertAgentTurn(sessID, rec.Role, rec.Content, events, 0)
+			if run.Owner != "" {
+				_ = s.m.pg.TouchAgentOutput(sessID, run.Owner, run.Epoch)
+			}
+		}
+	}
+	if err := sc.Err(); err != nil && run.Owner != "" {
+		_, _ = s.m.pg.InsertAgentTurn(sessID, "system", "客户端输出流错误，后续事件可能缺失", nil, 0)
+	}
 }
 
 // readCLIStream 逐行解析 stream-json 并落 assistant 回合；读尽后收尾进程。
@@ -645,7 +754,7 @@ func (s *Server) readCLIStream(sessID int64, stdout io.Reader) {
 
 // ahDispatchCLI 派发到 CLI 智能体：环境前置 → 建会话 → 令牌/配置 → spawn →
 // 流式落 turns；收尾由 OnExit 统一处理。
-func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.AgentConnection, taskID int64) {
+func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.AgentConnection, taskID int64, requestID string) {
 	// 平台题：环境未运行则先启动（失败即 409，不带着无效地址派题）。
 	if pc, ok, err := s.m.pg.PlatformChallengeByTask(taskID); err == nil && ok && pc.EnvironmentStatus != "running" {
 		if _, e := s.startPlatformEnvironment(r.Context(), pc); e != nil {
@@ -672,21 +781,46 @@ func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.A
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// 与内置派发共用同一个范围闸门：环境启动后的最终地址未授权时不得 spawn。
+	probeTask := &Task{ID: strconv.FormatInt(taskID, 10), ExpID: dbTask.ExplorationID}
+	if dErr := s.ensureChallengeScope(probeTask, card, false); dErr != nil {
+		out := map[string]any{"error": dErr.message}
+		if dErr.host != "" {
+			out["target_host"] = dErr.host
+		}
+		writeJSON(w, dErr.status, out)
+		return
+	}
 	title := dbTask.Name
 	if title == "" {
 		title = "task-" + strconv.FormatInt(taskID, 10)
 	}
 	v, _ := viewerFrom(r)
-	sessID, err := s.m.pg.CreateAgentSession(conn.ID, taskID, "cli", title, "", v.ID)
+	sessID, err := s.m.pg.AdmitCLIRun(db.AdmitCLIRunReq{
+		ConnID:      conn.ID,
+		TaskID:      taskID,
+		Kind:        "cli",
+		RuntimeKind: cli.RuntimeKindFor(conn.AdapterKind),
+		Title:       title,
+		CreatedBy:   v.ID,
+		Owner:       s.instanceID,
+		RequestID:   strings.TrimSpace(requestID),
+	})
 	if err != nil {
+		if errors.Is(err, db.ErrTaskBusy) {
+			writeErr(w, http.StatusConflict, "任务已有进行中的执行，请等待结束或取消后再派发")
+			return
+		}
 		writeErr(w, 500, "创建会话失败: "+err.Error())
 		return
 	}
-	if err := s.startCLIProcess(sessID, conn, buildCLIDispatchPrompt(dbTask, card, cps)); err != nil {
-		_ = s.m.pg.SetAgentSessionStatus(sessID, "failed", "")
+	run := cliRun{SessionID: sessID, Owner: s.instanceID, Epoch: 1}
+	if err := s.startCLIProcess(sessID, conn, buildCLIDispatchPrompt(dbTask, card, cps), run); err != nil {
+		_, _ = s.m.pg.CloseAgentRun(sessID, run.Owner, run.Epoch, "failed", "spawn_error")
 		writeErr(w, 500, "启动 CLI 进程失败: "+err.Error())
 		return
 	}
+	go s.watchAgentLease(run)
 	detail, _ := json.Marshal(map[string]any{"task_id": taskID, "connection_id": conn.ID, "kind": "cli"})
 	_ = s.m.pg.InsertPlatformAudit("agenthub_dispatch_created", v.ID, "agent_session", sessID, string(detail))
 	writeJSON(w, 200, map[string]any{"session_id": sessID, "session_status": "running"})

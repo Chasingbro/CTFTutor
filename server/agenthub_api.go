@@ -286,7 +286,7 @@ func (s *Server) ahCreateConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	isCLI := cli.IsCLIKind(req.AdapterKind)
 	if !agenthub.KnownKind(req.AdapterKind) && !isCLI {
-		writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template/claude-cli/custom-cli")
+		writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template/claude-cli/pi-cli/custom-cli")
 		return
 	}
 	if isCLI {
@@ -379,7 +379,7 @@ func (s *Server) ahUpdateConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AdapterKind != "" {
 		if !agenthub.KnownKind(req.AdapterKind) && !cli.IsCLIKind(req.AdapterKind) {
-			writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template/claude-cli/custom-cli")
+			writeErr(w, 400, "adapter_kind 只能是 openai-chat/anthropic/http-template/claude-cli/pi-cli/custom-cli")
 			return
 		}
 		kind = req.AdapterKind

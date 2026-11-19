@@ -101,13 +101,30 @@ func (s *Server) ahListTurns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	since := atoiDefault(r.URL.Query().Get("since"), 0)
-	turns, err := s.m.pg.ListAgentTurns(sess.ID, int64(since), 500)
+	before := atoiDefault(r.URL.Query().Get("before"), 0)
+	limit := atoiDefault(r.URL.Query().Get("limit"), 200)
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	latest := r.URL.Query().Get("latest") == "1"
+	var (
+		turns   []db.AgentTurn
+		hasMore bool
+		err     error
+	)
+	switch {
+	case before > 0, latest:
+		turns, hasMore, err = s.m.pg.ListAgentTurnsBefore(sess.ID, int64(before), limit)
+	default:
+		turns, err = s.m.pg.ListAgentTurns(sess.ID, int64(since), limit)
+	}
 	if err != nil {
 		writeErr(w, 500, "读取回合失败: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": turns, "session": map[string]any{
+	writeJSON(w, 200, map[string]any{"items": turns, "has_more": hasMore, "session": map[string]any{
 		"id": sess.ID, "kind": sess.Kind, "status": sess.Status, "title": sess.Title,
+		"runtime_kind": sess.RuntimeKind, "terminal_reason": sess.TerminalReason,
 	}})
 }
 
@@ -139,7 +156,23 @@ func (s *Server) ahCancelSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// CLI 会话：先落 canceled 再杀进程树。OnExit 在进程退出后读状态决定是否改
-	// failed，顺序反了会把 canceled 覆盖掉。
+	// failed，顺序反了会把 canceled 覆盖掉；带租约的会话用 owner+epoch 守卫，
+	// 迟到的退出回调不会把取消改回 failed。
+	if sess.Kind == "cli" && sess.ExecutionOwner != "" {
+		won, err := s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "canceled", "user_canceled")
+		if err != nil {
+			writeErr(w, 500, "取消失败: "+err.Error())
+			return
+		}
+		if !won {
+			writeErr(w, 409, "会话已结束，不可取消")
+			return
+		}
+		s.revokeAgentToken(sess.ID)
+		s.cliSup().Cancel(sess.ID)
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
 	won, err := s.m.pg.CancelAgentSessionUnlessDone(sess.ID)
 	if err != nil {
 		writeErr(w, 500, "取消失败: "+err.Error())
