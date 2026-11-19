@@ -3,3 +3,4 @@ Dockerfile text eol=lf
 Dockerfile.* text eol=lf
 *.bat text eol=crlf
 *.cmd text eol=crlf
+deploy/runner/docker-compose.runner.yml text eol=lf
