@@ -20,16 +20,9 @@ RUN set -eu; \
     case "${CLAUDE_CODE_VERSION}${PI_CLI_VERSION}" in *latest*|*LATEST*) echo "CLI 版本必须钉死" >&2; exit 1;; esac; \
     npm install -g --no-audit --no-fund --registry="${NPM_REGISTRY}" \
       "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-      "@earendil-works/pi-coding-agent@${PI_CLI_VERSION}" \
- && node -e '
-      const want = { "@anthropic-ai/claude-code": process.env.CLAUDE_CODE_VERSION,
-                     "@earendil-works/pi-coding-agent": process.env.PI_CLI_VERSION };
-      for (const [name, version] of Object.entries(want)) {
-        const got = require(`/usr/local/lib/node_modules/${name}/package.json`).version;
-        if (got !== version) { console.error(`${name}: 期望 ${version}，实际 ${got}`); process.exit(1); }
-        console.log(`${name}@${got}`);
-      }' \
- && npm cache clean --force
+      "@earendil-works/pi-coding-agent@${PI_CLI_VERSION}"; \
+    node -e 'const want={"@anthropic-ai/claude-code":process.env.CLAUDE_CODE_VERSION,"@earendil-works/pi-coding-agent":process.env.PI_CLI_VERSION};for(const k in want){const got=require("/usr/local/lib/node_modules/"+k+"/package.json").version;if(got!==want[k]){console.error(k+" 期望 "+want[k]+" 实际 "+got);process.exit(1)}console.log(k+"@"+got)}'; \
+    npm cache clean --force
 
 FROM app AS runner
 
