@@ -3,6 +3,7 @@
 > 计划：[2026-11-19-1720-feat-runner-release-acceptance-plan.md](../plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md)
 > 任务卡：[tasks/2026-11-19-runner-release/card.md](../../tasks/2026-11-19-runner-release/card.md)
 > 摘要与指针；凭据、口令、真实 flag 正文不在此文。
+> **验收：2026-11-19 用户确认通过；偏差接受（见 V6 记录）。**
 
 ## 候选身份
 

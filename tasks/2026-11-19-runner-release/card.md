@@ -1,5 +1,5 @@
 ---
-status: done
+status: accepted
 acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md
 ---
 
@@ -9,7 +9,8 @@ acceptance_source: docs/plans/2026-11-19-1720-feat-runner-release-acceptance-pla
 - 基线：`d612ff6`；实现提交 `2b69168`（U1/U2）、`55e9f22`（U3/U4/U5）、`e50a2f1`（凭据 smoke）、`084c1a2`（构建缓存修复）、`bc88af7`（runner 校验语法）、`0579e8c`（CLI 符号链接修复）
 - 计划：[docs/plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md](../../docs/plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md)
 - 边界：只交付「本机受控实验版」；V6 经当次授权，用一次性配置副本与既有登录态，宿主配置未写回；未触碰第三方目标、未切换正式部署
-- 未做：正式切换与用户验收；真实回合正文为空、真实批次 1/1/1 未达成已列为后续
+- 未做：正式切换；真实回合正文为空、真实批次 1/1/1 未达成已列为后续
+- 验收：**2026-11-19 用户确认通过**；偏差接受（真实三题批次 1 passed + 2 timeout、真实 CLI 回合正文为空列为后续修复）
 
 ## 单元进展
 
