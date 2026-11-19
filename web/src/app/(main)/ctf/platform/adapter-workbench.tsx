@@ -16,6 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { http } from "@/lib/api";
 
 import { type CredentialFieldDef, CredentialFields } from "./credential-fields";
+import { Hint } from "./hint";
 
 export interface AdapterSummary {
   id: number;
@@ -392,6 +393,7 @@ export function AdapterSection() {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-medium">
           <ShieldCheck className="size-4" /> 平台适配器
+          <Hint text="凭据永不回显" example="「逆向观察」预设接入前核对服务条款" />
         </div>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => void load()} disabled={loading}>
@@ -402,9 +404,6 @@ export function AdapterSection() {
           </Button>
         </div>
       </div>
-      <p className="text-muted-foreground text-xs">
-        预设来自官方文档或开源实现；「逆向观察」预设未经官方确认，接入前请核对服务条款。凭据永不回显。
-      </p>
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
         {items.map((a) => {
           const pv = PROVENANCE[a.provenance] ?? PROVENANCE.custom;
@@ -493,13 +492,17 @@ export function AdapterSection() {
               </Select>
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-muted-foreground text-xs">base_url（可留空，账号里填）</span>
+              <span className="text-muted-foreground flex items-center gap-1 text-xs">
+                base_url <Hint text="可留空，账号里填" example="http://127.0.0.1:8000" />
+              </span>
               <Input value={draft.base_url} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} />
             </label>
           </div>
 
           <div className="flex flex-col gap-2">
-            <span className="text-xs font-medium">认证</span>
+            <span className="flex items-center gap-1 text-xs font-medium">
+              认证 <Hint text="secret 字段用 ! 前缀" example="api_token,!secret" />
+            </span>
             <div className="grid gap-2 md:grid-cols-3">
               <Select value={draft.authMode} onValueChange={(v) => setDraft({ ...draft, authMode: v })}>
                 <SelectTrigger>
@@ -526,7 +529,7 @@ export function AdapterSection() {
               />
             </div>
             <Input
-              placeholder="凭据字段名（逗号分隔，secret 用 ! 前缀，如 api_token,!secret）"
+              placeholder="凭据字段名（逗号分隔）"
               defaultValue={draft.creds.map((f) => (f.secret ? `!${f.name}` : f.name)).join(",")}
               onBlur={(e) => {
                 const prev = new Map(draft.creds.map((f) => [f.name, f]));
@@ -550,7 +553,9 @@ export function AdapterSection() {
           </div>
 
           <div className="flex flex-col gap-3">
-            <span className="text-xs font-medium">能力（关闭的能力会进 unsupported）</span>
+            <span className="flex items-center gap-1 text-xs font-medium">
+              能力 <Hint text="关闭的进 unsupported" example="每个启用能力须附文档摘录" />
+            </span>
             {CAPS.map((c) => {
               if (c === "attachments") {
                 return (
@@ -573,7 +578,7 @@ export function AdapterSection() {
                     </div>
                     {draft.attachmentsMode !== "none" && (
                       <Input
-                        placeholder="evidence：文档原文摘录（≥20 字符，必填）"
+                        placeholder="文档原文摘录（≥20 字符，必填）"
                         value={draft.attachmentsEvidence}
                         onChange={(e) => setDraft({ ...draft, attachmentsEvidence: e.target.value })}
                       />
@@ -636,7 +641,7 @@ export function AdapterSection() {
                         }
                       />
                       <Input
-                        placeholder="evidence：文档原文摘录（≥20 字符，必填）"
+                        placeholder="文档原文摘录（≥20 字符，必填）"
                         value={op.evidence}
                         onChange={(e) =>
                           setDraft({ ...draft, ops: { ...draft.ops, [c]: { ...op, evidence: e.target.value } } })
@@ -723,7 +728,9 @@ export function AdapterSection() {
 
           {draft.id !== null && (
             <div className="flex flex-col gap-2 rounded-md border p-3">
-              <span className="text-xs font-medium">体检（用真实凭据打一次只读请求，结果不落库）</span>
+              <span className="flex items-center gap-1 text-xs font-medium">
+                体检 <Hint text="真实凭据只读请求" example="结果不落库" />
+              </span>
               <Input
                 placeholder="base_url（如 http://127.0.0.1:8000）"
                 value={probeBase}
@@ -761,8 +768,8 @@ export function AdapterSection() {
           )}
 
           {draft.kind === "preset" && (
-            <p className="text-muted-foreground text-xs">
-              预设只读（升级时会被内置内容覆盖）；要改请先「复制为自定义」。
+            <p className="text-muted-foreground flex items-center gap-1 text-xs">
+              预设只读 <Hint text="升级会被内置覆盖" example="要改先「复制为自定义」" />
             </p>
           )}
 

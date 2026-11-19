@@ -14,6 +14,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { http } from "@/lib/api";
 
+import { Hint } from "./hint";
+
 interface VPNConnection {
   id: number;
   account_id: number;
@@ -150,14 +152,13 @@ export function VPNSection() {
     <Card className="flex flex-col gap-3 p-4">
       <div className="flex items-center gap-2 text-sm font-medium">
         <Network className="size-4" /> VPN 连接
+        <Hint text="VPN 只是路径，闸门不变" example="连接登记网段，任务再登记精确 host" />
       </div>
-      <p className="text-muted-foreground text-xs">
-        连接级网段白名单 + 任务级精确 host 双层登记；VPN 只是路径，ScopeGuard 闸门不变。 配置正文只写服务端
-        secrets，任何时候不回显。宿主客户端模式由你自行启停客户端，后端只登记与探活。
-      </p>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
-          <span className="text-muted-foreground text-xs">平台账号</span>
+          <span className="text-muted-foreground flex items-center gap-1 text-xs">
+            平台账号 <Hint text="连接归属账号" example="账号在下方卡片添加" />
+          </span>
           <Select value={accountId} onValueChange={setAccountId}>
             <SelectTrigger className="w-40">
               <SelectValue placeholder="选择账号" />
@@ -172,7 +173,9 @@ export function VPNSection() {
           </Select>
         </div>
         <div className="flex flex-col gap-1">
-          <span className="text-muted-foreground text-xs">类型</span>
+          <span className="text-muted-foreground flex items-center gap-1 text-xs">
+            类型 <Hint text="隧道实现方式" example="专有客户端选「宿主客户端」" />
+          </span>
           <Select value={kind} onValueChange={setKind}>
             <SelectTrigger className="w-36">
               <SelectValue />
@@ -189,13 +192,17 @@ export function VPNSection() {
           <Input className="w-32" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="可选" />
         </div>
         <div className="flex flex-col gap-1">
-          <span className="text-muted-foreground text-xs">登记网段（逗号分隔）</span>
+          <span className="text-muted-foreground flex items-center gap-1 text-xs">
+            登记网段 <Hint text="只放行登记网段" example="10.99.0.0/24，逗号分隔" />
+          </span>
           <Input className="w-52" value={cidrs} onChange={(e) => setCidrs(e.target.value)} placeholder="10.99.0.0/24" />
         </div>
         {kind === "host" ? (
           <>
             <div className="flex flex-col gap-1">
-              <span className="text-muted-foreground text-xs">可达性探针（网段内 IP:port）</span>
+              <span className="text-muted-foreground flex items-center gap-1 text-xs">
+                可达性探针 <Hint text="网段内探活地址" example="10.99.0.1:8080" />
+              </span>
               <Input
                 className="w-48"
                 value={probeTarget}
@@ -203,10 +210,13 @@ export function VPNSection() {
                 placeholder="10.99.0.1:8080"
               />
             </div>
-            <label className="flex items-center gap-1 text-xs">
-              <input type="checkbox" checked={splitTunnel} onChange={(e) => setSplitTunnel(e.target.checked)} />
-              客户端为 split-tunnel
-            </label>
+            <div className="flex items-center gap-1 text-xs">
+              <label className="flex items-center gap-1">
+                <input type="checkbox" checked={splitTunnel} onChange={(e) => setSplitTunnel(e.target.checked)} />
+                split-tunnel
+              </label>
+              <Hint text="只路由赛事网段" example="全局路由需另行显式确认" />
+            </div>
             {!splitTunnel ? (
               <label className="flex items-center gap-1 text-xs text-amber-700">
                 <input type="checkbox" checked={confirmGlobal} onChange={(e) => setConfirmGlobal(e.target.checked)} />
@@ -216,10 +226,13 @@ export function VPNSection() {
           </>
         ) : (
           <div className="flex w-full flex-col gap-1">
-            <span className="text-muted-foreground text-xs">
-              {kind === "openvpn"
-                ? "OpenVPN 配置（含 remote 行；证书/密钥文件自行放入连接 secrets 目录）"
-                : "WireGuard 配置（AllowedIPs 会被强制覆盖为登记网段）"}
+            <span className="text-muted-foreground flex items-center gap-1 text-xs">
+              {kind === "openvpn" ? "OpenVPN 配置" : "WireGuard 配置"}
+              {kind === "openvpn" ? (
+                <Hint text="密钥文件自行放 secrets" example="配置含 remote 行；static.key 放连接目录" />
+              ) : (
+                <Hint text="AllowedIPs 强制覆盖" example="覆盖为登记网段，不污染默认路由" />
+              )}
             </span>
             <Textarea
               className="h-24 font-mono text-xs"
@@ -248,7 +261,11 @@ export function VPNSection() {
               <TableHead>类型</TableHead>
               <TableHead>登记网段</TableHead>
               <TableHead>状态</TableHead>
-              <TableHead>引用</TableHead>
+              <TableHead>
+                <span className="inline-flex items-center gap-1">
+                  引用 <Hint text="在用任务数" example="0 且空闲 10 分钟自动回收" />
+                </span>
+              </TableHead>
               <TableHead>最近错误</TableHead>
               <TableHead className="text-right">操作</TableHead>
             </TableRow>

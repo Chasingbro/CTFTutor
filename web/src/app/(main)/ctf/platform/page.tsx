@@ -14,6 +14,7 @@ import { http } from "@/lib/api";
 
 import { AdapterSection, type AdapterSummary } from "./adapter-workbench";
 import { type CredentialFieldDef, CredentialFields } from "./credential-fields";
+import { Hint } from "./hint";
 import { VPNSection } from "./vpn-section";
 
 interface MCPGrant {
@@ -205,10 +206,8 @@ export default function PlatformPage() {
       <Card className="flex flex-col gap-3 p-4">
         <div className="flex items-center gap-2 text-sm font-medium">
           <Plug className="size-4" /> CTF2 平台账号
+          <Hint text="token 加密不回显" example="平台归属在 Agent 侧，本地只记操作人" />
         </div>
-        <p className="text-muted-foreground text-xs">
-          平台归属在 Agent 侧；本地只记录操作人与审批人。token 加密存储，任何时候不回显。
-        </p>
         <div className="flex flex-wrap items-end gap-2">
           <div className="flex flex-col gap-1">
             <span className="text-muted-foreground text-xs">标签</span>
@@ -246,7 +245,9 @@ export default function PlatformPage() {
           </div>
           {adapterKey === "ctf2" ? (
             <div className="flex flex-col gap-1">
-              <span className="text-muted-foreground text-xs">Token</span>
+              <span className="text-muted-foreground flex items-center gap-1 text-xs">
+                Token <Hint text="只写不读" example="CTF2 用 Agent token 或 PAT" />
+              </span>
               <Input
                 className="w-64"
                 type="password"
@@ -324,17 +325,17 @@ export default function PlatformPage() {
       <Card className="flex flex-col gap-3 p-4">
         <div className="flex items-center gap-2 text-sm font-medium">
           <Plug className="size-4" /> 入站 MCP grant
+          <Hint text="外部 agent 只读调用" example="grant token 调 /api/platform/mcp" />
         </div>
-        <p className="text-muted-foreground text-xs">
-          外部 agent 用 grant token 调用 /api/platform/mcp 的只读工具；token 明文只在创建时显示一次。
-        </p>
         <div className="flex flex-wrap items-end gap-2">
           <div className="flex flex-col gap-1">
             <span className="text-muted-foreground text-xs">名称</span>
             <Input className="w-40" value={grantName} onChange={(e) => setGrantName(e.target.value)} />
           </div>
           <div className="flex flex-col gap-1">
-            <span className="text-muted-foreground text-xs">scopes</span>
+            <span className="text-muted-foreground flex items-center gap-1 text-xs">
+              scopes <Hint text="只读工具授权范围" example="tasks:read" />
+            </span>
             <div className="flex gap-2">
               {ALL_SCOPES.map((sc) => (
                 <label key={sc} className="flex items-center gap-1 text-xs">
@@ -395,7 +396,9 @@ export default function PlatformPage() {
             >
               <Copy className="size-3.5" />
             </Button>
-            <span className="text-muted-foreground">只显示这一次，请立即保存。</span>
+            <span className="text-muted-foreground inline-flex items-center gap-1">
+              仅显示一次 <Hint text="刷新后无法再查看" example="请立即复制保存" />
+            </span>
           </div>
         ) : null}
         <Table>
