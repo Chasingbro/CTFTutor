@@ -14,8 +14,8 @@
 - 平台适配层：GZCTF 本机四项实测通过；NSSCTF 统计相关操作待授权（[任务卡](../tasks/2026-11-18-gzctf-local-verify/card.md)）。
 
 - 解题运行统一化：**accepted（2026-11-19 用户确认）**；U1–U8 及 Claude/pi 真机、隔离 runner 验收见[任务卡](../tasks/2026-11-19-solve-run-dual-mode/card.md)。任务卡顶部验收结论有效，表内部分「待真机」旧描述尚需该模块维护者收敛。两个 runner 候选文件已在本轮收编为正式部署配置。
-- runner 发布验收：**U1–U6 accepted（2026-11-19 用户确认；偏差接受）**；构建清单 99 项、全量回归、隔离网络/配置、Linux 进程树、假 CLI 三题与浏览器、独立恢复库回滚、V6 真机（Claude/pi 单题 PASS；三题批次 1 passed + 2 timeout）证据见[checkpoint](../docs/checkpoints/runner-release-acceptance.md)；真实回合正文已修复（`87ddd5a`，thinking 回退），并已重建发布物 `cdec49081bff`（清单 `manifest-cdec49081bff.json`，`verify-runner-release` 30/30）；**正式切换已执行（2026-11-19，compose 栈 9787/9788，待用户验收）**；已 ff 合并 master 并 push（`cdec490`）。
-- Windows 本机智能体连接器：**accepted（2026-11-20 用户确认，范围=连接器 + 外部 CLI 识别/接入）**；配对/DPAPI/发现/快速添加/授权/受管运行已落地并 ff 合并 master（`fca9970`，未 push）；证据与未证项见[checkpoint](../docs/checkpoints/windows-agent-connector.md)；真实自动判题（V6）不在本次验收范围，产品化 bypass 入口仍待补。
+- runner 发布验收：**U1–U6 accepted（2026-11-19，偏差接受）**；发布物 `cdec49081bff`、V6 与回滚证据见[checkpoint](../docs/checkpoints/runner-release-acceptance.md)；正式切换已执行（9787/9788，待验收）；已合并并 push 至 `cdec490`。
+- Windows 本机连接器：**accepted（2026-11-20，范围=连接器 + 外部 CLI 识别/接入）**；证据/未证项见[checkpoint](../docs/checkpoints/windows-agent-connector.md)；已合并 `fca9970`（未 push）；自动判题 V6 与产品化 bypass 待补。
 
 ## 阻塞与下一步
 
