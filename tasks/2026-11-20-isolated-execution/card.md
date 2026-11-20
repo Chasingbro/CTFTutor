@@ -3,11 +3,11 @@ status: done
 acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-plan.md
 ---
 
-# 任务卡：任务级隔离执行后端与环境账本（U1）
+# 任务卡：任务级隔离执行后端与环境账本（U1–U3）
 
 - 分支：`feat/isolated-execution-backends`；工作树 `D:/_Project/CTFTutor-isolated-execution`
 - 计划：[docs/plans/2026-11-20-1312-feat-isolated-execution-backends-plan.md](../../docs/plans/2026-11-20-1312-feat-isolated-execution-backends-plan.md)
-- 范围：仅 U1；不接入真实 Docker/Hyper-V、Worker、模型或外部目标
+- 范围：U1 账本与合同、U2 受信管理器、U3 Docker 后端；U4–U8 未开始
 - 内部矛盾裁决：`closed` 必须有实例停止/销毁证据；`blocked` 仅表示尚未创建实例的预检失败；创建后的失败必须经过清理状态。cleanup_failed 按 backend 熔断，不能仅由 session 终态替代。
 
 ## U1 单元进展
@@ -24,7 +24,13 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 |---|---|---|
 | 受信执行器管理器边界 | done | 策略门禁 + 状态机 + 能力令牌 + `ctftutor-executor check` 入口；U2 缺陷修复：`Manager.Prepare` 重放已存在实例时，仅 preparing/starting/running/stopping 返回 `(view, nil)`，blocked/cleanup_failed/closed 返回包装 `ErrStateTransition` 且含当前状态的错误；请求不同仍为 `ErrInstanceConflict`。新增表驱动 `TestPrepareReplayRequiresLiveState`（4 例），RED 后 GREEN。`go test ./executor/ ./cmd/ctftutor-executor/ -count=1` exit 0（60 RUN = 32 顶层 + 28 子测试 PASS / 0 FAIL / 0 SKIP）；`go vet` 与 `gofmt -l` exit 0 无输出。详见 `.superpowers/sdd/2026-11-20-1312-feat-isolated-execution-backends-plan/task-2-report.md` |
 
-未跑项：真实 Docker/Hyper-V 后端（U3/U5 未实现，按要求不接触真实后端与网络）、真实模型与页面（U6 未接线）。未 commit/push。
+未跑项：Hyper-V 真实后端与 VM 实机（U4/U5 未实现；当前账户无 Hyper-V 管理权限且本机无 Linux 基础 VHDX）、真实模型与页面（U6 未接线）。U3 真实 Docker smoke 已执行并清理。未 push。
+
+## U3 单元进展
+
+| 单元 | 状态 | 证据 |
+|---|---|---|
+| 每运行 Docker 容器后端 | done | 硬化参数（cap-drop ALL、no-new-privileges、pids-limit 256、memory/cpus 来自预算、只读根 + tmpfs、非 root 10001、无 socket、仅挂本次工作区）由假 CLI 单测与静态检查双重覆盖；Destroy 先按 `ctftutor.executor` + `ctftutor.run_id` 标签核验再删容器与工作区，重复调用返回同一证据；空引用清理只盘点本项目标签容器。真实 smoke：`CTF_EXECUTOR_DOCKER_SMOKE=1 node scripts/verify-container-isolation.mjs` exit 0；自建自删 `ctftutor-executor-smoke` internal 网络，inspect 复核 privileged=false/readonly=true，诱饵容器存活证明只动本 RunID，结束时容器与网络零残留。详见 `.superpowers/sdd/2026-11-20-1312-feat-isolated-execution-backends-plan/task-3-report.md` |
 
 ## 验证门
 
@@ -32,17 +38,15 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 - U1 定向：`go test -count=1 -run '^TestExecution' ./db/ ./server/ -v`，使用独立库 `ctftutor_isolated_execution_test` → db 4 顶层 PASS / 0 FAIL / 0 SKIP（8 子测试 PASS）；server 2 顶层 PASS / 0 FAIL / 0 SKIP；exit 0。
 - 基线计数复验：分别执行 `go test -json -count=1 ./agenthub/cli/` 和 `go test -json -count=1 ./probe/` → exit 0；CLI 27 PASS / 0 FAIL / 0 SKIP，probe 20 PASS / 0 FAIL / 0 SKIP。
 - 静态/文档：`go vet ./db/ ./server/`、`node scripts/check-docs.mjs`、doc-keeper `lint_docs.mjs --root .`、`git diff --check` 均 exit 0；文档门禁 errors=0，lint 0 error / 0 warning。
-- 完整回归：未通过收证。首次误用双包并行已停止；串行计数脚本先遇 Windows GBK 解码失败；UTF-8 重跑后专用库发生 advisory lock 等待（`pg_advisory_lock(7337741002)` 被另一会话阻塞），已停止后台命令。没有完整 PASS/FAIL/SKIP 计数，不计通过；需控制器确认本轮测试进程与锁残留后在该独立库串行复验，未强制断库或重启服务。
+- 完整回归（控制器补证）：全新库 `ctftutor_isolated_r2_test` 上 `go test -count=1 -p 1 ./db/` → ok 117.9s；`./server/` → ok 332.9s。此前复用库的 5 例失败属已知复用污染（4 例为记忆基线记录，另 1 例同源），换新库后全部消失，不计为回归。
 - stale 检查 exit 0，但 architecture 缺 covers，实际检测 0 份、跳过 1 份，不表示架构语义已自动验证。
 
 ## 剩余单元
 
-- U2 受信执行器管理器边界
-- U3 每次运行 Docker 后端
-- U4 Hyper-V Linux VM 基础镜像与资源策略
-- U5 每次运行 Hyper-V Linux VM 后端
-- U6 接入现有运行与 MCP 合同
-- U7 隔离负向与资源验收套件
+- U4 Hyper-V Linux VM 基础镜像与资源策略（实机门 blocked：无权限、无基础 VHDX）
+- U5 每次运行 Hyper-V Linux VM 后端（代码可写，实机验收 blocked）
+- U6 接入现有运行与 MCP 合同 + 显式 backend 入口
+- U7 隔离负向与资源验收套件（Docker 侧可实跑，VM 侧 blocked）
 - U8 打包、文档与授权真机运行
 
 宿主部署位置、VM 外网络策略和真实后端实现留待对应单元细化，本卡不预先猜测。
@@ -52,4 +56,4 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 - 未提交改动须由控制器审查后决定是否提交。
 - 测试库为本机临时独立库，仅供本轮 U1 验证；未修改开发库、未重启既有服务。
 - 协作统计：读取仓库文档 6 份（按完整文件大小计 69,184 bytes，计划/架构按章节阅读）；改动文档 3 份；纠正过期指令 0 次；用户行动 0 次。代码/测试 5 个文件。
-- 并发变动：执行中发现外部进程已创建 `fa9ddec`、`9cd1697`、`21e4f9c` 提交；本会话未执行 commit/push，未撤销这些提交。原有 AGENTS、index 与计划变更由外部进程收编。
+- 并发变动：`fa9ddec`、`9cd1697`、`21e4f9c` 等提交均由控制器在审查后创建，不是外部会话产物。

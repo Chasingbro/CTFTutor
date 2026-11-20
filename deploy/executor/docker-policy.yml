@@ -1,0 +1,21 @@
+# U3 容器后端策略。字段与 executor.Policy 一一对应；未知字段会被拒绝装载。
+version: "2026-11-20.1"
+# 仅登记容器后端；Linux VM 后端在 U5 单独登记，不能靠本文件放行。
+backends:
+  - container
+# 占位绝对路径：部署时改为宿主上独立的工作区根，勿写个人目录。
+workspace_root: D:/ctftutor/executor/workspaces
+limits:
+  vcpus: 2
+  memory_bytes: 4294967296
+  disk_bytes: 21474836480
+  artifact_bytes: 268435456
+images:
+  # 占位摘要：worker 镜像构建后用 docker image inspect 得到的 sha256 固定，
+  # 运行始终按摘要，不使用可变标签。
+  - id: docker-worker
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+networks:
+  # 执行器只接入此内部网络；出口由受控网关另配，不由后端自行放宽。
+  - name: ctftutor-executor-internal
+    mode: internal
