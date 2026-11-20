@@ -38,6 +38,12 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 |---|---|---|
 | Linux VM 基础镜像与资源策略 | active | 交付 `deploy/executor/vm/policy.yml`（只登记 `linux_vm`、2 vCPU / 4 GiB / 40 GiB 差分盘 / 256 MiB 制品、并发 1、内部网络名、VHDX ID+sha256 占位）、`cloud-init/{user-data,meta-data}`（非 root `worker`、禁 root 与密码登录、mask 无关服务、无凭据）、`scripts/check-linux-vm-image.mjs`（29 项静态检查 PASS，坏样本 exit 1）、`scripts/check-linux-vm-prerequisites.ps1`（只读预检）。测试：`node --test scripts/check-linux-vm-image.test.mjs` 17 PASS / 0 FAIL（RED 时 15 FAIL）。**实机 blocked**：当前账户未提升且不在 Hyper-V Administrators，`Get-VMSwitch` 报权限不足；本机无任何基础 VHDX，D: 余量 26.72 GiB < 所需 41.25 GiB，内部交换机未创建。真实 VM 启动与 guest readiness smoke 未跑，不记 passed。**集成修复**：`concurrency` 与 `disks[].digest` 已进入 `executor.Policy`（`base_vhdx` 段改为 `disks` 列表），`go run ./cmd/ctftutor-executor check -policy deploy/executor/vm/policy.yml` exit 0，`go test ./executor/ ./cmd/ctftutor-executor/ -count=1` 48 顶层 PASS / 0 FAIL / 1 SKIP；`digest` 仍为占位值，`Concurrency` 限流待 U5。详见 `.superpowers/sdd/2026-11-20-1312-feat-isolated-execution-backends-plan/task-4-report.md` |
 
+## U5 单元进展
+
+| 单元 | 状态 | 证据 |
+|---|---|---|
+| 每次运行 Hyper-V Linux VM 后端 | done（实机 blocked，未 accepted） | 交付 `executor/hyperv_backend.go` + 7 个固定 PowerShell 脚本（`deploy/executor/vm/scripts/`：名称/差分盘/交换机/Notes 守卫、Stop→`Remove-VM -Force`→删差分盘→复核→key=value 证据、Collect 只给相对名+sha256、`-ListOwned` 残留盘点）。测试：`go test ./executor/ ./cmd/ctftutor-executor/ -count=1 -v` exit 0，141 结果 = 139 PASS（66 顶层 + 73 子测试）+ 2 SKIP / 0 FAIL；`go vet`、`gofmt -l` 无输出；`node scripts/check-docs.mjs` errors=0；8 个 `.ps1` 语法解析 8/8 OK；`_vm-common.ps1` 守卫只读探针 13/13 PASS。**实机 blocked**：账户未提升且不在 Hyper-V Administrators（`elevated=False`、`hyperv_admin=False`、`Get-VMSwitch` 权限错误），策略基础盘 `D:\ctftutor\executor\vm\images\linux-worker-base.vhdx` 不存在且 `digest` 仍是全零占位（`CTF_EXECUTOR_HYPERV_SMOKE=1` 亦按预期 SKIP 并给出该原因）。真实 VM 创建/启动/readiness/销毁与 VM 外网络强制均未跑，不记 passed；制品 guest→宿主传输属 U6。详见 `.superpowers/sdd/2026-11-20-1312-feat-isolated-execution-backends-plan/task-5-report.md` |
+
 ## 验证门
 
 - 基线：`go test -count=1 ./agenthub/cli/ ./probe/` → exit 0，2 包 PASS。
@@ -50,7 +56,6 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 ## 剩余单元
 
 - U4 Hyper-V Linux VM 基础镜像与资源策略（实机门 blocked：无权限、无基础 VHDX）
-- U5 每次运行 Hyper-V Linux VM 后端（代码可写，实机验收 blocked）
 - U6 接入现有运行与 MCP 合同 + 显式 backend 入口
 - U7 隔离负向与资源验收套件（Docker 侧可实跑，VM 侧 blocked）
 - U8 打包、文档与授权真机运行
