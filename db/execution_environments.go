@@ -84,6 +84,13 @@ func (d *DB) ExecutionEnvironmentByID(id, userID int64) (*ExecutionEnvironment, 
 	return scanExecutionEnvironment(d.QueryRow(`SELECT `+executionEnvironmentCols+` FROM execution_environments WHERE id=$1 AND user_id=$2`, id, userID))
 }
 
+// ExecutionEnvironmentForSession 按 session+epoch 取环境，user_id 不匹配时与不存在同样返回
+// sql.ErrNoRows：设备端只能用自己 owner 名下的运行查环境。
+func (d *DB) ExecutionEnvironmentForSession(sessionID, epoch, userID int64) (*ExecutionEnvironment, error) {
+	return scanExecutionEnvironment(d.QueryRow(`SELECT `+executionEnvironmentCols+`
+		FROM execution_environments WHERE session_id=$1 AND epoch=$2 AND user_id=$3`, sessionID, epoch, userID))
+}
+
 // CreateExecutionEnvironment serializes backend health and session fencing with creation.
 // The ledger is reserved before any manager is allowed to create an instance.
 func (d *DB) CreateExecutionEnvironment(r ExecutionEnvironmentRequest) (*ExecutionEnvironment, error) {

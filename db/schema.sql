@@ -2064,6 +2064,7 @@ ALTER TABLE agent_connections
     ADD COLUMN IF NOT EXISTS config_source        TEXT NOT NULL DEFAULT 'client',
     ADD COLUMN IF NOT EXISTS llm_profile_id       BIGINT;
 DO $$
+DECLARE cur text;
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint
         WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_connector_fk') THEN
@@ -2080,16 +2081,22 @@ BEGIN
         ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_llm_profile_fk
             FOREIGN KEY (llm_profile_id) REFERENCES llm_profiles(id) ON DELETE SET NULL;
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint
-        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_execution_location_check') THEN
+    -- 隔离执行位置（2026-11-20 U6）：新增 container / linux_vm。旧库已有窄约束，
+    -- 必须按定义重建，不能只补「不存在时新增」，否则升级库仍会拒绝新值。
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_execution_location_check';
+    IF cur IS NULL OR cur NOT LIKE '%container%' OR cur NOT LIKE '%linux_vm%' THEN
+        EXECUTE 'ALTER TABLE agent_connections DROP CONSTRAINT IF EXISTS agent_connections_execution_location_check';
         ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_execution_location_check
-            CHECK (execution_location IN ('server_local','windows_connector'));
+            CHECK (execution_location IN ('server_local','windows_connector','container','linux_vm'));
     END IF;
-    -- windows_connector 必须指向一台已登记连接器；反向不强制（server_local 也可保留历史引用）。
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint
-        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_connector_binding_check') THEN
+    -- 非 server_local 的执行位置都必须绑定一台执行设备；反向不强制（历史引用可保留）。
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_connector_binding_check';
+    IF cur IS NULL OR cur NOT LIKE '%container%' OR cur NOT LIKE '%linux_vm%' THEN
+        EXECUTE 'ALTER TABLE agent_connections DROP CONSTRAINT IF EXISTS agent_connections_connector_binding_check';
         ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_connector_binding_check
-            CHECK (execution_location <> 'windows_connector' OR connector_id IS NOT NULL);
+            CHECK (execution_location NOT IN ('windows_connector','container','linux_vm') OR connector_id IS NOT NULL);
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint
         WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_config_source_check') THEN
@@ -2343,6 +2350,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_connector_starts_session
     ON agent_connector_starts(session_id, epoch);
 CREATE INDEX IF NOT EXISTS idx_agent_connector_starts_connector
     ON agent_connector_starts(connector_id, id);
+
+-- 隔离执行器运行命名空间（2026-11-20 U6）：容器/VM 运行的一次性启动授权与
+-- 停止意图。与 agent_connector_starts 分开，避免同一设备的 Windows 运行语义
+-- （本机 argv、控制通道 cancel_run）与隔离运行互相借用。清理状态仍由
+-- execution_environments 拥有，这里的 stopped 只代表进程已确认停止。
+CREATE TABLE IF NOT EXISTS executor_run_starts (
+    id                BIGSERIAL PRIMARY KEY,
+    connector_id      BIGINT NOT NULL REFERENCES agent_connectors(id) ON DELETE CASCADE,
+    connection_id     BIGINT NOT NULL REFERENCES agent_connections(id) ON DELETE CASCADE,
+    session_id        BIGINT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    task_id           BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    owner_id          BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    epoch             BIGINT NOT NULL DEFAULT 1 CHECK (epoch > 0),
+    status            TEXT NOT NULL DEFAULT 'authorized'
+                      CHECK (status IN ('authorized','claimed','started','stopping','stopped','failed','revoked')),
+    stop_final_status TEXT NOT NULL DEFAULT ''
+                      CHECK (stop_final_status IN ('','canceled','done','failed')),
+    stop_reason       TEXT NOT NULL DEFAULT '',
+    terminal_reason   TEXT NOT NULL DEFAULT '',
+    authorized_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    claimed_at        TIMESTAMPTZ,
+    ended_at          TIMESTAMPTZ,
+    UNIQUE (session_id, epoch)
+);
+CREATE INDEX IF NOT EXISTS idx_executor_run_starts_connector
+    ON executor_run_starts(connector_id, id) WHERE status='authorized';
 
 -- 控制通道命令：连接断开不丢已登记状态——命令落库，连接器以 last_acked_id 为
 -- 游标反复领取，只有显式 ack 才结束。payload 只放非秘密调度参数（如 request id）。

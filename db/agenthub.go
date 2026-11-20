@@ -52,11 +52,17 @@ const (
 	ConnectionAuthRevoked    = "revoked"
 )
 
+// IsIsolatedExecutionLocation 报告执行位置是否由隔离执行器承载（container/linux_vm）。
+// 这两个位置与 windows_connector 一样绑定他人可执行的环境，不能按 server_local 共享。
+func IsIsolatedExecutionLocation(loc string) bool {
+	return loc == "container" || loc == "linux_vm"
+}
+
 // AgentConnectionVisibleTo 判断连接是否对该用户可见/可操作。
-// server_local 保持旧可见性（owner 角色内共享），windows_connector 只对 owner_id 可见；
-// 调用方对不可见一律回 404，不用 403 暴露他机连接的存在。
+// server_local 保持旧可见性（owner 角色内共享），windows_connector 与隔离执行位置
+// 只对 owner_id 可见；调用方对不可见一律回 404，不用 403 暴露他人连接的存在。
 func AgentConnectionVisibleTo(c AgentConnection, viewerID int64) bool {
-	if c.ExecutionLocation != "windows_connector" {
+	if c.ExecutionLocation != "windows_connector" && !IsIsolatedExecutionLocation(c.ExecutionLocation) {
 		return true
 	}
 	return c.OwnerID != nil && viewerID > 0 && *c.OwnerID == viewerID

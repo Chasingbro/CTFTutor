@@ -169,6 +169,10 @@ type Server struct {
 	dispatchLocks keyedMutex
 	hintLocks     keyedMutex
 	side          *sideQuestionState
+
+	// isolatedProfiles 是隔离执行后端（container/linux_vm）的部署级登记来源。
+	// nil 表示未登记：隔离派题一律被拒，不回退宿主执行（计划 2026-11-20 U6a）。
+	isolatedProfiles isolatedProfileSource
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -753,10 +757,14 @@ func (s *Server) chatAgentRef() *agent.ChatAgent {
 }
 
 // init 把运行单元声明的设备端路径并入 requireAuth 的精确豁免表。清单的 owner 是
-// ConnectorRunDevicePaths（agenthub_connector_runs.go），这里不重复抄写路径字面量；
-// 只并入 /api/agenthub/connector/runs/*，owner 侧的 /api/agenthub/connectors/* 仍走 JWT。
+// ConnectorRunDevicePaths（agenthub_connector_runs.go）与 ExecutorRunDevicePaths
+// （isolated_run_endpoints.go），这里不重复抄写路径字面量；owner 侧的
+// /api/agenthub/connectors/* 仍走 JWT。
 func init() {
 	for _, p := range ConnectorRunDevicePaths() {
+		connectorDevicePaths[p] = struct{}{}
+	}
+	for _, p := range ExecutorRunDevicePaths() {
 		connectorDevicePaths[p] = struct{}{}
 	}
 }
@@ -1047,6 +1055,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerAgentConnectorRoutes(mux)
 	// Windows 运行接口（claim/events/lease/stop）：只认设备令牌，豁免表已并入。
 	s.registerAgentConnectorRunRoutes(mux)
+	s.registerExecutorRunRoutes(mux)
 	// Windows 快速添加/授权/发现：owner-only，挂在 requireAuth 内层，不与设备端豁免混用。
 	s.registerAgentConnectorQuicksetupRoutes(mux)
 	s.registerEvaluationRoutes(mux)

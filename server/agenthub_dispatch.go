@@ -823,6 +823,17 @@ func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.A
 		s.ahDispatchConnectorRun(w, r, conn, taskID, dbTask, requestID)
 		return
 	}
+	// 隔离执行器（container/linux_vm）：同样只登记会话、环境与启动授权，
+	// 实例由受信管理器创建；未登记或未就绪一律拒绝，绝不回退宿主执行。
+	if db.IsIsolatedExecutionLocation(conn.ExecutionLocation) {
+		viewer, _ := viewerFrom(r)
+		if status, code, msg := IsolatedDispatchGate(conn, viewer.ID); status != 0 {
+			writeJSON(w, status, map[string]any{"error": msg, "code": code})
+			return
+		}
+		s.ahDispatchIsolatedRun(w, r, conn, taskID, dbTask, requestID)
+		return
+	}
 	if _, err := cli.ParseCommand(conn.Command); err != nil {
 		writeErr(w, 400, err.Error())
 		return

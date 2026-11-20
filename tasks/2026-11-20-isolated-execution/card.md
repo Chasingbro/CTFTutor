@@ -53,10 +53,18 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 - 完整回归（控制器补证）：全新库 `ctftutor_isolated_r2_test` 上 `go test -count=1 -p 1 ./db/` → ok 117.9s；`./server/` → ok 332.9s。此前复用库的 5 例失败属已知复用污染（4 例为记忆基线记录，另 1 例同源），换新库后全部消失，不计为回归。
 - stale 检查 exit 0，但 architecture 缺 covers，实际检测 0 份、跳过 1 份，不表示架构语义已自动验证。
 
+## U6 单元进展
+
+| 单元 | 状态 | 证据 |
+|---|---|---|
+| U6a 服务端协议与登记 | done | 新增隔离执行器协议（`executor/run_protocol.go`）与平台设备端点 `/api/agenthub/executor/runs/{claim,events,lease,stop,cleanup}`（设备 token 鉴权、owner+epoch 守卫、cleanup 证据门）；派题分支先过 `IsolatedDispatchGate` 再登记 session+环境+启动授权，未登记/未就绪一律拒绝且零 spawn；`execution_location` 约束幂等放宽到 container/linux_vm，旧库升级同样生效。独立库 `ctftutor_u6_test` 上 5/5 集成用例 PASS（未登记零副作用、claim 归属、缺证据不复 closed、重复 cleanup 幂等、设备路径 JWT 豁免）。详见 `.superpowers/sdd/2026-11-20-1312-feat-isolated-execution-backends-plan/task-6a-report.md` |
+| U6b 前端执行位置入口 | deferred | 工作树无 `web/node_modules`，无法 tsc/静态导出/浏览器验证；按仓库规则不做未验证 UI 改动。R1 的页面级显式选择因此尚未满足，重启条件：`npm ci` 完成并在浏览器验收 backend 选择与 blocked/cleanup_failed 展示 |
+
+过程偏差：两次实现代理因上游连接中断失败，第二次遗留 9 处 API 签名误用与未接线；控制器修复并补齐路由注册/豁免表/dispatch 分支与集成测试，本轮无独立子代理审查。
+
 ## 剩余单元
 
-- U4 Hyper-V Linux VM 基础镜像与资源策略（实机门 blocked：无权限、无基础 VHDX）
-- U6 接入现有运行与 MCP 合同 + 显式 backend 入口
+- U6b 前端执行位置入口（deferred，见上）
 - U7 隔离负向与资源验收套件（Docker 侧可实跑，VM 侧 blocked）
 - U8 打包、文档与授权真机运行
 
