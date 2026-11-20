@@ -18,6 +18,7 @@ const {
   dispatchBlockReason,
   executionBadge,
   isWindowsConnectionAuthorized,
+  isIsolatedConnection,
 } = req("./connector-quick-add-state.ts") as typeof import("./connector-quick-add-state");
 
 const claude = { runtimeKind: "claude" };
@@ -151,5 +152,20 @@ assert.equal(isWindowsConnectionAuthorized({ authorization_status: "revoked" }),
 // —— 执行位置徽标：Windows 不冒充容器 ——
 assert.match(executionBadge({ execution_location: "windows_connector" }).text, /Windows 宿主/);
 assert.match(executionBadge({}).text, /容器/);
+
+// —— 隔离执行器（container / linux_vm）：徽标与闸门不得与宿主模式混淆 ——
+assert.equal(isIsolatedConnection({ execution_location: "container" }), true);
+assert.equal(isIsolatedConnection({ execution_location: "linux_vm" }), true);
+assert.equal(isIsolatedConnection({ execution_location: "windows_connector" }), false);
+assert.equal(isIsolatedConnection({ execution_location: "server_local" }), false);
+assert.match(executionBadge({ execution_location: "container" }).text, /Docker 容器/);
+assert.match(executionBadge({ execution_location: "linux_vm" }).text, /Linux VM/);
+assert.doesNotMatch(executionBadge({ execution_location: "linux_vm" }).text, /Windows/);
+assert.match(dispatchBlockReason({ execution_location: "container", connector_id: null }), /未绑定执行器/);
+assert.match(dispatchBlockReason({ execution_location: "linux_vm", connector_id: 3 }), /授权/);
+assert.equal(
+  dispatchBlockReason({ execution_location: "linux_vm", connector_id: 3, authorization_status: "confirmed" }),
+  "",
+);
 
 console.log("connector-quick-add.test.ts: PASS");

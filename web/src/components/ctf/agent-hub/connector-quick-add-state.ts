@@ -235,6 +235,12 @@ export function isWindowsConnection(conn: { execution_location?: string }): bool
   return conn.execution_location === "windows_connector";
 }
 
+// 隔离执行器连接（计划 2026-11-20）：实例由受信管理器在容器或临时 Linux VM 中创建，
+// 与 Windows 宿主模式一样只对 owner 可见，但隔离结论不可互换。
+export function isIsolatedConnection(conn: { execution_location?: string }): boolean {
+  return conn.execution_location === "container" || conn.execution_location === "linux_vm";
+}
+
 // 连接级授权（计划 R5）：后端在连接上记录一次性授权且可撤销。
 // 字段名尚未冻结（U4 落地时对齐），因此两种写法都接受；读不到一律视为未授权。
 export function isWindowsConnectionAuthorized(conn: {
@@ -255,10 +261,16 @@ export function executionBadge(conn: { execution_location?: string }): Execution
   if (isWindowsConnection(conn)) {
     return { text: "Windows 宿主执行", className: "border-amber-600 text-amber-700 dark:text-amber-500" };
   }
+  if (conn.execution_location === "container") {
+    return { text: "Docker 容器（隔离）", className: "border-emerald-600 text-emerald-700 dark:text-emerald-500" };
+  }
+  if (conn.execution_location === "linux_vm") {
+    return { text: "临时 Linux VM（隔离）", className: "border-sky-600 text-sky-700 dark:text-sky-500" };
+  }
   return { text: "服务器 / 容器", className: "border-muted-foreground/40 text-muted-foreground" };
 }
 
-// 派题闸门（计划 R14/AE5）：Windows 连接需连接级授权；未确认则不派发。
+// 派题闸门（计划 R14/AE5）：Windows 与隔离执行连接都需连接级授权；未确认则不派发。
 // 容器与前端接入的旧连接保持原行为，返回空串。
 export function dispatchBlockReason(conn: {
   execution_location?: string;
@@ -266,8 +278,15 @@ export function dispatchBlockReason(conn: {
   authorization_status?: string;
   authorized?: boolean;
 }): string {
-  if (!isWindowsConnection(conn)) return "";
-  if (conn.connector_id == null) return "Windows 连接未绑定电脑，请重新添加";
-  if (!isWindowsConnectionAuthorized(conn)) return "该 Windows 连接尚未确认授权，不能派发";
+  if (isWindowsConnection(conn)) {
+    if (conn.connector_id == null) return "Windows 连接未绑定电脑，请重新添加";
+    if (!isWindowsConnectionAuthorized(conn)) return "该 Windows 连接尚未确认授权，不能派发";
+    return "";
+  }
+  if (isIsolatedConnection(conn)) {
+    if (conn.connector_id == null) return "隔离执行连接未绑定执行器，请重新添加";
+    if (!isWindowsConnectionAuthorized(conn)) return "该隔离执行连接尚未确认授权，不能派发";
+    return "";
+  }
   return "";
 }

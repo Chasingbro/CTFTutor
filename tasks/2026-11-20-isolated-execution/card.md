@@ -58,7 +58,7 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 | 单元 | 状态 | 证据 |
 |---|---|---|
 | U6a 服务端协议与登记 | done | 新增隔离执行器协议（`executor/run_protocol.go`）与平台设备端点 `/api/agenthub/executor/runs/{claim,events,lease,stop,cleanup}`（设备 token 鉴权、owner+epoch 守卫、cleanup 证据门）；派题分支先过 `IsolatedDispatchGate` 再登记 session+环境+启动授权，未登记/未就绪一律拒绝且零 spawn；`execution_location` 约束幂等放宽到 container/linux_vm，旧库升级同样生效。独立库 `ctftutor_u6_test` 上 5/5 集成用例 PASS（未登记零副作用、claim 归属、缺证据不复 closed、重复 cleanup 幂等、设备路径 JWT 豁免）。详见 `.superpowers/sdd/2026-11-20-1312-feat-isolated-execution-backends-plan/task-6a-report.md` |
-| U6b 前端执行位置入口 | deferred | 工作树无 `web/node_modules`，无法 tsc/静态导出/浏览器验证；按仓库规则不做未验证 UI 改动。R1 的页面级显式选择因此尚未满足，重启条件：`npm ci` 完成并在浏览器验收 backend 选择与 blocked/cleanup_failed 展示 |
+| U6b 前端执行位置入口 | partial | 已做：`executionBadge` 区分 `Docker 容器（隔离）` / `临时 Linux VM（隔离）`，连接卡片显示执行位置；`dispatchBlockReason` 对隔离连接要求绑定执行器 + 连接级授权（与 Windows 同闸门、文案区分）。验证：`connector-quick-add.test.ts` PASS、`tsc --noEmit` exit 0、改动文件 biome 0 error。未做：创建隔离连接的页面入口（连接与执行器配对仍需 API/SQL 预置），R1 的「页面显式选择」只到展示与拦截层 |
 
 过程偏差：两次实现代理因上游连接中断失败，第二次遗留 9 处 API 签名误用与未接线；控制器修复并补齐路由注册/豁免表/dispatch 分支与集成测试，本轮无独立子代理审查。
 

@@ -6,7 +6,7 @@ import { BadgeCheck, Laptop, Loader2, Pencil, PowerOff, Star } from "lucide-reac
 import { toast } from "sonner";
 
 import { ConnectorQuickAdd } from "@/components/ctf/agent-hub/connector-quick-add";
-import { executionBadge } from "@/components/ctf/agent-hub/connector-quick-add-state";
+import { executionBadge, isIsolatedConnection } from "@/components/ctf/agent-hub/connector-quick-add-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -163,7 +163,10 @@ export function ConnectionCardGrid({ onChanged, onEdit }: ConnectionCardGridProp
           {items.map((conn) => {
             const st = STATUS_LABELS[conn.status] ?? STATUS_LABELS.unverified;
             const loc = executionBadge(conn);
-            const showLoc = isCLIKind(conn.adapter_kind) || conn.execution_location === "windows_connector";
+            const showLoc =
+              isCLIKind(conn.adapter_kind) ||
+              conn.execution_location === "windows_connector" ||
+              isIsolatedConnection(conn);
             return (
               <Card key={conn.id} className="min-w-0 rounded-lg py-0">
                 <CardContent className="flex min-w-0 flex-col gap-2 p-2.5 sm:flex-row sm:items-center sm:justify-between">
