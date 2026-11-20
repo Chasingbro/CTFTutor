@@ -29,6 +29,7 @@
 | [checkpoints/2026-11-17-unified-workspace-acceptance.md](checkpoints/2026-11-17-unified-workspace-acceptance.md) | 验收清单 | 手填、文字助手、图片、平台选题四条路径；状态重试、归属隔离、三档布局及反馈模板 |
 | [checkpoints/runner-release-acceptance.md](checkpoints/runner-release-acceptance.md) | 验收证据 | runner 发布 U1–U6：构建清单 99 项、全量回归、隔离网络/配置、Linux 进程树、假 CLI 三题与浏览器、独立恢复库回滚、V6 真机记录 |
 | [checkpoints/windows-agent-connector.md](checkpoints/windows-agent-connector.md) | 验收证据 | Windows 连接器 U1–U8 证据骨架：已回填项、待回填的 V5/V6/V7、安全边界与未证项 |
+| [checkpoints/isolated-execution-backends.md](checkpoints/isolated-execution-backends.md) | 验收证据 | 隔离执行后端：容器正向+负向实机证据、VM 实机 blocked 原因、未证项与安全边界（分支未合并） |
 
 ## playbooks/
 

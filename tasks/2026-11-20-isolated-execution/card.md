@@ -70,6 +70,13 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 
 宿主部署位置、VM 外网络策略和真实后端实现留待对应单元细化，本卡不预先猜测。
 
+## U7 / U8 单元进展
+
+| 单元 | 状态 | 证据 |
+|---|---|---|
+| U7 双后端负向验收 | done（VM 侧 blocked） | `CTF_EXECUTOR_DOCKER_SMOKE=1 node scripts/verify-isolated-backends.mjs` → 21 PASS / 0 FAIL / 1 SKIP。容器侧实测：无特权、cap-drop ALL、no-new-privileges、只读根、非 root、无 docker socket、仅挂本次工作区；跨运行工作区不可见；internal 网络无外网出口且解析失败；删除后容器与端口消失；清理零残留。VM 侧 SKIP 并记录 blocked 原因（无管理权限、无基础 VHDX），不计通过 |
+| U8 发布记录与文档 | done（发布物未建） | 新增 [checkpoint](../../docs/checkpoints/isolated-execution-backends.md)（门禁结论、21 项明细、5 条未证项、安全边界）；更新 `docs/architecture.md` 能力落点与 `docs/index.md` 导航；热状态已刷新。Worker 镜像未按发布清单构建，策略内镜像/VHDX 摘要仍为占位值；未合并、未推送、未部署 |
+
 ## 交接
 
 - 未提交改动须由控制器审查后决定是否提交。
