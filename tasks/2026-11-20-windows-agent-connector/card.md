@@ -34,7 +34,7 @@ acceptance_source: docs/plans/2026-11-20-0002-feat-windows-agent-connector-plan.
 | V4 协议闭环 | passed（假 CLI） | claim→start→events→lease stop→cleanup、MCP 中继 session 校验 |
 | V5 页面回归 | partial | tsc/biome/静态导出通过；真实浏览器交互未验收 |
 | V6 真机 | blocked | 未获当次模型调用授权 |
-| V7 文档与部署 | passed | 手册/manifest/check-docs/lint；提交后需重跑构建取干净清单 |
+| V7 文档与部署 | passed | 手册/manifest/check-docs/lint；干净构建 `manifest-7ae638f67453.json`（dirty=false） |
 
 ## 交接
 

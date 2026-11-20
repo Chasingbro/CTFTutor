@@ -16,6 +16,7 @@
   `-dirty`，`source.version=0.1.0-u2`，`target=windows/amd64/CGO 0`，`ctftutor-connector.exe version`
   输出 `ctftutor-connector 0.1.0-u2 (protocol 1, windows/amd64)`，清单 sha256 与 `SHA256SUMS` 一致。
 - 门禁环境：Windows 主机；Windows 专属用例记录 `GOOS=windows`，其他平台 SKIP 不计通过。
+- 干净构建（提交 `7ae638f67453`）：`manifest-7ae638f67453.json`，`dirty=false`，产物 SHA256 记录在 `SHA256SUMS`。
 
 ## 门禁结论
 
