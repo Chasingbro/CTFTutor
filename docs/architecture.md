@@ -54,6 +54,7 @@
 | CLI 进程树终止 | `server/agenthub_process_unix.go`、`server/agenthub_process_windows.go`、`server/agenthub_spawn.go` | unix 每次 CLI 独立进程组并补杀脱组后代；Windows 保留 `taskkill /T` 整棵树语义；父进程退出、取消、超时与服务关闭都走同一收尾，Wait/OnExit 幂等 |
 | 评测挂接顺序 | `server/evaluation.go`、`db/evaluation.go` | 先登记可追踪运行再 spawn，取消/批次截止后不再启动新运行；挂接零行或启动前检查失败即完整结算，重启回收旧租约（未过期与已过期都归 interrupted） |
 | 运行租约与统一启动闸门 | `db/agent_lease.go`、`server/agenthub_dispatch.go`、`server/challenge_dispatch.go` | 一次 CLI 执行 = 一个 session；`AdmitCLIRun` 锁任务行并检查内置/CLI 互斥；owner+epoch 守卫终态/续租/证据写入；`submit_flag` 命中已 done 的会话可继续任务结算；启动即回收过期租约为 interrupted |
+| 隔离执行环境账本（U1） | `db/execution_environments.go`、`server/execution_backend.go` | session+epoch 幂等环境预留、manager owner fencing、用户归属隐藏、资源预算与策略摘要；cleanup_failed 按 backend 熔断；仅合同与账本，尚无真实后端或派发接线，见[任务卡](../tasks/2026-11-20-isolated-execution/card.md) |
 | 固定评测集 | `db/evaluation.go`、`server/evaluation.go`、`web/.../ctf/evaluations/page.tsx` | `evaluation_batches/items/attempts` 三表；创建即冻结模板快照；每次尝试原子 claim 后另建 task/session，不复制历史证据；批次/单题时限、并发 1–3、尝试上限 1–2；启动/取消/继续显式操作 |
 | 建题字段约束 | `server/challenge_drafts.go`、`web/src/components/ctf/challenge-form-fields.tsx` | `GET /api/ctf/drafts/field-rules` 单一来源；必填标记与本地前置校验复用同一规则；未解析成功的 probe 编辑阻止预览/提交 |
 | 隔离 runner | `deploy/runner/`、`scripts/build-runner-release.sh`、`scripts/check-runner-release.mjs`、`scripts/verify-runner-release.mjs` | 单一构建入口按源码 SHA 出四镜像并写清单（源码提交、镜像 ID/标签、CLI 版本、编排摘要）；独立 compose project（internal 网络 + 精确 `host:port` 允许列表 + 单端口模型转发）；入口只复制四个声明文件，pi 登录态由 `CTF_PI_CONFIG_SEED` 显式播种。用法见 `deploy/runner/README.md` |

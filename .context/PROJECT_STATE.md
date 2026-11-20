@@ -8,6 +8,8 @@
 
 ## 活跃工作
 
+- 隔离执行后端：仅 U1 合同与环境账本已实现，定向测试通过；完整回归因独立库锁等待未收证；U2–U8 未实施、真实后端未开放。状态与证据见[任务卡](../tasks/2026-11-20-isolated-execution/card.md)。
+
 - 精简与收口：**done**（`63c5b76` 合并）。计划书 [docs/plans/2026-11-18-lean-and-doc-consolidation.md](../docs/plans/2026-11-18-lean-and-doc-consolidation.md)；CHANGELOG 有释放量明细。
 - 去上游自建镜像：**accepted（2026-11-19 用户确认）**，P0–P3 已合并并推送；`ctftutor:local` 已重建为 `f8ff2e8a32aa`（7.42GB，源码快照 `57d891f`，不含后续 solve-run）。镜像压缩包及验收库导出已本机保存并校验；Windows 检出行尾由 `.gitattributes` 固定。证据见 [计划书](../docs/plans/2026-11-16-de-upstream-self-hosted-image.md)。
 - 统一工作区/Task13：**accepted（2026-11-18）**；E04 实机收尾与 E07 双运行列后续。

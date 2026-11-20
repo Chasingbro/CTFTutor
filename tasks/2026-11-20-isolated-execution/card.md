@@ -15,14 +15,17 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 | 单元 | 状态 | 证据 |
 |---|---|---|
 | schema 幂等环境账本 | done | `execution_environments` 表含 session+epoch、backend、manager owner、实例标识、资源预算、策略摘要、cleanup 状态/证据；同一 schema 重跑保留数据 |
-| db API 与测试 | done | 并发创建幂等、旧 epoch fencing、owner 隐藏为 `sql.ErrNoRows`、状态转移、cleanup_failed 后端领取熔断；独立库目标测试 4 个顶层 PASS、12 个子测试 PASS |
+| db API 与测试 | done | 并发创建幂等、旧 epoch fencing、owner 隐藏为 `sql.ErrNoRows`、状态转移、cleanup_failed 后端领取熔断；独立库目标测试 4 个顶层 PASS、8 个子测试 PASS |
 | server 合同与测试 | done | 显式 container/linux_vm 选择；无实现时 unavailable，不回退宿主；资源未找到映射 404；目标测试 2 个顶层 PASS |
 
 ## 验证门
 
 - 基线：`go test -count=1 ./agenthub/cli/ ./probe/` → exit 0，2 包 PASS。
-- U1 定向：`go test -count=1 -run '^TestExecution' ./db/ ./server/ -v`，使用独立库 `ctftutor_isolated_execution_test` → db 4 顶层 PASS / 0 FAIL / 0 SKIP（12 子测试 PASS）；server 2 顶层 PASS / 0 FAIL / 0 SKIP；exit 0。
-- 尚未执行：完整 `db`/`server` 回归与文档门禁，待收尾验证者执行。
+- U1 定向：`go test -count=1 -run '^TestExecution' ./db/ ./server/ -v`，使用独立库 `ctftutor_isolated_execution_test` → db 4 顶层 PASS / 0 FAIL / 0 SKIP（8 子测试 PASS）；server 2 顶层 PASS / 0 FAIL / 0 SKIP；exit 0。
+- 基线计数复验：分别执行 `go test -json -count=1 ./agenthub/cli/` 和 `go test -json -count=1 ./probe/` → exit 0；CLI 27 PASS / 0 FAIL / 0 SKIP，probe 20 PASS / 0 FAIL / 0 SKIP。
+- 静态/文档：`go vet ./db/ ./server/`、`node scripts/check-docs.mjs`、doc-keeper `lint_docs.mjs --root .`、`git diff --check` 均 exit 0；文档门禁 errors=0，lint 0 error / 0 warning。
+- 完整回归：未通过收证。首次误用双包并行已停止；串行计数脚本先遇 Windows GBK 解码失败；UTF-8 重跑后专用库发生 advisory lock 等待（`pg_advisory_lock(7337741002)` 被另一会话阻塞），已停止后台命令。没有完整 PASS/FAIL/SKIP 计数，不计通过；需控制器确认本轮测试进程与锁残留后在该独立库串行复验，未强制断库或重启服务。
+- stale 检查 exit 0，但 architecture 缺 covers，实际检测 0 份、跳过 1 份，不表示架构语义已自动验证。
 
 ## 剩余单元
 
@@ -40,4 +43,5 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 
 - 未提交改动须由控制器审查后决定是否提交。
 - 测试库为本机临时独立库，仅供本轮 U1 验证；未修改开发库、未重启既有服务。
-- 读取文档：根 `AGENTS.md`、热状态、`docs/architecture.md` 测试规则、U1 计划章节及现有 db/server 相关实现（约 12 个文件）。改动文档：本任务卡 1 个；代码/测试 5 个文件。
+- 协作统计：读取仓库文档 6 份（按完整文件大小计 69,184 bytes，计划/架构按章节阅读）；改动文档 3 份；纠正过期指令 0 次；用户行动 0 次。代码/测试 5 个文件。
+- 并发变动：执行中发现外部进程已创建 `fa9ddec`、`9cd1697`、`21e4f9c` 提交；本会话未执行 commit/push，未撤销这些提交。原有 AGENTS、index 与计划变更由外部进程收编。
