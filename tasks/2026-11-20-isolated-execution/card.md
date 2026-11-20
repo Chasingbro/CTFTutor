@@ -18,6 +18,14 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 | db API 与测试 | done | 并发创建幂等、旧 epoch fencing、owner 隐藏为 `sql.ErrNoRows`、状态转移、cleanup_failed 后端领取熔断；独立库目标测试 4 个顶层 PASS、8 个子测试 PASS |
 | server 合同与测试 | done | 显式 container/linux_vm 选择；无实现时 unavailable，不回退宿主；资源未找到映射 404；目标测试 2 个顶层 PASS |
 
+## U2 单元进展
+
+| 单元 | 状态 | 证据 |
+|---|---|---|
+| 受信执行器管理器边界 | done | 策略门禁 + 状态机 + 能力令牌 + `ctftutor-executor check` 入口；U2 缺陷修复：`Manager.Prepare` 重放已存在实例时，仅 preparing/starting/running/stopping 返回 `(view, nil)`，blocked/cleanup_failed/closed 返回包装 `ErrStateTransition` 且含当前状态的错误；请求不同仍为 `ErrInstanceConflict`。新增表驱动 `TestPrepareReplayRequiresLiveState`（4 例），RED 后 GREEN。`go test ./executor/ ./cmd/ctftutor-executor/ -count=1` exit 0（60 RUN = 32 顶层 + 28 子测试 PASS / 0 FAIL / 0 SKIP）；`go vet` 与 `gofmt -l` exit 0 无输出。详见 `.superpowers/sdd/2026-11-20-1312-feat-isolated-execution-backends-plan/task-2-report.md` |
+
+未跑项：真实 Docker/Hyper-V 后端（U3/U5 未实现，按要求不接触真实后端与网络）、真实模型与页面（U6 未接线）。未 commit/push。
+
 ## 验证门
 
 - 基线：`go test -count=1 ./agenthub/cli/ ./probe/` → exit 0，2 包 PASS。

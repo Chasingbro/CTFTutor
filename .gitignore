@@ -1,6 +1,9 @@
 # 构建产物（内嵌前端的二进制、Go 编译输出）
 /ctftutor
 /ctftutor-dev.exe
+# 特权执行器二进制绝不入库
+/ctftutor-executor
+/ctftutor-executor.exe
 /build-errors.log
 /dist/
 /bench/

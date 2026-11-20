@@ -1,0 +1,107 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func writePolicy(t *testing.T, mutate func(map[string]any)) string {
+	t.Helper()
+	root := t.TempDir()
+	doc := map[string]any{
+		"version":        "2026-11-20.1",
+		"backends":       []any{"container", "linux_vm"},
+		"workspace_root": filepath.Join(root, "workspaces"),
+		"limits": map[string]any{
+			"vcpus":          2,
+			"memory_bytes":   int64(4 << 30),
+			"disk_bytes":     int64(20 << 30),
+			"artifact_bytes": int64(64 << 20),
+		},
+		"images":   []any{map[string]any{"id": "worker", "digest": "sha256:" + strings.Repeat("a", 64)}},
+		"disks":    []any{map[string]any{"id": "ubuntu", "path": filepath.Join(root, "ubuntu.vhdx")}},
+		"networks": []any{map[string]any{"name": "run-internal", "mode": "internal"}},
+	}
+	if mutate != nil {
+		mutate(doc)
+	}
+	data, err := yaml.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "policy.yml")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCheckAcceptsValidPolicy(t *testing.T) {
+	path := writePolicy(t, nil)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"check", "-policy", path}, &out, &errOut); code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, errOut.String())
+	}
+	stdout := out.String()
+	if !strings.Contains(stdout, "sha256:") || !strings.Contains(stdout, "version=2026-11-20.1") {
+		t.Fatalf("stdout = %s", stdout)
+	}
+	// 真实后端未实现时必须明说不可用，不能假装就绪。
+	if !strings.Contains(stdout, "unavailable=") {
+		t.Fatalf("必须报告后端不可用: %s", stdout)
+	}
+	if strings.Contains(errOut.String(), "postgres") || strings.Contains(stdout, "postgres") {
+		t.Fatalf("不得输出数据库连接信息")
+	}
+}
+
+func TestCheckRejectsInvalidPolicy(t *testing.T) {
+	path := writePolicy(t, func(doc map[string]any) { doc["version"] = "" })
+	var out, errOut bytes.Buffer
+	if code := run([]string{"check", "-policy", path}, &out, &errOut); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(errOut.String(), "策略") {
+		t.Fatalf("stderr = %s", errOut.String())
+	}
+}
+
+func TestCheckRequiresPolicyFlag(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"check"}, &out, &errOut); code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+}
+
+func TestUsageAndUnknownCommand(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run(nil, &out, &errOut); code != 2 {
+		t.Fatalf("无参数 exit = %d, want 2", code)
+	}
+	if !strings.Contains(errOut.String(), "ctftutor-executor") {
+		t.Fatalf("usage = %s", errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"serve"}, &out, &errOut); code != 2 {
+		t.Fatalf("未实现命令 exit = %d, want 2", code)
+	}
+	if !strings.Contains(errOut.String(), "未知命令") {
+		t.Fatalf("stderr = %s", errOut.String())
+	}
+}
+
+func TestVersion(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"version"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	if !strings.Contains(out.String(), "ctftutor-executor") {
+		t.Fatalf("stdout = %s", out.String())
+	}
+}
