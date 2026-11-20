@@ -27,7 +27,7 @@
 | V3 生命周期 | passed（有限承诺） | 服务端运行/取消/租约 24 PASS；connector serve 循环含 `-race` 通过；零重复 spawn、lease stop 关 Job、输出 seq 去重。限制：控制通道 `cancel_run` 未实现，取消经 lease 下发（最长一个租约周期）；Job 不拦 WMI/schtasks 逃逸 |
 | V4 协议闭环 | passed（假 CLI） | 服务端运行全链用假 CLI/fixture：claim→start→events→lease stop→cleanup、MCP 中继 127.0.0.1+随机密钥+session 校验；真实派题未跑（会启动真实模型，未获授权） |
 | V5 页面回归 | partial | `tsc --noEmit` 0 错、biome 0 错、`next build` 静态导出成功；快速添加/风险提示/评测拒绝只做了状态测试与 API smoke，**真实浏览器未验收** |
-| V6 真机 | blocked（未授权） | 真实 Claude/pi 各一题需当次确认客户端、provider/model、配置来源、调用上限与目标 |
+| V6 真机 | failed（链路已验证，裁决未达成） | 真实 Claude 经连接器运行 `[0CTF 2016]piapiapia`（远程、手工验证、无 checkpoint）：49 条回合 / 70,601 字符 / 49 条工具回合，模型完成多步利用并产出多个 flag 候选；任务无确定性探针，无法自动判定，10 分钟上限后人工取消并确认进程树停止。运行需在验证库同时开启连接 `bypass_perms` 与 `agent_platforms.connector_allow_bypass=1`，产品接口目前无此显式授权路径（缺口） |
 | V7 文档与部署 | passed | 手册、构建脚本与 manifest 就位；`check-docs` PASS、doc lint 0 error/0 warning。构建清单带 `dirty`，提交后应重跑构建取干净身份 |
 
 ## 安全边界记录

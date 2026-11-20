@@ -271,6 +271,16 @@ func (r *Runner) prepare(req RunRequest) (*winRun, error) {
 			dropAll()
 			return nil, err
 		}
+		// 发现项只给出可执行文件；headless 协议参数由 runner 补齐，否则 claude 进入交互 TUI。
+		if !hasFlagValue(argv, "-p") && !hasFlagValue(argv, "--print") {
+			argv = append(argv, "-p")
+		}
+		if !hasFlagValue(argv, "--output-format") {
+			argv = append(argv, "--output-format", "stream-json")
+		}
+		if !hasFlagValue(argv, "--verbose") {
+			argv = append(argv, "--verbose")
+		}
 		if !hasFlagValue(argv, "--mcp-config") {
 			argv = append(argv, "--mcp-config", cfgPath)
 		}

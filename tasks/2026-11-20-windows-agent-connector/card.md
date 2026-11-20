@@ -33,7 +33,7 @@ acceptance_source: docs/plans/2026-11-20-0002-feat-windows-agent-connector-plan.
 | V3 生命周期 | passed（有限承诺） | runs/serve/lease 定向用例、`-race`；取消经 lease 下发；Job 不承诺拦 WMI/schtasks 逃逸 |
 | V4 协议闭环 | passed（假 CLI） | claim→start→events→lease stop→cleanup、MCP 中继 session 校验 |
 | V5 页面回归 | partial | tsc/biome/静态导出通过；真实浏览器交互未验收 |
-| V6 真机 | blocked | 未获当次模型调用授权 |
+| V6 真机 | failed（链路通、裁决未达成） | 真实 Claude 跑远程手工题：49 回合/70,601 字符/49 工具回合，产出候选但无 checkpoint 可判；运行需连接 bypass + 部署开关，产品入口待补 |
 | V7 文档与部署 | passed | 手册/manifest/check-docs/lint；干净构建 `manifest-7ae638f67453.json`（dirty=false） |
 
 ## 交接
