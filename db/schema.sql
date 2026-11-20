@@ -1915,12 +1915,108 @@ BEGIN
             CHECK (event IN ('flag_revealed','submission_result','submission_retry','manual_mark_submitted','manual_mark_failed','grant_revoked','account_disabled','circuit_break','agenthub_connection_disabled','agenthub_dispatch_created','agenthub_flag_matched','adapter_created','adapter_updated','adapter_deleted','adapter_probed','adapter_disabled','vpn_connection_changed'));
     END IF;
 END $$;
+-- =====================================================================
+-- P. Windows 本机连接器（计划 2026-11-20 U1/U2）：设备、配对请求、发现客户端引用。
+-- 纪律：长期连接器 token 与短时配对码都只落 sha256 摘要 + 末 4 位 hint；
+-- 明文只在生成/兑换的响应里出现一次，不进日志、不进浏览器列表 DTO。
+-- 所有查询按 owner_id 逐资源过滤；撤销只改 status，摘要保留作审计线索。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS agent_connectors (
+    id                     BIGSERIAL PRIMARY KEY,
+    owner_id               BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    label                  TEXT NOT NULL DEFAULT '',
+    hostname               TEXT NOT NULL DEFAULT '',
+    os                     TEXT NOT NULL DEFAULT '',
+    version                TEXT NOT NULL DEFAULT '',
+    deployment_fingerprint TEXT NOT NULL DEFAULT '',
+    token_sha256           TEXT NOT NULL DEFAULT '',
+    token_hint             TEXT NOT NULL DEFAULT '',
+    status                 TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+    last_seen_at           TIMESTAMPTZ,
+    revoked_at             TIMESTAMPTZ,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at             TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_connectors_owner ON agent_connectors(owner_id, id);
+-- 摘要唯一：同一 token 只能对应一台设备（空摘要不参与唯一约束）。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_connectors_token
+    ON agent_connectors(token_sha256) WHERE token_sha256 <> '';
+DROP TRIGGER IF EXISTS trg_agent_connectors_upd ON agent_connectors;
+CREATE TRIGGER trg_agent_connectors_upd BEFORE UPDATE ON agent_connectors
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS agent_pairing_requests (
+    id                    BIGSERIAL PRIMARY KEY,
+    owner_id              BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_sha256           TEXT NOT NULL,
+    deployment_fingerprint TEXT NOT NULL DEFAULT '',
+    status                TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','redeemed','revoked')),
+    expires_at            TIMESTAMPTZ NOT NULL,
+    redeemed_connector_id BIGINT REFERENCES agent_connectors(id) ON DELETE SET NULL,
+    redeemed_at           TIMESTAMPTZ,
+    created_by            BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_pairing_code ON agent_pairing_requests(code_sha256);
+CREATE INDEX IF NOT EXISTS idx_agent_pairing_owner ON agent_pairing_requests(owner_id, created_at DESC);
+DROP TRIGGER IF EXISTS trg_agent_pairing_requests_upd ON agent_pairing_requests;
+CREATE TRIGGER trg_agent_pairing_requests_upd BEFORE UPDATE ON agent_pairing_requests
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 发现客户端引用：U3 负责填充内容，本表只保证归属与稳定引用。
+-- identity_sha256 是可执行文件/包身份摘要，不是秘密。
+-- status 是生命周期；state 是可运行性（只有 discovered 可用于添加连接），
+-- reason 是非秘密短原因，仅 unsupported/version_unavailable 有值。
+CREATE TABLE IF NOT EXISTS agent_discovered_clients (
+    id              BIGSERIAL PRIMARY KEY,
+    connector_id    BIGINT NOT NULL REFERENCES agent_connectors(id) ON DELETE CASCADE,
+    owner_id        BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_key      TEXT NOT NULL,
+    runtime_kind    TEXT NOT NULL DEFAULT '',
+    label           TEXT NOT NULL DEFAULT '',
+    version         TEXT NOT NULL DEFAULT '',
+    identity_sha256 TEXT NOT NULL DEFAULT '',
+    argv            JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status          TEXT NOT NULL DEFAULT 'discovered' CHECK (status IN ('discovered','stale','removed')),
+    state           TEXT NOT NULL DEFAULT 'discovered',
+    reason          TEXT NOT NULL DEFAULT '',
+    discovered_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- 存量库补列：旧行按 discovered/空原因保留，历史发现项行为不变。
+ALTER TABLE agent_discovered_clients
+    ADD COLUMN IF NOT EXISTS state  TEXT NOT NULL DEFAULT 'discovered',
+    ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT '';
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_discovered_clients'::regclass AND conname='agent_discovered_clients_state_check') THEN
+        ALTER TABLE agent_discovered_clients ADD CONSTRAINT agent_discovered_clients_state_check
+            CHECK (state IN ('discovered','unsupported','version_unavailable'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_discovered_clients'::regclass AND conname='agent_discovered_clients_reason_len_check') THEN
+        ALTER TABLE agent_discovered_clients ADD CONSTRAINT agent_discovered_clients_reason_len_check
+            CHECK (char_length(reason) <= 200);
+    END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_discovered_client
+    ON agent_discovered_clients(connector_id, client_key);
+CREATE INDEX IF NOT EXISTS idx_agent_discovered_owner ON agent_discovered_clients(owner_id, connector_id);
+DROP TRIGGER IF EXISTS trg_agent_discovered_clients_upd ON agent_discovered_clients;
+CREATE TRIGGER trg_agent_discovered_clients_upd BEFORE UPDATE ON agent_discovered_clients
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- =====================================================================
 -- 4 张表：连接（卡片）/会话/回合镜像/出站调用流水。
 -- 凭据复用 platform/credential 同一 master.key；flag 裁决仍走本地探针。
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS agent_connections (
     id               BIGSERIAL PRIMARY KEY,
-    label            TEXT NOT NULL UNIQUE,
+    -- label 唯一性按执行位置拆分（见下方部分唯一索引）：server_local 全局唯一，
+    -- windows_connector 只在本机内唯一，不同电脑可以有同名连接。
+    label            TEXT NOT NULL,
     adapter_kind     TEXT NOT NULL CHECK (adapter_kind IN ('openai-chat','anthropic','http-template','claude-cli','custom-cli')),
     base_url         TEXT NOT NULL DEFAULT '',
     model            TEXT NOT NULL DEFAULT '',
@@ -1959,6 +2055,54 @@ ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS timeout_ms INTEGER NOT NU
 ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS bypass_perms BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE agent_connections ADD COLUMN IF NOT EXISTS mcp_token_enc TEXT NOT NULL DEFAULT '';
 ALTER TABLE agent_connections ALTER COLUMN base_url SET DEFAULT '';
+-- 执行位置与配置来源（计划 KTD3）：存量行一律 server_local + 客户端配置，
+-- 查询与旧连接行为保持不变；只有显式绑定时才写 connector/profile 引用。
+ALTER TABLE agent_connections
+    ADD COLUMN IF NOT EXISTS execution_location   TEXT NOT NULL DEFAULT 'server_local',
+    ADD COLUMN IF NOT EXISTS connector_id         BIGINT,
+    ADD COLUMN IF NOT EXISTS discovered_client_id BIGINT,
+    ADD COLUMN IF NOT EXISTS config_source        TEXT NOT NULL DEFAULT 'client',
+    ADD COLUMN IF NOT EXISTS llm_profile_id       BIGINT;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_connector_fk') THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_connector_fk
+            FOREIGN KEY (connector_id) REFERENCES agent_connectors(id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_discovered_client_fk') THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_discovered_client_fk
+            FOREIGN KEY (discovered_client_id) REFERENCES agent_discovered_clients(id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_llm_profile_fk') THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_llm_profile_fk
+            FOREIGN KEY (llm_profile_id) REFERENCES llm_profiles(id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_execution_location_check') THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_execution_location_check
+            CHECK (execution_location IN ('server_local','windows_connector'));
+    END IF;
+    -- windows_connector 必须指向一台已登记连接器；反向不强制（server_local 也可保留历史引用）。
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_connector_binding_check') THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_connector_binding_check
+            CHECK (execution_location <> 'windows_connector' OR connector_id IS NOT NULL);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_config_source_check') THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_config_source_check
+            CHECK (config_source IN ('client','llm_profile'));
+    END IF;
+    -- 配置来源与 profile 引用必须一致：选了平台 profile 就不能为空，反之不能残留旧引用。
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_profile_binding_check') THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_profile_binding_check
+            CHECK ((config_source = 'llm_profile') = (llm_profile_id IS NOT NULL));
+    END IF;
+END $$;
 DO $$
 DECLARE cur text;
 BEGIN
@@ -1989,18 +2133,53 @@ BEGIN
     END IF;
     SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
      WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_cli_command_check';
-    IF cur IS NULL OR cur NOT LIKE '%pi-cli%' THEN
+    IF cur IS NULL OR cur NOT LIKE '%pi-cli%' OR cur NOT LIKE '%connector_id IS NOT NULL%' THEN
         EXECUTE 'ALTER TABLE agent_connections DROP CONSTRAINT IF EXISTS agent_connections_cli_command_check';
+        -- Windows 连接的 argv 来自本机发现结果（U3），command 模板为空；其余 CLI 行仍必须有 command。
         ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_cli_command_check
-            CHECK (adapter_kind NOT IN ('claude-cli','pi-cli','custom-cli') OR command <> '');
+            CHECK (adapter_kind NOT IN ('claude-cli','pi-cli','custom-cli') OR command <> '' OR connector_id IS NOT NULL);
     END IF;
 END $$;
+-- 连接归属与授权（计划 2026-11-20 U4/U6 平台侧）：owner_id 决定 windows_connector
+-- 连接的可见性（server_local 保持旧的全员可见），authorization_status 是连接级一次性
+-- 授权的状态机（pending → authorized，revoked 保留可审计原因）。存量行回填 created_by，
+-- authorization_status 默认 authorized 只是为了让 server_local 行不出现「待授权」。
+ALTER TABLE agent_connections
+    ADD COLUMN IF NOT EXISTS owner_id             BIGINT,
+    ADD COLUMN IF NOT EXISTS authorization_status TEXT NOT NULL DEFAULT 'authorized',
+    ADD COLUMN IF NOT EXISTS authorized_at        TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS authorized_by        BIGINT;
+UPDATE agent_connections SET owner_id = created_by WHERE owner_id IS NULL AND created_by IS NOT NULL;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_owner_fk') THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_owner_fk
+            FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_authorized_by_fk') THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_authorized_by_fk
+            FOREIGN KEY (authorized_by) REFERENCES users(id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_authorization_status_check') THEN
+        ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_authorization_status_check
+            CHECK (authorization_status IN ('pending','authorized','revoked'));
+    END IF;
+END $$;
+-- 旧的全局 label 唯一约束（列级 UNIQUE 也是具名约束）：先摘掉再按执行位置重建。
+ALTER TABLE agent_connections DROP CONSTRAINT IF EXISTS agent_connections_label_key;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_connections_label_server_local
+    ON agent_connections(label) WHERE execution_location = 'server_local';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_connections_label_connector
+    ON agent_connections(connector_id, label) WHERE execution_location = 'windows_connector';
 INSERT INTO agent_connections(label, adapter_kind, base_url, command, status)
     VALUES ('claude-cli','claude-cli','','claude -p --output-format stream-json --verbose','unverified')
-    ON CONFLICT (label) DO NOTHING;
+    ON CONFLICT (label) WHERE execution_location = 'server_local' DO NOTHING;
 INSERT INTO agent_connections(label, adapter_kind, base_url, command, status)
     VALUES ('pi-cli','pi-cli','','pi --mode json','unverified')
-    ON CONFLICT (label) DO NOTHING;
+    ON CONFLICT (label) WHERE execution_location = 'server_local' DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS agent_sessions (
     id             BIGSERIAL PRIMARY KEY,
@@ -2142,6 +2321,44 @@ CREATE TABLE IF NOT EXISTS agent_connection_runs (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_agent_connection_runs_conn ON agent_connection_runs(connection_id, created_at DESC);
+
+-- 单次启动记录：一次授权启动 = 一行，绑定 connector+connection+session(+epoch)。
+-- (session_id, epoch) 唯一，供 U5 用 session+epoch 去重：重放旧 epoch 不会得到第二行。
+CREATE TABLE IF NOT EXISTS agent_connector_starts (
+    id              BIGSERIAL PRIMARY KEY,
+    connector_id    BIGINT NOT NULL REFERENCES agent_connectors(id) ON DELETE CASCADE,
+    connection_id   BIGINT NOT NULL REFERENCES agent_connections(id) ON DELETE CASCADE,
+    session_id      BIGINT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    task_id         BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    owner_id        BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    epoch           BIGINT NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL DEFAULT 'authorized'
+                    CHECK (status IN ('authorized','claimed','started','stopped','revoked','failed')),
+    authorized_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    claimed_at      TIMESTAMPTZ,
+    ended_at        TIMESTAMPTZ,
+    terminal_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_connector_starts_session
+    ON agent_connector_starts(session_id, epoch);
+CREATE INDEX IF NOT EXISTS idx_agent_connector_starts_connector
+    ON agent_connector_starts(connector_id, id);
+
+-- 控制通道命令：连接断开不丢已登记状态——命令落库，连接器以 last_acked_id 为
+-- 游标反复领取，只有显式 ack 才结束。payload 只放非秘密调度参数（如 request id）。
+CREATE TABLE IF NOT EXISTS agent_connector_commands (
+    id           BIGSERIAL PRIMARY KEY,
+    connector_id BIGINT NOT NULL REFERENCES agent_connectors(id) ON DELETE CASCADE,
+    owner_id     BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL CHECK (kind IN ('discovery_request','cancel_run','notice')),
+    payload      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','delivered','acked')),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    delivered_at TIMESTAMPTZ,
+    acked_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_agent_connector_commands_open
+    ON agent_connector_commands(connector_id, id) WHERE status <> 'acked';
 
 -- =====================================================================
 -- N. 统一建题工作区：题目草稿（2026-11-16）

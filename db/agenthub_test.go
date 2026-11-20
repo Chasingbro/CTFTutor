@@ -34,7 +34,7 @@ func TestAgentConnectionCRUDRoundtrip(t *testing.T) {
 	if c.CredentialEnc != "v1:ciphertext" || c.CredentialHint != "6789" || c.Status != "unverified" {
 		t.Fatalf("roundtrip mismatch: %+v", c)
 	}
-	list, err := d.ListAgentConnections()
+	list, err := d.ListAgentConnections(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestAgentConnectionCLIRoundtrip(t *testing.T) {
 	if c.Command != u.Command || !c.BypassPerms || c.TimeoutMs != timeout {
 		t.Fatalf("读回不符: %+v", c)
 	}
-	rows, err := d.ListAgentConnections()
+	rows, err := d.ListAgentConnections(1)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Chasingbro/ctftutor/agenthub"
+	"github.com/Chasingbro/ctftutor/connector"
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/platform/gateway"
 )
@@ -159,6 +160,19 @@ func (s *Server) ahCancelSession(w http.ResponseWriter, r *http.Request) {
 	// failed，顺序反了会把 canceled 覆盖掉；带租约的会话用 owner+epoch 守卫，
 	// 迟到的退出回调不会把取消改回 failed。
 	if sess.Kind == "cli" && sess.ExecutionOwner != "" {
+		// Windows 连接器运行：先下发停止命令，设备 ack 之后才落终态（KTD6）。
+		// 在确认前只能回「停止待确认」；租约过期由平台清扫兜底。
+		if isConnectorRunSession(sess) {
+			if _, _, err := s.requestConnectorRunStop(sess, connector.RunFinalStatusCanceled, "user_canceled"); err != nil {
+				writeErr(w, 500, "取消失败: "+err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{
+				"ok": true, "stop_pending": true, "session_status": "stopping",
+				"message": "已下发停止命令，等待连接器确认",
+			})
+			return
+		}
 		won, err := s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "canceled", "user_canceled")
 		if err != nil {
 			writeErr(w, 500, "取消失败: "+err.Error())

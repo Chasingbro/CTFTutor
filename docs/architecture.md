@@ -3,7 +3,7 @@
 > 状态型文档：写「现在是什么」。能力 → 文件的对照表由 [../AGENTS.md](../AGENTS.md) 下沉至此，
 > 每次实现收尾同步刷新。设计依据仍是 [CTF-Tutor-计划书](../CTF-Tutor-计划书.md) 与 [plans/](plans/) 各设计稿。
 >
-> 最后更新：2026-11-19
+> 最后更新：2026-11-20
 
 ## 包职责速览
 
@@ -62,6 +62,9 @@
 | 平台适配层框架 | `platform/tpl`、`platform/spec`、`platform/ctf2adapt`、`db/platform_adapter.go`、`server/platform_adapter_{api,client,suggest}.go`、`web/.../ctf/platform/adapter-workbench.tsx` | 数据驱动 spec + 五预设 + 证据闸门 + 生成式接入；开关 `platform.adapters_enabled`（关闭时整组路由 404） |
 | VPN 连接层 | `platform/vpn/`、`server/vpn.go`、`server/vpn_host.go`、`server/vpn_lifecycle.go`、`server/platform_vpn_api.go`、`db/platform_vpn.go`、`deploy/vpn-sidecar/` | 每账号独立 netns sidecar（wg/openvpn + SOCKS5）；host 兜底外部管理、独占激活；双层白名单、三闸门不动；refcount/idle/退避重连，事件进 `platform_runs`；接线与靶场见 deploy.md |
 | 探针/traffic VPN 选路 | `probe/netinject.go`、`server/challenge_api.go`、`traffic/traffic.go` | ctx 注入 dialer/proxy env（无 VPN 时逐字节回退）；`AllowedTarget` 仍在 dial 前裁决；traffic 按 host 选上游，scopeAddon 不动 |
+| Windows 连接器配对与发现 | `cmd/ctftutor-connector/`、`connector/`（client/protocol/identity/discovery）、`db/agent_connectors.go`、`server/agenthub_connectors.go`、`server/agenthub_connector_quicksetup.go` | 设备主动长轮询；短时单次配对 + 本机指纹确认，token 只存 DPAPI；发现只读 PATH/npm 元数据、不执行 cmd 包装器；`/api/agenthub/connectors/*` 走 JWT owner-only，`/api/agenthub/connector/*` 只认设备 token |
+| 连接器配置绑定与运行 | `connector/config*.go`、`connector/runner_windows.go`、`connector/mcp_relay.go`、`server/agenthub_connector_runs.go`、`db/agent_connectors.go` | profile→客户端临时副本按能力矩阵裁决；每次运行 `CREATE_SUSPENDED` 先入 Job（kill-on-close、禁 breakaway）再恢复；执行身份用连接器设备，平台按心跳续租、失联 20s 停树；输出 seq 去重、session+epoch 归属；回环 MCP 中继每运行随机密钥；**serve 领取与 `runs/*` 路由接线未完成** |
+| 连接器打包与手册 | `scripts/build-windows-connector.sh`、`docs/windows-connector.md` | `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` 交叉编译，清单记源码提交/客户端版本/exe SHA256，不含配置与凭据；操作与故障分类细节归该手册 |
 
 ## 构建与检查命令
 
@@ -78,6 +81,9 @@ node scripts/check-runner-release.mjs --manifest dist/runner-release/manifest-<s
 node scripts/verify-runner-release.mjs --manifest dist/runner-release/manifest-<sha>.json
 node scripts/verify-runner-network.mjs      # 加 --live 才起本机监听器
 node scripts/verify-runner-credentials.mjs  # 只用替身配置与 node:22-bookworm
+
+# Windows 连接器：交叉编译 + 清单（产物在 dist/windows-connector/，不含配置与凭据）
+scripts/build-windows-connector.sh
 ```
 
 TypeScript CLI 不存在时记 `blocked`（依赖前置条件缺失），不能用 biome 替代类型门。
@@ -127,6 +133,8 @@ exit "$rc"
 
 ## 变更历史
 
+- 2026-11-20：新增「Windows 连接器配对与发现」「连接器配置绑定与运行」「连接器打包与手册」三行；
+  标注运行领取与 `runs/*` 路由接线未完成。操作步骤归 `docs/windows-connector.md`。
 - 2026-11-19：隔离 runner 行改按发布清单描述（单一构建入口 + 清单身份 + 独立 compose project）；
   新增「CLI 进程树终止」「评测挂接顺序」两行；补发布清单校验命令。部署细节仍归 `deploy/runner/README.md`。
 

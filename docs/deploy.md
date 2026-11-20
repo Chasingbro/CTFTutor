@@ -149,6 +149,23 @@ docker compose -f deploy/runner/docker-compose.runner.yml up -d   # 先 export �
   `down -v` 会连本栈验收库一起删（不涉及开发库）。
 - 真实 Claude/pi 调用、凭据复制与正式切换须逐次授权；未授权时只跑假 CLI 与本地 fixture。
 
+## Windows 本机连接器
+
+在 Windows 上执行本机 Claude/pi 的用户态连接器（不装服务、不自启、不需要管理员）。
+**细节 owner 是 [windows-connector.md](windows-connector.md)**——安装、`pair`/`serve`、发现、快速添加、
+授权撤销、停止清理与故障分类都在那里，这里只给入口与边界。
+
+```bash
+scripts/build-windows-connector.sh   # 交叉编译 cmd/ctftutor-connector 并写 dist/windows-connector/manifest-<sha>.json
+dist/windows-connector/ctftutor-connector.exe version   # 与清单 source.version / target 对账
+```
+
+- 产物只含 exe + 清单 + `SHA256SUMS`，不含配置、密钥、token 或配对码；清单是唯一身份来源。
+- 连接器主动长轮询平台，平台不下发自由命令、不扫描宿主；宿主执行是**受信任 Windows 执行，非沙箱**，
+  ScopeGuard 仍只管平台探针，不能阻止 CLI 自身联网。
+- Windows 连接默认不绕过权限、派题前需连接级一次性授权，固定评测集拒绝该执行位置。
+- 真实 Claude/pi 调用与 provider 费用须逐次授权；当前运行领取接线未完成，先用配对 + 发现做联调。
+
 ## VPN sidecar 接线与验收
 
 平台账号可绑定一条 VPN 连接（`vpn_connections`），后端经该连接的出口访问平台：
@@ -283,6 +300,7 @@ stop 后账号绑定 fail-closed 报错（绝不静默直连）。
 
 ## 改动记录
 
+- 2026-11-20 新增「Windows 本机连接器」小节：构建入口、产物身份与宿主执行边界；安装/配对/排障细节归 `docs/windows-connector.md`。
 - 2026-11-19 新增「runner 发布验收栈」小节：入口命令、隔离边界与停栈方式；构建/清单/失败分类细节归 `deploy/runner/README.md`。
 - 2026-11-18 P0 自建镜像落地：compose 改 `build:` + 服务名 `ctftutor`，删 override/bench/install.sh/update.sh，`scripts/start.sh` 默认走 `ctftutor:local`（`--no-image` 保留挂载路径），本手册同步重写。
 - 2026-11-16 从 `AGENTS.md` 下沉「一键脚本 start.sh」小节（含与 compose 栈的容器/卷/端口差异警告）。

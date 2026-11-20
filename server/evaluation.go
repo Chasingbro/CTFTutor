@@ -29,6 +29,9 @@ const (
 	evalBarrierBeforeSpawn  = "before_spawn"
 )
 
+// errEvaluationWindowsConnector 是第三处拒绝（attempt 启动前）的判定信号。
+var errEvaluationWindowsConnector = errors.New("固定评测拒绝 Windows 本机连接")
+
 // evalAttemptBarrier 让测试在启动流程的关键点插入取消/故障（生产为 nil）。
 // 它只接收插入点与 id，不参与任何决策。
 var evalAttemptBarrier func(stage string, batchID, attemptID int64)
@@ -148,6 +151,11 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 	conn, err := s.m.pg.AgentConnectionByID(req.ConnectionID)
 	if err != nil || conn.Status == "disabled" {
 		writeErr(w, 400, "连接不可用")
+		return
+	}
+	// 固定评测拒绝 Windows 本机连接：无人值守批次不覆盖宿主执行风险（R14）。
+	if windowsConnectorConn(conn) {
+		writeErr(w, 400, "固定评测不支持 Windows 本机连接，请改用人工派题")
 		return
 	}
 	runtime := cli.RuntimeKindFor(conn.AdapterKind)
@@ -491,6 +499,12 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "connection_unavailable")
 		return false, nil
 	}
+	// claim 阶段再拒一次：批次创建后连接被改成 Windows 本机执行的，也不得派发。
+	if windowsConnectorConn(conn) {
+		s.blockBatch(batch.ID, "windows_connector_unsupported")
+		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "windows_connector_unsupported")
+		return false, nil
+	}
 	taskID, err := s.createAttemptTask(snap, batch.OwnerID)
 	if err != nil {
 		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "task_create_failed")
@@ -521,6 +535,14 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 	// 取消提交在锁之后则它要等 spawn 完成，再由取消清单停掉已启动的进程。
 	unlock := s.evalSpawnLocks.lock(batch.ID)
 	checkErr := s.evaluationAttemptRunnable(batch.ID, attempt.ID)
+	if checkErr == nil {
+		// 第三处拒绝：claim 之后连接若被改成 Windows 本机执行，也不得 spawn。
+		if cur, cerr := s.m.pg.AgentConnectionByID(conn.ID); cerr != nil {
+			checkErr = cerr
+		} else if windowsConnectorConn(cur) {
+			checkErr = errEvaluationWindowsConnector
+		}
+	}
 	var spawnErr error
 	if checkErr == nil {
 		spawnErr = s.startCLIProcess(sessID, conn, prompt, run)
@@ -529,6 +551,10 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 	if checkErr != nil {
 		if errors.Is(checkErr, db.ErrBatchNotRunnable) || errors.Is(checkErr, db.ErrAttemptNotRunning) {
 			s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "canceled", "canceled", "canceled_before_spawn")
+			return true, nil
+		}
+		if errors.Is(checkErr, errEvaluationWindowsConnector) {
+			s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "windows_connector_unsupported")
 			return true, nil
 		}
 		log.Printf("[evaluation] 尝试 %d 启动前检查失败: %v", attempt.ID, checkErr)

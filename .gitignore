@@ -58,3 +58,4 @@ Thumbs.db
 
 # Claude Code / 其他 agent 本地状态
 .claude/
+!/docs/windows-connector.md

@@ -4,9 +4,14 @@ import * as React from "react";
 
 import { useRouter } from "next/navigation";
 
-import { Bot, Loader2, Send } from "lucide-react";
+import { Bot, Loader2, Send, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  dispatchBlockReason,
+  executionBadge,
+  isWindowsConnection,
+} from "@/components/ctf/agent-hub/connector-quick-add-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -36,6 +41,11 @@ interface AgentConnectionItem {
   label: string;
   adapter_kind: string;
   status: string;
+  execution_location?: string;
+  connector_id?: number | null;
+  // 连接级授权状态（计划 R5）：后端字段名未冻结，读不到即视为未授权。
+  authorization_status?: string;
+  authorized?: boolean;
 }
 
 interface AgentHubDispatchCardProps {
@@ -92,6 +102,12 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
       toast.error("先选择一个连接");
       return;
     }
+    const target = connections.find((c) => String(c.id) === connId);
+    const reason = target ? dispatchBlockReason(target) : "";
+    if (reason) {
+      toast.error(reason);
+      return;
+    }
     setBusy(true);
     try {
       const res = await http<{ session_id: number; flag?: { matched: boolean }; error_code?: string }>(
@@ -113,6 +129,9 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
   };
 
   if (!visible || !available) return null;
+
+  const selected = connections.find((c) => String(c.id) === connId) ?? null;
+  const gateReason = selected ? dispatchBlockReason(selected) : "";
 
   return (
     <Card>
@@ -172,11 +191,28 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
               <SelectContent>
                 {connections.map((c) => (
                   <SelectItem key={c.id} value={String(c.id)}>
-                    {c.label}（{c.adapter_kind}）
+                    {c.label}（{c.adapter_kind}
+                    {isWindowsConnection(c) ? " · Windows 宿主" : ""}）
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
+            {selected ? (
+              <Badge variant="outline" className={executionBadge(selected).className}>
+                {executionBadge(selected).text}
+              </Badge>
+            ) : null}
+            {selected && isWindowsConnection(selected) ? (
+              <div className="rounded-md border border-amber-600/40 bg-amber-600/10 px-3 py-2 text-xs">
+                <div className="flex items-center gap-1 font-medium">
+                  <ShieldAlert className="size-3.5" /> 受信任 Windows 宿主执行，非容器沙箱
+                </div>
+                <div className="mt-1 text-muted-foreground">
+                  本次在本机新建进程运行，不接管你已打开的客户端；平台探针仍裁决 flag，但无法阻止该 CLI 自行联网。
+                </div>
+              </div>
+            ) : null}
+            {gateReason ? <span className="text-amber-700 text-xs dark:text-amber-500">{gateReason}</span> : null}
             {connections.length === 0 ? (
               <span className="text-destructive text-xs">没有可用连接；请先到「Agent 平台」添加并探活。</span>
             ) : null}
@@ -185,7 +221,7 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
             <Button variant="outline" onClick={() => setDialogOpen(false)}>
               取消
             </Button>
-            <Button disabled={busy || connections.length === 0} onClick={dispatch}>
+            <Button disabled={busy || connections.length === 0 || Boolean(gateReason)} onClick={() => void dispatch()}>
               {busy ? <Loader2 className="animate-spin" /> : null} 派发
             </Button>
           </DialogFooter>

@@ -149,11 +149,28 @@ func credentialHint(token string) string {
 
 // ---------- connection API ----------
 
+// agentConnectionForRequest 读连接并做归属校验：windows_connector 连接只对 owner 可见，
+// 其它 owner 与其他不存在 id 一样回 404，不泄露他机连接的存在性。
+func (s *Server) agentConnectionForRequest(w http.ResponseWriter, r *http.Request, id int64) (db.AgentConnection, bool) {
+	c, err := s.m.pg.AgentConnectionByID(id)
+	if err != nil {
+		writeErr(w, 404, "连接不存在")
+		return db.AgentConnection{}, false
+	}
+	v, _ := viewerFrom(r)
+	if !db.AgentConnectionVisibleTo(c, v.ID) {
+		writeErr(w, 404, "连接不存在")
+		return db.AgentConnection{}, false
+	}
+	return c, true
+}
+
 func (s *Server) ahListConnections(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgentHub(w) || !s.requireOwner(w, r) {
 		return
 	}
-	list, err := s.m.pg.ListAgentConnections()
+	v, _ := viewerFrom(r)
+	list, err := s.m.pg.ListAgentConnections(v.ID)
 	if err != nil {
 		writeErr(w, 500, "读取连接失败: "+err.Error())
 		return
@@ -176,8 +193,9 @@ func (s *Server) ahDefaultConnection(w http.ResponseWriter, r *http.Request) {
 		if ok {
 			id, err := strconv.ParseInt(value, 10, 64)
 			if err == nil {
-				conn, err := s.m.pg.AgentConnectionByID(id)
-				if err == nil && conn.Status != "disabled" {
+				conn, cErr := s.m.pg.AgentConnectionByID(id)
+				v, _ := viewerFrom(r)
+				if cErr == nil && conn.Status != "disabled" && db.AgentConnectionVisibleTo(conn, v.ID) {
 					writeJSON(w, 200, map[string]any{"connection_id": id})
 					return
 				}
@@ -201,9 +219,8 @@ func (s *Server) ahDefaultConnection(w http.ResponseWriter, r *http.Request) {
 		if *req.ConnectionID == 0 {
 			req.ConnectionID = nil
 		} else {
-			conn, err := s.m.pg.AgentConnectionByID(*req.ConnectionID)
-			if err != nil {
-				writeErr(w, 404, "连接不存在")
+			conn, ok := s.agentConnectionForRequest(w, r, *req.ConnectionID)
+			if !ok {
 				return
 			}
 			if conn.Status == "disabled" {
@@ -361,14 +378,18 @@ func (s *Server) ahUpdateConnection(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "连接 id 无效")
 		return
 	}
-	old, err := s.m.pg.AgentConnectionByID(id)
-	if err != nil {
-		writeErr(w, 404, "连接不存在")
+	old, ok := s.agentConnectionForRequest(w, r, id)
+	if !ok {
 		return
 	}
 	var req agentHubConnReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	// Windows 连接的命令行/凭据/路径来自本机发现结果与连接器，网页只能改名。
+	if old.ExecutionLocation == "windows_connector" {
+		s.updateWindowsConnection(w, r, old, req)
 		return
 	}
 	label, kind := old.Label, old.AdapterKind
@@ -473,13 +494,17 @@ func (s *Server) ahTestConnection(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "连接 id 无效")
 		return
 	}
-	raw, err := s.m.pg.AgentConnectionByID(id)
-	if err != nil {
-		writeErr(w, 404, "连接不存在")
+	raw, ok := s.agentConnectionForRequest(w, r, id)
+	if !ok {
 		return
 	}
 	if raw.Status == "disabled" {
 		writeErr(w, 400, "连接已禁用")
+		return
+	}
+	if raw.ExecutionLocation == "windows_connector" {
+		// 执行在本机连接器：平台没有可 spawn 的 argv，也不该冒充验过本机可用性。
+		writeErr(w, 409, "Windows 连接的可用性由本机连接器验证，平台侧不代为启动进程")
 		return
 	}
 	if cli.IsCLIKind(raw.AdapterKind) {
@@ -536,9 +561,13 @@ func (s *Server) ahDisableConnection(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "连接 id 无效")
 		return
 	}
+	conn, ok := s.agentConnectionForRequest(w, r, id)
+	if !ok {
+		return
+	}
 	// 先收容在跑的 CLI 会话：只改库状态停不住已经 spawn 的进程，
 	// 也会让它的令牌继续可用（consumeAgentToken 的 disabled 检查在写库后才生效）。
-	if rows, lerr := s.m.pg.ListAgentSessionsByConnection(id); lerr == nil {
+	if rows, lerr := s.m.pg.ListAgentSessionsByConnection(conn.ID); lerr == nil {
 		for _, row := range rows {
 			if row.Kind != "cli" || (row.Status != "open" && row.Status != "awaiting_reply") {
 				continue

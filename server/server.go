@@ -752,6 +752,15 @@ func (s *Server) chatAgentRef() *agent.ChatAgent {
 	return s.chatAgent
 }
 
+// init 把运行单元声明的设备端路径并入 requireAuth 的精确豁免表。清单的 owner 是
+// ConnectorRunDevicePaths（agenthub_connector_runs.go），这里不重复抄写路径字面量；
+// 只并入 /api/agenthub/connector/runs/*，owner 侧的 /api/agenthub/connectors/* 仍走 JWT。
+func init() {
+	for _, p := range ConnectorRunDevicePaths() {
+		connectorDevicePaths[p] = struct{}{}
+	}
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerSideRoutes(mux)
@@ -1035,6 +1044,11 @@ func (s *Server) Handler() http.Handler {
 	s.registerChallengeDraftRoutes(mux)
 	s.registerPlatformRoutes(mux)
 	s.registerAgentHubRoutes(mux)
+	s.registerAgentConnectorRoutes(mux)
+	// Windows 运行接口（claim/events/lease/stop）：只认设备令牌，豁免表已并入。
+	s.registerAgentConnectorRunRoutes(mux)
+	// Windows 快速添加/授权/发现：owner-only，挂在 requireAuth 内层，不与设备端豁免混用。
+	s.registerAgentConnectorQuicksetupRoutes(mux)
 	s.registerEvaluationRoutes(mux)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded

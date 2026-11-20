@@ -546,20 +546,36 @@ func (s *Server) reconcileCLISessionCompletion(sess db.AgentSession, run cliRun)
 }
 
 // cliRun 是一次 CLI 执行的租约身份：owner 是服务实例，epoch 在取得执行权时分配。
+// Remote=true 表示连接器执行的 Windows 运行：本机没有进程，只有 session+epoch 租约。
 type cliRun struct {
 	SessionID int64
 	Owner     string
 	Epoch     int64
+	Remote    bool
+	Deadline  time.Time
 }
 
 // agentLeaseRenew 是租约续期间隔；TTL 是它的数倍，短暂抖动不会误判失租。
 const agentLeaseRenew = time.Minute
 
 // watchAgentLease 在进程存活期间续租；续租失败说明运行已被取消/取代，停止进程树。
+// Windows 运行没有平台本地进程可查（KTD6）：只按平台租约判断执行权，且不以此为由
+// 取消运行——杀树由连接器按本机租约与停止命令执行。
 func (s *Server) watchAgentLease(run cliRun) {
 	ticker := time.NewTicker(agentLeaseRenew)
 	defer ticker.Stop()
 	for range ticker.C {
+		if run.Remote {
+			ok, err := s.m.pg.RenewAgentLease(run.SessionID, run.Owner, run.Epoch, db.DefaultAgentLeaseTTL)
+			if err != nil {
+				continue
+			}
+			if !ok {
+				log.Printf("[agenthub] 会话 %d 已结束或失去租约，停止续租连接器运行", run.SessionID)
+				return
+			}
+			continue
+		}
 		if !s.cliSup().Running(run.SessionID) {
 			return
 		}
@@ -770,6 +786,15 @@ func (s *Server) readCLIStream(sessID int64, stdout io.Reader) {
 // ahDispatchCLI 派发到 CLI 智能体：环境前置 → 建会话 → 令牌/配置 → spawn →
 // 流式落 turns；收尾由 OnExit 统一处理。
 func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.AgentConnection, taskID int64, requestID string) {
+	// Windows 连接先过平台闸门（owner 可见性、电脑绑定、连接级授权，U5/AE5），
+	// 未通过时不启动平台环境、不登记会话。进程由连接器 claim 后在本机创建（KTD6）。
+	if conn.ExecutionLocation == "windows_connector" {
+		v, _ := viewerFrom(r)
+		if status, code, msg := ConnectorDispatchGate(conn, v.ID); status != 0 {
+			writeJSON(w, status, map[string]any{"error": msg, "code": code})
+			return
+		}
+	}
 	// 平台题：环境未运行则先启动（失败即 409，不带着无效地址派题）。
 	if pc, ok, err := s.m.pg.PlatformChallengeByTask(taskID); err == nil && ok && pc.EnvironmentStatus != "running" {
 		if _, e := s.startPlatformEnvironment(r.Context(), pc); e != nil {
@@ -790,6 +815,12 @@ func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.A
 	cps, err := s.m.pg.ListCheckpoints(taskID)
 	if err != nil {
 		writeErr(w, 500, "读取 checkpoint 失败: "+err.Error())
+		return
+	}
+	// Windows 本机连接器（已过上面的闸门）：只登记会话与启动授权，进程在 Windows
+	// 主机创建，平台侧不解析 command、不 spawn 本地进程（U5/KTD6）。
+	if conn.ExecutionLocation == "windows_connector" {
+		s.ahDispatchConnectorRun(w, r, conn, taskID, dbTask, requestID)
 		return
 	}
 	if _, err := cli.ParseCommand(conn.Command); err != nil {

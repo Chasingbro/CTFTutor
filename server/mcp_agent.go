@@ -11,9 +11,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Chasingbro/ctftutor/connector"
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/probe"
 )
@@ -141,6 +143,20 @@ func (s *Server) agentMCP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeErr(w, 404, "会话令牌无效或已失效")
 		return
+	}
+	// Windows 运行的令牌由连接器中继转发，必须带本次运行的 epoch：旧 epoch 的迟到
+	// 中继不能再代表新运行调用工具（R15）。本机 CLI 不带该头，保持既有行为。
+	if raw := strings.TrimSpace(r.Header.Get("X-CTF-Run-Epoch")); raw != "" {
+		epoch, perr := strconv.ParseInt(raw, 10, 64)
+		if perr != nil {
+			writeErr(w, 404, "会话令牌无效或已失效")
+			return
+		}
+		sess, serr := s.m.pg.AgentSessionByID(sessID)
+		if serr != nil || sess.LeaseEpoch != epoch {
+			writeErr(w, 404, "会话令牌无效或已失效")
+			return
+		}
 	}
 	var req struct {
 		JSONRPC string          `json:"jsonrpc"`
@@ -402,8 +418,9 @@ func (s *Server) agentSubmitFlag(sess db.AgentSession, args json.RawMessage) (st
 	res := s.judgeFlagCandidate(sess, task, cps, cand)
 	if res.Matched {
 		_ = s.m.pg.SetAgentSessionStatus(sess.ID, "done", "")
-		// 裁决已定，CLI 进程无需再跑：杀掉进程树收容（OnExit 见 done 直接返回）。
-		s.cliSup().Cancel(sess.ID)
+		// 裁决已定，运行无需再跑：本地 CLI 杀进程树；Windows 运行必须下发停止命令
+		// 并等设备 ack（KTD6），不能只做本地 Cancel。
+		s.stopAgentRunAfterTerminal(sess, connector.RunFinalStatusDone, "flag_matched")
 		return `{"verdict":"matched"}`, false
 	}
 	return `{"verdict":"rejected"}`, false

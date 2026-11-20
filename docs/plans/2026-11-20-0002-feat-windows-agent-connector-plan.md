@@ -51,9 +51,10 @@ LLM profile 与外部 CLI 的模型配置分离，用户重复填写地址、模
 
 **模型配置复用**
 
-- R5. 每个 Windows 连接选择“沿用客户端配置”或“绑定平台 LLM profile”；profile 保存后不自动绑定或推送密钥，已绑定连接仅在下一次启动时取新快照，进行中运行不热改。
+- R5. 每个 Windows 连接选择“沿用客户端配置”或“绑定平台 LLM profile”；授权在连接上一次性确认并记录可撤销的授权事件，运行只校验授权仍有效，不逐次弹窗。profile 保存后不自动绑定或推送密钥，已绑定连接仅在下一次启动时取新快照，进行中运行不热改。
 - R6. 平台配置按客户端协议能力适配：pi 首版适配已验证的 OpenAI chat-completions 与 Anthropic messages；Claude 仅接受 Anthropic-compatible 端点或明确具备 Anthropic 转换能力的网关，不能把 OpenAI 端点直接改名使用。
 - R7. 复用共通字段为协议、base URL、模型和 API 认证；代理地址须单独确认其在 Windows 上的语义。不支持的 reasoning、header、重试、输出上限等字段逐项提示，不静默宣称完整等价。
+- R9. 新进程放入受管 Job Object；取消、墙钟截止、配对撤销、连接器退出或失去租约均终止该 Job 及其内普通后代并清除临时秘密；不承诺清除经 WMI/schtasks 等显式逃逸的进程，不得杀用户既有客户端。
 - R8. CLI 私有认证、订阅登录和 OAuth 不上传平台；沿用客户端配置时在连接器本地使用受控副本/凭据访问，支持能力外的登录方式明确返回需人工登录，不导出凭据管理器或执行配置里的任意认证命令。
 
 **执行、授权与合规**
@@ -69,7 +70,7 @@ LLM profile 与外部 CLI 的模型配置分离，用户重复填写地址、模
 
 ### Key Flows
 
-- F1. 用户在平台生成短时配对信息 → 启动连接器并在本机核对部署与账户 → 主动连接平台 → 请求发现 → 选择客户端和模型来源 → 无模型检查 → 确认添加。Covers R1, R2, R5, R10–R12。
+- F1. 用户在平台生成短时配对信息 → 启动连接器并在本机核对部署与账户 → 主动连接平台 → 请求发现 → 选择客户端和模型来源 → 无模型检查 → **本机一次性确认该连接使用所选配置**（记录授权与撤销能力）→ 确认添加。Covers R1, R2, R5, R10–R12。
 - F2. 人工派题 → 既有启动闸门建 session → 固定执行身份与配置快照 → 连接器校验本机授权 → 受管新进程 → 脱敏事件与会话 MCP → 探针裁决 → 退出清理。Covers R3, R9, R13–R16。
 - F3. 取消/断线/撤销 → 服务端撤销启动权与 MCP 身份 → 本机停止进程树 → 终态与清理回报；恢复连接只对账，不自动重跑或重发已执行任务。Covers R9, R10, R15。
 
@@ -110,12 +111,12 @@ LLM profile 与外部 CLI 的模型配置分离，用户重复填写地址、模
 
 ### Key Technical Decisions
 
-- KTD1. **连接器主动长轮询平台**，而非浏览器跨源访问 localhost 或容器扫描 Windows。平台地址由本机显式配置，仅接用户确认的本机部署；会话 MCP 由连接器的每运行回环代理转发到平台限定工具端点。HTTP 复用现有栈，避免新增 WebSocket 依赖。实现 R1, R3, R10, R15。
+- KTD1. **连接器主动长轮询平台**，而非浏览器跨源访问 localhost 或容器扫描 Windows。平台地址由本机显式配置，仅接用户确认的本机部署；会话 MCP 由连接器的每运行回环代理转发到平台限定工具端点：只监听 `127.0.0.1`，每运行随机本机密钥，并校验 session 一致。HTTP 复用现有栈，避免新增 WebSocket 依赖。实现 R1, R3, R10, R15。
 - KTD2. **短时单次配对 + owner/设备绑定**。平台生成只对当前 owner 可见的配对请求，本机显示部署指纹和账户后确认；长期连接器 token 服务端只存摘要，本地以 Windows DPAPI 保护。配对码、凭据不进 URL/query。默认仅同机部署；明文 HTTP 只允许明确确认的回环地址，其他情况要求 TLS，不关闭证书校验。实现 R10–R12。
 - KTD3. **新建执行位置字段**：连接区分 `server_local` 与 `windows_connector`，`runtime_kind=claude/pi` 继续表示协议；`connector_id`、`discovered_client_id`、`config_source`、`llm_profile_id` 为显式字段。schema 幂等迁移，旧连接默认 `server_local`。新连接只接受本机登记的 executable+args，不接受网页下发自由 command/env/path。实现 R1, R4, R5。
 - KTD4. **两种配置来源都经本机模板适配**。沿用客户端时只读取明确授权的必要配置；pi 的 `models.json` 中必要 provider 定义纳入静态白名单，不能只拷 auth/settings 后假定自定义 provider 存在。平台 profile 快照包含受支持字段与配置指纹，密钥只在本机已确认的一次性启动载荷传递；Claude 用专用 `CLAUDE_CONFIG_DIR`，pi 用 `PI_CODING_AGENT_DIR`，运行副本有 Windows ACL 和退出/启动扫除。managed settings 与客户端 auth 优先级按版本验收，不把设置环境变量等同于隔离。实现 R5–R8, R11, R12。
-- KTD5. **Windows Job Object 管理新进程树**。启动时先阻止进程执行，完成 Job 归属后才继续；使用 kill-on-close，禁主动 breakaway，stdout/stderr 分离。赋 Job 失败则不运行。取消/丢失控制通道采用有界本地租约停止，首次建议心跳 5s、失联截止 20s；恢复不自动重试。保留一条控制通道在执行期间续租，不让输出长轮询阻塞取消。实现 R9, R15。
-- KTD6. **共用账本与串行启动授权**。平台先登记 session/配置引用；连接器以 session+epoch 去重，在本机单一启动锁内处理 start/cancel。最终授权与平台取消共用按运行的守卫；取消返回“已停止”须等连接器确认，离线时返回“停止待确认”，不能承诺分布式零延迟停止。失联由本机租约到期杀树。重连只对账、不重跑；输出 seq 去重、旧 epoch/终态拒写，thinking/工具参数先脱敏再落库。实现 R9, R12, R15。
+- KTD5. **自建暂停进程 + Job Object 管理新进程树**。Windows 标准 `exec.Command` 不暴露用于先归属后恢复的线程句柄，连接器需用 `CreateProcess(CREATE_SUSPENDED)` 或等价的受控封装：先完成 Job 归属（kill-on-close、禁主动 breakaway）再恢复线程；归 属失败不运行。stdout/stderr 分离；取消/丢失控制通道采用有界本地租约停止（心跳 5s、失联截止 20s）；恢复不自动重试。该 Job 只管理其内普通后代，不承诺拦截显式逃逸；相关实现与测试只在 Windows 主机执行并记录 `GOOS=windows`，其他环境明确 SKIP 并阻断对应放行。实现 R9, R15。
+- KTD6. **共用账本与串行启动授权**。平台先登记 session/配置引用；连接器以 session+epoch 去重，在本机单一启动锁内处理 start/cancel。Windows 运行的 `execution_owner` 使用连接器设备身份，平台在连接器心跳时续租；平台不得再用“本地进程是否存在”判断该 owner 的活性。终态（done/canceled/timeout）必须下发停止命令，平台返回“停止待确认”直到连接器确认或租约过期；失联由本机租约到期杀树。重连只对账、不重跑；输出 seq 去重、旧 epoch/终态拒写，thinking/工具参数先脱敏再落库。实现 R9, R12, R15。
 - KTD7. **协议能力矩阵优于逐字段硬拷贝**。Claude 只生成 Anthropic 认证/路由/model；pi 通过静态 `models.json` 的已支持 API 声明 provider/model。OpenAI responses、OAuth 转换、自定义认证 helper、配置内命令和任意扩展不自动迁移；不兼容时给出字段级原因。容器 URL 的 localhost 不自动换 host.docker.internal，必须明确 Windows 端地址并提示。实现 R6–R8。
 - KTD8. **自动发现不是自动执行授权**。只扫描 PATH、用户明确安装位置及已知 npm 用户目录；对 exe 或受控 Node bundle做带超时的版本查询，不执行未审阅的 cmd/PowerShell 包装器。路径规范化后本机保存，客户端 ID+二进制身份摘要供平台引用；版本变化强制重新检查。最小模式只读文件版本/包元数据，不启动 CLI。实现 R1, R2, R9。
 
@@ -193,6 +194,7 @@ stateDiagram-v2
 - 安装位置、签名与 package metadata 不证明可执行文件安全；只接受用户本机确认的受信任安装，不自动修复或下载客户端。
 - 配置模板以 Claude 2.1.326/pi 1.5.2 为初始验收基线；官方文档随版本变化，安装器类型、Windows ACL、认证访问和 Job 嵌套行为是实施期必须真机证明的事项。
 - 配对身份持久化与断线启动竞态是安全门槛：未能证明“取消已提交不再启动”和“失去授权后进程树停止”时，不放行真实运行。
+- Windows 专属发现/进程实现无法在 Linux/CI 运行，相关门禁必须在 Windows 主机执行并记录 GOOS；其余环境 SKIP 不等于通过。Job Object 不覆盖显式逃逸进程，测试需明确该不承诺项。
 
 ---
 
@@ -203,7 +205,7 @@ stateDiagram-v2
 - **Goal**：为设备、连接绑定和跨机运行定义最小持久化合同。
 - **Requirements**：R4, R5, R10–R12, R15；Dependencies：无。
 - **Files**：修改 `db/schema.sql`、`db/agenthub.go`；新增 `db/agent_connectors.go`、`db/agent_connectors_test.go`、`connector/protocol.go`、`connector/protocol_test.go`。
-- **Approach**：按 KTD2/KTD3/KTD6 建设备 owner、配对摘要、发现客户端引用、profile 绑定与单次启动记录；秘密 DTO 独立于浏览器 DTO；旧连接迁移后行为不变。
+- **Approach**：按 KTD2/KTD3/KTD6 建设备 owner、配对摘要、发现客户端引用、profile 绑定与单次启动记录；秘密 DTO 独立于浏览器 DTO；旧连接迁移后行为不变；连接名唯一性按 `(connector_id,label)` 约束，列表逐 owner 过滤并以统一 404/409 不泄露他机存在性。
 - **Patterns**：既有 `created_by`、`AdmitCLIRun`、secret `json:"-"` 与幂等 schema。
 - **Test scenarios**：
   1. 旧 CLI/HTTP 连接保持 server_local，历史 session 可读。
@@ -256,14 +258,15 @@ stateDiagram-v2
 
 - **Goal**：同一次派题能可靠启动、回传、裁决与停止，且不影响用户已有会话。
 - **Requirements**：R3, R9, R12, R13, R15；Dependencies：U2–U4。
-- **Files**：新增 `connector/runner_windows.go`、`connector/runner_windows_test.go`、`connector/mcp_relay.go`、`connector/mcp_relay_test.go`、`server/agenthub_connector_runs.go`、`server/agenthub_connector_runs_test.go`；修改 `server/agenthub_dispatch.go`、`server/agenthub_sessions.go`、`server/mcp_agent.go`、`db/agent_lease.go`。
-- **Approach**：按 KTD5/KTD6 先登记/授权再启动；Job Object 管理新树，本地租约控制失联停机；输出走现有解析/脱敏，以 seq 去重；回环 MCP 代理只中继本 session 已有七工具，不转发任意 URL。
+- **Files**：新增 `connector/runner_windows.go`、`connector/runner_windows_test.go`、`connector/mcp_relay.go`、`connector/mcp_relay_test.go`、`server/agenthub_connector_runs.go`、`server/agenthub_connector_runs_test.go`；修改 `server/agenthub_dispatch.go`、`server/agenthub_sessions.go`、`server/mcp_agent.go`、`server/evaluation.go`、`db/agent_lease.go`。
+- **Approach**：按 KTD5/KTD6 先登记/授权再启动；Windows 运行以连接器设备身份持租约，平台在连接器心跳时续租，且不得以本地进程缺失取消；done/canceled/timeout 均下发停止命令并等待确认，确认前显示停止待确认；固定评测在创建、claim 与 attempt 启动三处拒绝 `windows_connector`；Windows 连接禁用默认 bypass_perms，需连接级显式确认。输出走现有解析/脱敏并以 seq 去重；回环 MCP 代理只监听 127.0.0.1、使用每运行随机本机密钥并校验 session，仅中继本 session 既有七工具。
 - **Test scenarios**：
   1. Covers AE3：在领取后/最终授权前后插入取消；连接器已接受取消后不得再 spawn，已创建树停止；网络分区时显示停止待确认，最迟于本机租约到期清树。
   2. 子孙写入/监听在超时、连接器崩溃、配对撤销、父进程正常退出后停止；已打开的独立客户端仍存活。
-  3. 断线重连、重复命令、旧 epoch、乱序/重复输出不重启运行、不改写终态。
+  3. done/canceled/timeout 触发停止命令；平台先显示停止待确认，连接器确认后 20s 内进程树消失；长于租约 TTL 的运行持续心跳续租，不因平台无本地进程被判失效。
   4. 合法 MCP 取得题面/scope/附件并提交候选；无 token、跨 session、已终态 token 被拒。
   5. thinking/工具参数含替身密钥或候选明文时按 transcript 口径脱敏；正文和工具事件均保留非秘密内容。
+  6. Windows 连接不能进入固定评测（创建/claim/attempt 三处均拒），且连接创建不会默认绕过权限。
 - **Verification**：Windows 真进程树与独立 PG 故障测试，不能用 Running=false 代替后代停止证明。
 
 ### U6. Platform Quick Add And Dispatch Experience
@@ -274,7 +277,7 @@ stateDiagram-v2
 - **Approach**：复用现有 API/store：配对引导、电脑在线状态、发现列表、模型来源选择、兼容性预览、无模型检查、单独真实测试授权；高级手动表单保留。首版 profile 保存后只给“用于智能体”快捷入口。
 - **Test scenarios**：
   1. Covers AE1：无客户端/连接器离线/已发现未就绪/已添加各状态明确，正常流无需 command/env 手填。
-  2. Covers AE5：选 Windows 后显示风险和执行位置，未确认不派发，评测入口拒绝该连接。
+  2. Covers AE5：选 Windows 后显示风险和执行位置、需确认不绕过权限；未确认不派发，评测入口拒绝该连接。
   3. 密钥预览只显示 hint；更换配置来源不残留旧字段，重复点击添加不重复创建。
   4. 真实浏览器复测快速添加、派题、输出与取消，既有容器 CLI/HTTP 连接页面不回归。
 - **Verification**：类型检查与组件状态测试之后执行浏览器验收；纯状态测试不代替真实渲染。
@@ -313,8 +316,8 @@ stateDiagram-v2
 | Gate | Evidence | Pass condition |
 |---|---|---|
 | V1 合同与权限 | `go test -count=1 -v ./db/ ./server/` 分包独立 test/e2e 库 | owner 隔离、配对单次性、secret DTO 与兼容迁移实际执行，非整体 skip |
-| V2 发现与配置 | `go test -count=1 -v ./connector/...` | 原生 exe/Node bundle、带空格路径、配置矩阵与源摘要/清理覆盖 |
-| V3 生命周期 | Windows Job Object 测试、取消 barrier、断线/重放注入 | 后代停止、零重复 spawn、旧 epoch 回报被拒，已有进程不受影响 |
+| V2 发现与配置 | `go test -count=1 -v ./connector/...`（Windows 主机，记录 `GOOS`） | 原生 exe/Node bundle、带空格路径、配置矩阵与源摘要/清理覆盖；其他平台 SKIP 不计通过 |
+| V3 生命周期 | Windows Job Object 测试、取消 barrier、断线/重放注入 | 后代停止、零重复 spawn、旧 epoch 回报被拒、done 后停树、>TTL 续租；已有进程不受影响 |
 | V4 协议闭环 | 假 CLI → MCP → probe → session/task | 输出脱敏且可见，flag 仅探针裁决，无授权不访问模型 |
 | V5 页面回归 | TypeScript 独立检查、静态导出与真实浏览器 | 发现→选择 profile→添加→派题→取消可操作，旧连接路径不回归 |
 | V6 真机 | 当次授权后 Windows Claude/pi 各一题 | 明确调用数与 provider，临时副本清理、宿主配置未变 |

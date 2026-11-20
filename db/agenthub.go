@@ -1,7 +1,9 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -28,6 +30,36 @@ type AgentConnection struct {
 	LastCheckAt     *time.Time `json:"last_check_at"`
 	CreatedAt       time.Time  `json:"created_at"`
 	CreatedBy       int64      `json:"created_by"`
+	// 执行位置与配置来源（计划 KTD3）；存量行是 server_local + client。
+	ExecutionLocation  string `json:"execution_location"`
+	ConnectorID        *int64 `json:"connector_id"`
+	DiscoveredClientID *int64 `json:"discovered_client_id"`
+	ConfigSource       string `json:"config_source"`
+	LLMProfileID       *int64 `json:"llm_profile_id"`
+	// 归属与连接级授权（计划 U4/U6 平台侧）：owner_id 决定 windows 连接对谁可见，
+	// authorization_status 只有 pending/authorized/revoked；Authorized 是给前端的派生布尔。
+	OwnerID             *int64     `json:"owner_id"`
+	AuthorizationStatus string     `json:"authorization_status"`
+	Authorized          bool       `json:"authorized"`
+	AuthorizedAt        *time.Time `json:"authorized_at"`
+	AuthorizedBy        *int64     `json:"authorized_by"`
+}
+
+// 连接级授权状态。server_local 行一律 authorized（存量语义不变）。
+const (
+	ConnectionAuthPending    = "pending"
+	ConnectionAuthAuthorized = "authorized"
+	ConnectionAuthRevoked    = "revoked"
+)
+
+// AgentConnectionVisibleTo 判断连接是否对该用户可见/可操作。
+// server_local 保持旧可见性（owner 角色内共享），windows_connector 只对 owner_id 可见；
+// 调用方对不可见一律回 404，不用 403 暴露他机连接的存在。
+func AgentConnectionVisibleTo(c AgentConnection, viewerID int64) bool {
+	if c.ExecutionLocation != "windows_connector" {
+		return true
+	}
+	return c.OwnerID != nil && viewerID > 0 && *c.OwnerID == viewerID
 }
 
 type AgentConnectionRow struct {
@@ -44,26 +76,47 @@ type AgentConnectionRow struct {
 	BypassPerms     bool   `json:"bypass_perms"`
 	Status          string `json:"status"`
 	LastErrorCode   string `json:"last_error_code"`
+
+	ExecutionLocation  string `json:"execution_location"`
+	ConnectorID        *int64 `json:"connector_id"`
+	DiscoveredClientID *int64 `json:"discovered_client_id"`
+	ConfigSource       string `json:"config_source"`
+	LLMProfileID       *int64 `json:"llm_profile_id"`
+
+	OwnerID             *int64     `json:"owner_id"`
+	AuthorizationStatus string     `json:"authorization_status"`
+	Authorized          bool       `json:"authorized"`
+	AuthorizedAt        *time.Time `json:"authorized_at"`
 }
 
 // AgentConnUpsert 是连接的创建/更新载荷；CLI 型只需 Label/AdapterKind/Command。
 // TimeoutMs/BypassPerms 用指针区分「未传」（nil=保留/取默认）与显式零值。
+// Windows 连接（U3 起）用 ConnectorID/DiscoveredClientID/ConfigSource/LLMProfileID
+// 显式标注执行位置；留空即旧语义 server_local + client。
 type AgentConnUpsert struct {
-	Label           string
-	AdapterKind     string
-	BaseURL         string
-	Model           string
-	CredentialEnc   string
-	CredentialRef   string
-	CredentialHint  string
-	IsLocalEndpoint bool
-	Template        string
-	Command         string
-	Workdir         string
-	EnvJSON         string
-	TimeoutMs       *int
-	BypassPerms     *bool
-	CreatedBy       int64
+	Label              string
+	AdapterKind        string
+	BaseURL            string
+	Model              string
+	CredentialEnc      string
+	CredentialRef      string
+	CredentialHint     string
+	IsLocalEndpoint    bool
+	Template           string
+	Command            string
+	Workdir            string
+	EnvJSON            string
+	TimeoutMs          *int
+	BypassPerms        *bool
+	CreatedBy          int64
+	ExecutionLocation  string
+	ConnectorID        *int64
+	DiscoveredClientID *int64
+	ConfigSource       string
+	LLMProfileID       *int64
+	// AuthorizationStatus 留空即 authorized（server_local/旧路径语义）；只有 Windows
+	// 快速添加写 pending，之后必须由 owner 显式确认。
+	AuthorizationStatus string
 }
 
 func (d *DB) CreateAgentConnection(u AgentConnUpsert) (int64, error) {
@@ -84,23 +137,57 @@ func (d *DB) CreateAgentConnection(u AgentConnUpsert) (int64, error) {
 	}
 	var id int64
 	err := d.QueryRow(`INSERT INTO agent_connections(label, adapter_kind, base_url, model, credential_enc, credential_ref, credential_hint,
-			is_local_endpoint, template, command, workdir, env_json, timeout_ms, bypass_perms, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULLIF($15,0)) RETURNING id`,
+			is_local_endpoint, template, command, workdir, env_json, timeout_ms, bypass_perms, created_by,
+			execution_location, connector_id, discovered_client_id, config_source, llm_profile_id, owner_id,
+			authorization_status)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULLIF($15,0),
+			COALESCE(NULLIF($16,''),'server_local'),$17,$18,COALESCE(NULLIF($19,''),'client'),$20,
+			NULLIF($15,0),COALESCE(NULLIF($21,''),'authorized')) RETURNING id`,
 		u.Label, u.AdapterKind, u.BaseURL, u.Model, u.CredentialEnc, u.CredentialRef, u.CredentialHint,
-		u.IsLocalEndpoint, u.Template, u.Command, u.Workdir, u.EnvJSON, timeoutMs, bypassPerms, u.CreatedBy).Scan(&id)
+		u.IsLocalEndpoint, u.Template, u.Command, u.Workdir, u.EnvJSON, timeoutMs, bypassPerms, u.CreatedBy,
+		u.ExecutionLocation, u.ConnectorID, u.DiscoveredClientID, u.ConfigSource, u.LLMProfileID,
+		u.AuthorizationStatus).Scan(&id)
 	return id, err
 }
 
-func (d *DB) AgentConnectionByID(id int64) (AgentConnection, error) {
+const agentConnectionCols = `id,label,adapter_kind,base_url,model,credential_enc,credential_ref,credential_hint,
+	is_local_endpoint,template,command,workdir,env_json,timeout_ms,bypass_perms,mcp_token_enc,
+	status,last_error_code,last_check_at,created_at,COALESCE(created_by,0),
+	execution_location,connector_id,discovered_client_id,config_source,llm_profile_id,
+	owner_id,authorization_status,authorized_at,authorized_by`
+
+func scanAgentConnection(sc interface{ Scan(...any) error }) (AgentConnection, error) {
 	var c AgentConnection
-	err := d.QueryRow(`SELECT id,label,adapter_kind,base_url,model,credential_enc,credential_ref,credential_hint,
-		is_local_endpoint,template,command,workdir,env_json,timeout_ms,bypass_perms,mcp_token_enc,
-		status,last_error_code,last_check_at,created_at,COALESCE(created_by,0)
-		FROM agent_connections WHERE id=$1`, id).
-		Scan(&c.ID, &c.Label, &c.AdapterKind, &c.BaseURL, &c.Model, &c.CredentialEnc, &c.CredentialRef, &c.CredentialHint,
-			&c.IsLocalEndpoint, &c.Template, &c.Command, &c.Workdir, &c.EnvJSON, &c.TimeoutMs, &c.BypassPerms, &c.MCPTokenEnc,
-			&c.Status, &c.LastErrorCode, &c.LastCheckAt, &c.CreatedAt, &c.CreatedBy)
+	err := sc.Scan(&c.ID, &c.Label, &c.AdapterKind, &c.BaseURL, &c.Model, &c.CredentialEnc, &c.CredentialRef, &c.CredentialHint,
+		&c.IsLocalEndpoint, &c.Template, &c.Command, &c.Workdir, &c.EnvJSON, &c.TimeoutMs, &c.BypassPerms, &c.MCPTokenEnc,
+		&c.Status, &c.LastErrorCode, &c.LastCheckAt, &c.CreatedAt, &c.CreatedBy,
+		&c.ExecutionLocation, &c.ConnectorID, &c.DiscoveredClientID, &c.ConfigSource, &c.LLMProfileID,
+		&c.OwnerID, &c.AuthorizationStatus, &c.AuthorizedAt, &c.AuthorizedBy)
+	c.Authorized = c.AuthorizationStatus == ConnectionAuthAuthorized
 	return c, err
+}
+
+func (d *DB) AgentConnectionByID(id int64) (AgentConnection, error) {
+	return scanAgentConnection(d.QueryRow(`SELECT `+agentConnectionCols+` FROM agent_connections WHERE id=$1`, id))
+}
+
+// SetAgentConnectionBinding 是执行位置与配置来源的唯一写入点：绑定/解绑连接器、
+// 发现项与 LLM profile 都走这里，避免通用 UpdateAgentConnection 覆盖语义。
+// configSource='llm_profile' 时 profileID 必须非空，反向必须为空（DB 约束兜底）。
+func (d *DB) SetAgentConnectionBinding(id int64, executionLocation string, connectorID, discoveredClientID, profileID *int64, configSource string) error {
+	if executionLocation == "" {
+		executionLocation = "server_local"
+	}
+	if configSource == "" {
+		configSource = "client"
+	}
+	if configSource != "llm_profile" {
+		profileID = nil
+	}
+	_, err := d.Exec(`UPDATE agent_connections
+		SET execution_location=$2, connector_id=$3, discovered_client_id=$4, config_source=$5, llm_profile_id=$6
+		WHERE id=$1`, id, executionLocation, connectorID, discoveredClientID, configSource, profileID)
+	return err
 }
 
 // AgentConnectionCount 供 platformBox 判断 master.key 是否可以新建
@@ -113,10 +200,17 @@ func (d *DB) AgentConnectionCount() (int, error) {
 	return n, err
 }
 
-func (d *DB) ListAgentConnections() ([]AgentConnectionRow, error) {
+// ListAgentConnections 列连接；windows_connector 行只返回 owner_id=viewerID 的，
+// server_local 行保持旧可见性（owner 角色内共享）。viewerID 必须是已鉴权用户，
+// 传 0 只会隐藏所有 Windows 行（失败即收紧，不退化成「全可见」）。
+func (d *DB) ListAgentConnections(viewerID int64) ([]AgentConnectionRow, error) {
 	rows, err := d.Query(`SELECT id,label,adapter_kind,base_url,model,credential_hint,is_local_endpoint,
-		command,workdir,timeout_ms,bypass_perms,status,last_error_code
-		FROM agent_connections ORDER BY id`)
+		command,workdir,timeout_ms,bypass_perms,status,last_error_code,
+		execution_location,connector_id,discovered_client_id,config_source,llm_profile_id,
+		owner_id,authorization_status,authorized_at
+		FROM agent_connections
+		WHERE execution_location <> 'windows_connector' OR owner_id = $1
+		ORDER BY id`, viewerID)
 	if err != nil {
 		return nil, err
 	}
@@ -125,9 +219,12 @@ func (d *DB) ListAgentConnections() ([]AgentConnectionRow, error) {
 	for rows.Next() {
 		var r AgentConnectionRow
 		if err := rows.Scan(&r.ID, &r.Label, &r.AdapterKind, &r.BaseURL, &r.Model, &r.CredentialHint, &r.IsLocalEndpoint,
-			&r.Command, &r.Workdir, &r.TimeoutMs, &r.BypassPerms, &r.Status, &r.LastErrorCode); err != nil {
+			&r.Command, &r.Workdir, &r.TimeoutMs, &r.BypassPerms, &r.Status, &r.LastErrorCode,
+			&r.ExecutionLocation, &r.ConnectorID, &r.DiscoveredClientID, &r.ConfigSource, &r.LLMProfileID,
+			&r.OwnerID, &r.AuthorizationStatus, &r.AuthorizedAt); err != nil {
 			return nil, err
 		}
+		r.Authorized = r.AuthorizationStatus == ConnectionAuthAuthorized
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -190,6 +287,48 @@ func (d *DB) SetAgentConnectionCheck(id int64, status, errCode string) error {
 func (d *DB) SetAgentConnectionStatus(id int64, status string) error {
 	_, err := d.Exec(`UPDATE agent_connections SET status=$2 WHERE id=$1`, id, status)
 	return err
+}
+
+var ErrAgentConnectionNotFound = errors.New("连接不存在")
+
+// FindWindowsAgentConnection 按 (连接器, 发现项, owner) 找已存在的 Windows 连接。
+// 快速添加用它做幂等：同一发现项重复提交返回同一行，不会按 label 冲突失败。
+func (d *DB) FindWindowsAgentConnection(connectorID, discoveredClientID, ownerID int64) (AgentConnection, bool, error) {
+	c, err := scanAgentConnection(d.QueryRow(`SELECT `+agentConnectionCols+`
+		FROM agent_connections
+		WHERE execution_location='windows_connector' AND connector_id=$1
+		  AND discovered_client_id=$2 AND owner_id=$3
+		ORDER BY id LIMIT 1`, connectorID, discoveredClientID, ownerID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return AgentConnection{}, false, nil
+	}
+	if err != nil {
+		return AgentConnection{}, false, err
+	}
+	return c, true, nil
+}
+
+// AuthorizeAgentConnection 把 owner 的待授权 Windows 连接置为 authorized 并记录
+// authorized_by/at。重复确认幂等：已授权时原样返回已有行，不重写时间戳。
+// 跨 owner、非 Windows 连接、不存在的 id 一律返回 ErrAgentConnectionNotFound（404 语义）。
+func (d *DB) AuthorizeAgentConnection(id, ownerID int64) (AgentConnection, bool, error) {
+	updated, err := scanAgentConnection(d.QueryRow(`UPDATE agent_connections
+		SET authorization_status='authorized', authorized_at=now(), authorized_by=$2
+		WHERE id=$1 AND owner_id=$2 AND execution_location='windows_connector'
+		  AND authorization_status='pending'
+		RETURNING `+agentConnectionCols, id, ownerID))
+	switch {
+	case err == nil:
+		updated.Authorized = true
+		return updated, true, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return AgentConnection{}, false, err
+	}
+	cur, curErr := d.AgentConnectionByID(id)
+	if curErr != nil || !AgentConnectionVisibleTo(cur, ownerID) {
+		return AgentConnection{}, false, ErrAgentConnectionNotFound
+	}
+	return cur, false, nil
 }
 
 func (d *DB) InsertAgentConnectionRun(connID int64, operation string, httpStatus int, errorCode string, retryable bool, retryAfterMs, elapsedMs int) error {

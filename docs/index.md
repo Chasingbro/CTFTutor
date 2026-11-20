@@ -6,6 +6,7 @@
 |---|---|---|
 | [architecture.md](architecture.md) | 状态 | 包职责速览、能力→落点对照、构建与验证命令、测试库隔离规则 |
 | [deploy.md](deploy.md) | 手册 | 本机 Docker 部署：源码构建、启动、运维、排障 |
+| [windows-connector.md](windows-connector.md) | 手册 | Windows 本机连接器：构建对账、`pair`/`serve`、发现与快速添加、授权撤销、停止清理、故障分类（唯一 owner） |
 | [playbooks/](playbooks/README.md) | 手册集 | 上手、概念、日常操作三本手册 |
 | [ctftutor-architecture.html](playbooks/ctftutor-architecture.html) | 架构图 | 当前架构的可视化总览（HTML） |
 | [plans/2026-11-12-ctf-teaching-mode.md](plans/2026-11-12-ctf-teaching-mode.md) | 计划 | CTF 教学模式：解题轨迹 → 知识提取 → 学习 UI → Obsidian 导出 |
@@ -21,11 +22,12 @@
 | [plans/2026-11-16-de-upstream-self-hosted-image.md](plans/2026-11-16-de-upstream-self-hosted-image.md) | 计划 | 去上游自建镜像：norma 本地固化、多阶段 Dockerfile、移除 selfupdate、CTF_* 环境变量硬切、模块路径与品牌重命名、图标重做（P0–P3 已落地） |
 | [plans/2026-11-19-solve-run-dual-mode.md](plans/2026-11-19-solve-run-dual-mode.md) | 计划 | 解题运行统一化：人工派题/固定评测集双入口；实现与用户验收见对应任务卡，发布产物另行验收 |
 | [plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md](plans/2026-11-19-1720-feat-runner-release-acceptance-plan.md) | 计划 | 本机受控 runner 发布验收：可追踪构建、最小配置、隔离网络、进程树及批次收尾门禁；6 个实施单元 |
-| [plans/2026-11-20-0002-feat-windows-agent-connector-plan.md](plans/2026-11-20-0002-feat-windows-agent-connector-plan.md) | 计划 | Windows Claude/pi 自动发现、配对与快速添加、LLM profile 复用、宿主受管新进程；8 个实施单元，未实施 |
+| [plans/2026-11-20-0002-feat-windows-agent-connector-plan.md](plans/2026-11-20-0002-feat-windows-agent-connector-plan.md) | 计划 | Windows Claude/pi 自动发现、配对与快速添加、LLM profile 复用、宿主受管新进程；8 个实施单元，U1–U6 已落地、U7/U8 未完成 |
 | [plans/2026-11-18-lean-and-doc-consolidation.md](plans/2026-11-18-lean-and-doc-consolidation.md) | 计划 | 项目精简与收口：磁盘释放清单（删/保护/正式测试边界）、文档体系登记、收尾清理协议；上游计划的执行配套轮 |
 | [plans/2026-11-18-platform-vpn-gateway.md](plans/2026-11-18-platform-vpn-gateway.md) | 计划 | 平台网关 VPN 连接层：容器 sidecar（已拍板）、双层白名单合规、生命周期/凭据/重叠仲裁、P1–P3 分期 |
 | [checkpoints/2026-11-17-unified-workspace-acceptance.md](checkpoints/2026-11-17-unified-workspace-acceptance.md) | 验收清单 | 手填、文字助手、图片、平台选题四条路径；状态重试、归属隔离、三档布局及反馈模板 |
 | [checkpoints/runner-release-acceptance.md](checkpoints/runner-release-acceptance.md) | 验收证据 | runner 发布 U1–U6：构建清单 99 项、全量回归、隔离网络/配置、Linux 进程树、假 CLI 三题与浏览器、独立恢复库回滚、V6 真机记录 |
+| [checkpoints/windows-agent-connector.md](checkpoints/windows-agent-connector.md) | 验收证据 | Windows 连接器 U1–U8 证据骨架：已回填项、待回填的 V5/V6/V7、安全边界与未证项 |
 
 ## playbooks/
 

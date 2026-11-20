@@ -5,6 +5,7 @@ import * as React from "react";
 import { Loader2, Play, RefreshCw, Square } from "lucide-react";
 import { toast } from "sonner";
 
+import { isWindowsConnection } from "@/components/ctf/agent-hub/connector-quick-add-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -80,7 +81,9 @@ function statusText(status: string): string {
  */
 export default function EvaluationsPage() {
   const [batches, setBatches] = React.useState<BatchRow[]>([]);
-  const [connections, setConnections] = React.useState<{ id: number; label: string; adapter_kind: string }[]>([]);
+  const [connections, setConnections] = React.useState<
+    { id: number; label: string; adapter_kind: string; execution_location?: string }[]
+  >([]);
   const [selected, setSelected] = React.useState<number | null>(null);
   const [detail, setDetail] = React.useState<BatchDetail | null>(null);
   const [busy, setBusy] = React.useState("");
@@ -125,7 +128,9 @@ export default function EvaluationsPage() {
 
   React.useEffect(() => {
     void loadBatches();
-    void http<{ items?: { id: number; label: string; adapter_kind: string; status: string }[] }>("/agenthub/connections")
+    void http<{
+      items?: { id: number; label: string; adapter_kind: string; status: string; execution_location?: string }[];
+    }>("/agenthub/connections")
       .then((res) => setConnections((res.items ?? []).filter((c) => c.status !== "disabled")))
       .catch(() => setConnections([]));
   }, [loadBatches]);
@@ -134,6 +139,10 @@ export default function EvaluationsPage() {
     if (selected !== null) void loadDetail(selected);
   }, [selected, loadDetail]);
 
+  // Windows 连接不出现在可选列表；若表单里残留该值则明确拒绝（计划 R14/AE5）。
+  const evaluationConnections = connections.filter((c) => !isWindowsConnection(c));
+  const windowsSelected = connections.find((c) => String(c.id) === form.connectionId && isWindowsConnection(c)) ?? null;
+
   async function create() {
     const ids = form.taskIds
       .split(/[,，\s]+/)
@@ -141,6 +150,11 @@ export default function EvaluationsPage() {
       .filter((v) => Number.isInteger(v) && v > 0);
     if (ids.length === 0) {
       toast.error("至少填写一个模板题 id");
+      return;
+    }
+    // 固定评测拒绝 Windows 连接（计划 U5/U6）：无人值守批次只跑容器/前端接入。
+    if (windowsSelected) {
+      toast.error("固定评测仅支持容器/前端接入，不能选择 Windows 连接");
       return;
     }
     setBusy("create");
@@ -225,13 +239,18 @@ export default function EvaluationsPage() {
                 <SelectValue placeholder="选择 claude-cli / pi-cli" />
               </SelectTrigger>
               <SelectContent>
-                {connections.map((c) => (
+                {evaluationConnections.map((c) => (
                   <SelectItem key={c.id} value={String(c.id)}>
                     {c.label}（{c.adapter_kind}）
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
+            {windowsSelected ? (
+              <span className="text-destructive text-xs">
+                固定评测仅支持容器/前端接入，不能选择 Windows 连接「{windowsSelected.label}」。
+              </span>
+            ) : null}
           </div>
           <div className="grid gap-1.5 sm:col-span-2">
             <Label>模板题 id（逗号分隔）</Label>
@@ -262,14 +281,11 @@ export default function EvaluationsPage() {
             </div>
             <div className="grid gap-1.5">
               <Label>批次时限（秒）</Label>
-              <Input
-                value={form.batchSeconds}
-                onChange={(e) => setForm({ ...form, batchSeconds: e.target.value })}
-              />
+              <Input value={form.batchSeconds} onChange={(e) => setForm({ ...form, batchSeconds: e.target.value })} />
             </div>
           </div>
           <div className="sm:col-span-2">
-            <Button disabled={busy !== ""} onClick={() => void create()}>
+            <Button disabled={busy !== "" || Boolean(windowsSelected)} onClick={() => void create()}>
               {busy === "create" ? <Loader2 className="size-4 animate-spin" /> : null} 创建批次
             </Button>
           </div>
