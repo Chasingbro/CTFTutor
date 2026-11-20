@@ -3,7 +3,8 @@
 > 计划：[2026-11-20-0002-feat-windows-agent-connector-plan.md](../plans/2026-11-20-0002-feat-windows-agent-connector-plan.md)
 > 任务卡：[tasks/2026-11-20-windows-agent-connector/card.md](../../tasks/2026-11-20-windows-agent-connector/card.md)
 > 操作手册：[windows-connector.md](../windows-connector.md)
-> **状态：骨架，待 V5/V6/V7 证据回填。** 本文件不写凭据、token、配对码、真实 flag 或本机路径。
+> **验收（2026-11-20，用户确认）**：本轮范围限定为「连接器 + 外部 Claude/pi 识别与接入」；真实自动判题（V6）不作为本次验收项。
+> 状态：骨架，待 V5/V6/V7 证据回填。本文件不写凭据、token、配对码、真实 flag 或本机路径。
 > 未执行的检查不得写成通过；V6 未获当次授权时记 `blocked`。
 
 ## 候选身份

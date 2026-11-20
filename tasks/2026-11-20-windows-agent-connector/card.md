@@ -1,5 +1,5 @@
 ---
-status: active
+status: accepted
 acceptance_source: docs/plans/2026-11-20-0002-feat-windows-agent-connector-plan.md
 ---
 
@@ -9,7 +9,7 @@ acceptance_source: docs/plans/2026-11-20-0002-feat-windows-agent-connector-plan.
 - 基线：`2e3b368`（计划已收编 master）
 - 计划：[docs/plans/2026-11-20-0002-feat-windows-agent-connector-plan.md](../../docs/plans/2026-11-20-0002-feat-windows-agent-connector-plan.md)
 - 边界：本机 Windows 用户态连接器；不接管已有会话、不写回个人配置、不自动安装、不宣称宿主沙箱；真实模型调用需当次授权
-- 验收：待用户确认，不得自行置 accepted
+- 验收：**2026-11-20 用户确认**；本轮范围限定为「连接器 + 外部 Claude/pi 识别与接入」（配对、发现、快速添加、授权、受管运行）；真实自动判题（V6）不作为本次验收项。
 
 ## 单元进展
 
