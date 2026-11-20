@@ -1,0 +1,27 @@
+# U4 Linux VM 后端策略（Hyper-V 第二代 VM）。字段与 executor.Policy 一一对应；
+# 未知字段会被拒绝装载。
+version: "2026-11-20.1"
+# 只登记 VM 后端；容器与宿主后端在各自策略里放行，不能靠本文件借用。
+backends:
+  - linux_vm
+# 占位绝对路径：部署时改为宿主上独立的工作区根，勿写个人目录。
+workspace_root: D:/ctftutor/executor/vm/workspaces
+# 默认并发 1：同一时刻只允许一台运行中 VM。
+concurrency: 1
+# 单次运行硬上限：2 vCPU / 4 GiB RAM；disk_bytes 是每运行差分盘上限，
+# artifact_bytes 是回传制品上限。
+limits:
+  vcpus: 2
+  memory_bytes: 4294967296
+  disk_bytes: 42949672960
+  artifact_bytes: 268435456
+# 基础 VHDX 只读保存 Worker、工具版本与 guest 初始化能力；每次运行创建独立
+# 差分盘，不回写基础盘。digest 是占位值，构建后用 Get-FileHash 结果替换。
+disks:
+  - id: linux-worker-base-2026-11
+    path: D:/ctftutor/executor/vm/images/linux-worker-base.vhdx
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+networks:
+  # Hyper-V 内部交换机；不得登记 host / Default Switch 或既有业务网络。
+  - name: ctftutor-executor-vm-internal
+    mode: internal

@@ -59,8 +59,9 @@ type ImagePolicy struct {
 }
 
 type DiskPolicy struct {
-	ID   string `json:"id" yaml:"id"`
-	Path string `json:"path" yaml:"path"`
+	ID     string `json:"id" yaml:"id"`
+	Path   string `json:"path" yaml:"path"`
+	Digest string `json:"digest" yaml:"digest"`
 }
 
 type NetworkPolicy struct {
@@ -74,6 +75,7 @@ type Policy struct {
 	Version       string          `json:"version" yaml:"version"`
 	Backends      []string        `json:"backends" yaml:"backends"`
 	WorkspaceRoot string          `json:"workspace_root" yaml:"workspace_root"`
+	Concurrency   int             `json:"concurrency" yaml:"concurrency"`
 	Limits        Resources       `json:"limits" yaml:"limits"`
 	Images        []ImagePolicy   `json:"images" yaml:"images"`
 	Disks         []DiskPolicy    `json:"disks" yaml:"disks"`
@@ -93,7 +95,8 @@ func LoadPolicy(path string) (*Policy, error) {
 
 // ParsePolicy 拒绝未知字段和多余文档，避免策略里悄悄塞进未校验参数。
 func ParsePolicy(data []byte) (*Policy, error) {
-	var p Policy
+	// 并发缺省收敛到 1；显式写 0 会被解码覆盖，再由 Validate 拒绝。
+	p := Policy{Concurrency: 1}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&p); err != nil {
@@ -134,6 +137,9 @@ func (p *Policy) Validate() error {
 		}
 		seenBackend[name] = true
 	}
+	if p.Concurrency < 1 || p.Concurrency > 8 {
+		return fmt.Errorf("%w: 并发上限必须在 1..8 之间", ErrPolicyInvalid)
+	}
 	if !filepath.IsAbs(p.WorkspaceRoot) {
 		return fmt.Errorf("%w: 工作区根必须是绝对路径", ErrPolicyInvalid)
 	}
@@ -152,8 +158,8 @@ func (p *Policy) Validate() error {
 	}
 	seenDisk := map[string]bool{}
 	for _, disk := range p.Disks {
-		if strings.TrimSpace(disk.ID) == "" || !filepath.IsAbs(disk.Path) {
-			return fmt.Errorf("%w: 磁盘 %q 必须登记绝对 VHDX 路径", ErrPolicyInvalid, disk.ID)
+		if strings.TrimSpace(disk.ID) == "" || !filepath.IsAbs(disk.Path) || !digestPattern.MatchString(disk.Digest) {
+			return fmt.Errorf("%w: 磁盘 %q 必须登记绝对 VHDX 路径与 sha256 摘要", ErrPolicyInvalid, disk.ID)
 		}
 		if seenDisk[disk.ID] || seenDisk[disk.Path] {
 			return fmt.Errorf("%w: 磁盘 %q 重复登记", ErrPolicyInvalid, disk.ID)

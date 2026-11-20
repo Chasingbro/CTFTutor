@@ -1,0 +1,35 @@
+#cloud-config
+# U4 最小化 guest 初始化模板。管理器每次运行替换 __INSTANCE_ID__ 与
+# __WORKER_PUBLIC_KEY__ 后经 NoCloud seed 注入；模板自身不保存任何凭据。
+hostname: __INSTANCE_ID__
+fqdn: __INSTANCE_ID__
+prefer_fqdn_over_hostname: true
+# root 登录与密码登录一律关闭，只留 worker 一个非 root 账户。
+disable_root: true
+ssh_pwauth: false
+users:
+  - name: worker
+    gecos: executor worker
+    shell: /bin/bash
+    lock_passwd: true
+    # 公钥在运行时注入；模板里留空，不写死任何密钥正文。
+    ssh_authorized_keys: []
+write_files:
+  - path: /etc/ssh/sshd_config.d/99-executor.conf
+    permissions: '0644'
+    owner: root:root
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitEmptyPasswords no
+      AllowUsers worker
+# 运行期不接管软件源，避免 guest 在无网络策略时自行联网安装。
+package_update: false
+package_upgrade: false
+runcmd:
+  - [systemctl, mask, snapd.service]
+  - [systemctl, mask, ModemManager.service]
+  - [systemctl, disable, --now, bluetooth.service]
+  - [systemctl, disable, --now, cups.service]
+  - [systemctl, disable, --now, avahi-daemon.service]

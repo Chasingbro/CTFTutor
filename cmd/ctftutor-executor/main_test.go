@@ -23,8 +23,12 @@ func writePolicy(t *testing.T, mutate func(map[string]any)) string {
 			"disk_bytes":     int64(20 << 30),
 			"artifact_bytes": int64(64 << 20),
 		},
-		"images":   []any{map[string]any{"id": "worker", "digest": "sha256:" + strings.Repeat("a", 64)}},
-		"disks":    []any{map[string]any{"id": "ubuntu", "path": filepath.Join(root, "ubuntu.vhdx")}},
+		"images": []any{map[string]any{"id": "worker", "digest": "sha256:" + strings.Repeat("a", 64)}},
+		"disks": []any{map[string]any{
+			"id":     "ubuntu",
+			"path":   filepath.Join(root, "ubuntu.vhdx"),
+			"digest": "sha256:" + strings.Repeat("b", 64),
+		}},
 		"networks": []any{map[string]any{"name": "run-internal", "mode": "internal"}},
 	}
 	if mutate != nil {

@@ -32,6 +32,12 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 |---|---|---|
 | 每运行 Docker 容器后端 | done | 硬化参数（cap-drop ALL、no-new-privileges、pids-limit 256、memory/cpus 来自预算、只读根 + tmpfs、非 root 10001、无 socket、仅挂本次工作区）由假 CLI 单测与静态检查双重覆盖；Destroy 先按 `ctftutor.executor` + `ctftutor.run_id` 标签核验再删容器与工作区，重复调用返回同一证据；空引用清理只盘点本项目标签容器。真实 smoke：`CTF_EXECUTOR_DOCKER_SMOKE=1 node scripts/verify-container-isolation.mjs` exit 0；自建自删 `ctftutor-executor-smoke` internal 网络，inspect 复核 privileged=false/readonly=true，诱饵容器存活证明只动本 RunID，结束时容器与网络零残留。详见 `.superpowers/sdd/2026-11-20-1312-feat-isolated-execution-backends-plan/task-3-report.md` |
 
+## U4 单元进展
+
+| 单元 | 状态 | 证据 |
+|---|---|---|
+| Linux VM 基础镜像与资源策略 | active | 交付 `deploy/executor/vm/policy.yml`（只登记 `linux_vm`、2 vCPU / 4 GiB / 40 GiB 差分盘 / 256 MiB 制品、并发 1、内部网络名、VHDX ID+sha256 占位）、`cloud-init/{user-data,meta-data}`（非 root `worker`、禁 root 与密码登录、mask 无关服务、无凭据）、`scripts/check-linux-vm-image.mjs`（29 项静态检查 PASS，坏样本 exit 1）、`scripts/check-linux-vm-prerequisites.ps1`（只读预检）。测试：`node --test scripts/check-linux-vm-image.test.mjs` 17 PASS / 0 FAIL（RED 时 15 FAIL）。**实机 blocked**：当前账户未提升且不在 Hyper-V Administrators，`Get-VMSwitch` 报权限不足；本机无任何基础 VHDX，D: 余量 26.72 GiB < 所需 41.25 GiB，内部交换机未创建。真实 VM 启动与 guest readiness smoke 未跑，不记 passed。**集成修复**：`concurrency` 与 `disks[].digest` 已进入 `executor.Policy`（`base_vhdx` 段改为 `disks` 列表），`go run ./cmd/ctftutor-executor check -policy deploy/executor/vm/policy.yml` exit 0，`go test ./executor/ ./cmd/ctftutor-executor/ -count=1` 48 顶层 PASS / 0 FAIL / 1 SKIP；`digest` 仍为占位值，`Concurrency` 限流待 U5。详见 `.superpowers/sdd/2026-11-20-1312-feat-isolated-execution-backends-plan/task-4-report.md` |
+
 ## 验证门
 
 - 基线：`go test -count=1 ./agenthub/cli/ ./probe/` → exit 0，2 包 PASS。

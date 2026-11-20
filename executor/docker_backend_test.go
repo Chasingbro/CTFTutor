@@ -246,6 +246,7 @@ func dockerTestPolicy(t *testing.T, mutate func(*Policy)) *Policy {
 		Version:       "test.1",
 		Backends:      []string{BackendContainer},
 		WorkspaceRoot: filepath.Join(root, "workspaces"),
+		Concurrency:   1,
 		Limits: Resources{
 			VCPUs:         2,
 			MemoryBytes:   512 << 20,

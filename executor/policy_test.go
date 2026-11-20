@@ -10,6 +10,7 @@ import (
 )
 
 const testImageDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const testDiskDigest = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
 // policyDoc 构造一份合法策略文档；用例只改需要变红的那一项。
 func policyDoc(t *testing.T, mutate func(map[string]any)) []byte {
@@ -25,8 +26,12 @@ func policyDoc(t *testing.T, mutate func(map[string]any)) []byte {
 			"disk_bytes":     int64(40 << 30),
 			"artifact_bytes": int64(256 << 20),
 		},
-		"images":   []any{map[string]any{"id": "worker", "digest": testImageDigest}},
-		"disks":    []any{map[string]any{"id": "ubuntu", "path": filepath.Join(root, "base", "ubuntu.vhdx")}},
+		"images": []any{map[string]any{"id": "worker", "digest": testImageDigest}},
+		"disks": []any{map[string]any{
+			"id":     "ubuntu",
+			"path":   filepath.Join(root, "base", "ubuntu.vhdx"),
+			"digest": testDiskDigest,
+		}},
 		"networks": []any{map[string]any{"name": "run-internal", "mode": "internal"}},
 	}
 	if mutate != nil {
@@ -58,6 +63,33 @@ func TestParsePolicyAcceptsRegisteredResources(t *testing.T) {
 	}
 	if !strings.HasPrefix(p.Digest(), "sha256:") || len(p.Digest()) != len("sha256:")+64 {
 		t.Fatalf("digest = %q", p.Digest())
+	}
+}
+
+// 缺省并发必须收敛到 1（同一时刻一个运行），显式登记时保留原值。
+func TestParsePolicyDefaultsConcurrencyToOne(t *testing.T) {
+	if p := loadPolicy(t, nil); p.Concurrency != 1 {
+		t.Fatalf("缺省 concurrency = %d, want 1", p.Concurrency)
+	}
+	if p := loadPolicy(t, func(doc map[string]any) { doc["concurrency"] = 4 }); p.Concurrency != 4 {
+		t.Fatalf("显式 concurrency = %d, want 4", p.Concurrency)
+	}
+}
+
+// 回归：仓库内的部署策略必须能被执行器装载。任何一侧再漂移（多出未知字段、
+// 缺必需字段）都会在这里立刻失败，而不是等到部署时才暴露。
+func TestDeployPoliciesLoad(t *testing.T) {
+	for _, rel := range []string{
+		"../deploy/executor/docker-policy.yml",
+		"../deploy/executor/vm/policy.yml",
+	} {
+		p, err := LoadPolicy(rel)
+		if err != nil {
+			t.Fatalf("%s 装载失败: %v", rel, err)
+		}
+		if p.Concurrency < 1 || p.Concurrency > 8 {
+			t.Fatalf("%s concurrency = %d, 超出 1..8", rel, p.Concurrency)
+		}
 	}
 }
 
@@ -106,7 +138,18 @@ func TestParsePolicyRejectsInvalidPolicy(t *testing.T) {
 			}
 		}},
 		{"VHDX 路径非绝对", func(doc map[string]any) {
-			doc["disks"] = []any{map[string]any{"id": "ubuntu", "path": "base/ubuntu.vhdx"}}
+			doc["disks"] = []any{map[string]any{"id": "ubuntu", "path": "base/ubuntu.vhdx", "digest": testDiskDigest}}
+		}},
+		{"并发为零", func(doc map[string]any) { doc["concurrency"] = 0 }},
+		{"并发超上限", func(doc map[string]any) { doc["concurrency"] = 9 }},
+		{"磁盘缺摘要", func(doc map[string]any) {
+			delete(doc["disks"].([]any)[0].(map[string]any), "digest")
+		}},
+		{"磁盘摘要不是 sha256", func(doc map[string]any) {
+			doc["disks"].([]any)[0].(map[string]any)["digest"] = "md5:deadbeef"
+		}},
+		{"磁盘摘要长度不对", func(doc map[string]any) {
+			doc["disks"].([]any)[0].(map[string]any)["digest"] = "sha256:abc"
 		}},
 		{"网络策略缺名称", func(doc map[string]any) {
 			doc["networks"] = []any{map[string]any{"mode": "internal"}}
