@@ -29,7 +29,7 @@
 |---|---|---|
 | 契约 | `AGENTS.md`（本文件） | 规则、命令、导航 |
 | **改造计划书** | [CTF-Tutor-计划书.md](CTF-Tutor-计划书.md) | 原始总设计；后续设计按明确模块生效，完整 owner 见 docs/index |
-| **实施计划集** | [docs/plans/](docs/plans/)（导航见 [docs/index.md](docs/index.md)） | 各模块设计与实施；[解题双模式](docs/plans/2026-11-19-solve-run-dual-mode.md)共用运行机制，当前仅计划 |
+| **实施计划集** | [docs/plans/](docs/plans/)（详见 [docs/index.md](docs/index.md)） | 各模块设计与实施，按导航查阅 |
 | **架构与实现落点** | [docs/architecture.md](docs/architecture.md) | 包职责、能力→落点对照表、验证命令与测试库隔离规则 |
 | 部署手册 | [docs/deploy.md](docs/deploy.md) | 本机 Docker 构建、compose 与 `start.sh` 两套栈的差异、排障 |
 | 闭环方法论 | [CTF教学闭环落地路线图.html](CTF教学闭环落地路线图.html) | 上游方法论（五层架构 L0–L4 / P0–P5 / hint ladder / CCI） |
@@ -41,26 +41,15 @@
 仓库根即实现目录：`db/` `server/` `agent/` `probe/` `score/` `coach/` `report/` `web/` `skills/`。
 **关键约定**：只在仓库根开发；`upstream/artex/` 只读、仅作 diff 参照。
 
-## 常用命令
+## 开发与验收规则
 
-实现代码在仓库根。**日常开发走本机 Go + Next dev（热更新）**，
-数据库用 `ctftutor-postgres` 容器（`127.0.0.1:5433`）；应用容器 `ctftutor` 已封存：
+- **本地优先**：`./dev.sh`（Go/air + Next dev）；数据库/数据集/靶场/runner 用 Docker。不可信样本/攻击不得在宿主机执行。
+- **按需验证**：本机测试/编译、前端检查/浏览器，必要时导出/嵌入；[命令](docs/architecture.md)。独立测试库，全 SKIP 不算通过。
+- **不逐次构建镜像**：容器配置/启动/构建/嵌入/工具链变更、容器差异、Docker 演示/发布时验收。提交或阶段验收前至少一次，可批量；纯文档除外。
+- **分层举证**：本地/依赖/镜像分别报告，说明未跑原因；镜像须记源码版本/未提交改动及 ID。
+- **不默认起完整栈/清库/重启**：构建说明原因，重启须授权。[部署](docs/deploy.md)；`start.sh clean` 销毁容器/库卷/`data/`，禁作排障捷径。
 
-```bash
-# 本地开发：后端 :9787 + 代理 :9788 + 前端 :5174（ARTEX 占 8787/8788/5173）
-# 同机第二份副本用 CTF_DEV_HTTP_PORT/CTF_DEV_PROXY_PORT/CTF_DEV_WEB_PORT 换段
-# 后端 air 热重载（.air.toml）；前端保存即 HMR
-./dev.sh
-
-# 验收/演示：自建镜像 + compose（改代码后重建镜像即更新，DB 靠启动迁移）
-docker compose build && docker compose up -d
-
-# 测试见 docs/architecture.md
-node scripts/check-docs.mjs # 硬检查；时效 --base SHA
-```
-
-Docker 验收走 `./scripts/start.sh`（差异与排障见 [docs/deploy.md](docs/deploy.md)）；
-`start.sh clean` 会销毁容器 + 数据库卷 + `data/`，账号与题库全丢。
+文档门禁：`node scripts/check-docs.mjs`。
 
 ## 改造范围速查
 
