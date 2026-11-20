@@ -2378,6 +2378,34 @@ CREATE TABLE IF NOT EXISTS challenge_drafts (
 );
 CREATE INDEX IF NOT EXISTS idx_challenge_drafts_owner ON challenge_drafts(owner_id, updated_at DESC);
 ALTER TABLE challenge_drafts ADD COLUMN IF NOT EXISTS committed_at TIMESTAMPTZ;
+
+-- Infrastructure ledger only: session/task remain authoritative for solve results.
+CREATE TABLE IF NOT EXISTS execution_environments (
+    id BIGSERIAL PRIMARY KEY,
+    session_id BIGINT NOT NULL REFERENCES agent_sessions(id),
+    epoch BIGINT NOT NULL CHECK (epoch > 0),
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    manager_owner TEXT NOT NULL CHECK (btrim(manager_owner) <> ''),
+    backend TEXT NOT NULL CHECK (backend IN ('container','linux_vm')),
+    instance_id TEXT NOT NULL DEFAULT '',
+    vcpus INTEGER NOT NULL CHECK (vcpus > 0),
+    memory_bytes BIGINT NOT NULL CHECK (memory_bytes > 0),
+    disk_bytes BIGINT NOT NULL CHECK (disk_bytes > 0),
+    artifact_bytes BIGINT NOT NULL CHECK (artifact_bytes > 0),
+    policy_digest TEXT NOT NULL CHECK (btrim(policy_digest) <> ''),
+    state TEXT NOT NULL DEFAULT 'preparing'
+        CHECK (state IN ('preparing','starting','running','stopping','closed','blocked','cleanup_failed')),
+    cleanup_evidence_ref TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (session_id, epoch),
+    CHECK (state NOT IN ('starting','running') OR btrim(instance_id) <> ''),
+    CHECK (state <> 'blocked' OR instance_id = ''),
+    CHECK (state NOT IN ('closed','cleanup_failed') OR btrim(cleanup_evidence_ref) <> '')
+);
+CREATE INDEX IF NOT EXISTS idx_execution_environments_user ON execution_environments(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_execution_environments_cleanup_failed
+    ON execution_environments(backend) WHERE state='cleanup_failed';
 DROP TRIGGER IF EXISTS trg_challenge_drafts_upd ON challenge_drafts;
 CREATE TRIGGER trg_challenge_drafts_upd BEFORE UPDATE ON challenge_drafts
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
