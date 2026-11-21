@@ -157,6 +157,11 @@ func (c *criticHooks) PostToolUse(ctx context.Context, name string, input, resul
 		return
 	}
 	if !criticFailure(name, result, isErr) {
+		// 执行类工具成功一次即打断连败：阈值语义是「连续」失败，
+		// 不是整个 run 内累计失败次数。
+		if criticMonitoredTools[name] {
+			c.resetStreak()
+		}
 		return
 	}
 	c.recordFailure(ctx, name, input, result)
@@ -181,7 +186,7 @@ func (c *criticHooks) Stop(ctx context.Context, messages []llm.Message) (bool, [
 	if reminder == "" {
 		return false, blocking, msg
 	}
-	return false, []string{reminder}, ""
+	return false, []string{criticReminderPrefix + reminder}, ""
 }
 
 // criticFailure 判断一次工具调用是否算失败：执行类工具的错误，或结果文本里
@@ -238,9 +243,11 @@ func (c *criticHooks) recordFailure(ctx context.Context, name string, input, res
 		c.mu.Unlock()
 		return
 	}
-	// 本次连败到此为止：下一次触发要重新凑满阈值。
+	// 本次连败到此为止：下一次触发要重新凑满阈值，
+	// 且不能把上一轮的失败样本混进新的证伪提示。
 	c.streak = 0
 	dossier := c.dossierLocked()
+	c.samples = nil
 	c.mu.Unlock()
 
 	text := c.advise(ctx, dossier)

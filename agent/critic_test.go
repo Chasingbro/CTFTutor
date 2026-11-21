@@ -180,6 +180,40 @@ func TestCriticResetsOnProgress(t *testing.T) {
 	}
 }
 
+func TestCriticSuccessfulToolResetsStreak(t *testing.T) {
+	inner := &criticTestHooks{}
+	adv := &criticTestAdvisor{text: "advice"}
+	c, _ := newTestCritic(t, inner, adv)
+
+	failBash(t, c, "before-success-1")
+	failBash(t, c, "before-success-2")
+	if len(adv.dossiers) != 0 {
+		t.Fatalf("两次失败不应触发，实际触发 %d 次", len(adv.dossiers))
+	}
+
+	// 执行类工具成功一次即打断连败；阈值语义是「连续」失败而非累计失败。
+	c.PostToolUse(t.Context(), "Bash", []byte("ls -la"), []byte("ok"), false)
+
+	failBash(t, c, "after-success-1")
+	failBash(t, c, "after-success-2")
+	if len(adv.dossiers) != 0 {
+		t.Fatalf("成功执行应清零连败，累计失败不应触发，实际触发 %d 次", len(adv.dossiers))
+	}
+
+	failBash(t, c, "after-success-3")
+	if len(adv.dossiers) != 1 {
+		t.Fatalf("成功之后重新凑满三次连续失败应触发一次，实际 %d 次", len(adv.dossiers))
+	}
+	if strings.Contains(adv.dossiers[0], "before-success") {
+		t.Fatalf("新连败的 dossier 不应包含成功之前的失败样本，实际：%s", adv.dossiers[0])
+	}
+	for _, want := range []string{"after-success-1", "after-success-2", "after-success-3"} {
+		if !strings.Contains(adv.dossiers[0], want) {
+			t.Fatalf("dossier 应只包含新连败的 %q，实际：%s", want, adv.dossiers[0])
+		}
+	}
+}
+
 func TestCriticCapsAtTwo(t *testing.T) {
 	inner := &criticTestHooks{}
 	adv := &criticTestAdvisor{text: "advice"}
