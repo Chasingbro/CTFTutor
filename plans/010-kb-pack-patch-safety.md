@@ -7,7 +7,7 @@
 > in `plans/README.md` — unless a reviewer dispatched you and told you they
 > maintain the index.
 >
-> **Drift check (run first)**: `git diff --stat 1d2fb58..HEAD -- server/ db/`
+> **Drift check (run first)**: `git diff --stat a2a093b..HEAD -- server/kb_api.go db/kb_pack.go server/kb_pack_patch_test.go`
 > If any in-scope file changed since this plan was written, compare the
 > "Current state" excerpts against the live code before proceeding; on a
 > mismatch, treat it as a STOP condition.
@@ -19,7 +19,17 @@
 - **Risk**: LOW
 - **Depends on**: none
 - **Category**: bug
-- **Planned at**: commit `1d2fb58`, 2026-11-15
+- **Planned at**: commit `a2a093b`, 2026-11-21 (reconciled; originally `1d2fb58`, 2026-11-15)
+- **Reconciled 2026-11-21**: the two in-scope files changed since `1d2fb58`, but the
+  three cited regions were re-read at `a2a093b` and match verbatim
+  (`kbPatchReq` at `server/kb_api.go:55-60`, `patchKBPack` at `:513-562`,
+  `UpdateKBPackContent` at `db/kb_pack.go:508-542`). The only other
+  `UpdateKBPackContent` callers are `server/kb_api.go:544` and
+  `db/kb_pack_test.go:180`, both passing non-empty title/summary — the
+  empty-means-unchanged change is safe. Route confirmed at
+  `server/users.go:477`; test harness `newCTFTestServer` at
+  `server/ctf_api_test.go:21`; `Manager.CreateTask` signature at
+  `server/manager.go:881`.
 
 ## Why this matters
 
@@ -109,9 +119,11 @@ The pack row (and its `Title`/`Summary`) is already loaded by `kbPackForManager`
 | Regression | `go test ./server/ -run 'TestKBPublish\|TestKBStepInput'` | PASS |
 | DB package | `go test ./db/` | PASS (fresh test DB; SKIP without one) |
 
-DB-backed tests need `ARTEX_PG_DSN` pointing at a database whose name contains `test`
-or `e2e`. Never point it at the dev database and never set
-`ARTEX_ALLOW_DEV_DB_TESTS=1`.
+DB-backed tests need `CTF_PG_DSN` (the repo renamed `ARTEX_*` to `CTF_*`; there is no
+compatibility alias) pointing at a database whose name contains `test` or `e2e`.
+Never point it at the dev database. Prefix each DB-backed command like
+`CTF_PG_DSN=postgres://... go test ./server/ -run ...`; without it the suite
+reports `测试库隔离` and SKIPs — SKIP is not PASS.
 
 ## Scope
 
@@ -186,20 +198,32 @@ if req.Node != nil {
 ### Step 3: Tests
 
 Create `server/kb_pack_patch_test.go` using `newCTFTestServer(t)` (owner token comes
-with the `do` closure). Create a pack in `review` status directly:
+with the `do` closure; see `server/ctf_api_test.go:21`). Create a pack in `review`
+status directly (signatures verified at `a2a093b`):
 
 ```go
-task, err := s.m.CreateTask("kb test", "goal", nil, 0, 0)   // creates an exploration
-// resolve expID: task.ExpID is a field on *Task (string); use s.m.PG().TaskChallengeMeta? 
-// Simpler: db.CreateKBPack needs (taskID, explorationID). Use task.ExpID parsed as int64
-// — if it is not directly parseable, query it with:
-//   var expID int64
-//   _ = s.m.pg.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, taskID).Scan(&expID)
-// (s.m.pg embeds *sql.DB, so QueryRow is available.)
+task, err := s.m.CreateTask("kb test", "goal", nil, 0, 0) // creates a task + exploration
+if err != nil {
+    t.Fatal(err)
+}
+taskID, err := strconv.ParseInt(task.ID, 10, 64)
+if err != nil {
+    t.Fatal(err)
+}
+var expID int64
+if err := s.m.pg.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil {
+    t.Fatal(err)
+}
 pack, err := s.m.pg.CreateKBPack(taskID, expID, "m", "v1")
-if err != nil { t.Fatal(err) }
-if err := s.m.pg.UpdateKBPackContent(pack.ID, "原标题", "原摘要", nil); err != nil { t.Fatal(err) }
-if _, err := s.m.pg.Exec(`UPDATE kb_packs SET status='review' WHERE id=$1`, pack.ID); err != nil { t.Fatal(err) }
+if err != nil {
+    t.Fatal(err)
+}
+if err := s.m.pg.UpdateKBPackContent(pack.ID, "原标题", "原摘要", nil); err != nil {
+    t.Fatal(err)
+}
+if _, err := s.m.pg.Exec(`UPDATE kb_packs SET status='review' WHERE id=$1`, pack.ID); err != nil {
+    t.Fatal(err)
+}
 ```
 
 Then:
@@ -218,9 +242,8 @@ than `step_no`/`title` (it merges with the old step when one exists; with no old
 verify `kbStepInputFromPatch` accepts a minimal payload — if it rejects, add the
 required fields to the test payload rather than changing the handler).
 
-Route registration: `PATCH /api/kb/packs/{pack}` — confirm with
-`grep -n 'PATCH /api/kb/packs' server/*.go` before writing the test (it lives in
-`server/users.go` at the time of writing).
+Route registration: `PATCH /api/kb/packs/{pack}` → `server/users.go:477` (verified
+at `a2a093b`).
 
 **Verify**: `go test ./server/ -run 'TestKBPatch'` → PASS (or SKIP without a test DB;
 state which).
@@ -252,7 +275,7 @@ Stop and report back (do not improvise) if:
   fields (`grep -rn 'UpdateKBPackContent' .`) — report the caller instead of changing
   semantics globally.
 - `kbPackForManager` already performs a body-merge that makes this fix redundant
-  (it does not at commit `1d2fb58`).
+  (it does not at commit `a2a093b`).
 - The minimal step payload is rejected by `kbStepInputFromPatch` in a way that requires
   changing handler validation — report; do not loosen validation to make the test pass.
 
