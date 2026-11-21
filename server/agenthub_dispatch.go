@@ -110,14 +110,18 @@ func (s *Server) judgeFlagCandidate(sess db.AgentSession, task *Task, cps []db.C
 		return res
 	}
 	taskID := *sess.TaskID
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), checkpointAttemptOnly{}, true)
 	for _, cp := range cps {
 		if checkpointProbeType(cp) != probe.TypeFlagMatch {
 			continue
 		}
 		run, err := s.runCheckpoint(ctx, task, &cp, cand)
 		if err == nil && run.Pass {
-			_ = s.m.pg.SetAgentSessionFlagMatch(sess.ID, cand, run.ResultID)
+			accepted, saveErr := s.m.pg.SetAgentSessionFlagMatch(sess, cand, run.ResultID)
+			if saveErr != nil || !accepted {
+				return res
+			}
+			s.recordCheckpointFact(task, &cp)
 			res.Matched = true
 			res.ProbeID = cp.ID
 			res.ProbeResultID = run.ResultID

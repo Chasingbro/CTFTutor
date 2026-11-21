@@ -226,6 +226,9 @@ func (d *DB) RequestExecutorRunStop(connectorID, sessionID, epoch int64, finalSt
 		return ExecutorRunStop{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err = tx.Exec(`SELECT pg_advisory_xact_lock($1)`, sessionID); err != nil {
+		return ExecutorRunStop{}, err
+	}
 	var status, curFinal, curReason string
 	err = tx.QueryRow(`SELECT status,stop_final_status,stop_reason FROM executor_run_starts
 		WHERE session_id=$2 AND epoch=$3 AND connector_id=$1 FOR UPDATE`,

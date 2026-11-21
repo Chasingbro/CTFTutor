@@ -91,6 +91,10 @@ func run() int {
 	}
 	log.Printf("[config] skill 目录: %s", skillDir)
 	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
+	if err := srv.ConfigureIsolatedExecutionFromEnv(); err != nil {
+		log.Printf("[executor] 隔离执行配置无效: %v", err)
+		return 1
+	}
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),

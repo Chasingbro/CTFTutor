@@ -232,6 +232,15 @@ func (s *Server) buildExecutorRunStart(dev *db.AgentConnector, run *db.ExecutorR
 		return nil, errors.New("隔离后端策略摘要与预留不一致")
 	}
 	timeout := connectorRunTimeout(conn)
+	sess, err := s.m.pg.AgentSessionByID(run.SessionID)
+	if err != nil {
+		return nil, errors.New("会话不存在")
+	}
+	deadline := sess.CreatedAt.Add(timeout).UTC()
+	token, err := s.issueIsolatedAgentToken(run, deadline)
+	if err != nil {
+		return nil, err
+	}
 	return &executor.RunStartPayload{
 		ProtocolVersion: executor.RunProtocolVersion,
 		RunID:           isolatedRunID(run.SessionID, run.Epoch),
@@ -253,8 +262,8 @@ func (s *Server) buildExecutorRunStart(dev *db.AgentConnector, run *db.ExecutorR
 		PolicyDigest: env.PolicyDigest,
 		Prompt:       buildCLIDispatchPrompt(task, card, cps),
 		TimeoutMS:    int(timeout / time.Millisecond),
-		Deadline:     time.Now().Add(timeout).UTC(),
-		MCP:          &executor.RunMCPCapability{EndpointID: executor.MCPEndpointSession, Token: s.issueAgentToken(run.SessionID)},
+		Deadline:     deadline,
+		MCP:          &executor.RunMCPCapability{EndpointID: executor.MCPEndpointSession, Token: token},
 	}, nil
 }
 
@@ -495,8 +504,14 @@ func (s *Server) ahExecutorRunStop(w http.ResponseWriter, r *http.Request) {
 		if cur, e := s.m.pg.AgentSessionByID(run.SessionID); e == nil {
 			status = cur.Status
 		}
-	} else if finalStatus == connector.RunFinalStatusDone && run.TaskID != nil {
-		s.completeTaskIfEvidenceDone(*run.TaskID, run.SessionID)
+	}
+	// submit_flag 已先将会话落为 done；停止确认输掉 CloseAgentRun 也必须结算。
+	// 先重验本次会话证据，不能借任务上旧运行的通过记录完成错误/取消运行。
+	if status == connector.RunFinalStatusDone && run.TaskID != nil {
+		if sess, e := s.m.pg.AgentSessionByID(run.SessionID); e == nil &&
+			sess.TaskID != nil && *sess.TaskID == *run.TaskID && s.verifyCLICompletionEvidence(sess) {
+			s.completeTaskIfEvidenceDone(*run.TaskID, run.SessionID)
+		}
 	}
 	writeJSON(w, 200, executor.RunStopResponse{
 		ProtocolVersion: executor.RunProtocolVersion, OK: true,

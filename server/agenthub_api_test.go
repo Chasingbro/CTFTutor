@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 )
@@ -327,6 +329,76 @@ func TestAHConnectionCLIUpdate(t *testing.T) {
 	}
 	if c.Command != "go env" || c.TimeoutMs != 1000 || c.BypassPerms {
 		t.Fatalf("更新语义不符: %+v", c)
+	}
+}
+
+func TestAHConnectionSelfTestExecutionLocationGuard(t *testing.T) {
+	dsn, err := url.Parse(os.Getenv("CTF_PG_DSN"))
+	if err != nil || dsn.Path != "/ctftutor_selftest_guard_test" {
+		t.Skip("requires dedicated ctftutor_selftest_guard_test database")
+	}
+	s, _ := newCTFTestServer(t)
+	for _, location := range []string{"container", "linux_vm", "windows_connector", "server_local", "unknown_backend"} {
+		t.Run(location, func(t *testing.T) {
+			if location == "unknown_backend" {
+				// Only the isolated test database is relaxed to exercise a future/invalid stored value.
+				var definition string
+				if err := s.m.pg.QueryRow(`SELECT pg_get_constraintdef(oid) FROM pg_constraint
+					WHERE conrelid='agent_connections'::regclass AND conname='agent_connections_execution_location_check'`).Scan(&definition); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.m.pg.Exec(`ALTER TABLE agent_connections DROP CONSTRAINT agent_connections_execution_location_check`); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if _, err := s.m.pg.Exec(`ALTER TABLE agent_connections ADD CONSTRAINT agent_connections_execution_location_check ` + definition); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			f := seedIsolatedFixture(t, s, location)
+			// ParseCommand rejects quotes, so even the unfixed handler cannot spawn a host process.
+			if _, err := s.m.pg.Exec(`UPDATE agent_connections SET command=$2 WHERE id=$1`, f.ConnectionID, `invalid-host-command "never-run"`); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.m.pg.SetAgentConnectionCheck(f.ConnectionID, "error", "previous_check"); err != nil {
+				t.Fatal(err)
+			}
+			path := fmt.Sprintf("/api/agenthub/connections/%d/test", f.ConnectionID)
+			check := func(token string, wantStatus int, wantCode, wantError string) {
+				t.Helper()
+				before, err := s.m.pg.AgentConnectionByID(f.ConnectionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, out := connectorCall(t, s, token, "POST", path, nil)
+				if status != wantStatus || (wantCode != "" && out["code"] != wantCode) || (wantError != "" && out["error"] != wantError) {
+					t.Errorf("self-test: got %d %v, want %d code=%q error=%q", status, out, wantStatus, wantCode, wantError)
+				}
+				after, err := s.m.pg.AgentConnectionByID(f.ConnectionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if before.Status != after.Status || before.LastErrorCode != after.LastErrorCode || before.LastCheckAt == nil || after.LastCheckAt == nil || !before.LastCheckAt.Equal(*after.LastCheckAt) {
+					t.Error("rejected self-test changed connection check state")
+				}
+			}
+			switch location {
+			case "server_local":
+				check(f.OwnerToken, 400, "", "command 不支持引号参数（空格分词、argv 直构）")
+			case "windows_connector":
+				check(f.OwnerToken, 409, "", "Windows 连接的可用性由本机连接器验证，平台侧不代为启动进程")
+			default:
+				check(f.OwnerToken, 409, "isolated_selftest_requires_executor", "")
+			}
+			if location == "container" || location == "linux_vm" || location == "windows_connector" {
+				check(connectorOwner(t, s), 404, "", "")
+			}
+			if err := s.m.pg.SetAgentConnectionStatus(f.ConnectionID, "disabled"); err != nil {
+				t.Fatal(err)
+			}
+			check(f.OwnerToken, 400, "", "连接已禁用")
+		})
 	}
 }
 

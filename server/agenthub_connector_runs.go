@@ -206,6 +206,12 @@ func (s *Server) requestConnectorRunStop(sess db.AgentSession, finalStatus, reas
 // stopAgentRunAfterTerminal 在平台已裁决后停止运行：本地 CLI 直接杀进程树，
 // Windows 运行改为下发停止命令并等待设备 ack（终态在 ack 后落库）。
 func (s *Server) stopAgentRunAfterTerminal(sess db.AgentSession, finalStatus, reason string) {
+	if isExecutorRunSession(sess) {
+		if _, _, err := s.requestExecutorRunStop(sess, finalStatus, reason); err != nil {
+			log.Printf("[agenthub] 会话 %d 登记隔离停止意图失败: %v", sess.ID, err)
+		}
+		return
+	}
 	if isConnectorRunSession(sess) {
 		if _, _, err := s.requestConnectorRunStop(sess, finalStatus, reason); err != nil {
 			log.Printf("[agenthub] 会话 %d 下发停止命令失败: %v", sess.ID, err)

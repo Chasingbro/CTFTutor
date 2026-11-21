@@ -558,7 +558,25 @@ func (d *DB) EnqueueAgentConnectorCommand(connectorID, ownerID int64, kind, payl
 	if !json.Valid([]byte(payload)) {
 		return nil, errors.New("命令 payload 不是合法 JSON")
 	}
-	out, err := scanAgentConnectorCommand(d.QueryRow(`INSERT INTO agent_connector_commands(connector_id,owner_id,kind,payload)
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if kind == "cancel_run" {
+		var run struct {
+			SessionID int64 `json:"session_id"`
+		}
+		if err := json.Unmarshal([]byte(payload), &run); err != nil {
+			return nil, err
+		}
+		if run.SessionID > 0 {
+			if _, err = tx.Exec(`SELECT pg_advisory_xact_lock($1)`, run.SessionID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	out, err := scanAgentConnectorCommand(tx.QueryRow(`INSERT INTO agent_connector_commands(connector_id,owner_id,kind,payload)
 		SELECT $1,$2,$3,$4::jsonb
 		WHERE EXISTS (SELECT 1 FROM agent_connectors WHERE id=$1 AND owner_id=$2 AND status='active')
 		RETURNING `+agentConnectorCommandCols, connectorID, ownerID, kind, payload))
@@ -568,7 +586,7 @@ func (d *DB) EnqueueAgentConnectorCommand(connectorID, ownerID int64, kind, payl
 	if out == nil {
 		return nil, ErrConnectorNotFound
 	}
-	return out, nil
+	return out, tx.Commit()
 }
 
 // ListAgentConnectorCommands 返回游标之后仍未 ack 的命令（含已投递未确认的），
