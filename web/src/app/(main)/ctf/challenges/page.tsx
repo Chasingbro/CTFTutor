@@ -164,7 +164,7 @@ export default function CtfChallengesPage() {
             <Bot /> Agent 平台
           </Button>
           <Button asChild variant="outline">
-            <Link href="/ctf/evaluations">固定评测</Link>
+            <Link href="/ctf/evaluations">评测中心</Link>
           </Button>
           <ImportChallengesDialog onImported={() => void load()} />
           <Button asChild>
@@ -389,7 +389,7 @@ export default function CtfChallengesPage() {
                     {task.challenge_dispatched_at ? (
                       formatTime(task.challenge_dispatched_at)
                     ) : (
-                      <span className="text-amber-600 text-xs">未派发</span>
+                      <span className="text-amber-600 dark:text-amber-400 text-xs">未派发</span>
                     )}
                   </TableCell>
                   <TableCell>{formatTime(task.created_at)}</TableCell>

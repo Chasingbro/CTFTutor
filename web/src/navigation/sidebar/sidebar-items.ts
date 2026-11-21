@@ -1,4 +1,4 @@
-import { Bot, Flag, type LucideIcon, Network, Settings2, Sparkles } from "lucide-react";
+import { Bot, Flag, Gauge, type LucideIcon, Network, Plug, Settings2, Sparkles } from "lucide-react";
 
 export type NavBadge = "new" | "soon";
 
@@ -41,13 +41,14 @@ export interface NavGroup {
 export const sidebarItems: NavGroup[] = [
   {
     id: 1,
-    label: "CTF",
+    label: "CTF 教学",
     items: [
       { id: "ctf-questions", title: "题库", url: "/ctf/challenges", icon: Flag },
-      { id: "ctf-assistant", title: "填题助手", url: "/ctf/assistant", icon: Sparkles },
+      { id: "ctf-assistant", title: "建题助手", url: "/ctf/assistant", icon: Sparkles },
       { id: "ctf-agent-hub", title: "智能体", url: "/ctf/agent-hub", icon: Bot },
       { id: "ctf-knowledge", title: "知识库", url: "/ctf/knowledge", icon: Network },
-      { id: "ctf-platform", title: "平台接入", url: "/ctf/platform" },
+      { id: "ctf-evaluations", title: "评测中心", url: "/ctf/evaluations", icon: Gauge },
+      { id: "ctf-platform", title: "平台接入", url: "/ctf/platform", icon: Plug },
     ],
   },
   {

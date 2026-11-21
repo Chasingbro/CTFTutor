@@ -226,14 +226,23 @@ export function PlatformSummaryCard({ taskId, canManage }: { taskId: string; can
                     ) : null}
                   </TableCell>
                   <TableCell className="font-mono text-xs">
-                    {revealed?.id === sub.id ? <span className="text-amber-600">{revealed.flag}</span> : sub.masked}
+                    {revealed?.id === sub.id ? (
+                      <span className="text-amber-600 dark:text-amber-400">{revealed.flag}</span>
+                    ) : (
+                      sub.masked
+                    )}
                   </TableCell>
                   <TableCell className="text-xs">{sub.source === "worker" ? "AI" : "人工"}</TableCell>
                   {canManage ? (
                     <TableCell className="text-right">
                       <div className="flex flex-wrap justify-end gap-1">
                         {["intent", "approved", "unknown"].includes(sub.state) ? (
-                          <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => void reveal(sub.id)}>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy !== ""}
+                            onClick={() => void reveal(sub.id)}
+                          >
                             查看
                           </Button>
                         ) : null}

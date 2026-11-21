@@ -47,12 +47,12 @@ function StepReviewItem({ step }: { step: CtfKBStep }) {
         <span className="text-muted-foreground mr-2 font-mono text-xs">#{step.step_no}</span>
         <span className="font-medium">{step.title}</span>
         {step.is_key_step ? (
-          <Badge variant="outline" className="ml-2 px-1.5 py-0 text-[10px]">
+          <Badge variant="outline" className="ml-2 px-1.5 py-0 text-xs">
             关键
           </Badge>
         ) : null}
         {step.folded ? (
-          <Badge variant="outline" className="ml-1 px-1.5 py-0 text-[10px] text-muted-foreground">
+          <Badge variant="outline" className="ml-1 px-1.5 py-0 text-xs text-muted-foreground">
             折叠
           </Badge>
         ) : null}
@@ -91,14 +91,12 @@ function StepReviewItem({ step }: { step: CtfKBStep }) {
         {step.command ? (
           <div>
             <p className="text-muted-foreground">命令 / 请求：</p>
-            <pre className="overflow-x-auto rounded bg-muted/40 p-2 font-mono text-[11px]">{step.command}</pre>
+            <pre className="overflow-x-auto rounded bg-muted/40 p-2 font-mono text-xs">{step.command}</pre>
           </div>
         ) : null}
         {(step.log_findings ?? []).map((f, i) => (
           <div key={i} className="rounded border px-2 py-1">
-            {f.line ? (
-              <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px]">{f.line}</pre>
-            ) : null}
+            {f.line ? <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs">{f.line}</pre> : null}
             <p className="text-muted-foreground">解读：{f.meaning}</p>
           </div>
         ))}
@@ -107,9 +105,7 @@ function StepReviewItem({ step }: { step: CtfKBStep }) {
             <summary className="cursor-pointer text-muted-foreground">
               完整日志{step.log_truncated ? "（已截断）" : ""}
             </summary>
-            <pre className="mt-1 max-h-60 overflow-auto rounded bg-muted/40 p-2 font-mono text-[11px]">
-              {step.log_full}
-            </pre>
+            <pre className="mt-1 max-h-60 overflow-auto rounded bg-muted/40 p-2 font-mono text-xs">{step.log_full}</pre>
           </details>
         ) : null}
         {step.decision ? (
@@ -246,7 +242,7 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
       </div>
 
       {notice ? (
-        <div className="rounded-md border border-emerald-400/40 bg-emerald-400/10 px-4 py-3 text-sm">{notice}</div>
+        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm">{notice}</div>
       ) : null}
       {error ? (
         <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-destructive text-sm">
@@ -363,13 +359,10 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
                     {n.name}
                   </Link>
                   <span className="text-muted-foreground font-mono text-xs">{n.id}</span>
-                  <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                  <Badge variant="outline" className="px-1.5 py-0 text-xs">
                     {meta.label}
                   </Badge>
-                  <Badge
-                    variant={pn?.role === "introduced" ? "default" : "secondary"}
-                    className="px-1.5 py-0 text-[10px]"
-                  >
+                  <Badge variant={pn?.role === "introduced" ? "default" : "secondary"} className="px-1.5 py-0 text-xs">
                     {pn?.role === "introduced" ? "本题引入" : "复用"}
                   </Badge>
                 </div>

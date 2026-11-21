@@ -39,7 +39,7 @@ export interface AgentConnection {
 
 const STATUS_LABELS: Record<string, { text: string; className: string }> = {
   unverified: { text: "未验证", className: "border-muted-foreground/40 text-muted-foreground" },
-  ok: { text: "可用", className: "border-green-600 text-green-600" },
+  ok: { text: "可用", className: "border-emerald-500/60 text-emerald-700 dark:text-emerald-400" },
   error: { text: "异常", className: "border-destructive/60 text-destructive" },
   disabled: { text: "已禁用", className: "border-muted-foreground/40 text-muted-foreground" },
 };
@@ -174,13 +174,13 @@ export function ConnectionCardGrid({ onChanged, onEdit }: ConnectionCardGridProp
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate font-semibold text-sm">{conn.label}</span>
-                        <Badge variant="outline" className="shrink-0 px-1.5 py-0 font-normal text-[10px]">
+                        <Badge variant="outline" className="shrink-0 px-1.5 py-0 font-normal text-xs">
                           {isCLIKind(conn.adapter_kind) ? "CLI" : "API"}
                         </Badge>
                         {showLoc ? (
                           <Badge
                             variant="outline"
-                            className={cn("shrink-0 px-1.5 py-0 font-normal text-[10px]", loc.className)}
+                            className={cn("shrink-0 px-1.5 py-0 font-normal text-xs", loc.className)}
                           >
                             {loc.text}
                           </Badge>

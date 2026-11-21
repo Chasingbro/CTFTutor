@@ -569,7 +569,9 @@ function CtfChallengeDetailContent({
                     <span className="font-semibold">
                       {gate.used}/{gate.budget}
                     </span>
-                    {gate.exhausted ? <span className="ml-2 text-amber-600">预算已用尽</span> : null}
+                    {gate.exhausted ? (
+                      <span className="ml-2 text-amber-600 dark:text-amber-400">预算已用尽</span>
+                    ) : null}
                   </span>
                 </div>
                 <div className="flex items-center gap-2">

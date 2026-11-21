@@ -465,7 +465,7 @@ export function TaskExecutionPanel({ taskId, initialSessionId }: { taskId: strin
             {progressTurns.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1 border-b pb-2">
                 {progressTurns.map((t) => (
-                  <span key={t.id} className="rounded-full bg-secondary px-2 py-0.5 text-[10px]">
+                  <span key={t.id} className="rounded-full bg-secondary px-2 py-0.5 text-xs">
                     {progressPhase(t)}
                     {t.content ? `：${t.content.slice(0, 24)}` : ""}
                   </span>
@@ -488,7 +488,7 @@ export function TaskExecutionPanel({ taskId, initialSessionId }: { taskId: strin
                       {toolChips(t).map((chip) => (
                         <span
                           key={`${t.id}-${chip}`}
-                          className="rounded border bg-background/60 px-1 py-0.5 font-mono text-[10px] text-muted-foreground"
+                          className="rounded border bg-background/60 px-1 py-0.5 font-mono text-xs text-muted-foreground"
                         >
                           {chip}
                         </span>
@@ -496,7 +496,7 @@ export function TaskExecutionPanel({ taskId, initialSessionId }: { taskId: strin
                     </div>
                   ) : null}
                   {t.elapsed_ms > 0 ? (
-                    <span className="ml-2 text-[10px] opacity-60">{(t.elapsed_ms / 1000).toFixed(1)}s</span>
+                    <span className="ml-2 text-xs opacity-60">{(t.elapsed_ms / 1000).toFixed(1)}s</span>
                   ) : null}
                 </div>
               </div>

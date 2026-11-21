@@ -117,7 +117,7 @@ export function ImportChallengesDialog({ onImported }: { onImported: () => void 
             </div>
           ) : null}
           {notice ? (
-            <div className="rounded-md border border-emerald-400/40 bg-emerald-400/10 px-4 py-3 text-sm">{notice}</div>
+            <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm">{notice}</div>
           ) : null}
 
           {previews.length > 0 ? (
@@ -138,7 +138,7 @@ export function ImportChallengesDialog({ onImported }: { onImported: () => void 
                     <tr key={`${p.source}:${p.name}`} className="border-t">
                       <td className="py-2 pr-4">{p.name || "（未命名）"}</td>
                       <td className="py-2 pr-4">
-                        {p.category || <span className="text-amber-600">待确认</span>}
+                        {p.category || <span className="text-amber-600 dark:text-amber-400">待确认</span>}
                         {p.category_raw ? <span className="text-muted-foreground"> ({p.category_raw})</span> : null}
                       </td>
                       <td className="py-2 pr-4">{p.hint_budget}</td>
@@ -146,7 +146,7 @@ export function ImportChallengesDialog({ onImported }: { onImported: () => void 
                       <td className="py-2 pr-4">{p.source}</td>
                       <td className="py-2 text-xs">
                         {(p.warnings ?? []).map((w) => (
-                          <div key={w} className="text-amber-600">
+                          <div key={w} className="text-amber-600 dark:text-amber-400">
                             {w}
                           </div>
                         ))}

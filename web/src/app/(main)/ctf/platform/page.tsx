@@ -383,8 +383,8 @@ export default function PlatformPage() {
           </Button>
         </div>
         {newToken ? (
-          <div className="flex items-center gap-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs">
-            <Check className="size-4 text-amber-600" />
+          <div className="flex items-center gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+            <Check className="size-4 text-amber-600 dark:text-amber-400" />
             <code className="font-mono">{newToken}</code>
             <Button
               size="sm"

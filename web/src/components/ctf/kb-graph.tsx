@@ -119,11 +119,11 @@ function KBNodeCard({ data, selected }: NodeProps<KBRFNode>) {
           {n.teaching?.definition || n.id}
         </div>
         <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
-          <span className="text-[10px] text-neutral-400 dark:text-neutral-500">
+          <span className="text-xs text-neutral-400 dark:text-neutral-500">
             {meta.label}
             {n.role === "introduced" ? " · 本题引入" : ""}
           </span>
-          <span className="shrink-0 font-mono text-[10px] text-neutral-400 dark:text-neutral-500">{n.id}</span>
+          <span className="shrink-0 font-mono text-xs text-neutral-400 dark:text-neutral-500">{n.id}</span>
         </div>
         <Handle
           type="source"

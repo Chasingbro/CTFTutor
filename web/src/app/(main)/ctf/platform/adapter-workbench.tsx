@@ -59,9 +59,9 @@ const CAP_LABELS: Record<Cap, string> = {
 };
 
 const PROVENANCE: Record<string, { text: string; className: string }> = {
-  official: { text: "官方", className: "bg-emerald-100 text-emerald-800" },
+  official: { text: "官方", className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400" },
   opensource: { text: "开源", className: "bg-sky-100 text-sky-800" },
-  "reverse-engineered": { text: "逆向观察", className: "bg-amber-100 text-amber-900" },
+  "reverse-engineered": { text: "逆向观察", className: "bg-amber-500/15 text-amber-700 dark:text-amber-400" },
   custom: { text: "自定义", className: "bg-muted text-muted-foreground" },
 };
 
@@ -656,7 +656,7 @@ export function AdapterSection() {
 
           {errors.length > 0 && (
             <div
-              className="rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-800"
+              className="rounded-md border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-800 dark:text-red-300"
               data-testid="adapter-errors"
             >
               <div className="mb-1 font-medium">校验未通过（{errors.length}）</div>
@@ -668,7 +668,7 @@ export function AdapterSection() {
             </div>
           )}
           {notes.length > 0 && (
-            <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-300">
               {notes.map((n) => (
                 <div key={n}>{n}</div>
               ))}
@@ -742,7 +742,9 @@ export function AdapterSection() {
 
           {report && (
             <div className="flex flex-col gap-2" data-testid="adapter-report">
-              <div className={`text-xs font-medium ${report.ok ? "text-emerald-700" : "text-red-700"}`}>
+              <div
+                className={`text-xs font-medium ${report.ok ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}
+              >
                 {report.ok ? "体检通过" : "体检未通过"}
               </div>
               {report.steps.map((st) => (
@@ -760,7 +762,7 @@ export function AdapterSection() {
                     <pre className="max-h-40 overflow-auto rounded bg-muted p-2 text-xs" data-testid="probe-extracted">
                       {JSON.stringify(st.extracted ?? {}, null, 2)}
                     </pre>
-                    {st.err && <div className="mt-1 text-xs text-red-700">{st.err}</div>}
+                    {st.err && <div className="mt-1 text-xs text-red-600 dark:text-red-400">{st.err}</div>}
                   </div>
                 </div>
               ))}

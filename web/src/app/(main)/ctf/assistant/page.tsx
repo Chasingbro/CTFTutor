@@ -57,7 +57,7 @@ function ChallengeAssistantRoute() {
   return (
     <div className="flex min-w-0 flex-col gap-6 p-4 sm:p-6">
       <div>
-        <h1 className="font-semibold text-2xl">填题助手</h1>
+        <h1 className="font-semibold text-2xl">建题助手</h1>
         <p className="mt-1 text-muted-foreground text-sm">描述题目或粘贴截图，确认助手整理的题目表单后继续编辑。</p>
       </div>
       {error ? (
