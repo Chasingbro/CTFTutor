@@ -505,6 +505,7 @@ WHERE status='draft' AND src_id IN (SELECT node_id FROM kb_pack_nodes WHERE pack
 	return tx.Commit()
 }
 
+// 空 title/summary 表示本次不改（与 challenge-card 的合并语义一致）。
 // UpdateKBPackContent 保存审阅页对摘要与步骤的编辑（只允许 review 状态）。
 func (d *DB) UpdateKBPackContent(packID int64, title, summary string, steps []KBStepInput) error {
 	tx, err := d.Begin()
@@ -512,7 +513,10 @@ func (d *DB) UpdateKBPackContent(packID int64, title, summary string, steps []KB
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	res, err := tx.Exec(`UPDATE kb_packs SET title=$2, summary=$3, updated_at=now()
+	res, err := tx.Exec(`UPDATE kb_packs
+SET title=COALESCE(NULLIF($2,''), title),
+    summary=COALESCE(NULLIF($3,''), summary),
+    updated_at=now()
 WHERE id=$1 AND status IN ('review','draft')`, packID, title, summary)
 	if err != nil {
 		return err
