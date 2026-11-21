@@ -287,6 +287,17 @@ func workerArtifactSpec(runDir string) string {
 	return "\n\n**中间产物输出规约**：脚本、payload、抓到的响应体、临时数据等一切中间产物，**一律写到本次意图的专属工作目录 " + runDir + "**（已自动建好，直接用相对路径写在这里即可，无需再手动建目录）——**不要写 /tmp、不要用其它绝对路径**。"
 }
 
+// ctfWorkerDiscipline 是 CTF 模式追加的止损纪律。放在代码里而不是可编辑模板，
+// 保证 DB 覆盖 prompt 后仍然存在。
+const ctfWorkerDiscipline = `
+
+**止损纪律（CTF 模式）**：
+- 上游坏掉不要干等：同一端口/服务连续 3 次出现 502 / Connection refused / 超时，禁止继续 sleep 轮询；记录一条事实说明不可达，然后换方向或结束本意图。
+- 枚举脚本必须早停：单批候选不超过 150；若前 50–100 个请求的状态码与响应长度完全一致（没有可区分的信号），立即停止并判定该枚举方向无效，不要跑满上千次。
+- 不要吞异常继续猜：探测脚本必须保留真实状态码与错误输出；禁止静默 except 后盲猜。
+- 本地自测不要伪造 flag：验证读写/shell 能力时不要写入 flag{...} 形式的占位串，使用无花括号哨兵（如 __LOCAL_OK__）；泄露地址按十六进制整数打印。
+- 关键试探 3–5 步内持续没有新反馈时，先写回结论再决定是否换路，不要无依据地重复同一动作。`
+
 // ensureRunDir builds and creates an agent's working directory under base:
 // <base>/tasks/<taskID> for planner/main; <base>/tasks/<taskID>/i<intentID> for a
 // worker (intentID<=0 → task dir only). The "tasks/" segment groups per-task dirs
@@ -420,6 +431,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
 	sysBody := workerSystem(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
+	if w.ctfMode() {
+		sysBody += ctfWorkerDiscipline // 止损纪律：代码owned，DB 覆盖 prompt 也不丢
+	}
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
