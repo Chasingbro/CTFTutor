@@ -77,6 +77,13 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 | U7 双后端负向验收 | done（VM 侧 blocked） | `CTF_EXECUTOR_DOCKER_SMOKE=1 node scripts/verify-isolated-backends.mjs` → 21 PASS / 0 FAIL / 1 SKIP。容器侧实测：无特权、cap-drop ALL、no-new-privileges、只读根、非 root、无 docker socket、仅挂本次工作区；跨运行工作区不可见；internal 网络无外网出口且解析失败；删除后容器与端口消失；清理零残留。VM 侧 SKIP 并记录 blocked 原因（无管理权限、无基础 VHDX），不计通过 |
 | U8 发布记录与文档 | done（发布物未建） | 新增 [checkpoint](../../docs/checkpoints/isolated-execution-backends.md)（门禁结论、21 项明细、5 条未证项、安全边界）；更新 `docs/architecture.md` 能力落点与 `docs/index.md` 导航；热状态已刷新。Worker 镜像未按发布清单构建，策略内镜像/VHDX 摘要仍为占位值；未合并、未推送、未部署 |
 
+## 本轮无模型容器闭环
+- 宿主自检防回退：container/linux_vm/未知位置返回 409；Windows、本地路径与跨 owner 行为回归通过，5 子例 PASS。
+- 已接 fixture-only 独立执行器 `serve`、持久防重放账本、有界事件、租约与硬截止、固定 MCP 中继、实际策略装载。worker 仅在独立 internal 网络，以 stdin/stdout JSONL 与宿主中继交互，无模型和设备 token。
+- 真 HTTP + 独立 PG + Docker：正确/错误/取消 3 PASS / 0 FAIL / 0 SKIP；错误候选直接断言 exit=0 且 session=failed；每条 environment=closed、容器与网络 absent。详见 [checkpoint](../../docs/checkpoints/isolated-execution-backends.md#无模型容器闭环补证)。
+- 独立审核两项 P1（未确认清理误记 closed、续租截断 MCP token）已修复；回归通过。现有服务未重启、本轮改动未提交；真实 Claude/pi、VM、独立两进程部署验收未跑。
+- 追加（最终版本）：修复迟到裁决覆盖取消（会话级原子守卫 + task→session 锁序）与“单次运行失败即退出”后，重建双进程二进制并以 headless Edge+CDP 真实点击复验题13/14/15：done/failed/canceled，页面显示“已解出/未解出/已取消”；均 1 回合、环境 closed、清理证据一致、ledger 16/16、worker 与网络 0、profiles 0。全量 1335 PASS / 0 FAIL / 11 SKIP。详见 checkpoint。
+
 ## 交接
 
 - 未提交改动须由控制器审查后决定是否提交。
