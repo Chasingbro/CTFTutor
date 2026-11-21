@@ -751,7 +751,53 @@ func (s *Server) kbNodeDetail(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GET /api/kb/search?q= — 名称/别名/定义搜索（只含已发布节点）。
+// kbSearchReason 返回节点与查询的命中字段名；无命中返回空串。
+// 顺序即优先级：标识类字段先于教学正文。
+func kbSearchReason(n db.KBNode, q string) string {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return ""
+	}
+	if strings.Contains(strings.ToLower(n.ID), q) {
+		return "id"
+	}
+	if strings.Contains(strings.ToLower(n.Name), q) {
+		return "名称"
+	}
+	for _, a := range n.Aliases {
+		if strings.Contains(strings.ToLower(a), q) {
+			return "别名"
+		}
+	}
+	t := db.ParseKBTeaching(n.Teaching)
+	if strings.Contains(strings.ToLower(t.Definition), q) {
+		return "定义"
+	}
+	if kbAnyContains(t.Recognition, q) {
+		return "识别信号"
+	}
+	if kbAnyContains(t.Procedure, q) {
+		return "操作步骤"
+	}
+	if kbAnyContains(t.Pitfalls, q) {
+		return "常见坑"
+	}
+	if kbAnyContains(t.Tools, q) {
+		return "工具"
+	}
+	return ""
+}
+
+func kbAnyContains(items []string, q string) bool {
+	for _, s := range items {
+		if strings.Contains(strings.ToLower(s), q) {
+			return true
+		}
+	}
+	return false
+}
+
+// GET /api/kb/search?q= — 标识/别名/定义/识别信号/步骤/坑/工具搜索（只含已发布节点）。
 func (s *Server) kbSearch(w http.ResponseWriter, r *http.Request) {
 	if _, ok := viewerFrom(r); !ok {
 		writeErr(w, 401, "未授权")
@@ -774,26 +820,7 @@ func (s *Server) kbSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]hit, 0, 20)
 	for _, n := range nodes {
-		reason := ""
-		lowerName := strings.ToLower(n.Name)
-		switch {
-		case strings.Contains(strings.ToLower(n.ID), q):
-			reason = "id"
-		case strings.Contains(lowerName, q):
-			reason = "名称"
-		default:
-			for _, a := range n.Aliases {
-				if strings.Contains(strings.ToLower(a), q) {
-					reason = "别名"
-					break
-				}
-			}
-		}
-		if reason == "" {
-			if def := strings.ToLower(db.ParseKBTeaching(n.Teaching).Definition); def != "" && strings.Contains(def, q) {
-				reason = "定义"
-			}
-		}
+		reason := kbSearchReason(n, q)
 		if reason == "" {
 			continue
 		}
