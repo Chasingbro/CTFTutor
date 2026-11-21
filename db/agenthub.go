@@ -443,10 +443,46 @@ func (d *DB) SetAgentSessionStatus(id int64, status, externalKey string) error {
 
 // SetAgentSessionFlagMatch 在 flag_match 探针通过后写入候选与探针结果 id。
 // 候选明文只在本地 DB；API 层不回显。
-func (d *DB) SetAgentSessionFlagMatch(id int64, candidate string, probeResultID int64) error {
-	_, err := d.Exec(`UPDATE agent_sessions SET flag_candidate=$2, flag_probe_id=$3, status='done' WHERE id=$1`,
-		id, candidate, probeResultID)
-	return err
+func (d *DB) SetAgentSessionFlagMatch(sess AgentSession, candidate string, probeResultID int64) (bool, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if sess.TaskID == nil { return false, nil }
+	var taskID int64
+	if err = tx.QueryRow(`SELECT id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, *sess.TaskID).Scan(&taskID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) { return false, nil }
+		return false, err
+	}
+	if _, err = tx.Exec(`SELECT pg_advisory_xact_lock($1)`, sess.ID); err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`UPDATE agent_sessions s SET flag_candidate=$2, flag_probe_id=$3, status='done'
+		WHERE s.id=$1 AND s.status IN ('open','awaiting_reply')
+		AND s.execution_owner=$4 AND s.lease_epoch=$5
+		AND (s.execution_owner='' OR s.lease_expires_at>clock_timestamp())
+		AND NOT EXISTS (SELECT 1 FROM executor_run_starts x WHERE x.session_id=s.id AND x.epoch=s.lease_epoch
+		 AND (x.status IN ('stopping','stopped','failed','revoked') OR x.stop_final_status<>''))
+		AND NOT EXISTS (SELECT 1 FROM agent_connector_commands c WHERE c.kind='cancel_run'
+		 AND c.payload->>'session_id'=s.id::text AND c.payload->>'epoch'=s.lease_epoch::text
+		 AND c.connector_id=CASE WHEN s.execution_owner LIKE 'connector:%' THEN split_part(s.execution_owner,':',2)::bigint ELSE NULL END)
+		AND EXISTS (SELECT 1 FROM probe_results p WHERE p.id=$3 AND p.task_id=s.task_id AND p.pass)`,
+		sess.ID, candidate, probeResultID, sess.ExecutionOwner, sess.LeaseEpoch)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 1 {
+		if _, err = tx.Exec(`UPDATE tasks SET challenge_card=jsonb_set(COALESCE(challenge_card,'{}'::jsonb),'{verified_flag}',to_jsonb($2::text))
+			WHERE id=(SELECT task_id FROM agent_sessions WHERE id=$1)`, sess.ID, candidate); err != nil {
+			return false, err
+		}
+	}
+	return n == 1, tx.Commit()
 }
 
 // CountActiveAgentSessionsPerConnection 供会话数限额（设计稿 §12）。

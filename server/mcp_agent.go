@@ -31,6 +31,8 @@ const agentTokenTTL = 24 * time.Hour
 type agentTokenEntry struct {
 	sessionID int64
 	expires   time.Time
+	owner     string
+	epoch     int64
 }
 
 // issueAgentToken 生成 32B 随机令牌（hex），登记到内存表。
@@ -53,6 +55,22 @@ func (s *Server) issueAgentToken(sessionID int64) string {
 	s.agentTokens[tok] = agentTokenEntry{sessionID: sessionID, expires: now.Add(agentTokenTTL)}
 	s.agentTokensMu.Unlock()
 	return tok
+}
+
+// issueIsolatedAgentToken binds the capability even when no epoch header is supplied.
+func (s *Server) issueIsolatedAgentToken(run *db.ExecutorRunSession, deadline time.Time) (string, error) {
+	if run.LeaseExpiresAt == nil || run.Epoch <= 0 || deadline.IsZero() {
+		return "", errors.New("隔离运行缺少有效租约或截止时间")
+	}
+	now := time.Now()
+	if !now.Before(*run.LeaseExpiresAt) || !now.Before(deadline) {
+		return "", errors.New("隔离运行授权已过期")
+	}
+	tok := s.issueAgentToken(run.SessionID)
+	s.agentTokensMu.Lock()
+	s.agentTokens[tok] = agentTokenEntry{sessionID: run.SessionID, expires: deadline, owner: run.ExecutionOwner, epoch: run.Epoch}
+	s.agentTokensMu.Unlock()
+	return tok, nil
 }
 
 // revokeAgentToken 让某会话的全部令牌立即失效（取消/收尾/孤儿处置）。
@@ -90,6 +108,28 @@ func (s *Server) consumeAgentToken(tok string) (int64, bool) {
 	// 租约过期说明执行权已失效（实例崩溃/被新运行取代），在途令牌必须立即停用。
 	if sess.LeaseExpiresAt != nil && time.Now().After(*sess.LeaseExpiresAt) {
 		return 0, false
+	}
+	if e.owner != "" || isExecutorRunSession(sess) {
+		if e.owner == "" || sess.ExecutionOwner != e.owner || sess.LeaseEpoch != e.epoch || sess.LeaseExpiresAt == nil {
+			return 0, false
+		}
+		connectorID, valid := db.ParseExecutorExecutionOwner(e.owner)
+		if !valid {
+			return 0, false
+		}
+		dev, err := s.m.pg.AgentConnectorByID(connectorID)
+		if err != nil || dev == nil || dev.Status != "active" {
+			return 0, false
+		}
+		pending, err := s.m.pg.PendingExecutorRunStop(connectorID, sess.ID, e.epoch)
+		if err != nil || pending != nil {
+			return 0, false
+		}
+		env, err := s.m.pg.ExecutionEnvironmentForSession(sess.ID, e.epoch, dev.OwnerID)
+		if err != nil || env == nil || env.ManagerOwner != e.owner ||
+			(env.State != "preparing" && env.State != "starting" && env.State != "running") {
+			return 0, false
+		}
 	}
 	// 连接被停用时，在途会话的令牌也必须立即失效（否则禁用智能体停不住它）。
 	conn, err := s.m.pg.AgentConnectionByID(sess.ConnectionID)

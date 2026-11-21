@@ -564,9 +564,6 @@ var connectorDevicePaths = map[string]struct{}{
 }
 
 func isConnectorDevicePath(p string) bool {
-	if !strings.HasPrefix(p, "/api/agenthub/connector/") {
-		return false
-	}
 	_, ok := connectorDevicePaths[p]
 	return ok
 }

@@ -162,6 +162,15 @@ func (s *Server) ahCancelSession(w http.ResponseWriter, r *http.Request) {
 	if sess.Kind == "cli" && sess.ExecutionOwner != "" {
 		// Windows 连接器运行：先下发停止命令，设备 ack 之后才落终态（KTD6）。
 		// 在确认前只能回「停止待确认」；租约过期由平台清扫兜底。
+		if isExecutorRunSession(sess) {
+			_, settled, err := s.requestExecutorRunStop(sess, connector.RunFinalStatusCanceled, "user_canceled")
+			if err != nil {
+				writeErr(w, 500, "取消失败: "+err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "stop_pending": !settled})
+			return
+		}
 		if isConnectorRunSession(sess) {
 			if _, _, err := s.requestConnectorRunStop(sess, connector.RunFinalStatusCanceled, "user_canceled"); err != nil {
 				writeErr(w, 500, "取消失败: "+err.Error())

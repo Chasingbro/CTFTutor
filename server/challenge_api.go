@@ -241,6 +241,8 @@ func (s *Server) setProbeScope(spec map[string]any, taskID int64) {
 // runCheckpoint 执行一条 checkpoint 的探针并落历史 / fact / verified flag。
 // candidate 是候选 flag（选手手动提交或 worker 调用 submit_flag 传入）；
 // 空串表示沿用探针定义里的 value / path。
+type checkpointAttemptOnly struct{}
+
 func (s *Server) runCheckpoint(ctx context.Context, task *Task, cp *db.Checkpoint, candidate string) (checkpointRunResult, error) {
 	out := checkpointRunResult{CheckpointID: cp.ID}
 	p, err := probe.Parse(cp.Probe)
@@ -308,7 +310,7 @@ func (s *Server) runCheckpoint(ctx context.Context, task *Task, cp *db.Checkpoin
 		out.ResultID = row.ID
 	}
 	// 探针变绿时把 checkpoint 作为 fact 落进探索图（计划书 §5.3 / B4）。
-	if res.Pass {
+	if res.Pass && ctx.Value(checkpointAttemptOnly{}) != true {
 		s.recordCheckpointFact(task, cp)
 		// flag_match 通过后记录已验证 flag，供 writeup 输出（§7.7）。只在此处
 		// 写入：未经探针裁决的候选值一律不落库。

@@ -507,6 +507,13 @@ func (s *Server) ahTestConnection(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "Windows 连接的可用性由本机连接器验证，平台侧不代为启动进程")
 		return
 	}
+	if db.IsIsolatedExecutionLocation(raw.ExecutionLocation) || (raw.ExecutionLocation != "" && raw.ExecutionLocation != "server_local") {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "隔离或未知执行位置的可用性必须由受信执行器验证，平台侧不代为启动进程",
+			"code":  "isolated_selftest_requires_executor",
+		})
+		return
+	}
 	if cli.IsCLIKind(raw.AdapterKind) {
 		argv, err := cli.ParseCommand(raw.Command)
 		if err != nil {
