@@ -508,6 +508,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		NonStreaming:  w.nonStreaming(),                       // 该 profile 选非流式时走 Provider.Complete
 		MaxTokens:     w.maxTokens(),                          // 0 = 不发上限,由服务端默认值决定
 	}
+	// CTF 模式下给执行加一层有界反向证伪：连续 3 次执行失败注入一次提醒并拦下盲目
+	// 重试。不包 nil hooks（无钩子时没有可委托的内层，也不该凭空造一个），
+	// dry-run 与 pentest 模式不加。
+	if hooks != nil && w.ctfMode() && !w.dryRun() && CriticEnabled != nil && CriticEnabled() {
+		hooks = newCriticHooks(hooks, w.prov, emit, taskID, intent.ID)
+	}
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
 	}
