@@ -5,9 +5,10 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { ArrowLeft, CheckCircle2, Loader2, Save, XCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Loader2, RefreshCw, Save, XCircle } from "lucide-react";
 
 import { KnowledgeGraph, kbKindMeta } from "@/components/ctf/kb-graph";
+import { KBReportEditor } from "@/components/ctf/kb-report-editor";
 import { isWriteupV2, ReportOverview } from "@/components/ctf/kb-steps";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
-import type { CtfKBPackDetail, CtfKBStep } from "@/lib/types";
+import type { CtfKBPackDetail, CtfKBPackReport, CtfKBStep } from "@/lib/types";
 
 const STATUS_LABEL: Record<string, string> = {
   extracting: "提取中",
@@ -25,6 +26,26 @@ const STATUS_LABEL: Record<string, string> = {
   failed: "提取失败",
   archived: "已驳回",
 };
+
+const EMPTY_REPORT: CtfKBPackReport = {
+  goal: "",
+  environment: [],
+  prerequisites: [],
+  plan: [],
+  decisions: [],
+  pitfalls: [],
+  conclusion: "",
+  reuse: [],
+};
+
+// 与后端 kbWriteupGateRequired 对齐：v1 模板没有整篇报告，不能走报告编辑。
+function writeupGateRequired(version?: string): boolean {
+  const v = (version ?? "").trim();
+  if (v === "" || v === "kb-extract-v1") return false;
+  const m = /^kb-extract-v(\d+)$/.exec(v);
+  if (m) return Number(m[1]) >= 2;
+  return true;
+}
 
 export default function CtfKnowledgeReviewPage() {
   return (
@@ -40,7 +61,21 @@ function CtfKnowledgeReviewRoute() {
   return <CtfKnowledgeReviewContent key={packId} packId={packId} />;
 }
 
-function StepReviewItem({ step }: { step: CtfKBStep }) {
+function StepReviewItem({
+  step,
+  editable,
+  onChange,
+}: {
+  step: CtfKBStep;
+  editable: boolean;
+  onChange: (patch: Partial<CtfKBStep>) => void;
+}) {
+  const findings = step.log_findings ?? [];
+  const updateFinding = (index: number, meaning: string) => {
+    const next = [...findings];
+    next[index] = { ...next[index], meaning };
+    onChange({ log_findings: next });
+  };
   return (
     <details className="rounded-md border px-3 py-2" open={step.is_key_step}>
       <summary className="cursor-pointer text-sm">
@@ -82,11 +117,17 @@ function StepReviewItem({ step }: { step: CtfKBStep }) {
             {step.result}
           </p>
         ) : null}
-        {step.goal ? (
+        {!editable && step.goal ? (
           <p>
             <span className="text-muted-foreground">目的：</span>
             {step.goal}
           </p>
+        ) : null}
+        {editable ? (
+          <div className="grid gap-1">
+            <Label className="text-muted-foreground text-xs">目的（可编辑）</Label>
+            <Textarea rows={2} value={step.goal ?? ""} onChange={(e) => onChange({ goal: e.target.value })} />
+          </div>
         ) : null}
         {step.command ? (
           <div>
@@ -94,12 +135,19 @@ function StepReviewItem({ step }: { step: CtfKBStep }) {
             <pre className="overflow-x-auto rounded bg-muted/40 p-2 font-mono text-[11px]">{step.command}</pre>
           </div>
         ) : null}
-        {(step.log_findings ?? []).map((f, i) => (
+        {findings.map((f, i) => (
           <div key={i} className="rounded border px-2 py-1">
             {f.line ? (
               <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px]">{f.line}</pre>
             ) : null}
-            <p className="text-muted-foreground">解读：{f.meaning}</p>
+            {editable ? (
+              <div className="grid gap-1">
+                <Label className="text-muted-foreground text-xs">日志解读</Label>
+                <Textarea rows={2} value={f.meaning} onChange={(e) => updateFinding(i, e.target.value)} />
+              </div>
+            ) : (
+              <p className="text-muted-foreground">解读：{f.meaning}</p>
+            )}
           </div>
         ))}
         {step.log_full ? (
@@ -112,11 +160,27 @@ function StepReviewItem({ step }: { step: CtfKBStep }) {
             </pre>
           </details>
         ) : null}
-        {step.decision ? (
+        {!editable && step.decision ? (
           <p>
             <span className="text-muted-foreground">判断与下一步：</span>
             {step.decision}
           </p>
+        ) : null}
+        {editable ? (
+          <div className="grid gap-1">
+            <Label className="text-muted-foreground text-xs">判断与下一步（可编辑）</Label>
+            <Textarea rows={2} value={step.decision ?? ""} onChange={(e) => onChange({ decision: e.target.value })} />
+          </div>
+        ) : null}
+        {editable ? (
+          <label className="flex items-center gap-2 pt-1 text-xs">
+            <input
+              type="checkbox"
+              checked={step.folded}
+              onChange={(e) => onChange({ folded: e.target.checked })}
+            />
+            折叠此步（学员需手动展开）
+          </label>
         ) : null}
         {step.prediction_prompt ? (
           <p>
@@ -146,11 +210,14 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
   const [detail, setDetail] = React.useState<CtfKBPackDetail | null>(null);
   const [title, setTitle] = React.useState("");
   const [summary, setSummary] = React.useState("");
+  const [report, setReport] = React.useState<CtfKBPackReport | null>(null);
+  const [steps, setSteps] = React.useState<CtfKBStep[]>([]);
   const [notes, setNotes] = React.useState("");
   const [busy, setBusy] = React.useState("");
   const [error, setError] = React.useState("");
   const [issues, setIssues] = React.useState<string[]>([]);
   const [notice, setNotice] = React.useState("");
+  const [conflict, setConflict] = React.useState(false);
 
   const load = React.useCallback(async () => {
     if (!packId) {
@@ -163,6 +230,9 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
       setDetail(d);
       setTitle(d.pack.title);
       setSummary(d.pack.summary);
+      setReport(d.pack.report ?? null);
+      setSteps(d.steps);
+      setConflict(false);
     } catch (e) {
       setError(errorText(e));
     }
@@ -177,15 +247,38 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
     setError("");
     setIssues([]);
     setNotice("");
+    setConflict(false);
     try {
-      await api.patchKBPack(packId, { title, summary });
-      setNotice("已保存标题与摘要");
+      const body: Parameters<typeof api.patchKBPack>[1] = {
+        title,
+        summary,
+        steps,
+        expected_updated_at: detail?.pack.updated_at,
+      };
+      if (report) body.report = report;
+      await api.patchKBPack(packId, body);
+      setNotice("已保存");
       await load();
     } catch (e) {
-      setError(errorText(e));
+      if ((e as { status?: number }).status === 409) {
+        setConflict(true);
+      } else {
+        setError(errorText(e));
+        setIssues((e as { issues?: string[] }).issues ?? []);
+      }
     } finally {
       setBusy("");
     }
+  };
+
+  const refresh = async () => {
+    setBusy("refresh");
+    await load();
+    setBusy("");
+  };
+
+  const updateStep = (stepNo: number, patch: Partial<CtfKBStep>) => {
+    setSteps((prev) => prev.map((s) => (s.step_no === stepNo ? { ...s, ...patch } : s)));
   };
 
   const review = async (action: "publish" | "reject") => {
@@ -225,8 +318,9 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
     );
   }
 
-  const { pack, steps, nodes, pack_nodes, edges } = detail;
+  const { pack, nodes, pack_nodes, edges } = detail;
   const writeup = isWriteupV2(pack.report);
+  const canEditContent = pack.status === "review" && writeupGateRequired(pack.prompt_version);
   const graphNodes = nodes.map((n) => {
     const pn = pack_nodes.find((p) => p.node_id === n.id);
     return { ...n, role: pn?.role, step_nos: pn?.step_nos };
@@ -245,6 +339,15 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
         </div>
       </div>
 
+      {conflict ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-sm">
+          <span>知识包已被其他人修改，本地编辑没有保存。刷新会丢弃当前改动。</span>
+          <Button size="sm" variant="outline" disabled={busy === "refresh"} onClick={() => void refresh()}>
+            {busy === "refresh" ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+            刷新
+          </Button>
+        </div>
+      ) : null}
       {notice ? (
         <div className="rounded-md border border-emerald-400/40 bg-emerald-400/10 px-4 py-3 text-sm">{notice}</div>
       ) : null}
@@ -278,12 +381,22 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
         {pack.review_notes ? <p className="mt-1 text-xs">审阅备注：{pack.review_notes}</p> : null}
       </header>
 
-      {writeup && pack.report ? <ReportOverview report={pack.report} /> : null}
+      {canEditContent ? (
+        <KBReportEditor
+          key={`${pack.id}-${pack.updated_at}`}
+          value={report ?? EMPTY_REPORT}
+          onChange={setReport}
+        />
+      ) : writeup && pack.report ? (
+        <ReportOverview report={pack.report} />
+      ) : null}
 
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-base">标题与摘要</CardTitle>
-          <CardDescription>摘要会出现在题库和知识包列表里；保存不会改变状态。</CardDescription>
+          <CardDescription>
+            摘要会出现在题库和知识包列表里；保存会同时提交报告与步骤编辑，不改变状态。
+          </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <div className="grid gap-1.5">
@@ -321,7 +434,12 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
           {steps.map((s) => (
-            <StepReviewItem key={s.step_no} step={s} />
+            <StepReviewItem
+              key={s.step_no}
+              step={s}
+              editable={canEditContent}
+              onChange={(patch) => updateStep(s.step_no, patch)}
+            />
           ))}
         </CardContent>
       </Card>

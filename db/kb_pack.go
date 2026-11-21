@@ -545,6 +545,72 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,NULLIF($14,''),$15::te
 	return tx.Commit()
 }
 
+// KBPackContentPatch 是审阅页的原子编辑载荷；nil 字段表示“本次不改”。
+type KBPackContentPatch struct {
+	Title             *string
+	Summary           *string
+	Report            *json.RawMessage
+	Steps             []KBStepInput
+	ExpectedUpdatedAt *time.Time
+}
+
+// ErrKBPackConflict 表示乐观并发检查失败或知识包不在可编辑状态。
+var ErrKBPackConflict = errors.New("知识包已被修改或当前状态不可编辑")
+
+// UpdateKBPackContentV2 原子保存标题/摘要/报告/步骤；ExpectedUpdatedAt 非空时
+// 做乐观并发检查。返回新的 updated_at。
+func (d *DB) UpdateKBPackContentV2(packID int64, p KBPackContentPatch) (time.Time, error) {
+	var updatedAt time.Time
+	tx, err := d.Begin()
+	if err != nil {
+		return updatedAt, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var title, summary, report any
+	if p.Title != nil {
+		title = *p.Title
+	}
+	if p.Summary != nil {
+		summary = *p.Summary
+	}
+	if p.Report != nil {
+		report = string(*p.Report)
+	}
+	err = tx.QueryRow(`UPDATE kb_packs
+SET title = COALESCE($2, title),
+    summary = COALESCE($3, summary),
+    report = COALESCE($4::jsonb, report),
+    updated_at = now()
+WHERE id=$1 AND status IN ('review','draft')
+  AND ($5::timestamptz IS NULL OR updated_at = $5)
+RETURNING updated_at`, packID, title, summary, report, p.ExpectedUpdatedAt).Scan(&updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return updatedAt, ErrKBPackConflict
+	}
+	if err != nil {
+		return updatedAt, err
+	}
+	if p.Steps != nil {
+		if _, err := tx.Exec(`DELETE FROM kb_steps WHERE pack_id=$1`, packID); err != nil {
+			return updatedAt, err
+		}
+		for _, s := range p.Steps {
+			if _, err := tx.Exec(`
+INSERT INTO kb_steps(pack_id, step_no, title, observation, hypothesis, action, result,
+    goal, command, log_full, log_truncated, log_findings, decision,
+    tool_node_id, concept_ids, activity_ids, is_key_step, prediction_prompt, prediction_answer, folded)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,NULLIF($14,''),$15::text[],$16::bigint[],$17,$18,$19,$20)`,
+				packID, s.StepNo, s.Title, s.Observation, s.Hypothesis, s.Action, s.Result,
+				s.Goal, s.Command, s.LogFull, s.LogTruncated, KBLogFindingsJSON(s.LogFindings), s.Decision,
+				s.ToolNodeID, pgTextArray(s.ConceptIDs), pgInt64Array(s.ActivityIDs),
+				s.IsKeyStep, s.PredictionPrompt, s.PredictionAnswer, s.Folded); err != nil {
+				return updatedAt, err
+			}
+		}
+	}
+	return updatedAt, tx.Commit()
+}
+
 // UpdateDraftKBNode 只允许改 draft 节点，避免一题影响全局已发布内容。
 func (d *DB) UpdateDraftKBNode(nodeID, name string, aliases []string, teaching json.RawMessage) error {
 	res, err := d.Exec(`

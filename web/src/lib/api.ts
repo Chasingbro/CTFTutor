@@ -1479,10 +1479,12 @@ export const api = {
     body: {
       title?: string;
       summary?: string;
+      report?: unknown;
       steps?: CtfKBStep[];
       node?: { id: string; name?: string; aliases?: string[]; teaching?: unknown };
+      expected_updated_at?: string;
     },
-  ) => patch<{ ok: boolean }>(`/kb/packs/${packId}`, body),
+  ) => patch<{ ok: boolean; updated_at?: string }>(`/kb/packs/${packId}`, body),
   kbGraph: (params: { pack_id?: number | string; category?: string }) => {
     const sp = new URLSearchParams();
     if (params.pack_id !== undefined) sp.set("pack_id", String(params.pack_id));
