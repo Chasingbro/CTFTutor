@@ -145,11 +145,7 @@ function DecisionRowEditor({
     <div className="grid items-end gap-2 rounded-md border px-3 py-2 md:grid-cols-[90px_1fr_1fr_1fr_auto]">
       <div className="grid gap-1">
         <Label className="text-xs">步骤</Label>
-        <Input
-          inputMode="numeric"
-          value={row.stepNo}
-          onChange={(e) => onChange({ ...row, stepNo: e.target.value })}
-        />
+        <Input inputMode="numeric" value={row.stepNo} onChange={(e) => onChange({ ...row, stepNo: e.target.value })} />
       </div>
       <div className="grid gap-1">
         <Label className="text-xs">看到什么</Label>
@@ -223,7 +219,12 @@ export function KBReportEditor({
     commit({ decisions: draft.decisions.map((d) => (d.key === key ? row : d)) });
   const removeDecision = (key: string) => commit({ decisions: draft.decisions.filter((d) => d.key !== key) });
   const addDecision = () =>
-    commit({ decisions: [...draft.decisions, { key: nextRowKey("decision"), stepNo: "", signal: "", judgement: "", choice: "" }] });
+    commit({
+      decisions: [
+        ...draft.decisions,
+        { key: nextRowKey("decision"), stepNo: "", signal: "", judgement: "", choice: "" },
+      ],
+    });
 
   const updatePitfall = (key: string, row: PitfallRow) =>
     commit({ pitfalls: draft.pitfalls.map((p) => (p.key === key ? row : p)) });
