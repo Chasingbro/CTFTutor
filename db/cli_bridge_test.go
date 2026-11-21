@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -9,6 +11,13 @@ import (
 // cliBridgeFixture 建一个「外部 CLI 会话写过回合」的最小现场：
 // exploration + task + connection + session(kind) + 一条带两个工具事件的回合。
 func cliBridgeFixture(t *testing.T, d *DB, sessionKind string) (expID, taskID int64) {
+	t.Helper()
+	events := []byte(`[{"name":"Bash","input":"{\"command\":\"ls\"}"},{"name":"Read","input":"{\"file_path\":\"a\"}"}]`)
+	return cliBridgeFixtureWithEvents(t, d, sessionKind, events)
+}
+
+// cliBridgeFixtureWithEvents 同上，但由调用方决定回合里的 tool_events 原文。
+func cliBridgeFixtureWithEvents(t *testing.T, d *DB, sessionKind string, events []byte) (expID, taskID int64) {
 	t.Helper()
 	suffix := uniqueSuffix()
 	if err := d.QueryRow(`INSERT INTO explorations(goal) VALUES ('cli bridge fixture') RETURNING id`).Scan(&expID); err != nil {
@@ -28,8 +37,7 @@ VALUES ($1,'custom-cli','fixture-no-spawn') RETURNING id`, "cli-bridge-"+suffix)
 VALUES ($1,$2,$3,'claude') RETURNING id`, connID, taskID, sessionKind).Scan(&sessID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.InsertAgentTurn(sessID, "assistant", "调用工具",
-		[]byte(`[{"name":"Bash","input":"{\"command\":\"ls\"}"},{"name":"Read","input":"{\"file_path\":\"a\"}"}]`), 0); err != nil {
+	if _, err := d.InsertAgentTurn(sessID, "assistant", "调用工具", events, 0); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -103,5 +111,56 @@ func TestImportCLITurnsToActivitySkipsNonCLI(t *testing.T) {
 	}
 	if got := countCLIBridgeRows(t, d, expID); got != 0 {
 		t.Fatalf("非 cli 会话落了 %d 行", got)
+	}
+}
+
+// TestImportCLITurnsToActivityBeyondFirstBatch 守一个曾存在的行数上限：
+// 导入曾按 ORDER BY ... LIMIT 2000 截断，结果长跑只导入最早的 2000 条、
+// 尾部永远进不来，且后续调用反复选中同一批行、冲突后导入 0 条，投影就此冻结。
+func TestImportCLITurnsToActivityBeyondFirstBatch(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+
+	const total = 2001
+	type cliEvent struct {
+		Name  string `json:"name"`
+		Input string `json:"input"`
+	}
+	events := make([]cliEvent, 0, total)
+	for i := 0; i < total; i++ {
+		events = append(events, cliEvent{Name: "Bash", Input: fmt.Sprintf(`{"command":"c%d"}`, i)})
+	}
+	raw, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expID, taskID := cliBridgeFixtureWithEvents(t, d, "cli", raw)
+
+	first, err := d.ImportCLITurnsToActivity(context.Background(), expID, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != total {
+		t.Fatalf("首次导入应覆盖全部 %d 条事件，得到 %d", total, first)
+	}
+
+	second, err := d.ImportCLITurnsToActivity(context.Background(), expID, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != 0 {
+		t.Fatalf("重放应导入 0 条，得到 %d", second)
+	}
+	if n := countCLIBridgeRows(t, d, expID); n != total {
+		t.Fatalf("投影行数应稳定在 %d，得到 %d", total, n)
+	}
+
+	var tail int
+	if err := d.QueryRow(`SELECT count(*) FROM activity WHERE exploration_id=$1 AND detail LIKE '%c2000%'`, expID).Scan(&tail); err != nil {
+		t.Fatal(err)
+	}
+	if tail != 1 {
+		t.Fatalf("批次尾部事件 c2000 应被导入 1 行，得到 %d", tail)
 	}
 }

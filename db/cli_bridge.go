@@ -6,6 +6,12 @@ import "context"
 // task's activity stream. Outputs are deliberately NOT projected: they are
 // discarded at ingestion time (server/agenthub_dispatch.go redactToolEvents).
 // Idempotent via uq_act_cli_bridge. Returns the number of newly inserted rows.
+//
+// The import is intentionally unbounded: a row cap here would freeze the
+// projection after the first call (every later call would re-select the same
+// capped slice, conflict, and insert nothing), and the newest events of a long
+// run would never land. Duplicates are handled by uq_act_cli_bridge and volume
+// is capped by the downstream reader (TaskActivityFull).
 func (d *DB) ImportCLITurnsToActivity(ctx context.Context, expID, taskID int64) (int, error) {
 	if expID <= 0 || taskID <= 0 {
 		return 0, nil
@@ -32,7 +38,6 @@ WHERE s.task_id = $2
   AND COALESCE(e.t->>'name','') <> ''
   AND COALESCE(e.t->>'name','') <> 'progress'
 ORDER BY s.id, turn.id, e.ord
-LIMIT 2000
 ON CONFLICT (exploration_id, tool_use_id)
     WHERE tool_use_id IS NOT NULL AND tool_use_id LIKE 'cli:%'
     DO NOTHING`, expID, taskID)
