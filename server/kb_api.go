@@ -521,6 +521,16 @@ func (s *Server) patchKBPack(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
+	// 先校验 node 再写库：否则 step 已提交、node 报 400，客户端无从得知半应用。
+	if req.Node != nil {
+		if strings.TrimSpace(req.Node.ID) == "" {
+			writeErr(w, 400, "node.id 必填")
+			return
+		}
+		if len(req.Node.Teaching) == 0 {
+			req.Node.Teaching = json.RawMessage(`{}`)
+		}
+	}
 	var steps []db.KBStepInput
 	if req.Steps != nil {
 		detail, err := s.m.pg.GetKBPackDetail(pack.ID)
@@ -546,13 +556,6 @@ func (s *Server) patchKBPack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Node != nil {
-		if req.Node.ID == "" {
-			writeErr(w, 400, "node.id 必填")
-			return
-		}
-		if len(req.Node.Teaching) == 0 {
-			req.Node.Teaching = json.RawMessage(`{}`)
-		}
 		if err := s.m.pg.UpdateDraftKBNode(req.Node.ID, req.Node.Name, req.Node.Aliases, req.Node.Teaching); err != nil {
 			writeErr(w, 409, err.Error())
 			return
