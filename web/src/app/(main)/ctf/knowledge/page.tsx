@@ -159,7 +159,7 @@ export default function CtfKnowledgePage() {
               <Link
                 key={h.id}
                 href={`/ctf/knowledge/detail?id=${encodeURIComponent(h.id)}`}
-                className="flex items-start justify-between gap-3 rounded-md border px-3 py-2 text-sm hover:bg-accent"
+                className="flex items-start justify-between gap-3 rounded-md border px-3 py-2 text-sm transition-colors hover:bg-accent"
               >
                 <span className="flex min-w-0 items-start gap-2">
                   <BookOpen className="mt-0.5 size-4 shrink-0 text-blue-500" />

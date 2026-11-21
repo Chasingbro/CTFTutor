@@ -302,8 +302,8 @@ export default function EvaluationsPage() {
           {batches.map((b) => (
             <div
               key={b.id}
-              className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 ${
-                selected === b.id ? "border-primary" : ""
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 transition-colors ${
+                selected === b.id ? "border-primary bg-primary/5" : "hover:bg-accent/50"
               }`}
             >
               <button type="button" className="min-w-0 text-left" onClick={() => setSelected(b.id)}>

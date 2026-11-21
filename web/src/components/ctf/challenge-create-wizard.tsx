@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { useRouter } from "next/navigation";
 
-import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 
 import {
   applyDefaultConnection,
@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, http } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import type {
   ChallengeDraft,
   ChallengeDraftFieldOrigin,
@@ -367,21 +368,27 @@ export function ChallengeCreateWizard({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-1 text-xs">
-        {CREATE_STEPS.map((label, index) => (
-          <React.Fragment key={label}>
-            <span
-              className={
-                index === state.step
-                  ? "rounded bg-primary px-2 py-0.5 text-primary-foreground"
-                  : "rounded px-2 py-0.5 text-muted-foreground"
-              }
-            >
-              {index + 1}. {label}
-            </span>
-            {index < CREATE_STEPS.length - 1 ? <ChevronRight className="size-3 text-muted-foreground" /> : null}
-          </React.Fragment>
-        ))}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {CREATE_STEPS.map((label, index) => {
+          const done = index < state.step;
+          const current = index === state.step;
+          return (
+            <React.Fragment key={label}>
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium text-xs",
+                  done && "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+                  current && "border-primary/40 bg-primary/10 text-primary dark:text-blue-300",
+                  !done && !current && "border-transparent text-muted-foreground",
+                )}
+              >
+                {done ? <Check className="size-3" /> : null}
+                {index + 1}. {label}
+              </span>
+              {index < CREATE_STEPS.length - 1 ? <ChevronRight className="size-3 text-muted-foreground" /> : null}
+            </React.Fragment>
+          );
+        })}
         {draftId ? <Badge variant="outline">草稿 {draftId}</Badge> : null}
       </div>
 

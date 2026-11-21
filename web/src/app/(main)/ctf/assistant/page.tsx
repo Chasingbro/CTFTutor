@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { useRouter, useSearchParams } from "next/navigation";
 
-import { Loader2, Plus } from "lucide-react";
+import { Loader2, Plus, Sparkles } from "lucide-react";
 
 import { emptyChallengeDraftInput } from "@/components/ctf/challenge-create-state";
 import { DraftAssistant } from "@/components/ctf/draft-assistant";
@@ -95,8 +95,9 @@ function ChallengeAssistantRoute() {
           <DraftAssistant key={draftId} draftId={draftId} onDraftChange={setDraft} onBusyChange={setAssistantBusy} />
         ) : (
           <Card>
-            <CardContent className="flex h-full min-h-48 items-center justify-center p-6 text-muted-foreground text-sm">
-              点击“新对话”，描述题目或粘贴截图。
+            <CardContent className="flex h-full min-h-48 flex-col items-center justify-center gap-2 p-6 text-muted-foreground text-sm">
+              <Sparkles className="size-6 opacity-50" />
+              <p>点击「新对话」，描述题目或粘贴截图。</p>
             </CardContent>
           </Card>
         )}

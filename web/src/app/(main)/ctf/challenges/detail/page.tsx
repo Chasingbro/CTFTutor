@@ -26,6 +26,7 @@ import {
 import { KnowledgeGraph } from "@/components/ctf/kb-graph";
 import { KnowledgeSteps } from "@/components/ctf/kb-steps";
 import { TaskExecutionPanel } from "@/components/ctf/task-execution-panel";
+import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,6 +36,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
+import { statusMeta } from "@/lib/status";
 import type {
   CtfChallengeAggregate,
   CtfChallengeCard,
@@ -355,15 +357,20 @@ function CtfChallengeDetailContent({
   return (
     <div className="flex flex-col gap-6 p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-semibold text-2xl">{task.name || task.description}</h1>
           <p className="mt-1 text-muted-foreground text-sm">{task.goal}</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {agg.mode} · {challenge.category || "未分类"}
-            {challenge.hint_mode ? ` · ${challenge.hint_mode}` : ""} · 验证：
-            {verifyMode === "auto" ? "自动" : "人工"} · {task.status}
-            {dispatched ? ` · 已派发于 ${challenge.dispatched_at}` : " · 未派发"}
-          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <StatusBadge domain="mode" value={agg.mode} />
+            <Badge variant="outline">{challenge.category || "未分类"}</Badge>
+            {challenge.difficulty ? <StatusBadge domain="difficulty" value={challenge.difficulty} /> : null}
+            <StatusBadge domain="task" value={task.status} dot />
+            <span className="text-muted-foreground text-xs">
+              验证：{verifyMode === "auto" ? "自动" : "人工"}
+              {challenge.hint_mode ? ` · ${challenge.hint_mode}` : ""}
+              {dispatched ? ` · 已派发于 ${challenge.dispatched_at}` : " · 未派发"}
+            </span>
+          </div>
         </div>
         <Button variant="outline" asChild>
           <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}>打开任务视图</Link>
@@ -385,10 +392,10 @@ function CtfChallengeDetailContent({
       ) : null}
 
       {notice ? (
-        <div className="rounded-md border border-sky-400/40 bg-sky-400/10 px-4 py-3 text-sm">{notice}</div>
+        <div className="rounded-md border border-primary/30 bg-primary/10 px-4 py-3 text-sm">{notice}</div>
       ) : null}
       {kbNotice ? (
-        <div className="rounded-md border border-sky-400/40 bg-sky-400/10 px-4 py-3 text-sm">{kbNotice}</div>
+        <div className="rounded-md border border-primary/30 bg-primary/10 px-4 py-3 text-sm">{kbNotice}</div>
       ) : null}
 
       <Tabs value={tab} onValueChange={setTab}>
@@ -481,7 +488,7 @@ function CtfChallengeDetailContent({
               </CardHeader>
               <CardContent className="flex flex-col gap-2">
                 {flagCheckpoint ? (
-                  <div className="rounded-md border border-dashed px-3 py-2">
+                  <div className="rounded-md border border-dashed bg-muted/30 px-3 py-2">
                     <Label htmlFor="dt-flag" className="text-sm">
                       提交 flag（人工验证）
                     </Label>
@@ -1037,7 +1044,7 @@ function ChallengeSettingsPanel({
                 <SelectContent>
                   {DIFFICULTIES.map((d) => (
                     <SelectItem key={d} value={d}>
-                      {d}
+                      {statusMeta("difficulty", d).label}
                     </SelectItem>
                   ))}
                 </SelectContent>

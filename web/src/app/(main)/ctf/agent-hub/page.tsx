@@ -6,7 +6,7 @@ import { AgentHubPanel } from "@/components/ctf/agent-hub/agent-hub-panel";
 export default function AgentHubPage() {
   return (
     <div className="h-[calc(100vh-6rem)] min-h-[540px]">
-      <AgentHubPanel />
+      <AgentHubPanel standalone />
     </div>
   );
 }
