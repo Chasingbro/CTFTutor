@@ -33,6 +33,7 @@
 | hint ladder 闸门 | `server/hint_gate.go` | 跳级 / 预算耗尽 / L4 未确认均回 409 |
 | dry-run | `agent/dryrun.go` + `agent/worker.go` | `mode='coach'` 时执行类工具转模拟，读类与写图类照常 |
 | 教练 agent | `db/db.go` 种子 + `agent/promptcatalog.go` | role=`coach`，只绑 `add_hint` / `graph_overview` |
+| CTF 运行纪律与反向证伪 | `agent/critic.go`、`agent/worker.go` | 仅内置 worker / solve 模式；3 次连续失败触发一次提醒；设置键 `ctf_critic_enabled` 默认开，单次运行最多 2 次 |
 | 知识节点与复习 | `db/kb.go`、`db/kb_seed.go`、`server/review_api.go` | 40 个内置节点、17 条前置边 |
 | 知识包管线 | `server/kb_extract.go`、`server/kb_api.go`、`server/kb_export.go`、`scripts/kb_metrics.mjs` | 轨迹→提取→审阅发布→Obsidian/HTML 导出；指标门槛见计划书 §14.2；本机发布记录见历史快照 |
 | writeup / 复盘 | `report/ctf.go` | 复盘严格一页四格 |

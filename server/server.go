@@ -274,6 +274,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 			return t, true
 		}
+		// Wire the CTF run-discipline critic toggle (default ON: 连续 3 次执行失败
+		// 注入一次反向证伪提醒，单次 run 最多 2 次)。
+		agent.CriticEnabled = func() bool { return m.pg.GetBool("ctf_critic_enabled", true) }
 		// Wire DB-stored wrap-up (settlement) prompts. Empty column → built-in default.
 		agent.WrapupOverride = func(key string) (string, bool) {
 			a, err := m.pg.GetAgentByKey(key)
