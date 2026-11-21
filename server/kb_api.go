@@ -2,10 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Chasingbro/ctftutor/db"
 )
@@ -53,10 +55,12 @@ type kbNodePatch struct {
 }
 
 type kbPatchReq struct {
-	Title   string        `json:"title"`
-	Summary string        `json:"summary"`
-	Steps   []kbStepPatch `json:"steps"`
-	Node    *kbNodePatch  `json:"node"`
+	Title             string           `json:"title"`
+	Summary           string           `json:"summary"`
+	Report            *json.RawMessage `json:"report"`
+	Steps             []kbStepPatch    `json:"steps"`
+	Node              *kbNodePatch     `json:"node"`
+	ExpectedUpdatedAt *string          `json:"expected_updated_at"`
 }
 
 type kbGraphNode struct {
@@ -532,12 +536,16 @@ func (s *Server) patchKBPack(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var steps []db.KBStepInput
-	if req.Steps != nil {
-		detail, err := s.m.pg.GetKBPackDetail(pack.ID)
+	var detail *db.KBPackDetail
+	if req.Steps != nil || req.Report != nil {
+		d, err := s.m.pg.GetKBPackDetail(pack.ID)
 		if err != nil {
 			writeErr(w, 500, "读取知识包失败: "+err.Error())
 			return
 		}
+		detail = d
+	}
+	if req.Steps != nil {
 		oldByNo := make(map[int]db.KBStep, len(detail.Steps))
 		for _, s := range detail.Steps {
 			oldByNo[s.StepNo] = s
@@ -551,7 +559,43 @@ func (s *Server) patchKBPack(w http.ResponseWriter, r *http.Request) {
 			steps = append(steps, kbStepInputFromPatch(st, old))
 		}
 	}
-	if err := s.m.pg.UpdateKBPackContent(pack.ID, req.Title, req.Summary, steps); err != nil {
+	// 报告编辑只对 v2+ 知识包开放；v1 模板没有 writeup 字段可写。
+	if req.Report != nil {
+		if !kbWriteupGateRequired(pack.PromptVersion) {
+			writeErr(w, 409, "该知识包为 v1 模板，不支持整篇报告编辑")
+			return
+		}
+		stepCount := len(detail.Steps)
+		if steps != nil {
+			stepCount = len(steps)
+		}
+		if issues := db.ValidateKBPackReport(db.ParseKBPackReport(*req.Report), stepCount); len(issues) > 0 {
+			writeJSON(w, 422, map[string]any{"error": "报告校验未通过", "issues": issues})
+			return
+		}
+	}
+	patch := db.KBPackContentPatch{Steps: steps, Report: req.Report}
+	// 空 title/summary 表示本次不改（010 的合并语义）。
+	if req.Title != "" {
+		patch.Title = &req.Title
+	}
+	if req.Summary != "" {
+		patch.Summary = &req.Summary
+	}
+	if req.ExpectedUpdatedAt != nil {
+		expected, err := time.Parse(time.RFC3339, strings.TrimSpace(*req.ExpectedUpdatedAt))
+		if err != nil {
+			writeErr(w, 400, "expected_updated_at 必须是 RFC3339 时间")
+			return
+		}
+		patch.ExpectedUpdatedAt = &expected
+	}
+	updatedAt, err := s.m.pg.UpdateKBPackContentV2(pack.ID, patch)
+	if errors.Is(err, db.ErrKBPackConflict) {
+		writeErr(w, 409, "知识包已被其他人修改，请刷新后重试")
+		return
+	}
+	if err != nil {
 		writeErr(w, 409, err.Error())
 		return
 	}
@@ -561,7 +605,7 @@ func (s *Server) patchKBPack(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "updated_at": updatedAt.Format(time.RFC3339Nano)})
 }
 
 // ── 学生端读取 ────────────────────────────────────────────────
