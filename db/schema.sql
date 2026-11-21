@@ -337,6 +337,10 @@ CREATE INDEX IF NOT EXISTS idx_act_result_usage ON activity(exploration_id)
     INCLUDE (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
     WHERE kind='result';
 CREATE INDEX IF NOT EXISTS idx_act_latest ON activity(exploration_id, created_at DESC);
+-- 外部 CLI 轨迹投影的幂等键：同一 exploration 下同一 (session,turn,event) 只落一行。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_act_cli_bridge
+    ON activity(exploration_id, tool_use_id)
+    WHERE tool_use_id IS NOT NULL AND tool_use_id LIKE 'cli:%';
 
 -- main_sessions records the resettable main-agent conversation segments of a task.
 -- Segment 0 (the original session) is implicit and never stored; this table holds

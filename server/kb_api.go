@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -157,6 +158,11 @@ func (s *Server) generateKBPack(w http.ResponseWriter, r *http.Request) {
 	if len(missing) > 0 {
 		writeJSON(w, 409, map[string]any{"error": "checkpoint 未全部通过，不能提取知识包", "missing": missing})
 		return
+	}
+	if n, berr := s.m.pg.ImportCLITurnsToActivity(r.Context(), task.ExpID, req.TaskID); berr != nil {
+		log.Printf("[kb] 任务 %d 外部 CLI 轨迹导入失败: %v", req.TaskID, berr)
+	} else if n > 0 {
+		log.Printf("[kb] 任务 %d 导入外部 CLI 工具调用 %d 条", req.TaskID, n)
 	}
 	actN, err := s.m.pg.CountActivities(task.ExpID)
 	if err != nil {
