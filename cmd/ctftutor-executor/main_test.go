@@ -45,6 +45,13 @@ func writePolicy(t *testing.T, mutate func(map[string]any)) string {
 	return path
 }
 
+func TestServeFailsClosedWithoutFixtureOptIn(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"serve"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "fixture-only") {
+		t.Fatalf("unguarded serve: %d %s", code, errOut.String())
+	}
+}
+
 func TestCheckAcceptsValidPolicy(t *testing.T) {
 	path := writePolicy(t, nil)
 	var out, errOut bytes.Buffer
@@ -92,8 +99,8 @@ func TestUsageAndUnknownCommand(t *testing.T) {
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"serve"}, &out, &errOut); code != 2 {
-		t.Fatalf("未实现命令 exit = %d, want 2", code)
+	if code := run([]string{"not-a-command"}, &out, &errOut); code != 2 {
+		t.Fatalf("未知命令 exit = %d, want 2", code)
 	}
 	if !strings.Contains(errOut.String(), "未知命令") {
 		t.Fatalf("stderr = %s", errOut.String())

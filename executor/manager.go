@@ -271,6 +271,9 @@ func (m *Manager) PolicyDigest() string { return m.policy.Digest() }
 // Prepare 校验登记标识并创建实例，成功后才进入 starting。所有拒绝路径都是
 // blocked 且零 spawn。
 func (m *Manager) Prepare(ctx context.Context, req Request) (Instance, error) {
+	if err := ctx.Err(); err != nil {
+		return Instance{}, err
+	}
 	if strings.TrimSpace(req.RunID) == "" {
 		return Instance{}, fmt.Errorf("%w: 缺少运行标识", ErrRequestRejected)
 	}
@@ -331,6 +334,9 @@ func (m *Manager) Prepare(ctx context.Context, req Request) (Instance, error) {
 
 // Start 只在 starting 上执行一次；已在 running 时返回同一份能力，不重复启动。
 func (m *Manager) Start(ctx context.Context, runID string) (Grant, error) {
+	if err := ctx.Err(); err != nil {
+		return Grant{}, err
+	}
 	inst, err := m.get(runID)
 	if err != nil {
 		return Grant{}, err
@@ -392,6 +398,7 @@ func (m *Manager) Stop(ctx context.Context, runID string) (Instance, error) {
 	cancel()
 	if err != nil {
 		inst.view.Reason = "停止失败: " + err.Error()
+		_ = m.setState(inst, StateCleanupFailed)
 		return inst.view, fmt.Errorf("%w: %w", ErrBackendFailed, err)
 	}
 	return inst.view, nil
