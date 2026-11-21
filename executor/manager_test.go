@@ -330,8 +330,8 @@ func TestUnknownInstanceCannotOperateOtherRuns(t *testing.T) {
 	}
 }
 
-// TestTimeoutLeavesInstanceStopping 覆盖 brief 场景 3 的超时分支：不得假装 closed。
-func TestTimeoutLeavesInstanceStopping(t *testing.T) {
+// 停止超时无法证明环境已停止，必须熔断后端且不得假装 closed。
+func TestTimeoutFusesBackend(t *testing.T) {
 	fake := &fakeBackend{stopHang: true}
 	m, _ := newTestManager(t, map[string]Backend{BackendContainer: fake}, WithCallTimeout(30*time.Millisecond))
 	if _, err := m.Prepare(context.Background(), testRequest(nil)); err != nil {
@@ -348,11 +348,11 @@ func TestTimeoutLeavesInstanceStopping(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want DeadlineExceeded", err)
 	}
-	if inst.State != StateStopping {
-		t.Fatalf("超时后 state = %s, want %s", inst.State, StateStopping)
+	if inst.State != StateCleanupFailed {
+		t.Fatalf("超时后 state = %s, want %s", inst.State, StateCleanupFailed)
 	}
 	status, err := m.Status(context.Background(), "run-1")
-	if err != nil || status.State != StateStopping {
+	if err != nil || status.State != StateCleanupFailed {
 		t.Fatalf("查询状态 = %+v err=%v", status, err)
 	}
 }

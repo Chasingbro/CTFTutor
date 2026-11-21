@@ -23,6 +23,7 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `用法:
   ctftutor-executor check -policy <策略文件>
   ctftutor-executor version
+  ctftutor-executor serve -fixture-only -policy <策略> -platform <固定地址> -device-token-file <设备凭据> -ledger <账本> -fixture-script <脚本>
 
 check 校验版本化策略并把摘要提供给账本；后端不可用会被明确列出。
 `)
@@ -34,6 +35,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case "serve":
+		return runServe(args[1:], stdout, stderr)
 	case "check":
 		return runCheck(args[1:], stdout, stderr)
 	case "version":
