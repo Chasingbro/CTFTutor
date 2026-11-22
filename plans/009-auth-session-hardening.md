@@ -481,6 +481,20 @@ Stop and report back (do not improvise) if:
 - No UI changes; no browser or image build verification. Resume with a fresh private `_test` DB,
   require zero DB skips, drop only that DB afterward. Status remains BLOCKED, not accepted.
 
+### Database verification follow-up (2026-11-22)
+
+- Verified implementation commit `fbee2ca` without source changes, using a dedicated `postgres:16-alpine`
+  container, random loopback port and tmpfs database `artex_test_75fef2714999` via `CTF_PG_DSN`.
+  Existing application and database containers were not used or restarted.
+- Repeated the exact targeted command above twice against this private database:
+  each run produced top-level **21 PASS / 0 FAIL / 0 SKIP**, including subtests
+  **108 PASS / 0 FAIL / 0 SKIP**, exit 0. The second run verifies repeat execution.
+- `go build ./...` and `go vet ./...` both exit 0 again.
+- Dedicated container and tmpfs database removed; container lookup empty, working tree clean afterward.
+- Supersedes the earlier BLOCKED outcome: status **done**, pending user acceptance; no merge or push.
+- Full server suite, old-baseline DB RED, browser and application image checks were not run;
+  targeted DB GREEN does not establish old-baseline RED or deployment acceptance.
+
 ## Maintenance notes
 
 - Token revocation on password change (bumping a `token_epoch` in the claims) was
