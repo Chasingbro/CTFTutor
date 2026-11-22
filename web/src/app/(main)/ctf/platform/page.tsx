@@ -199,7 +199,15 @@ export default function PlatformPage() {
   }
 
   return (
-    <div className="flex flex-col gap-4 p-4">
+    <div className="flex flex-col gap-6 p-6">
+      <header>
+        <h1 className="flex items-center gap-2 font-semibold text-2xl">
+          <Plug className="size-6" /> 平台接入
+        </h1>
+        <p className="mt-1 text-muted-foreground text-sm">
+          接入外部 CTF 平台：适配器工作台、VPN 通道、平台账号与入站 MCP 授权。
+        </p>
+      </header>
       <AdapterSection />
       <VPNSection />
 
@@ -383,8 +391,8 @@ export default function PlatformPage() {
           </Button>
         </div>
         {newToken ? (
-          <div className="flex items-center gap-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs">
-            <Check className="size-4 text-amber-600" />
+          <div className="flex items-center gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+            <Check className="size-4 text-amber-600 dark:text-amber-400" />
             <code className="font-mono">{newToken}</code>
             <Button
               size="sm"

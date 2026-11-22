@@ -109,6 +109,19 @@ const delivery: Record<string, StatusMeta> = {
   skipped: { label: "已跳过", tone: "neutral" },
 };
 
+// CTF 题目难度。与上游 DIFFICULTY_RANK (easy < medium < hard) 对齐。
+const difficulty: Record<string, StatusMeta> = {
+  easy: { label: "简单", tone: "green" },
+  medium: { label: "中等", tone: "amber" },
+  hard: { label: "困难", tone: "red" },
+};
+
+// CTF 任务模式：solve = AI 解题演示，coach = 人类选手受指导解题。
+const mode: Record<string, StatusMeta> = {
+  solve: { label: "AI 解题", tone: "blue" },
+  coach: { label: "指导", tone: "violet" },
+};
+
 const maps = {
   intent,
   task,
@@ -119,6 +132,8 @@ const maps = {
   audit,
   node,
   delivery,
+  difficulty,
+  mode,
 } as const;
 
 export type StatusDomain = keyof typeof maps;

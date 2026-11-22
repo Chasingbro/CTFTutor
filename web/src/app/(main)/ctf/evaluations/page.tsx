@@ -154,7 +154,7 @@ export default function EvaluationsPage() {
     }
     // 固定评测拒绝 Windows 连接（计划 U5/U6）：无人值守批次只跑容器/前端接入。
     if (windowsSelected) {
-      toast.error("固定评测仅支持容器/前端接入，不能选择 Windows 连接");
+      toast.error("评测中心仅支持容器/前端接入，不能选择 Windows 连接");
       return;
     }
     setBusy("create");
@@ -198,7 +198,7 @@ export default function EvaluationsPage() {
     <div className="flex flex-col gap-6 p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-semibold text-2xl">固定评测</h1>
+          <h1 className="font-semibold text-2xl">评测中心</h1>
           <p className="mt-1 text-muted-foreground text-sm">
             无人值守只跑已授权的本地题集；每次尝试独立建题，解出只认确定性探针。
           </p>
@@ -248,7 +248,7 @@ export default function EvaluationsPage() {
             </Select>
             {windowsSelected ? (
               <span className="text-destructive text-xs">
-                固定评测仅支持容器/前端接入，不能选择 Windows 连接「{windowsSelected.label}」。
+                评测中心仅支持容器/前端接入，不能选择 Windows 连接「{windowsSelected.label}」。
               </span>
             ) : null}
           </div>
@@ -302,8 +302,8 @@ export default function EvaluationsPage() {
           {batches.map((b) => (
             <div
               key={b.id}
-              className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 ${
-                selected === b.id ? "border-primary" : ""
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 transition-colors ${
+                selected === b.id ? "border-primary bg-primary/5" : "hover:bg-accent/50"
               }`}
             >
               <button type="button" className="min-w-0 text-left" onClick={() => setSelected(b.id)}>

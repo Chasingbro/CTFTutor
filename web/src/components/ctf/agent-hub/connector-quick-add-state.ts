@@ -259,10 +259,10 @@ export interface ExecutionBadge {
 
 export function executionBadge(conn: { execution_location?: string }): ExecutionBadge {
   if (isWindowsConnection(conn)) {
-    return { text: "Windows 宿主执行", className: "border-amber-600 text-amber-700 dark:text-amber-500" };
+    return { text: "Windows 宿主执行", className: "border-amber-500/60 text-amber-700 dark:text-amber-400" };
   }
   if (conn.execution_location === "container") {
-    return { text: "Docker 容器（隔离）", className: "border-emerald-600 text-emerald-700 dark:text-emerald-500" };
+    return { text: "Docker 容器（隔离）", className: "border-emerald-500/60 text-emerald-700 dark:text-emerald-400" };
   }
   if (conn.execution_location === "linux_vm") {
     return { text: "临时 Linux VM（隔离）", className: "border-sky-600 text-sky-700 dark:text-sky-500" };

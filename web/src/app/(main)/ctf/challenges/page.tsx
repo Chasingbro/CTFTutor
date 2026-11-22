@@ -11,12 +11,14 @@ import { DeleteTaskDialog } from "@/components/delete-task-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SortableHead } from "@/components/ui/sortable-head";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
+import { statusMeta } from "@/lib/status";
 import type { DeleteTaskOptions, Task, TaskStatus } from "@/lib/types";
 import { useAgentHubStore } from "@/stores/agent-hub/agent-hub-store";
 
@@ -164,7 +166,7 @@ export default function CtfChallengesPage() {
             <Bot /> Agent 平台
           </Button>
           <Button asChild variant="outline">
-            <Link href="/ctf/evaluations">固定评测</Link>
+            <Link href="/ctf/evaluations">评测中心</Link>
           </Button>
           <ImportChallengesDialog onImported={() => void load()} />
           <Button asChild>
@@ -226,7 +228,7 @@ export default function CtfChallengesPage() {
             <SelectItem value={ALL}>全部难度</SelectItem>
             {DIFFICULTIES.map((difficulty) => (
               <SelectItem key={difficulty} value={difficulty}>
-                {difficulty}
+                {statusMeta("difficulty", difficulty).label}
               </SelectItem>
             ))}
             <SelectItem value={NONE}>未设置</SelectItem>
@@ -349,15 +351,25 @@ export default function CtfChallengesPage() {
               ) : null}
               {!loading && tasks.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="py-10 text-center text-muted-foreground text-sm">
-                    还没有 CTF 题目。点右上角「新建题目」或「批量导入」开始。
+                  <TableCell colSpan={8} className="py-8">
+                    <Empty className="border-none">
+                      <EmptyHeader>
+                        <EmptyTitle>还没有 CTF 题目</EmptyTitle>
+                        <EmptyDescription>点右上角「新建题目」或「批量导入」开始。</EmptyDescription>
+                      </EmptyHeader>
+                    </Empty>
                   </TableCell>
                 </TableRow>
               ) : null}
               {!loading && tasks.length > 0 && sorted.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="py-10 text-center text-muted-foreground text-sm">
-                    没有符合筛选条件的题目。
+                  <TableCell colSpan={8} className="py-8">
+                    <Empty className="border-none">
+                      <EmptyHeader>
+                        <EmptyTitle>没有符合筛选条件的题目</EmptyTitle>
+                        <EmptyDescription>调整搜索词或清除筛选后重试。</EmptyDescription>
+                      </EmptyHeader>
+                    </Empty>
                   </TableCell>
                 </TableRow>
               ) : null}
@@ -375,12 +387,20 @@ export default function CtfChallengesPage() {
                     ) : null}
                   </TableCell>
                   <TableCell>{task.challenge_category || <span className="text-muted-foreground">—</span>}</TableCell>
-                  <TableCell>{task.challenge_difficulty || <span className="text-muted-foreground">—</span>}</TableCell>
                   <TableCell>
-                    {MODE_LABELS[task.mode ?? "solve"] ?? task.mode}
-                    {task.mode === "coach" && task.challenge_hint_mode ? (
-                      <span className="text-muted-foreground text-xs"> · {task.challenge_hint_mode}</span>
-                    ) : null}
+                    {task.challenge_difficulty ? (
+                      <StatusBadge domain="difficulty" value={task.challenge_difficulty} />
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <span className="inline-flex items-center gap-1.5">
+                      <StatusBadge domain="mode" value={task.mode ?? "solve"} />
+                      {task.mode === "coach" && task.challenge_hint_mode ? (
+                        <span className="text-muted-foreground text-xs">{task.challenge_hint_mode}</span>
+                      ) : null}
+                    </span>
                   </TableCell>
                   <TableCell>
                     <StatusBadge domain="task" value={task.status} dot />
@@ -389,7 +409,7 @@ export default function CtfChallengesPage() {
                     {task.challenge_dispatched_at ? (
                       formatTime(task.challenge_dispatched_at)
                     ) : (
-                      <span className="text-amber-600 text-xs">未派发</span>
+                      <span className="text-amber-600 dark:text-amber-400 text-xs">未派发</span>
                     )}
                   </TableCell>
                   <TableCell>{formatTime(task.created_at)}</TableCell>

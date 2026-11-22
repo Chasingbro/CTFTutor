@@ -426,7 +426,9 @@ export function ChallengePlatformSource({
               </Button>
             </div>
             {aiTruncated ? (
-              <p className="text-amber-600 text-xs">题库超过 500 题已截断，建议把范围说得更具体。</p>
+              <p className="text-amber-600 dark:text-amber-400 text-xs">
+                题库超过 500 题已截断，建议把范围说得更具体。
+              </p>
             ) : null}
             {aiItems.length > 0 ? (
               <div className="flex flex-col gap-1">

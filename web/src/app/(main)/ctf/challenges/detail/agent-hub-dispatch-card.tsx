@@ -158,7 +158,7 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
                     {s.kind === "cli" ? "CLI · " : ""}
                     {sessionStatusText(s.status)}
                   </Badge>
-                  {s.flag_matched ? <Badge className="bg-green-600 text-xs">✓ flag</Badge> : null}
+                  {s.flag_matched ? <Badge className="bg-emerald-600 text-xs">✓ flag</Badge> : null}
                   <Button
                     size="sm"
                     variant="ghost"
@@ -203,7 +203,7 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
               </Badge>
             ) : null}
             {selected && isWindowsConnection(selected) ? (
-              <div className="rounded-md border border-amber-600/40 bg-amber-600/10 px-3 py-2 text-xs">
+              <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
                 <div className="flex items-center gap-1 font-medium">
                   <ShieldAlert className="size-3.5" /> 受信任 Windows 宿主执行，非容器沙箱
                 </div>
@@ -212,7 +212,7 @@ export function AgentHubDispatchCard({ taskId, visible }: AgentHubDispatchCardPr
                 </div>
               </div>
             ) : null}
-            {gateReason ? <span className="text-amber-700 text-xs dark:text-amber-500">{gateReason}</span> : null}
+            {gateReason ? <span className="text-amber-700 text-xs dark:text-amber-400">{gateReason}</span> : null}
             {connections.length === 0 ? (
               <span className="text-destructive text-xs">没有可用连接；请先到「Agent 平台」添加并探活。</span>
             ) : null}

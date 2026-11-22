@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { useRouter } from "next/navigation";
 
-import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 
 import {
   applyDefaultConnection,
@@ -29,6 +29,7 @@ import type {
   ChallengeDraftInput,
   ChallengeDraftPreview,
 } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 interface ConnectionRow {
   id: number;
@@ -367,25 +368,31 @@ export function ChallengeCreateWizard({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-1 text-xs">
-        {CREATE_STEPS.map((label, index) => (
-          <React.Fragment key={label}>
-            <span
-              className={
-                index === state.step
-                  ? "rounded bg-primary px-2 py-0.5 text-primary-foreground"
-                  : "rounded px-2 py-0.5 text-muted-foreground"
-              }
-            >
-              {index + 1}. {label}
-            </span>
-            {index < CREATE_STEPS.length - 1 ? <ChevronRight className="size-3 text-muted-foreground" /> : null}
-          </React.Fragment>
-        ))}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {CREATE_STEPS.map((label, index) => {
+          const done = index < state.step;
+          const current = index === state.step;
+          return (
+            <React.Fragment key={label}>
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium text-xs",
+                  done && "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+                  current && "border-primary/40 bg-primary/10 text-primary dark:text-blue-300",
+                  !done && !current && "border-transparent text-muted-foreground",
+                )}
+              >
+                {done ? <Check className="size-3" /> : null}
+                {index + 1}. {label}
+              </span>
+              {index < CREATE_STEPS.length - 1 ? <ChevronRight className="size-3 text-muted-foreground" /> : null}
+            </React.Fragment>
+          );
+        })}
         {draftId ? <Badge variant="outline">草稿 {draftId}</Badge> : null}
       </div>
 
-      {notice ? <p className="text-amber-600 text-sm">{notice}</p> : null}
+      {notice ? <p className="text-amber-600 dark:text-amber-400 text-sm">{notice}</p> : null}
       {error ? <p className="text-destructive text-sm">{error}</p> : null}
 
       {/* 第一步：三个来源页签。平台面板常驻不卸载，避免切换页签丢掉账号/分页/搜索。 */}
@@ -403,7 +410,7 @@ export function ChallengeCreateWizard({
             <div className="flex items-center justify-between gap-2">
               <p className="text-muted-foreground text-sm">手动填写：直接用下方表单，保存时会创建草稿。</p>
               <Button disabled={blocked || stepLocked} onClick={() => void openAssistant()} size="sm" variant="outline">
-                打开填题助手
+                打开建题助手
               </Button>
             </div>
           </TabsContent>
@@ -474,7 +481,7 @@ export function ChallengeCreateWizard({
         <div className="flex flex-col gap-2 text-sm">
           {!previewReady ? (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-amber-600">表单已修改，预览作废，需重新预览后才能继续。</span>
+              <span className="text-amber-600 dark:text-amber-400">表单已修改，预览作废，需重新预览后才能继续。</span>
               <Button size="sm" disabled={blocked} onClick={() => void refreshPreview()}>
                 {busy === "preview" ? <Loader2 className="size-4 animate-spin" /> : null} 重新预览
               </Button>
@@ -499,10 +506,10 @@ export function ChallengeCreateWizard({
                   </AlertDescription>
                 </Alert>
               ) : (
-                <p className="text-emerald-600">无阻塞项，可以保存建题。</p>
+                <p className="text-emerald-600 dark:text-emerald-400">无阻塞项，可以保存建题。</p>
               )}
               {warningIssues.length > 0 ? (
-                <div className="rounded border border-amber-500/40 p-2 text-amber-700 text-xs">
+                <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-amber-700 dark:text-amber-300 text-xs">
                   {warningIssues.map((issue) => (
                     <p key={`${issue.field}-${issue.code}`}>
                       {issue.field}：{issue.message}
@@ -539,7 +546,7 @@ export function ChallengeCreateWizard({
           所以指派失败时只会重试指派，不会再走一遍建题。 */}
       {state.step === 3 ? (
         <div className="flex flex-col gap-2 text-sm">
-          <p className="text-emerald-600">已保存题目 #{savedTaskId}</p>
+          <p className="text-emerald-600 dark:text-emerald-400">已保存题目 #{savedTaskId}</p>
           {state.dispatchError ? (
             <p className="text-destructive">
               题目已保存 #{savedTaskId}，仅重试指派：{state.dispatchError}

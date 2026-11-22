@@ -82,12 +82,12 @@ function StepReviewItem({
         <span className="text-muted-foreground mr-2 font-mono text-xs">#{step.step_no}</span>
         <span className="font-medium">{step.title}</span>
         {step.is_key_step ? (
-          <Badge variant="outline" className="ml-2 px-1.5 py-0 text-[10px]">
+          <Badge variant="outline" className="ml-2 px-1.5 py-0 text-xs">
             关键
           </Badge>
         ) : null}
         {step.folded ? (
-          <Badge variant="outline" className="ml-1 px-1.5 py-0 text-[10px] text-muted-foreground">
+          <Badge variant="outline" className="ml-1 px-1.5 py-0 text-xs text-muted-foreground">
             折叠
           </Badge>
         ) : null}
@@ -132,14 +132,12 @@ function StepReviewItem({
         {step.command ? (
           <div>
             <p className="text-muted-foreground">命令 / 请求：</p>
-            <pre className="overflow-x-auto rounded bg-muted/40 p-2 font-mono text-[11px]">{step.command}</pre>
+            <pre className="overflow-x-auto rounded bg-muted/40 p-2 font-mono text-xs">{step.command}</pre>
           </div>
         ) : null}
         {findings.map((f, i) => (
           <div key={i} className="rounded border px-2 py-1">
-            {f.line ? (
-              <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px]">{f.line}</pre>
-            ) : null}
+            {f.line ? <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs">{f.line}</pre> : null}
             {editable ? (
               <div className="grid gap-1">
                 <Label className="text-muted-foreground text-xs">日志解读</Label>
@@ -155,9 +153,7 @@ function StepReviewItem({
             <summary className="cursor-pointer text-muted-foreground">
               完整日志{step.log_truncated ? "（已截断）" : ""}
             </summary>
-            <pre className="mt-1 max-h-60 overflow-auto rounded bg-muted/40 p-2 font-mono text-[11px]">
-              {step.log_full}
-            </pre>
+            <pre className="mt-1 max-h-60 overflow-auto rounded bg-muted/40 p-2 font-mono text-xs">{step.log_full}</pre>
           </details>
         ) : null}
         {!editable && step.decision ? (
@@ -174,11 +170,7 @@ function StepReviewItem({
         ) : null}
         {editable ? (
           <label className="flex items-center gap-2 pt-1 text-xs">
-            <input
-              type="checkbox"
-              checked={step.folded}
-              onChange={(e) => onChange({ folded: e.target.checked })}
-            />
+            <input type="checkbox" checked={step.folded} onChange={(e) => onChange({ folded: e.target.checked })} />
             折叠此步（学员需手动展开）
           </label>
         ) : null}
@@ -349,7 +341,7 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
         </div>
       ) : null}
       {notice ? (
-        <div className="rounded-md border border-emerald-400/40 bg-emerald-400/10 px-4 py-3 text-sm">{notice}</div>
+        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm">{notice}</div>
       ) : null}
       {error ? (
         <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-destructive text-sm">
@@ -382,11 +374,7 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
       </header>
 
       {canEditContent ? (
-        <KBReportEditor
-          key={`${pack.id}-${pack.updated_at}`}
-          value={report ?? EMPTY_REPORT}
-          onChange={setReport}
-        />
+        <KBReportEditor key={`${pack.id}-${pack.updated_at}`} value={report ?? EMPTY_REPORT} onChange={setReport} />
       ) : writeup && pack.report ? (
         <ReportOverview report={pack.report} />
       ) : null}
@@ -394,9 +382,7 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-base">标题与摘要</CardTitle>
-          <CardDescription>
-            摘要会出现在题库和知识包列表里；保存会同时提交报告与步骤编辑，不改变状态。
-          </CardDescription>
+          <CardDescription>摘要会出现在题库和知识包列表里；保存会同时提交报告与步骤编辑，不改变状态。</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <div className="grid gap-1.5">
@@ -481,13 +467,10 @@ function CtfKnowledgeReviewContent({ packId }: { packId: string }) {
                     {n.name}
                   </Link>
                   <span className="text-muted-foreground font-mono text-xs">{n.id}</span>
-                  <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                  <Badge variant="outline" className="px-1.5 py-0 text-xs">
                     {meta.label}
                   </Badge>
-                  <Badge
-                    variant={pn?.role === "introduced" ? "default" : "secondary"}
-                    className="px-1.5 py-0 text-[10px]"
-                  >
+                  <Badge variant={pn?.role === "introduced" ? "default" : "secondary"} className="px-1.5 py-0 text-xs">
                     {pn?.role === "introduced" ? "本题引入" : "复用"}
                   </Badge>
                 </div>

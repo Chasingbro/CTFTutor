@@ -48,8 +48,8 @@ const STEP_TITLES: Record<QuickAddStep, string> = {
 
 const STAGE_CLASS: Record<string, string> = {
   discovered: "border-muted-foreground/40 text-muted-foreground",
-  config_checked: "border-amber-600 text-amber-700 dark:text-amber-500",
-  verified: "border-green-600 text-green-600",
+  config_checked: "border-amber-500/60 text-amber-700 dark:text-amber-400",
+  verified: "border-emerald-500/60 text-emerald-700 dark:text-emerald-400",
   stale: "border-destructive/60 text-destructive",
 };
 
@@ -175,7 +175,7 @@ export function ConnectorQuickAdd({ open, onOpenChange, connections, onAdded }: 
         </DialogHeader>
 
         {!backendAvailable ? (
-          <div className="rounded-md border border-amber-600/40 bg-amber-600/10 px-3 py-2 text-amber-800 text-xs dark:text-amber-500">
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-300 text-xs dark:text-amber-400">
             后端未启用：Windows 连接器接口暂不可用。仍可用「添加连接」的手动表单接入容器内 CLI 或 HTTP 平台。
           </div>
         ) : null}
@@ -233,7 +233,11 @@ export function ConnectorQuickAdd({ open, onOpenChange, connections, onAdded }: 
                   </div>
                   <Badge
                     variant="outline"
-                    className={c.status === "active" ? "border-green-600 text-green-600" : "text-muted-foreground"}
+                    className={
+                      c.status === "active"
+                        ? "border-emerald-500/60 text-emerald-700 dark:text-emerald-400"
+                        : "text-muted-foreground"
+                    }
                   >
                     {c.status === "active" ? "已配对" : "已撤销"}
                   </Badge>
@@ -302,7 +306,7 @@ export function ConnectorQuickAdd({ open, onOpenChange, connections, onAdded }: 
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate font-medium text-sm">{runtimeLabel(d.runtime_kind)}</span>
-                        <Badge variant="outline" className="px-1.5 py-0 font-normal text-[10px]">
+                        <Badge variant="outline" className="px-1.5 py-0 font-normal text-xs">
                           {d.version || "版本未知"}
                         </Badge>
                         {added ? <Badge variant="secondary">已添加 #{added.id}</Badge> : null}
@@ -390,7 +394,7 @@ export function ConnectorQuickAdd({ open, onOpenChange, connections, onAdded }: 
                 className={cn(
                   "rounded-md border px-3 py-2 text-xs",
                   compat.ok
-                    ? "border-green-600/40 bg-green-600/10 text-green-700 dark:text-green-500"
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                     : "border-destructive/40 bg-destructive/10 text-destructive",
                 )}
               >
@@ -438,7 +442,7 @@ export function ConnectorQuickAdd({ open, onOpenChange, connections, onAdded }: 
               />
             </div>
 
-            <div className="flex items-start gap-2 rounded-md border border-amber-600/40 bg-amber-600/10 px-3 py-2 text-xs">
+            <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
               <Checkbox
                 id="qa-risk"
                 className="mt-0.5"
@@ -482,7 +486,7 @@ export function ConnectorQuickAdd({ open, onOpenChange, connections, onAdded }: 
               <p className="text-muted-foreground text-xs">该客户端已添加为连接 #{existing.id}，不会重复创建。</p>
             ) : null}
             {blockReason ? (
-              <p className="flex items-center gap-1 text-amber-700 text-xs dark:text-amber-500">
+              <p className="flex items-center gap-1 text-amber-700 text-xs dark:text-amber-400">
                 <AlertTriangle className="size-3.5" /> {blockReason}
               </p>
             ) : null}

@@ -37,10 +37,10 @@ interface AccountLite {
 
 const STATUS_META: Record<string, { label: string; className: string }> = {
   stopped: { label: "已停止", className: "bg-muted text-muted-foreground" },
-  starting: { label: "启动中", className: "bg-blue-100 text-blue-700" },
-  running: { label: "运行中", className: "bg-green-100 text-green-700" },
-  degraded: { label: "降级", className: "bg-amber-100 text-amber-700" },
-  error: { label: "异常", className: "bg-red-100 text-red-700" },
+  starting: { label: "启动中", className: "bg-blue-500/15 text-blue-600 dark:text-blue-400" },
+  running: { label: "运行中", className: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
+  degraded: { label: "降级", className: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
+  error: { label: "异常", className: "bg-red-500/15 text-red-600 dark:text-red-400" },
 };
 
 const KIND_LABELS: Record<string, string> = {
@@ -218,7 +218,7 @@ export function VPNSection() {
               <Hint text="只路由赛事网段" example="全局路由需另行显式确认" />
             </div>
             {!splitTunnel ? (
-              <label className="flex items-center gap-1 text-xs text-amber-700">
+              <label className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400">
                 <input type="checkbox" checked={confirmGlobal} onChange={(e) => setConfirmGlobal(e.target.checked)} />
                 我确认该客户端强制全局路由
               </label>

@@ -189,7 +189,7 @@ function WriteupStepBody({ step }: { step: CtfKBStep }) {
       {step.command ? (
         <div>
           <p className="text-muted-foreground mb-1">命令 / 请求</p>
-          <pre className="overflow-x-auto rounded-md border bg-muted/40 p-2 font-mono text-[11px] leading-relaxed">
+          <pre className="overflow-x-auto rounded-md border bg-muted/40 p-2 font-mono text-xs leading-relaxed">
             {step.command}
           </pre>
         </div>
@@ -202,9 +202,7 @@ function WriteupStepBody({ step }: { step: CtfKBStep }) {
               key={i}
               className="rounded-md border border-amber-300/50 bg-amber-50/50 px-2 py-1.5 dark:border-amber-800/50 dark:bg-amber-950/20"
             >
-              {f.line ? (
-                <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px]">{f.line}</pre>
-              ) : null}
+              {f.line ? <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs">{f.line}</pre> : null}
               {f.meaning ? <p className="text-muted-foreground mt-1">解读：{f.meaning}</p> : null}
             </div>
           ))}
@@ -215,7 +213,7 @@ function WriteupStepBody({ step }: { step: CtfKBStep }) {
           <summary className="cursor-pointer text-muted-foreground">
             展开完整日志{step.log_truncated ? "（已截断）" : ""}
           </summary>
-          <pre className="mt-2 max-h-80 overflow-auto rounded-md bg-muted/40 p-2 font-mono text-[11px] leading-relaxed">
+          <pre className="mt-2 max-h-80 overflow-auto rounded-md bg-muted/40 p-2 font-mono text-xs leading-relaxed">
             {step.log_full}
           </pre>
         </details>
@@ -317,17 +315,17 @@ function StepRow({
             <span className="text-muted-foreground font-mono text-xs">#{step.step_no}</span>
             <span className="text-sm font-medium">{step.title}</span>
             {step.is_key_step ? (
-              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+              <Badge variant="outline" className="px-1.5 py-0 text-xs">
                 关键
               </Badge>
             ) : null}
             {foldable ? (
-              <Badge variant="outline" className="px-1.5 py-0 text-[10px] text-muted-foreground">
+              <Badge variant="outline" className="px-1.5 py-0 text-xs text-muted-foreground">
                 折叠项
               </Badge>
             ) : null}
             {!writeup ? (
-              <Badge variant="outline" className="px-1.5 py-0 text-[10px] text-muted-foreground">
+              <Badge variant="outline" className="px-1.5 py-0 text-xs text-muted-foreground">
                 旧版模板
               </Badge>
             ) : null}
@@ -356,7 +354,7 @@ function StepRow({
                 {step.tool_node_id ? (
                   <Link
                     href={`/ctf/knowledge/detail?id=${encodeURIComponent(step.tool_node_id)}`}
-                    className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] hover:bg-accent"
+                    className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs hover:bg-accent"
                   >
                     <Wrench className="size-3" />
                     {step.tool_node_id}
@@ -366,14 +364,14 @@ function StepRow({
                   <Link
                     key={cid}
                     href={`/ctf/knowledge/detail?id=${encodeURIComponent(cid)}`}
-                    className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] hover:bg-accent"
+                    className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs hover:bg-accent"
                   >
                     <BookOpen className="size-3" />
                     {cid}
                   </Link>
                 ))}
                 {step.activity_ids.length ? (
-                  <span className="text-muted-foreground font-mono text-[10px]">
+                  <span className="text-muted-foreground font-mono text-xs">
                     轨迹 {step.activity_ids.map((a) => `#${a}`).join(" ")}
                   </span>
                 ) : null}
@@ -387,7 +385,7 @@ function StepRow({
             </Button>
           ) : null}
         </div>
-        <span className="text-muted-foreground shrink-0 font-mono text-[10px]">pack #{packId}</span>
+        <span className="text-muted-foreground shrink-0 font-mono text-xs">pack #{packId}</span>
       </div>
     </div>
   );
