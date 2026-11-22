@@ -82,7 +82,7 @@ func TestChallengeCardFlagStoredAsHash(t *testing.T) {
 func TestChallengeCardTraineeForbidden(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	taskID := seedChallenge(t, s, seedOpts{Mode: "solve", Card: db.ChallengeCard{Category: "web"}})
-	tok := traineeToken(t, s)
+	tok := traineeToken(t, s, taskID)
 	code, out := doAs(t, s, tok, "POST", "/api/tasks/"+taskID+"/challenge-card", map[string]any{
 		"challenge_card": map[string]any{"notes": "x"},
 	})
@@ -101,7 +101,7 @@ func TestAggregateHidesFlagForTrainee(t *testing.T) {
 			Notes: "参考解法：sqlmap",
 		},
 	})
-	tok := traineeToken(t, s)
+	tok := traineeToken(t, s, taskID)
 	code, out := doAs(t, s, tok, "GET", "/api/tasks/"+taskID+"/challenge-card", nil)
 	if code != 200 {
 		t.Fatalf("aggregate: %d %v", code, out)

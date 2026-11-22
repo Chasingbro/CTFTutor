@@ -51,7 +51,8 @@ func vpnCreateConn(t *testing.T, s *Server, do func(string, string, any) (int, m
 func TestVPNConnectionAPIOwnerOnly(t *testing.T) {
 	s, do := newCTFTestServer(t)
 	acct := vpnTestAccount(t, s, do)
-	tok := traineeToken(t, s)
+	taskID := seedChallenge(t, s, seedOpts{Mode: "coach", Card: db.ChallengeCard{Category: "web"}})
+	tok := traineeToken(t, s, taskID)
 	cases := []struct {
 		method, path string
 		body         any

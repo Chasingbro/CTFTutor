@@ -79,7 +79,7 @@ func TestGenerateHintRequiresDispatch(t *testing.T) {
 		Card:        db.ChallengeCard{Category: "web", HintBudget: 3},
 		Checkpoints: []db.Checkpoint{{ID: "c1", Title: "找到入口", Weight: 1}},
 	})
-	code, out := doAs(t, s, traineeToken(t, s), "POST", "/api/tasks/"+taskID+"/hints/generate", map[string]any{"level": 1})
+	code, out := doAs(t, s, traineeToken(t, s, taskID), "POST", "/api/tasks/"+taskID+"/hints/generate", map[string]any{"level": 1})
 	if code != 409 {
 		t.Fatalf("undispatched generate should be 409 (not 403), got %d %v", code, out)
 	}

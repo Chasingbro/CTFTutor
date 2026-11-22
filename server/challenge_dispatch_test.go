@@ -75,7 +75,7 @@ func TestStartTraineeNotFound(t *testing.T) {
 		Card: db.ChallengeCard{Category: "web", ConnectionInfo: "http://127.0.0.1:8080"},
 	})
 	// spec §5.2：可见但非管理者的学员拿不到 403，而是与不存在同样的 404。
-	code, out := doAs(t, s, traineeToken(t, s), "POST", "/api/tasks/"+taskID+"/start", map[string]any{"start_engine": false})
+	code, out := doAs(t, s, traineeToken(t, s, taskID), "POST", "/api/tasks/"+taskID+"/start", map[string]any{"start_engine": false})
 	if code != 404 {
 		t.Fatalf("trainee start should be 404, got %d %v", code, out)
 	}

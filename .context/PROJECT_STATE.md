@@ -8,6 +8,8 @@
 
 ## 活跃工作
 
+- [009](../plans/README.md)：done，待验收。
+
 - 隔离执行：自检防回退、假 CLI 容器三场景与真实浏览器复验通过，含迟到裁决防覆盖；改动未提交。VM blocked。见[checkpoint](../docs/checkpoints/isolated-execution-backends.md)。
 
 - 精简与收口：**done**（`63c5b76` 合并）。计划书 [docs/plans/2026-11-18-lean-and-doc-consolidation.md](../docs/plans/2026-11-18-lean-and-doc-consolidation.md)；CHANGELOG 有释放量明细。
