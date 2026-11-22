@@ -495,6 +495,23 @@ Stop and report back (do not improvise) if:
 - Full server suite, old-baseline DB RED, browser and application image checks were not run;
   targeted DB GREEN does not establish old-baseline RED or deployment acceptance.
 
+### Browser acceptance and merge (2026-11-22)
+
+- Built clean source `b1d167f` through the runtime Dockerfile, including frontend and Go compilation.
+  Image `ctftutor:009-acceptance`, ID `sha256:7a3eb2f19bbf7ddff52b13a02c2eb8019f53d9d9b3885b078971194713fb8ee4`,
+  entrypoint `/app/start.sh`; isolated app/PG/network/data volumes, no host credentials or business data mounts.
+- Real Edge browser displayed version `009-acceptance-b1d167f`, authenticated challenge list and password dialog.
+  User manually initialized/logged in and confirmed successful password change. Wrong-password UI result was
+  not separately confirmed; its rejection is covered by DB/API tests. Afterward dialog closed, page rendered normally,
+  browser error log empty. Existing misleading fixed-ARTEX username text is out of scope.
+- User authorized merge after acceptance; clean merge into local master `fb88726` in a separate master worktree.
+  Main worktree and its uncommitted changes were untouched; no push, no update/restart of existing service.
+- Post-merge `go build ./...`, `go vet ./...`, `node scripts/check-docs.mjs`: exit 0.
+  Exact selector: `go test -count=1 -v -json ./server/ -run 'TestQueryTokenOnlyForSSE|TestAuthMeNilStore|TestRoleFromDB|TestSelfPasswordChangeRequiresOld|TestOwnerResetOtherPassword|TestDisabledSelfService|TestLastOwnerGuard|TestTrainee|TestOwner|TestDeleteCheckpointHTTP|TestChallengeCardTraineeForbidden|TestAggregateHidesFlagForTrainee|TestStartTraineeNotFound|TestGenerateHintRequiresDispatch|TestVPNConnectionAPIOwnerOnly|TestAdminRoutesRequireOwner|TestAuth($|[A-Z])|TestValidatePassword'`.
+  Fresh private tmpfs PG: **25 PASS / 0 FAIL / 0 SKIP**, **130 PASS** including subtests, exit 0; test container/DB removed.
+- Browser acceptance app/PG and dedicated volumes/networks remain available for user inspection;
+  they are separate from existing deployment. Full suite and old-baseline DB RED remain unrun.
+
 ## Maintenance notes
 
 - Token revocation on password change (bumping a `token_epoch` in the claims) was
