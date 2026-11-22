@@ -4,7 +4,8 @@
 //
 // 真实 Hyper-V 操作全部下沉到 deploy/executor/vm/scripts/ 下的固定脚本：脚本
 // 自己复核 VM 名称、Notes（ctftutor.executor / run_id / backend）和差分盘归属，
-// 后端只解析脚本输出的结构化 key=value 证据。
+// 后端只解析脚本输出的结构化 key=value 证据。磁盘空间另用固定只读宿主查询，
+// 路径经环境变量传入，不拼接进查询代码。
 package executor
 
 import (
@@ -66,7 +67,7 @@ var hyperVReservedSwitches = []string{"default switch", "defaultswitch", "defaul
 
 func hyperVScriptAllowed(name string) bool {
 	switch name {
-	case vmScriptVhdDigest, vmScriptNewRun, vmScriptStartRun, vmScriptStopRun, vmScriptRemoveRun, vmScriptGetRun, vmScriptCollect:
+	case vmScriptVhdDigest, vmScriptNewRun, vmScriptStartRun, vmScriptStopRun, vmScriptRemoveRun, vmScriptGetRun, vmScriptCollect, "mount-run-vm-seed.ps1", "set-run-vm-network.ps1":
 		return true
 	}
 	return false
@@ -95,7 +96,18 @@ type execPowerShellRunner struct {
 	scriptDir string
 }
 
+type powerShellStdinRunner interface {
+	RunStdin(context.Context, []string, []byte) (string, string, error)
+}
+
 func (e execPowerShellRunner) Run(ctx context.Context, args []string) (string, string, error) {
+	return e.RunStdin(ctx, args, nil)
+}
+
+func (e execPowerShellRunner) RunStdin(ctx context.Context, args []string, input []byte) (string, string, error) {
+	if len(input) > 2<<20 {
+		return "", "", ErrRequestRejected
+	}
 	if runtime.GOOS != "windows" {
 		return "", "", fmt.Errorf("%w: Hyper-V 只支持 Windows 宿主", ErrBackendUnavailable)
 	}
@@ -111,6 +123,7 @@ func (e execPowerShellRunner) Run(ctx context.Context, args []string) (string, s
 		"-File", filepath.Join(e.scriptDir, script),
 	}, args[1:]...)
 	cmd := exec.CommandContext(ctx, vmPowerShellBinary, argv...)
+	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -132,14 +145,15 @@ type hyperVInstance struct {
 // 唯一来源；它只持有可注入的 PowerShellRunner，不直接调用 Hyper-V cmdlet。
 type HyperVBackend struct {
 	root        string
-	switches    map[string]string // 交换机名 → 策略模式
-	disks       map[string]string // 绝对 VHDX 路径 → 登记摘要
+	switches    map[string]string     // 交换机名 → 策略模式
+	disks       map[string]DiskPolicy // 绝对 VHDX 路径 → 摘要与固件策略
 	limits      Resources
 	concurrency int
 	scriptDir   string
 	runner      PowerShellRunner
 	now         func() time.Time
 	dryRun      io.Writer
+	freeBytes   func(context.Context, string) (int64, error)
 
 	mu   sync.Mutex
 	live map[string]*hyperVInstance
@@ -190,7 +204,7 @@ func NewHyperVBackend(p *Policy, opts ...HyperVOption) (*HyperVBackend, error) {
 	b := &HyperVBackend{
 		root:        filepath.Clean(p.WorkspaceRoot),
 		switches:    map[string]string{},
-		disks:       map[string]string{},
+		disks:       map[string]DiskPolicy{},
 		limits:      p.Limits,
 		concurrency: p.Concurrency,
 		scriptDir:   defaultHyperVScriptDir(),
@@ -214,7 +228,9 @@ func NewHyperVBackend(p *Policy, opts ...HyperVOption) (*HyperVBackend, error) {
 		if disk.Digest == placeholder {
 			return nil, fmt.Errorf("%w: 基础 VHDX %q 的摘要仍是占位值", ErrPolicyInvalid, disk.ID)
 		}
-		b.disks[filepath.Clean(disk.Path)] = disk.Digest
+		enabled := *disk.SecureBoot
+		disk.SecureBoot = &enabled
+		b.disks[filepath.Clean(disk.Path)] = disk
 	}
 	for _, opt := range opts {
 		opt(b)
@@ -234,8 +250,49 @@ func defaultHyperVScriptDir() string {
 
 var _ Backend = (*HyperVBackend)(nil)
 
-// Prepare 为本次运行准备工作区与差分盘 VM；失败自行回收本次新建的工作区，
-// 不把半成品留给调用方。
+const vmVolumeFreeQuery = `$ErrorActionPreference='Stop'
+$p=[System.IO.Path]::GetFullPath($env:CTF_VM_SPACE_TARGET)
+while ($true) {
+  try {
+    $entry=Get-Item -LiteralPath $p -Force -ErrorAction Stop
+    if (-not $entry.PSIsContainer) { throw 'target is not a directory' }
+    break
+  } catch {
+    if ($_.CategoryInfo.Category -ne [System.Management.Automation.ErrorCategory]::ObjectNotFound) { throw }
+    $parent=[System.IO.Path]::GetDirectoryName($p)
+    if ([string]::IsNullOrEmpty($parent) -or $parent -eq $p) { throw 'target directory unavailable' }
+    $p=$parent
+  }
+}
+$p=$p.TrimEnd('\','/')+[System.IO.Path]::DirectorySeparatorChar
+if (-not ('VMVolumeSpace' -as [type])) {
+  Add-Type 'using System; using System.Runtime.InteropServices; public static class VMVolumeSpace { [DllImport("kernel32.dll", EntryPoint="GetDiskFreeSpaceExW", CharSet=CharSet.Unicode, SetLastError=true)] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool GetDiskFreeSpaceEx(string directory, out ulong available, out ulong total, out ulong free); }'
+}
+[uint64]$available=0; [uint64]$total=0; [uint64]$free=0
+if (-not [VMVolumeSpace]::GetDiskFreeSpaceEx($p,[ref]$available,[ref]$total,[ref]$free)) { throw 'volume query failed' }
+[Console]::Write($available)`
+
+// queryVMVolumeFree is a fixed read-only host query. Paths travel as data, never code.
+func queryVMVolumeFree(ctx context.Context, target string) (int64, error) {
+	if runtime.GOOS != "windows" {
+		return 0, ErrBackendUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, vmPowerShellBinary, "-NoProfile", "-NonInteractive", "-Command", vmVolumeFreeQuery)
+	cmd.Env = append(os.Environ(), "CTF_VM_SPACE_TARGET="+target)
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, errors.New("VM volume free-space query failed")
+	}
+	free, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil || free < 0 {
+		return 0, errors.New("invalid VM volume free-space evidence")
+	}
+	return free, nil
+}
+
+// Prepare preserves ownership after a possibly partial creation for safe Destroy.
 func (b *HyperVBackend) Prepare(ctx context.Context, spec Spec) (string, error) {
 	if err := b.validateSpec(spec); err != nil {
 		return "", err
@@ -262,12 +319,20 @@ func (b *HyperVBackend) Prepare(ctx context.Context, spec Spec) (string, error) 
 		if existing.runID != spec.RunID || existing.workspace != workspace {
 			return "", fmt.Errorf("%w: VM %q 已用于其他运行参数", ErrInstanceConflict, name)
 		}
-		return name, nil
-	}
-	if err := b.checkConcurrency(); err != nil {
+	} else if err := b.checkConcurrency(); err != nil {
 		return "", err
 	}
 
+	freeBytes := b.freeBytes
+	if freeBytes == nil {
+		freeBytes = queryVMVolumeFree
+	}
+	for _, target := range []string{filepath.Dir(diffDisk), filepath.Dir(spec.DiskPath)} {
+		free, err := freeBytes(ctx, target)
+		if err != nil || free < spec.Resources.DiskBytes || free-spec.Resources.DiskBytes < spec.Resources.ArtifactBytes {
+			return "", fmt.Errorf("%w: VM target volume headroom unavailable", ErrBackendUnavailable)
+		}
+	}
 	created, err := b.prepareWorkspace(workspace, spec)
 	if err != nil {
 		return "", err
@@ -293,20 +358,25 @@ func (b *HyperVBackend) Prepare(ctx context.Context, spec Spec) (string, error) 
 			discard()
 			return "", fmt.Errorf("%w: VM 名 %q 已被非本次运行的 VM 占用", ErrRequestRejected, name)
 		}
-		b.remember(&hyperVInstance{name: name, runID: spec.RunID, workspace: workspace, diffDisk: diffDisk, artifactBytes: spec.Resources.ArtifactBytes})
-		return name, nil
+		// The fixed creation script rechecks ownership and firmware without mutating
+		// an existing VM. Notes alone are not proof of the requested firmware.
 	}
 
 	args := append(b.newRunArgs(name, spec, workspace, diffDisk), "-ExpectedBaseDigest", digest)
-	if _, err := b.call(ctx, args...); err != nil {
-		discard()
-		return "", err
-	}
+	// Creation can fail after Hyper-V has persisted a VM. Retain the marker and
+	// identity until the independent cleanup path verifies actual absence.
 	b.remember(&hyperVInstance{name: name, runID: spec.RunID, workspace: workspace, diffDisk: diffDisk, artifactBytes: spec.Resources.ArtifactBytes})
+	if _, err := b.call(ctx, args...); err != nil {
+		return name, err
+	}
 	return name, nil
 }
 
 func (b *HyperVBackend) newRunArgs(name string, spec Spec, workspace, diffDisk string) []string {
+	secureBoot := "Off"
+	if *spec.SecureBoot {
+		secureBoot = "On"
+	}
 	return []string{
 		vmScriptNewRun,
 		"-VMName", name,
@@ -316,6 +386,7 @@ func (b *HyperVBackend) newRunArgs(name string, spec Spec, workspace, diffDisk s
 		"-BaseVhdPath", spec.DiskPath,
 		"-DiffVhdPath", diffDisk,
 		"-SwitchName", spec.Network,
+		"-SecureBoot", secureBoot,
 		"-VCPUs", strconv.Itoa(spec.Resources.VCPUs),
 		"-MemoryBytes", strconv.FormatInt(spec.Resources.MemoryBytes, 10),
 	}
@@ -328,11 +399,14 @@ func (b *HyperVBackend) validateSpec(spec Spec) error {
 	if err := validRunID(spec.RunID); err != nil {
 		return err
 	}
-	digest, ok := b.disks[filepath.Clean(spec.DiskPath)]
+	disk, ok := b.disks[filepath.Clean(spec.DiskPath)]
 	if !ok {
 		return fmt.Errorf("%w: VHDX %q 未登记", ErrRequestRejected, spec.DiskPath)
 	}
-	if !digestPattern.MatchString(digest) {
+	if spec.SecureBoot == nil || disk.SecureBoot == nil || *spec.SecureBoot != *disk.SecureBoot || spec.DiskDigest != disk.Digest {
+		return fmt.Errorf("%w: VHDX 摘要或固件策略与登记不符", ErrRequestRejected)
+	}
+	if !digestPattern.MatchString(disk.Digest) {
 		return fmt.Errorf("%w: VHDX %q 未按 sha256 摘要登记", ErrRequestRejected, spec.DiskPath)
 	}
 	mode, ok := b.switches[spec.Network]
@@ -475,7 +549,7 @@ func (b *HyperVBackend) inspectVM(ctx context.Context, name, runID string) (vmIn
 // verifyBaseDisk 要求基础盘实际指纹与策略登记一致：登记过期或盘被替换时宁可
 // 拒绝启动，也不从错误的基础镜像创建差分盘。
 func (b *HyperVBackend) verifyBaseDisk(ctx context.Context, basePath string) (string, error) {
-	want, ok := b.disks[filepath.Clean(basePath)]
+	disk, ok := b.disks[filepath.Clean(basePath)]
 	if !ok {
 		return "", fmt.Errorf("%w: VHDX %q 未登记", ErrRequestRejected, basePath)
 	}
@@ -488,10 +562,10 @@ func (b *HyperVBackend) verifyBaseDisk(ctx context.Context, basePath string) (st
 		return "", fmt.Errorf("%w: 基础 VHDX 不存在: %s", ErrRequestRejected, basePath)
 	}
 	actual := strings.TrimSpace(kv["digest"])
-	if actual != want {
+	if actual != disk.Digest {
 		return "", fmt.Errorf("%w: 基础 VHDX 摘要与策略登记不符（实际 %s）", ErrRequestRejected, actual)
 	}
-	return want, nil
+	return disk.Digest, nil
 }
 
 func (b *HyperVBackend) checkConcurrency() error {

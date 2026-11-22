@@ -21,6 +21,8 @@ disks:
   - id: linux-worker-base-2026-11
     path: D:/ctftutor/executor/vm/images/linux-worker-base.vhdx
     digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    # Kali unsigned kernel: explicit per-disk permission, never an automatic fallback.
+    secure_boot: false
 networks:
   # Hyper-V 内部交换机；不得登记 host / Default Switch 或既有业务网络。
   - name: ctftutor-executor-vm-internal

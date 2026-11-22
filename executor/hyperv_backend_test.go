@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -260,6 +262,64 @@ func (f *fakePowerShell) Run(ctx context.Context, args []string) (string, string
 	return "", "", fmt.Errorf("未预置的 PowerShell 调用: %v", args)
 }
 
+func boolPtr(v bool) *bool { return &v }
+
+func TestHyperVPrepareRechecksExistingFirmware(t *testing.T) {
+	p := hyperVTestPolicy(t, nil)
+	fake := newFakePowerShell()
+	b := newTestHyperVBackend(t, p, fake)
+	spec := hyperVTestSpec(t, p, "recheck")
+	if _, err := b.Prepare(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	fake.hook = func(_ context.Context, args []string) (string, string, error, bool) {
+		if args[0] == vmScriptNewRun {
+			return "", "refused: existing SecureBoot mismatch", errors.New("exit status 1"), true
+		}
+		return "", "", nil, false
+	}
+	if _, err := b.Prepare(context.Background(), spec); !errors.Is(err, ErrBackendFailed) {
+		t.Fatalf("existing fixed-script refusal bypassed: %v", err)
+	}
+}
+
+func TestHyperVFirmwarePolicyBinding(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		p := hyperVTestPolicy(t, func(p *Policy) { p.Disks[0].SecureBoot = boolPtr(enabled) })
+		fake := newFakePowerShell()
+		b := newTestHyperVBackend(t, p, fake)
+		spec := hyperVTestSpec(t, p, "firmware")
+		for _, change := range []func(*Spec){func(s *Spec) { s.SecureBoot = nil }, func(s *Spec) { s.SecureBoot = boolPtr(!enabled) }, func(s *Spec) { s.DiskDigest = testImageDigest }} {
+			bad := spec
+			change(&bad)
+			if _, err := b.Prepare(context.Background(), bad); !errors.Is(err, ErrRequestRejected) {
+				t.Fatalf("unbound spec accepted: %v", err)
+			}
+		}
+		if len(fake.allCalls()) != 0 {
+			t.Fatal("rejected spec reached runner")
+		}
+		// Existing VMs must also reach the fixed script's firmware check; the fake
+		// only records delegation, it does not claim to verify actual firmware.
+		fake.addVM(hyperVName(spec.RunID), spec.RunID)
+		if _, err := b.Prepare(context.Background(), spec); err != nil {
+			t.Fatal(err)
+		}
+		calls := fake.callsFor(vmScriptNewRun)
+		want := "Off"
+		if enabled {
+			want = "On"
+		}
+		if len(calls) != 1 || argAfter(calls[0], "-SecureBoot") != want || argAfter(calls[0], "-ExpectedBaseDigest") != testBaseDiskDigest {
+			t.Fatalf("missing bound firmware/digest argv: %v", calls)
+		}
+	}
+	p := hyperVTestPolicy(t, func(p *Policy) { p.Disks[0].SecureBoot = nil })
+	if _, err := NewHyperVBackend(p); !errors.Is(err, ErrPolicyInvalid) {
+		t.Fatalf("missing firmware constructor accepted: %v", err)
+	}
+}
+
 func hyperVTestPolicy(t *testing.T, mutate func(*Policy)) *Policy {
 	t.Helper()
 	root := t.TempDir()
@@ -276,9 +336,10 @@ func hyperVTestPolicy(t *testing.T, mutate func(*Policy)) *Policy {
 		},
 		Images: []ImagePolicy{{ID: "worker", Digest: testImageDigest}},
 		Disks: []DiskPolicy{{
-			ID:     "linux-worker-base",
-			Path:   filepath.Join(root, "images", "linux-worker-base.vhdx"),
-			Digest: testBaseDiskDigest,
+			ID:         "linux-worker-base",
+			Path:       filepath.Join(root, "images", "linux-worker-base.vhdx"),
+			Digest:     testBaseDiskDigest,
+			SecureBoot: boolPtr(true),
 		}},
 		Networks: []NetworkPolicy{{Name: "ctftutor-executor-vm-internal", Mode: "internal"}},
 	}
@@ -299,6 +360,8 @@ func hyperVTestSpec(t *testing.T, p *Policy, runID string) Spec {
 		Backend:     BackendLinuxVM,
 		ImageDigest: p.Images[0].Digest,
 		DiskPath:    p.Disks[0].Path,
+		DiskDigest:  p.Disks[0].Digest,
+		SecureBoot:  p.Disks[0].SecureBoot,
 		Network:     p.Networks[0].Name,
 		Workspace:   ws,
 		Resources: Resources{
@@ -319,6 +382,7 @@ func newTestHyperVBackend(t *testing.T, p *Policy, fake *fakePowerShell, opts ..
 	if err != nil {
 		t.Fatalf("NewHyperVBackend 失败: %v", err)
 	}
+	backend.freeBytes = func(context.Context, string) (int64, error) { return 1 << 60, nil }
 	return backend
 }
 
@@ -875,6 +939,89 @@ func TestHyperVBackendCollectRejectsBadInventory(t *testing.T) {
 }
 
 // 场景：脚本失败与超时都能定位到脚本名与原因。
+func TestHyperVVolumeFreeTargetDirectory(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows query contract")
+	}
+	// Run the production query with only its native API replaced. A root-based
+	// query cannot return the target-volume sentinel, even on a single-volume host.
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "mounted ' ; $directory")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(dir, "not-created", "run")
+			prefix := `Add-Type 'public static class VMVolumeSpace { public static bool GetDiskFreeSpaceEx(string p, out ulong available, out ulong total, out ulong free) { available=12345; total=99999; free=54321; return p == System.Environment.GetEnvironmentVariable("CTF_VM_EXPECT_DIRECTORY") && System.Environment.GetEnvironmentVariable("CTF_VM_QUERY_FAIL") != "1"; } }'; `
+			cmd := exec.Command(vmPowerShellBinary, "-NoProfile", "-NonInteractive", "-Command", prefix+vmVolumeFreeQuery)
+			flag := "0"
+			if fail {
+				flag = "1"
+			}
+			cmd.Env = append(os.Environ(), "CTF_VM_SPACE_TARGET="+target, "CTF_VM_EXPECT_DIRECTORY="+dir+string(filepath.Separator), "CTF_VM_QUERY_FAIL="+flag)
+			out, err := cmd.CombinedOutput()
+			if fail {
+				if err == nil {
+					t.Fatal("native query failure accepted")
+				}
+				return
+			}
+			if err != nil || strings.TrimSpace(string(out)) != "12345" {
+				t.Fatalf("queried drive root instead of nearest target directory: %s %v", out, err)
+			}
+		})
+	}
+}
+
+func TestHyperVVolumeFreeHostQuery(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows read-only volume query")
+	}
+	free, err := queryVMVolumeFree(context.Background(), t.TempDir())
+	if err != nil || free <= 0 {
+		t.Fatalf("actual volume query failed: %v", err)
+	}
+	t.Logf("actual_available_bytes=%d", free)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := queryVMVolumeFree(ctx, t.TempDir()); err == nil {
+		t.Fatal("canceled query accepted")
+	}
+}
+
+func TestHyperVBackendActualVolumeHeadroom(t *testing.T) {
+	for _, mode := range []string{"workspace-low", "base-low", "query-failed", "enough"} {
+		t.Run(mode, func(t *testing.T) {
+			p := hyperVTestPolicy(t, nil)
+			fake := newFakePowerShell()
+			b := newTestHyperVBackend(t, p, fake)
+			spec := hyperVTestSpec(t, p, "space-1")
+			var paths []string
+			b.freeBytes = func(_ context.Context, path string) (int64, error) {
+				paths = append(paths, path)
+				if path != filepath.Join(spec.Workspace, vmDiskSubdir) && path != filepath.Dir(spec.DiskPath) {
+					t.Error("query did not target actual disk directory", path)
+				}
+				if mode == "query-failed" {
+					return 0, errors.New("unavailable")
+				}
+				if mode == "workspace-low" && path == filepath.Join(spec.Workspace, vmDiskSubdir) || mode == "base-low" && path == filepath.Dir(spec.DiskPath) {
+					return 1, nil
+				}
+				return spec.Resources.DiskBytes + spec.Resources.ArtifactBytes, nil
+			}
+			_, err := b.Prepare(context.Background(), spec)
+			if mode == "enough" {
+				if err != nil || len(paths) != 2 {
+					t.Fatalf("missing actual volume checks: %v paths=%v", err, paths)
+				}
+			} else if err == nil || len(fake.callsFor(vmScriptNewRun)) != 0 {
+				t.Fatalf("unsafe creation without headroom: %v", err)
+			}
+		})
+	}
+}
+
 func TestHyperVBackendCommandFailureLocatable(t *testing.T) {
 	p := hyperVTestPolicy(t, nil)
 	fake := newFakePowerShell()
@@ -886,7 +1033,7 @@ func TestHyperVBackendCommandFailureLocatable(t *testing.T) {
 		}
 		return "", "", nil, false
 	}
-	_, err := backend.Prepare(context.Background(), spec)
+	ref, err := backend.Prepare(context.Background(), spec)
 	if err == nil {
 		t.Fatal("创建失败必须报错")
 	}
@@ -897,8 +1044,17 @@ func TestHyperVBackendCommandFailureLocatable(t *testing.T) {
 	if !strings.Contains(msg, vmScriptNewRun) || !strings.Contains(msg, "Access denied") {
 		t.Fatalf("错误应可定位到脚本与原因，实际 %q", msg)
 	}
+	if ref != hyperVName(spec.RunID) {
+		t.Fatal("partial create lost cleanup reference")
+	}
+	if _, statErr := os.Stat(filepath.Join(spec.Workspace, vmRunMarker)); statErr != nil {
+		t.Fatalf("creation failure erased ownership: %v", statErr)
+	}
+	if _, err := backend.Destroy(context.Background(), ref); err != nil {
+		t.Fatal(err)
+	}
 	if _, statErr := os.Stat(spec.Workspace); !os.IsNotExist(statErr) {
-		t.Fatalf("创建失败后不得留下工作区: %v", statErr)
+		t.Fatalf("Destroy left workspace: %v", statErr)
 	}
 }
 
@@ -1099,6 +1255,8 @@ func TestHyperVBackendLiveSmoke(t *testing.T) {
 		Backend:     BackendLinuxVM,
 		ImageDigest: p.Images[0].Digest,
 		DiskPath:    p.Disks[0].Path,
+		DiskDigest:  p.Disks[0].Digest,
+		SecureBoot:  p.Disks[0].SecureBoot,
 		Network:     p.Networks[0].Name,
 		Workspace:   ws,
 		Resources:   p.Limits,

@@ -25,9 +25,10 @@ func writePolicy(t *testing.T, mutate func(map[string]any)) string {
 		},
 		"images": []any{map[string]any{"id": "worker", "digest": "sha256:" + strings.Repeat("a", 64)}},
 		"disks": []any{map[string]any{
-			"id":     "ubuntu",
-			"path":   filepath.Join(root, "ubuntu.vhdx"),
-			"digest": "sha256:" + strings.Repeat("b", 64),
+			"id":          "ubuntu",
+			"path":        filepath.Join(root, "ubuntu.vhdx"),
+			"digest":      "sha256:" + strings.Repeat("b", 64),
+			"secure_boot": false,
 		}},
 		"networks": []any{map[string]any{"name": "run-internal", "mode": "internal"}},
 	}
@@ -43,6 +44,14 @@ func writePolicy(t *testing.T, mutate func(map[string]any)) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestServeRejectsUnknownRuntimeMode(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := run([]string{"serve", "-fixture-only", "-runtime", "host"}, &out, &errOut)
+	if code != 2 || !strings.Contains(errOut.String(), "runtime must be container or linux_vm") {
+		t.Fatalf("mode not explicitly rejected: %d %s", code, errOut.String())
+	}
 }
 
 func TestServeFailsClosedWithoutFixtureOptIn(t *testing.T) {

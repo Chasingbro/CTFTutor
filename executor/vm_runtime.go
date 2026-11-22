@@ -1,0 +1,257 @@
+package executor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// VMNetwork is trusted deployment input, never supplied by a task or worker.
+type VMNetwork struct{ HostIPv4, GuestIPv4, GuestMAC string }
+
+type VMRuntime struct {
+	policy        *Policy
+	base, source  string
+	network       VMNetwork
+	backend       *HyperVBackend
+	mu            sync.Mutex
+	evidence      map[string]string
+	claimed       map[string]struct{} // Consumed identities cannot start again; cleanup evidence is independent.
+	active        bool
+	cleanupBudget time.Duration
+	// OnStage receives lifecycle metadata only, never payload or seed contents.
+	OnStage func(stage string, elapsed time.Duration, err error)
+}
+
+func (v *VMRuntime) stage(stage string, start time.Time, err error) {
+	if v.OnStage != nil {
+		// Observers must not interrupt lifecycle cleanup or expose panic values.
+		defer func() { recover() }()
+		v.OnStage(stage, time.Since(start), err)
+	}
+}
+
+func NewVMRuntime(p *Policy, base, fixture string, network VMNetwork) (*VMRuntime, error) {
+	if _, err := NewClient(base, "origin-validation-only"); err != nil {
+		return nil, err
+	}
+	host, e1 := netip.ParseAddr(network.HostIPv4)
+	guest, e2 := netip.ParseAddr(network.GuestIPv4)
+	mac, e3 := net.ParseMAC(network.GuestMAC)
+	if e1 != nil || e2 != nil || e3 != nil || !host.Is4() || !guest.Is4() || !host.IsPrivate() || !guest.IsPrivate() || host == guest || netip.PrefixFrom(host, 29).Masked() != netip.PrefixFrom(guest, 29).Masked() || len(mac) != 6 || mac[0]&1 != 0 || p == nil || p.Concurrency != 1 {
+		return nil, ErrRequestRejected
+	}
+	for _, ip := range []netip.Addr{host, guest} {
+		b := ip.As4()
+		if b[3]%8 == 0 || b[3]%8 == 7 {
+			return nil, ErrRequestRejected
+		}
+	}
+	source, err := os.ReadFile(fixture)
+	if err != nil || len(source) == 0 || len(source) > 256<<10 {
+		return nil, errors.New("trusted VM fixture unavailable")
+	}
+	backend, err := NewHyperVBackend(p)
+	if err != nil {
+		return nil, err
+	}
+	network.GuestMAC = strings.ToUpper(strings.ReplaceAll(mac.String(), ":", ""))
+	return &VMRuntime{policy: p, base: base, source: string(source), network: network, backend: backend, evidence: map[string]string{}}, nil
+}
+
+func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(string, string) error, ready func() error) (result RunResult, err error) {
+	result.ExitCode = -1
+	if err = ctx.Err(); err != nil {
+		return
+	}
+	if err = p.Validate(); err != nil {
+		return
+	}
+	if p.Backend != BackendLinuxVM || p.PolicyDigest != v.policy.Digest() || p.RunID != runIdentity(p.SessionID, p.Epoch) || !p.Deadline.After(time.Now()) || ready == nil {
+		return result, ErrRequestRejected
+	}
+	v.mu.Lock()
+	if v.claimed == nil {
+		v.claimed = make(map[string]struct{})
+	}
+	if _, exists := v.claimed[p.RunID]; exists {
+		v.mu.Unlock()
+		return result, ErrRequestRejected
+	}
+	if v.active {
+		v.mu.Unlock()
+		return result, ErrRequestRejected
+	}
+	v.claimed[p.RunID] = struct{}{}
+	v.active = true
+	v.mu.Unlock()
+	defer func() {
+		v.mu.Lock()
+		v.active = false
+		v.mu.Unlock()
+	}()
+	ctx, deadlineCancel := context.WithDeadline(ctx, p.Deadline)
+	defer deadlineCancel()
+	spec, e := v.policy.resolveSpec(Request{RunID: p.RunID, Backend: p.Backend, Image: p.Image, Disk: p.Disk, Network: p.Network, Workspace: p.Workspace, Resources: Resources{VCPUs: p.Resources.VCPUs, MemoryBytes: p.Resources.MemoryBytes, DiskBytes: p.Resources.DiskBytes, ArtifactBytes: p.Resources.ArtifactBytes}})
+	if e != nil {
+		return result, e
+	}
+	mcp, e := NewSessionMCP(v.base, p)
+	if e != nil {
+		return result, e
+	}
+	seed, e := newVMSeed(vmSeedInput{RunID: p.RunID, GuestIPv4Prefix: v.network.GuestIPv4 + "/29", InterfaceMAC: v.network.GuestMAC, FixtureSource: v.source})
+	if e != nil {
+		return result, e
+	}
+	defer seed.destroy()
+	stageStart := time.Now()
+	ref, e := v.backend.Prepare(ctx, spec)
+	if ref == "" {
+		v.stage("prepare", stageStart, e)
+		return result, e
+	}
+	defer func() {
+		budget := v.cleanupBudget
+		if budget <= 0 {
+			budget = 2 * time.Minute
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), budget)
+		defer cancel()
+		start := time.Now()
+		stopErr := v.backend.Stop(cleanupCtx, ref)
+		v.stage("stop", start, stopErr)
+		cancel()
+		collectCtx, collectCancel := context.WithTimeout(context.Background(), budget)
+		_, collectErr := v.backend.Collect(collectCtx, ref)
+		collectCancel()
+		destroyCtx, destroyCancel := context.WithTimeout(context.Background(), budget)
+		defer destroyCancel()
+		start = time.Now()
+		evidence, cleanErr := v.backend.Destroy(destroyCtx, ref)
+		v.stage("destroy", start, cleanErr)
+		if cleanErr != nil || evidence == "" {
+			err = errors.Join(err, ErrCleanupFailed)
+			return
+		}
+		v.mu.Lock()
+		if v.evidence == nil {
+			v.evidence = make(map[string]string)
+		}
+		v.evidence[p.RunID] = evidence
+		v.mu.Unlock()
+		// Actual absence is stronger than a failed graceful-stop attempt.
+		_ = stopErr
+		_ = collectErr
+	}()
+	v.stage("prepare", stageStart, e)
+	if e != nil {
+		return result, e
+	}
+	if e = v.backend.attachSeed(ctx, ref, seed); e != nil {
+		return result, e
+	}
+	if e = v.backend.configureNetwork(ctx, ref, spec.Network, v.network); e != nil {
+		return result, e
+	}
+	stageStart = time.Now()
+	e = v.backend.Start(ctx, ref)
+	v.stage("start", stageStart, e)
+	if e != nil {
+		return result, e
+	}
+	workerCtx, cancel := context.WithDeadline(ctx, p.Deadline)
+	defer cancel()
+	stageStart = time.Now()
+	signaled := false
+	var emitMu sync.Mutex
+	workerEmit := func(stream, text string) error {
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		if !signaled {
+			if e := ready(); e != nil {
+				return e
+			}
+			signaled = true
+			v.stage("ready", stageStart, nil)
+		}
+		return emit(stream, text)
+	}
+	bootCtx, bootCancel := context.WithTimeout(workerCtx, 2*time.Minute)
+	defer bootCancel()
+	for {
+		worker, runErr := runVMSSHWorkerContexts(bootCtx, workerCtx, net.JoinHostPort(v.network.GuestIPv4, "22"), p.RunID, seed, WorkerInput{Prompt: p.Prompt}, workerEmit, mcp.Call, (&net.Dialer{Timeout: 10 * time.Second}).DialContext)
+		result.ExitCode = worker.ExitCode
+		var preSpawn *vmSSHPreSpawnError
+		if runErr == nil || !errors.As(runErr, &preSpawn) {
+			v.stage("run", stageStart, runErr)
+			return result, runErr
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-bootCtx.Done():
+			timer.Stop()
+			return result, bootCtx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func runIdentity(session, epoch int64) string { return fmt.Sprintf("%d-%d", session, epoch) }
+
+func (v *VMRuntime) Clean(_ context.Context, p RunStartPayload) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if evidence := v.evidence[p.RunID]; p.RunID == runIdentity(p.SessionID, p.Epoch) && evidence != "" {
+		return evidence, nil
+	}
+	return "", ErrCleanupFailed
+}
+
+// MarshalText keeps the JSON string envelope without converting whole seed buffers to strings.
+type vmSeedText []byte
+
+func (s vmSeedText) MarshalText() ([]byte, error) { return s, nil }
+
+func (b *HyperVBackend) attachSeed(ctx context.Context, ref string, seed *vmSeedSensitive) error {
+	inst, err := b.instance(ref)
+	if err != nil {
+		return err
+	}
+	runner, ok := b.runner.(powerShellStdinRunner)
+	if !ok {
+		return ErrBackendUnavailable
+	}
+	data, err := json.Marshal(map[string]vmSeedText{"user_data": seed.userData, "meta_data": seed.metaData, "network_config": seed.networkConfig})
+	if err != nil {
+		return ErrRequestRejected
+	}
+	defer clear(data)
+	if len(data) > 2<<20 {
+		return ErrRequestRejected
+	}
+	out, _, err := runner.RunStdin(ctx, []string{"mount-run-vm-seed.ps1", "-VMName", inst.name, "-RunID", inst.runID, "-Workspace", inst.workspace, "-WorkspaceRoot", b.root}, data)
+	if err != nil || parseKeyValues(out)["seed"] != "attached" || parseKeyValues(out)["run_id"] != inst.runID {
+		return errors.New("VM seed attachment failed")
+	}
+	return nil
+}
+func (b *HyperVBackend) configureNetwork(ctx context.Context, ref, network string, n VMNetwork) error {
+	inst, err := b.instance(ref)
+	if err != nil {
+		return err
+	}
+	out, _, err := b.runner.Run(ctx, []string{"set-run-vm-network.ps1", "-VMName", inst.name, "-RunID", inst.runID, "-SwitchName", network, "-HostIPv4", n.HostIPv4, "-GuestIPv4", n.GuestIPv4, "-GuestMAC", n.GuestMAC})
+	kv := parseKeyValues(out)
+	if err != nil || kv["vm_name"] != inst.name || kv["run_id"] != inst.runID || kv["network_state"] != "configured" {
+		return errors.New("VM network configuration failed")
+	}
+	return nil
+}

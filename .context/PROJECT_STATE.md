@@ -8,7 +8,7 @@
 
 ## 活跃工作
 
-- 隔离执行：自检防回退、假 CLI 容器三场景与真实浏览器复验通过，含迟到裁决防覆盖；改动未提交。VM blocked。见[checkpoint](../docs/checkpoints/isolated-execution-backends.md)。
+- 隔离执行：[证据](../docs/checkpoints/isolated-execution-backends.md)；[U9–U13](../docs/plans/2026-11-22-hyperv-real-cli-acceptance.md)连续执行中：VM启动已证、密封待修；真实模型未调用。
 
 - 精简与收口：**done**（`63c5b76` 合并）。计划书 [docs/plans/2026-11-18-lean-and-doc-consolidation.md](../docs/plans/2026-11-18-lean-and-doc-consolidation.md)；CHANGELOG 有释放量明细。
 - 去上游自建镜像：**accepted（2026-11-19 用户确认）**，P0–P3 已合并并推送；`ctftutor:local` 已重建为 `f8ff2e8a32aa`（7.42GB，源码快照 `57d891f`，不含后续 solve-run）。镜像压缩包及验收库导出已本机保存并校验；Windows 检出行尾由 `.gitattributes` 固定。证据见 [计划书](../docs/plans/2026-11-16-de-upstream-self-hosted-image.md)。

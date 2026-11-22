@@ -74,3 +74,47 @@
 - 设备 token 只用于执行器↔平台；Worker 只拿单运行能力（协议里无设备 token、无 DSN、无宿主路径）。
 - 平台在 cleanup 证据到达前不会把环境记为 closed。
 - Windows 连接器未改动，仍是「可信宿主执行，非沙箱」。
+
+## U9 只读预检（2026-11-22）
+
+分支 `test/hyperv-real-cli-acceptance`，起点 `071ef85`。仅执行只读命令，未提权、未创建对象、未启停 VM。
+
+- `scripts/check-linux-vm-prerequisites.ps1`：BLOCKED 6/13，exit 1。
+  - PASS：策略路径与并发、Hyper-V 模块、交换机名非保留网络、内存余量（free 13.05 GiB / 需 5 GiB）。
+  - FAIL：当前会话未提权；账户不在 Hyper-V Administrators；`Get-VMSwitch`/`Get-VM` 权限不足；策略交换机未创建；D: 余量 40.93 GiB < 需 41.25 GiB；基础 VHDX 不存在。
+- 独立核对：Windows 11 Pro build 26200；`vmms`/`vmcompute`/`hvhost` 均在运行；本机存在 Hyper-V Administrators 组；当前账户属 Administrators 但为 deny-only 过滤令牌；`Get-WindowsOptionalFeature` 因未提权不可读。
+- 现有虚拟网卡：`Default Switch`、`vEthernet (内部)`、`WSL (Hyper-V firewall)`；未见 `ctftutor-executor-vm-internal`。
+- 磁盘：C: 24.49 GiB、D: 40.93 GiB、E: 195.2 GiB、F: 34.66 GiB 空闲。
+- 策略目标 `D:/ctftutor` 整个目录不存在；基础盘与工作区根均未创建。
+- 扫描到两台既有用户 VM 资产（Kali 19.13 GiB、Ubuntu-2204 17.07 GiB，位于 `D:/Cache_space/Hyper-V_Projects/`），未登记、未读取、未改动；不得未经授权复用为 Worker 基础盘。
+- 结论：U9 实机部分保持 blocked。待用户授权的最小下一步是选择最小权限路径（加入 Hyper-V Administrators 或按需提权会话）、解决 D: 余量或改用 E: 作为策略盘、创建专用 internal 交换机与基础盘目录；这些均属写操作，本次未执行。
+- 2026-11-22 用户决策：基础盘走 2026.3 NetInstaller 自建 Kali headless（无桌面）；新盘验证后替换本机现有 Kali 资产；权限走 Hyper-V Administrators。已通过一次 UAC 执行 `Add-LocalGroupMember -SID S-1-5-32-578`，`Get-LocalGroupMember` 显示本机账户已入组；当前令牌未刷新，`Get-VMSwitch` 仍被拒，需注销重登后复验。ISO 下载与建盘待重登后执行。
+- 重登后顺序：复验开关机权限 → 下载 NetInstaller 并校验 → 建构建 VM 安装与密封 → 登记摘要 → 删除旧 Kali（先列 VM 注册/磁盘/快照清单并确认）。
+
+## U9/U10 连续执行补证（2026-11-22）
+
+- 重登后组令牌已生效，Hyper-V 查询可用。Kali/Ubuntu 原 VM 均 Off，旧资产未动；本轮没有真实模型调用。
+- NetInstaller 2026.3 amd64 官方 SHA256SUMS 校验通过：`0dd3e70f2e0b092286b29355450bc79a034a13fb1d5b4bf83c297149115258cd`。先前聊天误配校验值已纠正，未执行未经核对的镜像。
+- 前两次安装分别停在语言页、kismet setuid 提问；改用原 Kali preseed 加项目覆盖、嵌入 initrd 后第三次自动安装结束。构建盘只读、动态 32 GiB / 实际约 14.6 GiB，SHA256 `223f5f4a7cf2a947039eda89f423501a2ff8a145cd549dbabfcc4b4582815045`；它仍是待修密封候选，不是已验收发布盘。
+- 新差分盘、无网卡 VM 启动心跳通过，清理 VM/差分盘后原盘摘要不变；独立 guest COM2 诊断两轮完整返回。工具、包完整性、Node/npm、SSH/cloud-init/Hyper-V daemon、锁定账户与禁密码配置通过；未运行攻击工具或模型。
+- 密封 **FAIL**：worker 有无限制 sudo，安装脚本与安装日志仍残留；两个 host-key 生成服务重复。修正另产新盘，禁止原盘覆写或将日志中的凭据正文输出；未完成前 U9 不记通过。
+- `SecureBoot On + MicrosoftUEFICertificateAuthority` 的断网差分 VM 启动超时，Hyper-V event 18604 证实启动源未通过安全认证；测试 VM/差分盘已清理、原盘未变。固件代码假 cmdlet 测试通过不代替本实测；无自动关闭安全启动回退。
+- 用户明确授权新建专用 internal 网络；一次 UAC 配置成功，宿主 IPv4 Preferred、IPv4/IPv6 forwarding Disabled、无默认网关。未配置 NAT/模型出口，未触碰旧交换机/VPN；逐运行 ACL 的真实允许/拒绝对照仍未完成。
+- 执行器/CLI 基线测试通过。发现 cleanup 失败后 Serve 继续 Claim 及最终 closed 持久化失败闭锁缺口，已补测试修复；独立复审确认，控制器再次执行 executor/executor-cmd/agenthub-cli 包测试通过。真实 VM 平台闭环仍未证。
+- 安装完成后的断网维护另产独立只读盘：SHA256 `8229327a288f0d30f5910e9badb2932983b4a70b62eafbefbb600f68df3a9634`，实际约 14.6 GiB。guest 复验 70 PASS / 0 FAIL：已撤销无限制 sudo、清除初装账号记录/脚本、锁定密码、不保留重复主机密钥生成服务；包系统与工具存在性通过。仅证明列明的逻辑文件系统检查，不代表删除块取证级擦除或任意未知凭据零残留；原盘未覆盖，旧 Kali 未删。
+- [Kali 官方安装要求](https://www.kali.org/docs/installation/hard-disk-install/)说明内核未签名。用户已明确授权仅登记摘要的本项目 Kali 临时 VM 关闭虚拟 Secure Boot；将通过每盘可信策略实现，缺少明确固件策略拒绝，不改宿主 UEFI、不作隐式失败回退。
+- [微软 Extended ACL 文档](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/create-security-policies-extended-port-access-control-lists)已核实 Stateful 同流回程与高 Weight 优先语义。真实本轮关机 VM 配置并严格回读三规则成功：双向默认 deny、高权重精确宿主→guest TCP/22 Stateful allow，MAC/guards 同时核验；VM/差分盘已清理、基础盘未变。此项只证明配置和回读，不等于 guest 数据面隔离通过。
+- 控制器复跑组件：固件 PowerShell 14 PASS、seed 介质 25 PASS、网络 ACL 60 PASS、Node 镜像静态测试 18 PASS；Python fixture 子进程测试 5 项通过。guest SSH/平台三场景尚待集成，不用组件结果替代。
+- seed 独立审核发现空 `ssh_genkeytypes` 违反 cloud-init 26.2 schema、私网地址配 `/0` 可形成默认路由；已移除字段并校验整个 CIDR 覆盖范围，另补短私钥长度保护，复审均已处置。真实 guest schema、初始化与路由仍需后续验收。
+- 实机缺失 VM 查询返回 InvalidArgument 而非 ObjectNotFound，保守修复为精确错误签名下的成功枚举确认；权限/枚举失败仍拒绝。控制器复跑 18 项 fake 测试通过，实际只读查询 absent 正常。
+- 真 VM runtime smoke 最终 **1 PASS / 0 FAIL / 0 SKIP（377.76s）**：受限 seed 媒体由 guest 实际消费、严格 Ed25519 host pin、exact run ready、Python JSONL/MCP fixture 交换 exit=0；随后 VM/差分盘 absent、工作区 removed、基础盘只读及摘要不变。此前两次真实失败（总时限、smoke 回调误解 method）保留于本机报告；该 smoke 的 synthetic MCP 回应不是平台 probe 裁决。
+- 非 live 回归 executor **300 PASS / 0 FAIL / 4 SKIP**、executor CLI **7 PASS / 0 FAIL**；race/vet 通过。平台三场景首次显式运行因缺独立库 FAIL/BLOCKED，未回退开发库；现用独立一次性测试容器继续，最终结果待补。
+- 生产 VM 环境配置登记已补齐，控制器复跑 `TestIsolatedProduction*`：4 顶层、25 子场景全部 PASS、0 FAIL/0 SKIP（1.265s）；包含 VM On/Off 明确策略、配置缺项/歧义/占位摘要拒绝与旧 profile 清空，不回退容器。该测试无 DB，不代表实际平台派题完成。
+- 四项 runtime 审核缺口已修复：身份消费与清理事实分离、删除 VM 未确认时保全差分盘、实际目标卷 free-space 查询、敏感 buffer 尽力清除。新增重复请求清理幂等回归经修正及独立复审确认；控制器定向 race 检查 completed/in-flight/failed-destroy 均 PASS。
+- **真实平台三场景 FAIL（0 SKIP）**：correct 为 done/done、turn=1、probe 正裁决、环境/ledger closed、资源 absent（411.34s）；wrong worker exit=-1（516.82s），后续负裁决/turn/ledger 断言未到达；cancel cleanup 超时（601.40s），进程退出后 VM/diff/seed/workspace 仍存在。验证官按本轮 Notes 兜底清理并确认 absent，兜底不计测试通过；独立临时 PG 容器均已删除，旧 VM 与基础盘保持不变。
+- 取消测试根因已证：Python JSON 默认含空格，旧测试匹配紧凑 `waiting` 字符串而未触发平台取消；已改为 assistant 事件语义解析。另补 timeout cancel 后、Fatal 前有界等待清理，保持原运行截止不变；控制器复跑两项离线回归 PASS。
+- 新版 wrong/cancel 定向实测各 **1 PASS / 0 FAIL / 0 SKIP**（412.93s/413.33s），均自动确认 VM/diff/seed/workspace absent，无手工 fallback。wrong exit=0、当前 probe 负裁决、turn=1、session failed、环境/ledger closed；cancel 在实际 waiting 后触发，session canceled、无当前 probe 新增、turn=1、环境/ledger closed。两轮独立 PG 已清理，旧 VM 与基础盘未变。
+- 历史 wrong exit=-1 未复现、根因未知，不追认为已修；曾出现 SSH handshake cancel 时序敏感单测失败后单独/整组通过，保留该信号。实测后仅 test helper 等待顺序补强，不将其冒充同一编译快照。
+- 阶段观测回调 panic 可能跳过清理的缺口已局部隔离，并将 cleanup 注册提前到非空 ref 返回后；控制器定向 race 测试及独立复审通过，业务 panic 不被吞掉。
+- **安全负向验收 FAIL（0 PASS / 1 FAIL / 0 SKIP，365.51s）**：在 Start 前 network sealing 阶段失败，底层诊断被封装丢弃，guest 的 host pin/socket/route/spoof 均 not_run。宿主诱饵正对照通过不能替代 guest 拒绝证据；自动清理及首尾资产守恒 6 项 PASS，无 fallback。正在先核对归档 harness 与生产部署参数差异，不放宽 ACL、不盲目重试。
+- U10 未关闭：最终同版本三场景、真实错 pin/IP/MAC/IPv6/无 egress 负向与浏览器验收尚待完成；无真实模型调用。

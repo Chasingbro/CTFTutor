@@ -119,6 +119,8 @@ export function checkVmPolicy(text) {
 
   // 基础 VHDX 是 disks 列表里登记的第一项，每次运行在其上创建差分盘。
   const base = section(text, 'disks');
+  const disks = base.split(/^\s*-\s*id:/m).slice(1);
+  need(checks, 'VHDX 显式登记 secure_boot 布尔值', disks.length > 0 && disks.every((disk) => /^\s*secure_boot:\s*(true|false)\s*$/m.test(disk)));
   const baseID = itemField(base, 'id');
   const basePath = itemField(base, 'path');
   const baseDigest = itemField(base, 'digest');

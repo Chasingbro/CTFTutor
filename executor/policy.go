@@ -59,9 +59,30 @@ type ImagePolicy struct {
 }
 
 type DiskPolicy struct {
-	ID     string `json:"id" yaml:"id"`
-	Path   string `json:"path" yaml:"path"`
-	Digest string `json:"digest" yaml:"digest"`
+	ID         string `json:"id" yaml:"id"`
+	Path       string `json:"path" yaml:"path"`
+	Digest     string `json:"digest" yaml:"digest"`
+	SecureBoot *bool  `json:"secure_boot" yaml:"secure_boot"`
+}
+
+func (d *DiskPolicy) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return errors.New("disk policy must be a mapping")
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		key, value := node.Content[i].Value, node.Content[i+1]
+		switch key {
+		case "id", "path", "digest":
+		case "secure_boot":
+			if value.Tag != "!!bool" {
+				return errors.New("secure_boot must be an explicit boolean")
+			}
+		default:
+			return fmt.Errorf("unknown disk policy field %q", key)
+		}
+	}
+	type plain DiskPolicy
+	return node.Decode((*plain)(d))
 }
 
 type NetworkPolicy struct {
@@ -160,6 +181,9 @@ func (p *Policy) Validate() error {
 	for _, disk := range p.Disks {
 		if strings.TrimSpace(disk.ID) == "" || !filepath.IsAbs(disk.Path) || !digestPattern.MatchString(disk.Digest) {
 			return fmt.Errorf("%w: 磁盘 %q 必须登记绝对 VHDX 路径与 sha256 摘要", ErrPolicyInvalid, disk.ID)
+		}
+		if disk.SecureBoot == nil {
+			return fmt.Errorf("%w: 磁盘 %q 必须显式登记 secure_boot", ErrPolicyInvalid, disk.ID)
 		}
 		if seenDisk[disk.ID] || seenDisk[disk.Path] {
 			return fmt.Errorf("%w: 磁盘 %q 重复登记", ErrPolicyInvalid, disk.ID)
@@ -282,6 +306,12 @@ func (p *Policy) resolveSpec(req Request) (Spec, error) {
 		if err != nil {
 			return Spec{}, err
 		}
+		if disk.SecureBoot == nil {
+			return Spec{}, fmt.Errorf("%w: 磁盘缺少明确固件策略", ErrRequestRejected)
+		}
+		enabled := *disk.SecureBoot
+		spec.SecureBoot = &enabled
+		spec.DiskDigest = disk.Digest
 		spec.DiskPath = disk.Path
 	}
 	network, err := p.resolveNetwork(req.Network)

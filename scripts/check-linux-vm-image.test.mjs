@@ -66,6 +66,14 @@ test('并发必须是 1', () => {
   assert.ok(failed(checkVmPolicy(mutate(POLICY, 'concurrency: 1', 'concurrency: 0'))).includes('并发为 1'));
 });
 
+test('每盘必须显式登记布尔 secure_boot，示例只授权 Kali Off', () => {
+  assert.match(POLICY, /^    secure_boot: false$/m);
+  for (const replacement of ['', '    secure_boot: "false"', '    secure_boot: 0', '    secure_boot: auto']) {
+    assert.ok(failed(checkVmPolicy(mutate(POLICY, /^    secure_boot: false$/m, replacement))).includes('VHDX 显式登记 secure_boot 布尔值'));
+  }
+  assert.deepEqual(failed(checkVmPolicy(mutate(POLICY, 'secure_boot: false', 'secure_boot: true'))), []);
+});
+
 test('基础 VHDX 必须登记 ID 与 sha256 摘要', () => {
   assert.ok(
     failed(checkVmPolicy(mutate(POLICY, /^  - id: .*$/m, ''))).includes('VHDX 已登记 ID'),

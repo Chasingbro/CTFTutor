@@ -33,6 +33,9 @@
   Virtual processor count from the policy-bounded run budget.
 .PARAMETER MemoryBytes
   Startup memory from the policy-bounded run budget.
+.PARAMETER SecureBoot
+  Required On/Off from the registered disk policy. On uses the Linux CA template;
+  Off is an explicit per-disk authorization, never a compatibility fallback.
 .PARAMETER ExpectedBaseDigest
   sha256:<64 hex> recorded in the policy; the base disk must match it.
 
@@ -51,6 +54,7 @@ param(
   [Parameter(Mandatory = $true)][string]$SwitchName,
   [Parameter(Mandatory = $true)][int]$VCPUs,
   [Parameter(Mandatory = $true)][long]$MemoryBytes,
+  [Parameter(Mandatory = $true)][ValidateSet('On', 'Off')][string]$SecureBoot,
   [Parameter(Mandatory = $true)][string]$ExpectedBaseDigest
 )
 
@@ -106,6 +110,10 @@ $existing = Get-VMOrNull -VMName $VMName
 if ($null -ne $existing) {
   $owned = Get-OwnedVM -VMName $VMName -RunID $RunID
   if ($null -eq $owned) { throw ('refused: VM ' + $VMName + ' disappeared while creating') }
+  $firmware = Get-VMFirmware -VMName $VMName -ErrorAction Stop
+  if ($firmware.SecureBoot -ne $SecureBoot -or ($SecureBoot -eq 'On' -and $firmware.SecureBootTemplate -ne 'MicrosoftUEFICertificateAuthority')) {
+    throw ('refused: existing VM ' + $VMName + ' SecureBoot does not match the registered disk firmware policy')
+  }
   Write-Output ('vm_name=' + $VMName)
   Write-Output ('run_id=' + $RunID)
   Write-Output ('vm_state=' + $owned.State.ToString().ToLowerInvariant())
@@ -137,19 +145,31 @@ try {
   $created = $true
   # Notes are the ownership proof for every later stop/remove/collect call.
   Set-VM -Name $VMName -Notes (New-OwnedVMNotes -RunID $RunID) -ErrorAction Stop
+  if ($SecureBoot -eq 'On') {
+    Set-VMFirmware -VMName $VMName -EnableSecureBoot On `
+      -SecureBootTemplate MicrosoftUEFICertificateAuthority -ErrorAction Stop
+  } else {
+    Set-VMFirmware -VMName $VMName -EnableSecureBoot Off -ErrorAction Stop
+  }
   Set-VMProcessor -VMName $VMName -Count $VCPUs -ErrorAction Stop
   Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $false -ErrorAction Stop
   Set-VM -Name $VMName -AutomaticCheckpointsEnabled $false -ErrorAction Stop
   $verified = Get-OwnedVM -VMName $VMName -RunID $RunID
   if ($null -eq $verified) { throw 'refused: VM notes were not written' }
 } catch {
-  if ($created) {
-    try { Remove-VM -Name $VMName -Force -ErrorAction Stop } catch { }
+  $creationError = $_
+  $confirmedAbsent = $false
+  try {
+    if ($created) { Remove-VM -Name $VMName -Force -ErrorAction Stop }
+    $confirmedAbsent = ($null -eq (Get-VMOrNull -VMName $VMName))
+  } catch {
+    # Preserve the disk and ownership state for Go's independent Destroy.
+    $confirmedAbsent = $false
   }
-  if (Test-Path -LiteralPath $fullDiff) {
-    Remove-Item -LiteralPath $fullDiff -Force -ErrorAction SilentlyContinue
+  if ($confirmedAbsent -and (Test-Path -LiteralPath $fullDiff)) {
+    Remove-Item -LiteralPath $fullDiff -Force -ErrorAction Stop
   }
-  throw
+  throw $creationError
 }
 
 $vm = Get-VMOrNull -VMName $VMName
