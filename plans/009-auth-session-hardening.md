@@ -154,6 +154,18 @@ or `e2e`. Never point it at the dev database and never set
 - `server/users.go`
 - `server/challenge_redact_test.go` (rewrite `traineeToken` + its 7 call sites)
 - `server/auth_session_test.go` (create)
+- `server/challenge_card_api_test.go`, `server/challenge_dispatch_test.go`,
+  `server/hint_generate_test.go`, `server/platform_vpn_api_test.go` (additional helper call sites)
+
+### Approved drift reconciliation (2026-11-22)
+
+- Reconciled against `071ef85`; preserve the MCP and connector device exemptions in `requireAuth`.
+- Use `CTF_PG_DSN` with a private database whose name contains `_test`.
+- `/api/update/stream` no longer exists; query tokens cover only the three remaining SSE GET routes.
+- Side-question event paths must contain exactly one nonempty ID segment.
+- The trainee helper now has twelve callers across five test files, not seven in one file.
+- Plan status remains BLOCKED until the DB-backed tests execute without skips; code review alone is not acceptance.
+- No frontend changes, token epoch migration, or transactional last-owner redesign are included.
 
 **Out of scope**:
 - Token revocation on password change (needs a schema column/epoch; deferred — see
@@ -451,6 +463,23 @@ Stop and report back (do not improvise) if:
 - A password-reset script or the `/setup` flow depends on `updateUser` accepting a
   password without `old_password` for a *self* change — verify `reset-password.sh`
   exists but is out of scope; report if it calls this HTTP route.
+
+## Execution evidence (2026-11-22)
+
+- Branch `advisor/009-auth-session-hardening`, base `071ef85`; no merge or push.
+- `go build ./...` and `go vet ./...`: exit 0.
+- Targeted seven new test families plus trainee/owner/checkpoint and additional helper callers:
+  `go test -count=1 -json ./server/ -run 'TestQueryTokenOnlyForSSE|TestAuthMeNilStore|TestRoleFromDB|TestSelfPasswordChangeRequiresOld|TestOwnerResetOtherPassword|TestDisabledSelfService|TestLastOwnerGuard|TestTrainee|TestOwner|TestDeleteCheckpointHTTP|TestChallengeCardTraineeForbidden|TestAggregateHidesFlagForTrainee|TestStartTraineeNotFound|TestGenerateHintRequiresDispatch|TestVPNConnectionAPIOwnerOnly'`.
+- Explicit unreachable loopback DSN with database `ctftutor_009_test`: top-level 3 PASS / 0 FAIL / 18 SKIP;
+  including subtests 75 PASS / 0 FAIL / 20 SKIP, exit 0. The password test parent passes with skipped
+  children; only 2 top-level tests (74 including subtests) are pure passes. DB/API verification remains blocked.
+- Initial RED reproduced unrestricted query tokens and `/me` nil-store panic; DB assertions never ran.
+- Docker API connection failed; no service started, no database created, no credentials read.
+- Independent static review found no blocking issue; MCP/device exemptions and ownership 404 remain unchanged.
+- `node scripts/check-docs.mjs`, doc-keeper lint and `git diff --check`: exit 0.
+  Stale-doc audit skipped architecture (missing covers); no freshness claim is made.
+- No UI changes; no browser or image build verification. Resume with a fresh private `_test` DB,
+  require zero DB skips, drop only that DB afterward. Status remains BLOCKED, not accepted.
 
 ## Maintenance notes
 

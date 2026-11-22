@@ -11,11 +11,24 @@ import (
 	"github.com/Chasingbro/ctftutor/db"
 )
 
-// traineeToken 复用 owner 的 user 行（id=1）但声明 trainee 角色：
-// 这样 canAccessTask 通过（归属匹配），而管理类接口应拒绝。
-func traineeToken(t *testing.T, s *Server) string {
+func traineeToken(t *testing.T, s *Server, taskID string) string {
 	t.Helper()
-	tok, err := signJWTFor(s.jwtKey, &db.User{ID: 1, Role: db.RoleTrainee})
+	u, err := s.m.pg.CreateUser(db.User{
+		Username:    "trainee-" + strings.ReplaceAll(t.Name(), "/", "-") + "-" + serverUniqueSuffix(),
+		DisplayName: "trainee", PassHash: "x", Role: db.RoleTrainee,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := mustParseInt64(taskID)
+	card, mode, _, err := s.m.pg.TaskChallengeMeta(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.SetTaskChallengeMeta(id, &card, &mode, &u.ID); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := signJWTFor(s.jwtKey, u)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +47,7 @@ func TestTraineeCheckpointsHideProbe(t *testing.T) {
 				"spec": map[string]any{"expected_sha256": hash}}),
 		}},
 	})
-	tok := traineeToken(t, s)
+	tok := traineeToken(t, s, taskID)
 	code, out := doAs(t, s, tok, "GET", "/api/tasks/"+taskID+"/checkpoints", nil)
 	if code != 200 {
 		t.Fatalf("checkpoints: %d %v", code, out)
@@ -66,7 +79,7 @@ func TestTraineeScoreRedactsFlagHash(t *testing.T) {
 			ID: "flag", Title: "提交 flag", Weight: 1,
 		}},
 	})
-	tok := traineeToken(t, s)
+	tok := traineeToken(t, s, taskID)
 	code, out := doAs(t, s, tok, "GET", "/api/tasks/"+taskID+"/score", nil)
 	if code != 200 {
 		t.Fatalf("score: %d %v", code, out)
@@ -112,7 +125,7 @@ func TestTraineeRunProbeHidesObserved(t *testing.T) {
 				"spec": map[string]any{"path": "no-such-file"}}),
 		}},
 	})
-	tok := traineeToken(t, s)
+	tok := traineeToken(t, s, taskID)
 	code, out := doAs(t, s, tok, "POST", "/api/tasks/"+taskID+"/probes/c1/run", map[string]any{})
 	if code != 200 {
 		t.Fatalf("run probe: %d %v", code, out)
@@ -128,7 +141,7 @@ func TestTraineeRunProbeHidesObserved(t *testing.T) {
 func TestTraineeCannotMutateFiles(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	taskID := seedChallenge(t, s, seedOpts{Mode: "solve", Card: db.ChallengeCard{Category: "web"}})
-	tok := traineeToken(t, s)
+	tok := traineeToken(t, s, taskID)
 
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
@@ -151,7 +164,7 @@ func TestTraineeCannotMutateFiles(t *testing.T) {
 func TestTraineeCannotAddScope(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	taskID := seedChallenge(t, s, seedOpts{Mode: "solve", Card: db.ChallengeCard{Category: "web"}})
-	tok := traineeToken(t, s)
+	tok := traineeToken(t, s, taskID)
 	code, out := doAs(t, s, tok, "POST", "/api/tasks/"+taskID+"/scope", map[string]any{
 		"kind": "ip", "value": "10.0.0.1", "reason": "test",
 	})
@@ -211,7 +224,7 @@ func TestProbeHistoryRedactsForTrainee(t *testing.T) {
 		t.Fatalf("run probe: %d %v", code, out)
 	}
 
-	tok := traineeToken(t, s)
+	tok := traineeToken(t, s, taskID)
 	code, out := doAs(t, s, tok, "GET", "/api/tasks/"+taskID+"/probes", nil)
 	if code != 200 {
 		t.Fatalf("history: %d %v", code, out)
@@ -244,7 +257,7 @@ func TestProbeHistoryRedactsForTrainee(t *testing.T) {
 func TestTraineeCannotDeleteFile(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	taskID := seedChallenge(t, s, seedOpts{Mode: "solve", Card: db.ChallengeCard{Category: "web"}})
-	tok := traineeToken(t, s)
+	tok := traineeToken(t, s, taskID)
 	code, out := doAs(t, s, tok, "DELETE", "/api/tasks/"+taskID+"/files/123", nil)
 	if code != 403 {
 		t.Fatalf("trainee delete should be 403, got %d %v", code, out)

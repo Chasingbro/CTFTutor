@@ -132,6 +132,7 @@ type userReq struct {
 	Username       string `json:"username"`
 	DisplayName    string `json:"display_name"`
 	Password       string `json:"password"`
+	OldPassword    string `json:"old_password"`
 	Role           string `json:"role"`
 	Level          string `json:"level"`
 	PreferredMode  string `json:"preferred_mode"`
@@ -263,6 +264,21 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Password != "" {
+		// owner 重置他人密码无需旧密码；任何人修改自身密码必须验旧密码。
+		if v.ID == id {
+			if req.OldPassword == "" {
+				writeErr(w, 403, "修改密码需要提供当前密码")
+				return
+			}
+			target, err := pg.GetUser(id)
+			if err != nil || target == nil || bcrypt.CompareHashAndPassword([]byte(target.PassHash), []byte(req.OldPassword)) != nil {
+				writeErr(w, 403, "当前密码错误")
+				return
+			}
+		} else if !v.isOwner() {
+			writeErr(w, 403, "无权修改其他用户")
+			return
+		}
 		if msg := validatePassword(req.Password); msg != "" {
 			writeErr(w, 400, msg)
 			return
@@ -286,8 +302,15 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"user": u})
 }
 
-// guardLastOwner 阻止把最后一个启用的 owner 降级或禁用。
+// guardLastOwner 只阻止移除最后一个启用的 owner，其他目标不受 owner 数量限制。
 func (s *Server) guardLastOwner(id int64) error {
+	u, err := s.m.pg.GetUser(id)
+	if err != nil {
+		return err
+	}
+	if u == nil || u.Role != db.RoleOwner || u.Disabled {
+		return nil
+	}
 	n, err := s.m.pg.CountOwners()
 	if err != nil {
 		return err

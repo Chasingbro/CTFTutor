@@ -172,7 +172,7 @@ func verifyJWT(tokenStr string, key []byte) bool {
 }
 
 // extractToken reads the JWT from Authorization: Bearer header,
-// artex_token cookie, or ?token= query param (for SSE connections).
+// artex_token cookie, or ?token= only for SSE GETs (EventSource cannot set headers).
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
@@ -180,7 +180,23 @@ func extractToken(r *http.Request) string {
 	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
 		return c.Value
 	}
-	return r.URL.Query().Get("token")
+	if r.Method == http.MethodGet && isSSEPath(r.URL.Path) {
+		return r.URL.Query().Get("token")
+	}
+	return ""
+}
+
+func isSSEPath(p string) bool {
+	switch p {
+	case "/api/logs/stream", "/api/exploration/activity/stream":
+		return true
+	}
+	id := strings.TrimPrefix(p, "/api/side-questions/")
+	if id == p || !strings.HasSuffix(id, "/events") {
+		return false
+	}
+	id = strings.TrimSuffix(id, "/events")
+	return id != "" && !strings.Contains(id, "/")
 }
 
 // requireAuth wraps h with JWT validation and injects the caller identity.
@@ -209,15 +225,18 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 			writeErr(w, 401, "token 无效或已过期")
 			return
 		}
-		// disabled 账号的既有 token 必须立即失效，而不是等 7 天过期。
+		// disabled 与角色变更必须在下一请求生效，而不是等 token 过期。
+		role := claims.Role
 		if s.m != nil && s.m.pg != nil {
-			if u, err := s.m.pg.GetUser(claims.UID); err != nil || u == nil || u.Disabled {
+			u, err := s.m.pg.GetUser(claims.UID)
+			if err != nil || u == nil || u.Disabled {
 				writeErr(w, 401, "账号不存在或已停用")
 				return
 			}
+			role = u.Role
 		}
 		ctx := context.WithValue(r.Context(), ctxUserID, claims.UID)
-		ctx = context.WithValue(ctx, ctxRole, claims.Role)
+		ctx = context.WithValue(ctx, ctxRole, role)
 		h.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -343,8 +362,8 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	if u == nil {
-		writeErr(w, 401, "账号不存在")
+	if u == nil || u.Disabled {
+		writeErr(w, 401, "账号不存在或已停用")
 		return
 	}
 	var req struct {
@@ -486,13 +505,22 @@ func (s *Server) authMe(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "未授权")
 		return
 	}
-	u, err := s.m.pg.GetUser(claims.UID)
+	// pg 的通用 accessor 只检查 store；这里还需防止 nil manager。
+	if s.m == nil {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return
+	}
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	u, err := pg.GetUser(claims.UID)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	if u == nil {
-		writeErr(w, 401, "账号不存在")
+	if u == nil || u.Disabled {
+		writeErr(w, 401, "账号不存在或已停用")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"user": u})
