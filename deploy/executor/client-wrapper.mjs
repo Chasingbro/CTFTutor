@@ -978,7 +978,8 @@ async function main() {
     home,
     input: frames,
     output: { write: (text) => process.stdout.write(text) },
-    log: (line) => process.stderr.write(`wrapper: ${line}\n`),
+    // VM worker protocol parses stderr as JSONL; keep wrapper diagnostics framed.
+    log: (line) => process.stderr.write(`${JSON.stringify({ type: "event", stream: "stderr", text: `wrapper: ${line}` })}\n`),
     configSrc,
     modelEndpoint,
   });
