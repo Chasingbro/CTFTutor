@@ -45,7 +45,24 @@ const (
 	// MCPEndpointSession 是平台会话 MCP 的登记 ID；载荷里只有这个 ID 与令牌，
 	// 没有可用 URL——执行器按本机配置解析实际入口。
 	MCPEndpointSession = "session_mcp"
+
+	// 统一解题策略（计划 2026-11-23 KTD1）：两种策略共享运行服务。
+	StrategyPlannerWorker = "planner_worker"
+	StrategyDirectCLI     = "direct_cli"
+
+	// KindBuiltinWorker 是隔离环境内完整 LLM worker 的运行类型（U5/U6 实现）；
+	// 与 claude/pi 并列，旧连接不自动获得协作权限。
+	KindBuiltinWorker = "builtin_worker"
+
+	// MCPEndpointWorkerModel 是受限模型中继的登记 ID（U4 实现）；与 MCP 分 audience，
+	// 令牌用途隔离，guest 不可提供 URL/provider key/headers。
+	MCPEndpointWorkerModel = "worker_model"
 )
+
+// ValidStrategy 报告策略名是否合法。
+func ValidStrategy(name string) bool {
+	return name == StrategyPlannerWorker || name == StrategyDirectCLI
+}
 
 var (
 	ErrRunProtocolInvalid = errors.New("isolated run protocol invalid")
@@ -103,6 +120,17 @@ func (m RunMCPCapability) String() string {
 	return fmt.Sprintf("RunMCPCapability{endpoint:%s token:***}", m.EndpointID)
 }
 
+// RunModelCapability 是本轮受限模型中继入口（U4 填实现）：登记 ID + 用途令牌，
+// 与 MCP 令牌分 audience；不含 URL/provider key。planner_worker 策略才下发。
+type RunModelCapability struct {
+	EndpointID string `json:"endpoint_id"`
+	Token      string `json:"token"`
+}
+
+func (m RunModelCapability) String() string {
+	return fmt.Sprintf("RunModelCapability{endpoint:%s token:***}", m.EndpointID)
+}
+
 // RunStartPayload 是一次性启动授权：登记标识 + 资源预算 + 题面文字。
 type RunStartPayload struct {
 	ProtocolVersion int               `json:"protocol_version"`
@@ -125,6 +153,7 @@ type RunStartPayload struct {
 	TimeoutMS       int               `json:"timeout_ms"`
 	Deadline        time.Time         `json:"deadline"`
 	MCP             *RunMCPCapability `json:"mcp,omitempty"`
+	Model           *RunModelCapability `json:"model,omitempty"`
 }
 
 func (p *RunStartPayload) Validate() error {
@@ -144,7 +173,7 @@ func (p *RunStartPayload) Validate() error {
 		return fmt.Errorf("%w: 后端 %q", ErrRunBackendInvalid, p.Backend)
 	}
 	switch p.RuntimeKind {
-	case "claude", "pi":
+	case "claude", "pi", KindBuiltinWorker:
 	default:
 		return fmt.Errorf("%w: 运行类型 %q", ErrRunProtocolInvalid, p.RuntimeKind)
 	}
@@ -185,6 +214,14 @@ func (p *RunStartPayload) Validate() error {
 	}
 	if strings.TrimSpace(p.MCP.Token) == "" {
 		return fmt.Errorf("%w: 缺少会话令牌", ErrRunProtocolInvalid)
+	}
+	if p.Model != nil {
+		if p.Model.EndpointID != MCPEndpointWorkerModel {
+			return fmt.Errorf("%w: 模型端点登记 %q", ErrRunProtocolInvalid, p.Model.EndpointID)
+		}
+		if strings.TrimSpace(p.Model.Token) == "" {
+			return fmt.Errorf("%w: 缺少模型令牌", ErrRunProtocolInvalid)
+		}
 	}
 	if p.TimeoutMS <= 0 || p.Deadline.IsZero() {
 		return fmt.Errorf("%w: 缺少超时/截止时间", ErrRunProtocolInvalid)

@@ -79,6 +79,11 @@ type Server struct {
 	agentTokensMu sync.Mutex
 	agentTokens   map[string]agentTokenEntry
 
+	// workerCaps 是协作运行的受限能力令牌表（aud=mcp_worker/worker_model，只存内存，
+	// 独立于旧 agentTokens）。U1 冻结签发/校验，U3/U4 消费；设备 token 不入 guest。
+	workerCapsMu sync.Mutex
+	workerCaps   map[string]WorkerCapability
+
 	// cliSup 是 CLI 智能体进程表（懒初始化）。
 	cliSupMu  sync.Mutex
 	cliSupVal *cliSupervisor

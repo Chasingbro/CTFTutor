@@ -2504,3 +2504,112 @@ ALTER TABLE vpn_connections ADD COLUMN IF NOT EXISTS probe_target TEXT NOT NULL 
 DROP TRIGGER IF EXISTS trg_vpn_connections_upd ON vpn_connections;
 CREATE TRIGGER trg_vpn_connections_upd BEFORE UPDATE ON vpn_connections
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- =====================================================================
+-- P. 统一解题协作运行（planner_worker / direct_cli，2026-11-23）
+-- 计划 docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md U1/KTD10。
+-- 四张新表由 U1 一次冻结列名/约束；U2/U4 只写 Go 服务，不改本段。
+-- 角色快照只存配置摘要（剔除 key），不存原始 provider key/提示正文。
+-- =====================================================================
+
+-- 运行扩展行：与 agent_sessions 一对一，保存策略、角色快照、worker 上限与规划租约。
+CREATE TABLE IF NOT EXISTS collaborative_runs (
+    session_id         BIGINT PRIMARY KEY REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    strategy           TEXT NOT NULL DEFAULT 'direct_cli'
+                       CHECK (strategy IN ('planner_worker','direct_cli')),
+    planner_profile_id BIGINT,
+    planner_snapshot   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    worker_profile_id  BIGINT,
+    worker_snapshot    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    worker_limit       INT NOT NULL DEFAULT 1 CHECK (worker_limit > 0),
+    planning_owner     TEXT NOT NULL DEFAULT '',
+    planning_epoch     BIGINT NOT NULL DEFAULT 0,
+    planning_expiry    TIMESTAMPTZ,
+    budget             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+DROP TRIGGER IF EXISTS trg_collaborative_runs_upd ON collaborative_runs;
+CREATE TRIGGER trg_collaborative_runs_upd BEFORE UPDATE ON collaborative_runs
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 领取关联：意图 × session/epoch × slot/generation。只在 open→running CAS 获胜时创建。
+-- state 是领取关联状态，不扩 exploration_nodes 的意图枚举。
+CREATE TABLE IF NOT EXISTS worker_assignments (
+    id          BIGSERIAL PRIMARY KEY,
+    session_id  BIGINT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    epoch       BIGINT NOT NULL CHECK (epoch > 0),
+    intent_id   BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    worker_slot INT NOT NULL CHECK (worker_slot >= 0),
+    generation  BIGINT NOT NULL DEFAULT 1 CHECK (generation > 0),
+    state       TEXT NOT NULL DEFAULT 'running'
+                CHECK (state IN ('running','stopping','stopped')),
+    expiry      TIMESTAMPTZ NOT NULL,
+    control_seq BIGINT NOT NULL DEFAULT 0,
+    control_ack BIGINT NOT NULL DEFAULT 0,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (session_id, epoch, intent_id, generation)
+);
+CREATE INDEX IF NOT EXISTS idx_worker_assignments_active
+    ON worker_assignments(session_id, epoch, state);
+DROP TRIGGER IF EXISTS trg_worker_assignments_upd ON worker_assignments;
+CREATE TRIGGER trg_worker_assignments_upd BEFORE UPDATE ON worker_assignments
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 模型调用账本：逐 attempt 预留/结算。worker_slot=-1 表示 planner（非 slot）调用。
+-- 不存 key/提示正文；usage 只记 token 计数等可信用量。
+CREATE TABLE IF NOT EXISTS run_model_calls (
+    id             BIGSERIAL PRIMARY KEY,
+    session_id     BIGINT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    epoch          BIGINT NOT NULL CHECK (epoch > 0),
+    role           TEXT NOT NULL CHECK (role IN ('planner','worker')),
+    worker_slot    INT NOT NULL DEFAULT -1,
+    intent_id      BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    profile_id     BIGINT,
+    call_id        TEXT NOT NULL,
+    attempt_no     INT NOT NULL DEFAULT 1 CHECK (attempt_no > 0),
+    status         TEXT NOT NULL DEFAULT 'reserved'
+                   CHECK (status IN ('reserved','settled','unsettled_released','failed','canceled')),
+    reserved_tokens BIGINT NOT NULL DEFAULT 0,
+    usage          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    stop_reason    TEXT NOT NULL DEFAULT '',
+    error_redacted TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (session_id, epoch, worker_slot, call_id, attempt_no)
+);
+CREATE INDEX IF NOT EXISTS idx_run_model_calls_unsettled
+    ON run_model_calls(session_id, epoch, status) WHERE status='reserved';
+DROP TRIGGER IF EXISTS trg_run_model_calls_upd ON run_model_calls;
+CREATE TRIGGER trg_run_model_calls_upd BEFORE UPDATE ON run_model_calls
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 协作操作幂等去重：同 (session,epoch,tool,operation_id) 同正文返回原结果，异正文冲突。
+CREATE TABLE IF NOT EXISTS collab_operations (
+    id             BIGSERIAL PRIMARY KEY,
+    session_id     BIGINT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    epoch          BIGINT NOT NULL CHECK (epoch > 0),
+    tool           TEXT NOT NULL,
+    operation_id   TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    result         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (session_id, epoch, tool, operation_id)
+);
+
+-- 评测批次纳入统一策略/角色快照/预算（U1 冻结列，U7 接线取消/超时）。
+ALTER TABLE evaluation_batches
+    ADD COLUMN IF NOT EXISTS strategy      TEXT NOT NULL DEFAULT 'direct_cli',
+    ADD COLUMN IF NOT EXISTS role_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+    ADD COLUMN IF NOT EXISTS budget        JSONB NOT NULL DEFAULT '{}'::jsonb;
+DO $$
+DECLARE cur text;
+BEGIN
+    SELECT pg_get_constraintdef(oid) INTO cur FROM pg_constraint
+     WHERE conrelid='evaluation_batches'::regclass AND conname='evaluation_batches_strategy_check';
+    IF cur IS NULL THEN
+        ALTER TABLE evaluation_batches ADD CONSTRAINT evaluation_batches_strategy_check
+            CHECK (strategy IN ('planner_worker','direct_cli'));
+    END IF;
+END $$;
