@@ -390,6 +390,10 @@ func TestVMRuntimeFixtureKeepsNetworkClosed(t *testing.T) {
 	p.digest = "sha256:" + strings.Repeat("a", 64)
 	fake := newFakePowerShell()
 	sshFake := newVMSSHFake(t, "451-5\n", func(ch ssh.Channel) { vmSSHExit(ch, 0) })
+	sshFake.setClient(func(ch ssh.Channel) {
+		_, _ = bufio.NewReader(ch).ReadString('\n')
+		vmSSHExit(ch, 0)
+	})
 	var networkArgs [][]string
 	vmClientTestNetworkHook(fake, &networkArgs)
 	v := &VMRuntime{policy: p, base: vmClientTestBase, source: "# fixture", network: VMNetwork{GuestIPv4: vmClientTestGuest, GuestMAC: "02:15:5d:fa:00:02"}, backend: newTestHyperVBackend(t, p, fake, WithHyperVPSRunner(&runtimeSeedRunner{fakePowerShell: fake})), evidence: map[string]string{}}

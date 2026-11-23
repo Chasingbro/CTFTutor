@@ -82,6 +82,8 @@ func TestVMClientRealPlatform(t *testing.T) {
 		t.Fatal(err)
 	}
 	var claimed executor.RunStartPayload
+	cancelRun := os.Getenv("CTF_VM_CLIENT_CANCEL") == "1"
+	canceled := false
 	runtime.OnStage = func(stage string, elapsed time.Duration, err error) {
 		t.Logf("stage=%s elapsed=%s err=%v", stage, elapsed.Round(time.Millisecond), err)
 	}
@@ -91,6 +93,17 @@ func TestVMClientRealPlatform(t *testing.T) {
 			claimed = p
 			return runtime.RunReady(ctx, p, func(stream, text string) error {
 				t.Logf("client %s: %s", stream, text)
+				if cancelRun && !canceled && strings.Contains(text, `"type":"ready"`) {
+					canceled = true
+					sess, e := s.m.pg.AgentSessionByID(sessionID)
+					if e != nil {
+						return e
+					}
+					_, _, e = s.requestExecutorRunStop(sess, "canceled", "e2e_vm_client_cancel")
+					if e != nil {
+						return e
+					}
+				}
 				return emit(stream, text)
 			}, ready)
 		},
@@ -133,16 +146,28 @@ closed:
 	if err != nil || env.State != "closed" || !strings.Contains(evidence, "vm_state=absent") {
 		t.Fatalf("cleanup evidence=%q err=%v state=%s", evidence, err, env.State)
 	}
-	if sess.Status != "done" {
-		t.Fatalf("session status=%s", sess.Status)
+	wantStatus := "done"
+	if cancelRun {
+		wantStatus = "canceled"
+	}
+	if sess.Status != wantStatus {
+		t.Fatalf("session status=%s want=%s", sess.Status, wantStatus)
 	}
 	task, err := s.m.pg.GetTask(f.TaskID)
-	if err != nil || task.Status != "done" {
-		t.Fatalf("task status=%s err=%v", task.Status, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var passes int
-	if err := s.m.pg.QueryRow(`SELECT count(*) FROM probe_results WHERE task_id=$1 AND pass=true`, f.TaskID).Scan(&passes); err != nil || passes < 1 {
-		t.Fatalf("probe pass=%d err=%v", passes, err)
+	if cancelRun && task.Status == "done" {
+		t.Fatal("canceled client run must not complete the task")
+	}
+	if !cancelRun && task.Status != "done" {
+		t.Fatalf("task status=%s", task.Status)
+	}
+	if !cancelRun {
+		var passes int
+		if err := s.m.pg.QueryRow(`SELECT count(*) FROM probe_results WHERE task_id=$1 AND pass=true`, f.TaskID).Scan(&passes); err != nil || passes < 1 {
+			t.Fatalf("probe pass=%d err=%v", passes, err)
+		}
 	}
 	raw, _ := json.Marshal(map[string]any{"kind": kind, "session": sessionID, "status": sess.Status, "task": task.Status, "environment": env.State, "evidence": evidence})
 	t.Log(string(raw))

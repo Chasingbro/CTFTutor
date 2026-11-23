@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -96,12 +98,25 @@ func TestContainerClientRealPlatform(t *testing.T) {
 	}
 	var claimed executor.RunStartPayload
 	var emitted []string
+	cancelRun := os.Getenv("CTF_CLIENT_CANCEL") == "1"
+	canceled := false
 	loop, err := executor.NewLoop(executor.LoopOptions{
 		Client: client, PolicyDigest: policy.Digest(), LedgerPath: filepath.Join(t.TempDir(), "ledger.json"), LeaseInterval: 200 * time.Millisecond,
 		Run: func(ctx context.Context, p executor.RunStartPayload, emit func(string, string) error) (executor.RunResult, error) {
 			claimed = p
 			return runtime.Run(ctx, p, func(stream, text string) error {
 				emitted = append(emitted, stream+":"+text)
+				if cancelRun && !canceled && strings.Contains(text, `"type":"ready"`) {
+					canceled = true
+					sess, e := s.m.pg.AgentSessionByID(sessionID)
+					if e != nil {
+						return e
+					}
+					_, _, e = s.requestExecutorRunStop(sess, "canceled", "e2e_container_client_cancel")
+					if e != nil {
+						return e
+					}
+				}
 				return emit(stream, text)
 			})
 		},
@@ -144,16 +159,44 @@ closed:
 	if err != nil || env.State != "closed" || !strings.Contains(evidence, "kind="+kind) {
 		t.Fatalf("cleanup evidence=%q err=%v state=%s", evidence, err, env.State)
 	}
-	if sess.Status != "done" {
-		t.Fatalf("session status=%s; emitted=%d", sess.Status, len(emitted))
+	wantStatus := "done"
+	if cancelRun {
+		wantStatus = "canceled"
+	}
+	if sess.Status != wantStatus {
+		t.Fatalf("session status=%s want=%s; emitted=%d", sess.Status, wantStatus, len(emitted))
 	}
 	task, err := s.m.pg.GetTask(f.TaskID)
-	if err != nil || task.Status != "done" {
-		t.Fatalf("task status=%s err=%v", task.Status, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var passes int
-	if err := s.m.pg.QueryRow(`SELECT count(*) FROM probe_results WHERE task_id=$1 AND pass=true`, f.TaskID).Scan(&passes); err != nil || passes < 1 {
-		t.Fatalf("probe pass=%d err=%v", passes, err)
+	if cancelRun && task.Status == "done" {
+		t.Fatal("canceled client run must not complete the task")
+	}
+	if !cancelRun && task.Status != "done" {
+		t.Fatalf("task status=%s", task.Status)
+	}
+	if !cancelRun {
+		var passes int
+		if err := s.m.pg.QueryRow(`SELECT count(*) FROM probe_results WHERE task_id=$1 AND pass=true`, f.TaskID).Scan(&passes); err != nil || passes < 1 {
+			t.Fatalf("probe pass=%d err=%v", passes, err)
+		}
+	}
+	if os.Getenv("CTF_CLIENT_BROWSER") == "1" && !cancelRun {
+		script := os.Getenv("CTF_CLIENT_BROWSER_SCRIPT")
+		if script == "" {
+			t.Fatal("browser script path required")
+		}
+		cmd := exec.Command("node", script)
+		cmd.Env = append(os.Environ(), "U11_BASE_URL="+httpServer.URL, "U11_TOKEN="+f.OwnerToken, "U11_TASK_ID="+fmt.Sprint(f.TaskID))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("browser view failed: %v %s", err, out)
+		}
+		t.Logf("browser view: %s", out)
+		if !strings.Contains(string(out), "get_task_brief") && !strings.Contains(string(out), "ctf test") {
+			t.Fatal("browser did not render the real session task/tool trace")
+		}
 	}
 	raw, _ := json.Marshal(map[string]any{"kind": kind, "session": sessionID, "status": sess.Status, "task": task.Status, "environment": env.State, "evidence": evidence, "events": len(emitted)})
 	t.Log(string(raw))
