@@ -20,19 +20,53 @@ import (
 
 type WorkerLimits struct{ Bytes, Lines, LineBytes int }
 type WorkerInput struct {
-	Prompt string `json:"prompt"`
+	Prompt      string `json:"prompt"`
+	RuntimeKind string `json:"runtime_kind,omitempty"`
 }
 type WorkerResult struct {
 	ExitCode int
 	Evidence string
 }
-type ContainerWorkerConfig struct{ Image, Script string }
+
+// Worker runtime kinds are chosen by trusted executor configuration, never by
+// the run payload or task content.
+const (
+	WorkerRuntimeFixture = "fixture"
+	WorkerRuntimeClaude  = "claude"
+	WorkerRuntimePi      = "pi"
+
+	fixtureWorkerTarget = "/fixture-worker.mjs"
+	clientWrapperTarget = "/client-wrapper.mjs"
+)
+
+// ContainerWorkerConfig 的 RuntimeKind 为空即 fixture，保持既有默认。
+type ContainerWorkerConfig struct {
+	Image        string
+	Script       string
+	RuntimeKind  string
+	ClientScript string
+}
 type ContainerWorker struct {
 	config               ContainerWorkerConfig
+	kind                 string
+	entry, source        string
 	runID, name, network string
 	resources            Resources
 	mu                   sync.Mutex
 	used                 bool
+}
+
+func normalizeWorkerRuntime(kind string) (string, error) {
+	switch strings.TrimSpace(kind) {
+	case "", WorkerRuntimeFixture:
+		return WorkerRuntimeFixture, nil
+	case WorkerRuntimeClaude:
+		return WorkerRuntimeClaude, nil
+	case WorkerRuntimePi:
+		return WorkerRuntimePi, nil
+	default:
+		return "", errors.New("unsupported worker runtime kind")
+	}
 }
 
 func NewContainerWorker(c ContainerWorkerConfig, runID string, r Resources) (*ContainerWorker, error) {
@@ -45,7 +79,22 @@ func NewContainerWorker(c ContainerWorkerConfig, runID string, r Resources) (*Co
 	if r.VCPUs <= 0 || r.MemoryBytes <= 0 || r.DiskBytes <= 0 || r.ArtifactBytes <= 0 || r.ArtifactBytes > r.DiskBytes {
 		return nil, errors.New("invalid worker resources")
 	}
-	info, err := os.Stat(c.Script)
+	kind, err := normalizeWorkerRuntime(c.RuntimeKind)
+	if err != nil {
+		return nil, err
+	}
+	entry, source := fixtureWorkerTarget, c.Script
+	if kind == WorkerRuntimeFixture {
+		if strings.TrimSpace(c.ClientScript) != "" {
+			return nil, errors.New("fixture runtime must not mount a client wrapper")
+		}
+	} else {
+		if !filepath.IsAbs(c.ClientScript) || strings.ContainsAny(c.ClientScript, ",\r\n\x00") {
+			return nil, errors.New("client runtime requires absolute wrapper path")
+		}
+		entry, source = clientWrapperTarget, c.ClientScript
+	}
+	info, err := os.Stat(source)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("worker script must be a regular file")
 	}
@@ -54,7 +103,33 @@ func NewContainerWorker(c ContainerWorkerConfig, runID string, r Resources) (*Co
 		return nil, err
 	}
 	name := "ctftutor-worker-" + hex.EncodeToString(nonce[:])
-	return &ContainerWorker{config: c, runID: runID, name: name, network: name + "-net", resources: r}, nil
+	return &ContainerWorker{config: c, kind: kind, entry: entry, source: source, runID: runID, name: name, network: name + "-net", resources: r}, nil
+}
+
+// workerInput stamps the trusted kind onto the start frame so a wrapper can
+// never be switched by caller-supplied input.
+func (w *ContainerWorker) workerInput(in WorkerInput) WorkerInput {
+	if w.kind == WorkerRuntimeFixture {
+		in.RuntimeKind = ""
+	} else {
+		in.RuntimeKind = w.kind
+	}
+	return in
+}
+
+// Fixture evidence stays byte-identical for existing callers.
+func (w *ContainerWorker) cleanupEvidence() string {
+	if w.kind == WorkerRuntimeFixture {
+		return "container=absent network=absent"
+	}
+	return "kind=" + w.kind + " container=absent network=absent"
+}
+
+func (w *ContainerWorker) createArgs(labels []string) []string {
+	r := w.resources
+	args := []string{"create", "--name", w.name, "--network", w.network, "--pull", "never", "--interactive", "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges=true", "--user", "10001:10001", "--pids-limit", "64", "--memory", strconv.FormatInt(r.MemoryBytes, 10), "--memory-swap", strconv.FormatInt(r.MemoryBytes, 10), "--cpus", strconv.Itoa(r.VCPUs), "--env", "HOME=/workspace", "--workdir", "/workspace", "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=" + strconv.FormatInt(r.DiskBytes, 10), "--mount", "type=bind,source=" + filepath.ToSlash(w.source) + ",target=" + w.entry + ",readonly", "--entrypoint", "node", "--log-driver", "none"}
+	args = append(args, labels...)
+	return append(args, w.config.Image, w.entry)
 }
 
 type workerBudget struct {
@@ -272,7 +347,7 @@ func (w *ContainerWorker) Run(ctx context.Context, in WorkerInput, emit func(str
 		c, ce := workerDocker(cleanupCtx, "container", "ls", "-aq", "--filter", "name=^/"+w.name+"$")
 		n, ne := workerDocker(cleanupCtx, "network", "ls", "-q", "--filter", "name=^"+w.network+"$")
 		if ce == nil && ne == nil && c == "" && n == "" && len(failures) == 0 {
-			result.Evidence = "container=absent network=absent"
+			result.Evidence = w.cleanupEvidence()
 		} else {
 			result.Evidence = "cleanup=unconfirmed"
 			failures = append(failures, ErrCleanupFailed, ce, ne)
@@ -285,10 +360,7 @@ func (w *ContainerWorker) Run(ctx context.Context, in WorkerInput, emit func(str
 	if err != nil {
 		return result, err
 	}
-	r := w.resources
-	args = []string{"create", "--name", w.name, "--network", w.network, "--pull", "never", "--interactive", "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges=true", "--user", "10001:10001", "--pids-limit", "64", "--memory", strconv.FormatInt(r.MemoryBytes, 10), "--memory-swap", strconv.FormatInt(r.MemoryBytes, 10), "--cpus", strconv.Itoa(r.VCPUs), "--workdir", "/workspace", "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=" + strconv.FormatInt(r.DiskBytes, 10), "--mount", "type=bind,source=" + filepath.ToSlash(w.config.Script) + ",target=/fixture-worker.mjs,readonly", "--entrypoint", "node", "--log-driver", "none"}
-	args = append(args, labels...)
-	args = append(args, w.config.Image, "/fixture-worker.mjs")
+	args = w.createArgs(labels)
 	containerID, err = workerDocker(runCtx, args...)
 	if err != nil {
 		return result, err
@@ -330,7 +402,7 @@ func (w *ContainerWorker) Run(ctx context.Context, in WorkerInput, emit func(str
 	sendErr := p.send(struct {
 		Type  string      `json:"type"`
 		Input WorkerInput `json:"input"`
-	}{"start", in})
+	}{"start", w.workerInput(in)})
 	if sendErr != nil {
 		cancel()
 	}

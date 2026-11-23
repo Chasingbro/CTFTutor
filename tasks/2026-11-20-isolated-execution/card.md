@@ -96,6 +96,20 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 | 未证 | IP/MAC/IPv6 spoof、U13 浏览器/全量回归、U11 真实容器客户端 |
 | 状态 | U10 无模型 VM 闭环通过；真实模型未调用；本地提交不推送 |
 
+## U11 容器客户端第一阶段（2026-11-23）
+
+| 判据 | 结果 |
+|---|---|
+| 容器 wrapper | `deploy/executor/client-wrapper.mjs`：回环 MCP 中继、每运行随机令牌、固定五工具、Claude/pi 固定 argv、取消清理；事件 flag 脱敏 |
+| worker 选择 | `executor/container_worker.go` 仅接受受信 `fixture/claude/pi`，默认 fixture；受信 kind 覆盖调用方输入；`HOME=/workspace`，硬化参数不变 |
+| 测试 | `node --test deploy/executor/*.test.mjs` 22 PASS / 0 FAIL；`go test ./executor/ ./cmd/ctftutor-executor/ -count=1` 两包 ok |
+| 仍未启用 | 真实模型出口、真实客户端凭据、固定 Claude/pi worker 镜像均 blocked；本轮零真实调用 |
+
+## U13 回归（2026-11-23）
+
+- 独立库 `u13_reg_test` 上 `go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/ -count=1 -p 1`：六包全部 `ok`、0 FAIL；库已删除。
+- `executor`/`cmd` 定向测试通过；`tsc --noEmit` exit 0。Biome 被并行会话升级的 `node_modules` 2.6.8 与锁定 2.5.1 不匹配阻塞，未改仓库；真实浏览器与 U11 真实调用仍待后续。
+
 ## 交接
 
 - 未提交改动须由控制器审查后决定是否提交。
