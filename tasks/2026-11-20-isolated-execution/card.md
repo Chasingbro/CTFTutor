@@ -110,7 +110,8 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 ## U13 回归（2026-11-23）
 
 - 独立库 `u13_reg_test` 上 `go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/ -count=1 -p 1`：六包全部 `ok`、0 FAIL；库已删除。
-- `executor`/`cmd` 定向测试通过；`tsc --noEmit` exit 0。Biome 被并行会话升级的 `node_modules` 2.6.8 与锁定 2.5.1 不匹配阻塞，未改仓库；真实浏览器与 U11 真实调用仍待后续。
+- `executor`/`cmd` 定向测试通过；`tsc --noEmit` exit 0。Biome 被并行会话升级的 `node_modules` 2.6.8 与锁定 2.5.1 不匹配阻塞，未改仓库。
+- 本地栈（`-tags embedui` + 独立 PG）用 headless Edge 完成登录并加载工作台；未建任务/连接，派题与取消未执行，不记通过。
 
 ## 交接
 
