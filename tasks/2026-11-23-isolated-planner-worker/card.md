@@ -16,7 +16,7 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 | 波次 | 单元 | 状态 | 并行 |
 |---|---|---|---|
 | W1 | U1 统一准入 + 角色快照 + schema/DTO/capability 冻结 | done | 独占 |
-| W2 | U2 fencing 意图/证据服务 | planned | 独占 |
+| W2 | U2 fencing 意图/证据服务 | active | 独占 |
 | W3 | U3 协作 MCP ∥ U4 模型中继/预算 | planned | 唯一并行对（文件不相交） |
 | W4 | U5 独立 worker 运行时 | planned | 独占 |
 | W5 | U6 executor + 双后端环境 | planned | 独占 |
@@ -40,8 +40,12 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
   - 三派题入口 + 评测启动委托 AdmitSolveRun，AE6 并发真库测试 PASS（2db9fc1）
   - 全量回归绿：db 90.7s / server 280s / executor / probe / score / coach / report 均 ok。
   - 注：builtin_worker 运行时实现属 U5/U6；planner-only 引擎与评测取消/超时接线属 U7。
-- **下一步 W2/U2**：fencing 意图/证据服务（领取行锁 + 代次 + operation_id 幂等 + 跨运行回收）。
-- 测试 PG：ctftutor-planner-worker-pg @ 127.0.0.1:31470（trust）；U1 用库 ctftutor_u1_*_test。
+- **W2/U2 进行中**：
+  - ✅ fencing DB 层（领取行锁 task→session→意图、代次、operation 幂等、控制/停止确认、跨运行回收）——7 测试 PASS（b6fbae3）
+  - ✅ CollabService 领取/控制/完成服务面（能力推导身份）——服务测试 PASS（c0e661c）
+  - ✅ RecordFact 事务幂等 + intent→fact yields 血缘——测试 PASS（f7f406a）
+  - ⏳ 待办：RecordFinding（flag 同步 probe 裁决，R10）、RecordAssets、GetWorkContext/ListAssets/GetFinding 查询投影。
+- 测试 PG：ctftutor-planner-worker-pg @ 127.0.0.1:31470（trust）；U1/U2 用库 ctftutor_u1_*_test / ctftutor_u2_*_test。
 
 ## 授权边界
 
