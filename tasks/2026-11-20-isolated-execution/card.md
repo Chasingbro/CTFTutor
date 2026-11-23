@@ -107,6 +107,7 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 | 修复 | 取消 AUTH_TOKEN→API_KEY 映射；只读根补 `/tmp` tmpfs；pi MCP 改全局 `.pi/agent/mcp.json` + `exposure:direct`；假端点确认请求已带 9 工具，但真实 pi 仍 settled、无 MCP |
 | 平台级真实验收 | Claude/pi 各一次 PASS：session/task done、probe pass、环境 closed、清理证据齐全；pi 用临时工具型模型 |
 | U12 VM 真实验收 | Claude 2.1.326 / pi 1.5.2 在 2G/32G VM 内各一次 PASS；固定 bundle + 3425 ACL；probe、环境 closed、VM/diff/workspace absent |
+| U12 网络负向 | 4 条 ACL 下 bait/非22 拒绝、默认路由/IPv6/DNS=0、错误 pin 拒绝、worker 无 sudo；清理 absent；spoof not_run |
 | 仍未启用 | 无（U11/U12 四格已通过；U12 仍需按项目发布/基线策略决定是否固化 bundle 来源） |
 
 ## U13 回归（2026-11-23）
