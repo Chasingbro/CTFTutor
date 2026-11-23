@@ -15,7 +15,7 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 
 | 波次 | 单元 | 状态 | 并行 |
 |---|---|---|---|
-| W1 | U1 统一准入 + 角色快照 + schema/DTO/capability 冻结 | active | 独占 |
+| W1 | U1 统一准入 + 角色快照 + schema/DTO/capability 冻结 | done | 独占 |
 | W2 | U2 fencing 意图/证据服务 | planned | 独占 |
 | W3 | U3 协作 MCP ∥ U4 模型中继/预算 | planned | 唯一并行对（文件不相交） |
 | W4 | U5 独立 worker 运行时 | planned | 独占 |
@@ -32,14 +32,16 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 
 ## 当前步骤
 
-- W1/U1 进行中（主会话实现，执行档子 agent 通道两次 ECONNRESET 不可靠）：
-  - ✅ schema 四表 + evaluation_batches 列（幂等验证，提交 6429a22）
-  - ✅ 协议常量 + builtin_worker + model capability 槽（executor 回归 ok）
-  - ✅ WorkerCapability 签发/校验（audience/过期/撤销测试 PASS）
-  - ✅ CollaborativeRun + 规划租约 DB 层
-  - ✅ AdmitSolveRun 统一准入（blocked 零 spawn / request_id 幂等 / 同题互斥测试 PASS，提交 a5848e8）
-  - ⏳ 待办：三派题 handler + 评测启动委托 AdmitSolveRun、隔离派题记 CollaborativeRun、AE6 并发真库测试。
-- 测试 PG：ctftutor-planner-worker-pg @ 127.0.0.1:31470（trust）；已建库 ctftutor_u1_schema_test / _cap_test / _admit_test。
+- **W1/U1 done**（主会话实现，执行档子 agent 通道两次 ECONNRESET 不可靠）：
+  - schema 四表 + evaluation_batches 列（幂等验证，6429a22）
+  - 协议常量 + builtin_worker + model capability 槽 + WorkerCapability 签发校验
+  - CollaborativeRun + 规划租约 DB 层（CAS 测试 PASS）
+  - AdmitSolveRun 统一准入（blocked 零 spawn / 幂等 / 同题互斥，a5848e8）
+  - 三派题入口 + 评测启动委托 AdmitSolveRun，AE6 并发真库测试 PASS（2db9fc1）
+  - 全量回归绿：db 90.7s / server 280s / executor / probe / score / coach / report 均 ok。
+  - 注：builtin_worker 运行时实现属 U5/U6；planner-only 引擎与评测取消/超时接线属 U7。
+- **下一步 W2/U2**：fencing 意图/证据服务（领取行锁 + 代次 + operation_id 幂等 + 跨运行回收）。
+- 测试 PG：ctftutor-planner-worker-pg @ 127.0.0.1:31470（trust）；U1 用库 ctftutor_u1_*_test。
 
 ## 授权边界
 
