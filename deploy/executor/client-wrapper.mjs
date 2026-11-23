@@ -195,8 +195,8 @@ export function planLaunch(kind, options = {}) {
   }
 
   // pi 1.5.2 的 MCP 配置是 stdio 形态；桥接进程仍是本 wrapper，令牌经 env 传入，
-  // 不进 argv。运行目录的 `.pi/mcp.json` 由 pi 自己按项目级配置读取。
-  const configPath = path.join(home, ".pi", "mcp.json");
+  // 不进 argv。写入全局 `~/.pi/agent/mcp.json`，避免项目未信任时被忽略。
+  const configPath = path.join(home, ".pi", "agent", "mcp.json");
   const config = {
     mcpServers: {
       ctftutor: {

@@ -185,7 +185,7 @@ test("planLaunch 为 pi 写运行目录 .pi/mcp.json 并用 stdio 桥接同一�
     assert.equal(plan.command, "pi");
     assert.deepEqual(plan.args, ["--mode", "json", "-a", "--no-builtin-tools", "--no-extensions", "--no-skills", "--no-context-files"]);
     assert.ok(!plan.args.join(" ").includes(TOKEN));
-    assert.equal(plan.configPath, path.join(home, ".pi", "mcp.json"));
+    assert.equal(plan.configPath, path.join(home, ".pi", "agent", "mcp.json"));
     const config = JSON.parse(plan.files[0].content);
     assert.deepEqual(config.mcpServers.ctftutor.args, ["/app/client-wrapper.mjs", "--mcp-bridge"]);
     assert.equal(config.mcpServers.ctftutor.env.CTFTUTOR_RELAY_URL, "http://127.0.0.1:4041/mcp");

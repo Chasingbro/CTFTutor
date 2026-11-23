@@ -103,8 +103,8 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 | 容器 wrapper | `deploy/executor/client-wrapper.mjs`：回环 MCP 中继、每运行随机令牌、固定五工具、Claude/pi 固定 argv、取消清理；事件 flag 脱敏 |
 | worker 选择 | `executor/container_worker.go` 仅接受受信 `fixture/claude/pi`，默认 fixture；受信 kind 覆盖调用方输入；`HOME=/workspace`，硬化参数不变 |
 | 测试 | `node --test deploy/executor/*.test.mjs` 22 PASS / 0 FAIL；`go test ./executor/ ./cmd/ctftutor-executor/ -count=1` 两包 ok |
-| 真实 smoke | Claude exit 0，调用 `get_task_brief` 并收到 assistant/result；pi exit 0 仅 settled、无 MCP；未重试 |
-| 修复 | 取消 AUTH_TOKEN→API_KEY 映射；只读根补 `/tmp` tmpfs；配置/转发/网络已清理 |
+| 真实 smoke | Claude exit 0，调用 `get_task_brief` 并收到 assistant/result；pi exit 0 仅 settled、无 MCP；未再重试 |
+| 修复 | 取消 AUTH_TOKEN→API_KEY 映射；只读根补 `/tmp` tmpfs；pi MCP 改全局 `.pi/agent/mcp.json`；配置/转发/网络已清理 |
 | 仍未启用 | `submit_flag`/平台会话证据、pi MCP、真实模型出口策略仍待补 |
 
 ## U13 回归（2026-11-23）

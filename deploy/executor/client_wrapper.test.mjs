@@ -288,7 +288,7 @@ test("输入帧违约即终止运行并杀掉子进程", async () => {
   }
 });
 
-test("pi 通过运行目录 .pi/mcp.json 与 stdio 桥接同一中继", async () => {
+test("pi 通过全局 .pi/agent/mcp.json 与 stdio 桥接同一中继", async () => {
   const flag = "FLAG{wrapper-marker-pi}";
   const doubles = executorDouble(flag);
   const h = createHarness(doubles.handler);
@@ -298,7 +298,7 @@ test("pi 通过运行目录 .pi/mcp.json 与 stdio 桥接同一中继", async ()
     assertFramesWellFormed(h.frames);
     assert.deepEqual(doubles.calls.map((call) => call.name), ["get_task_brief", "submit_flag"]);
     assert.equal(doubles.state.accepted, true);
-    assert.ok(existsSync(path.join(h.home, ".pi", "mcp.json")));
+    assert.ok(existsSync(path.join(h.home, ".pi", "agent", "mcp.json")));
     assert.deepEqual(
       h.events.filter((event) => event.value.type === "assistant").map((event) => event.value.message.content[0].text),
       ["Scouting the task.", "submitted"],

@@ -1,5 +1,5 @@
 // 测试专用假 pi CLI：模仿 `pi --mode json -a` 的 JSONL 事件流，并按 pi 的
-// 运行目录约定读取 `.pi/mcp.json`，以 stdio 连接 wrapper 提供的同一中继。
+// 读取全局 `~/.pi/agent/mcp.json`，以 stdio 连接 wrapper 提供的同一中继。
 // 只连本机回环中继，不发任何模型请求。
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -16,7 +16,7 @@ if (args[args.indexOf("--mode") + 1] !== "json" || !args.includes("-a")) {
 }
 
 const home = process.cwd();
-const config = JSON.parse(readFileSync(path.join(home, ".pi", "mcp.json"), "utf8"));
+const config = JSON.parse(readFileSync(path.join(home, ".pi", "agent", "mcp.json"), "utf8"));
 const server = config.mcpServers?.ctftutor;
 if (!server?.command || !Array.isArray(server.args)) {
   process.stderr.write("fake-pi: bad mcp config\n");

@@ -129,5 +129,5 @@
 - U13 回归（2026-11-23）：独立库 `u13_reg_test` 上 probe/score/coach/report/db/server 六包全部 `ok`、0 FAIL；executor/cmd 定向测试通过；`tsc --noEmit` exit 0。Biome 被并行会话升级的 `node_modules` 2.6.8 与仓库锁定 2.5.1 不匹配阻塞，未修改仓库。真实浏览器派题/取消与 U11 真实调用仍属未证项。
 - U11 真实容器 smoke（2026-11-23，用户授权每次 ¥3、总计不超过 ¥6）：用既有 `ctftutor-model-forward` 镜像建立独立 internal 转发网络，`/v1/models` 经转发返回 200（未触发模型）。首轮 Claude 2.1.326 到达 `ready` 后 exit 1，未产生 MCP/assistant；dummy 端点诊断证明 `ANTHROPIC_AUTH_TOKEN` 会发 `Authorization: Bearer`，而此前 wrapper 把它改写成 `ANTHROPIC_API_KEY` 会改发 `x-api-key`；另用只读根 + `/tmp` tmpfs 证明 `/tmp` 缺失是立即退出的直接原因。修正后：
   - Claude **exit 0**，调用 `get_task_brief`，收到 assistant 事件与 result；未调用 `submit_flag`，因此只证明容器内真实模型 + MCP 读工具链打通，不证明判题。
-  - pi **exit 0**，只收到 `settled`，未调用 MCP 工具；真实 pi 模型/MCP 未证。
+  - pi **exit 0**，只收到 `settled`，未调用 MCP 工具；真实 pi 模型/MCP 未证。诊断确认 pi 会忽略未信任项目的 `.pi/mcp.json`，wrapper 已改为写入全局 `~/.pi/agent/mcp.json`；fake pi 测试通过，但真实 pi 复跑仍只有 settled、无 MCP，尚未归因（继续需要 pi stderr/平台会话证据，不再重试真实调用）。
   - 未重试已失败的调用；临时配置、转发容器、两条测试网络已删除；未记录配置/凭据正文。后续仍需带 `submit_flag` 的固定任务与平台会话证据。
