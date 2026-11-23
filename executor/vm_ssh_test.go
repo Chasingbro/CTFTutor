@@ -26,6 +26,57 @@ type vmSSHFake struct {
 	keepAlives atomic.Int32
 	commandsMu sync.Mutex
 	commands   []string
+	// uploads 保存固定上传命令收到的字节，用于证明内容确实过界到 guest。
+	uploads [][]byte
+	// client 只对匹配 vmClientWorkerPattern 的固定 wrapper 命令生效。
+	client func(ssh.Channel)
+	// exits 按命令注入退出码，用于上传/解包失败场景。
+	exits     map[string]uint32
+	closeOnce sync.Once
+}
+
+func (f *vmSSHFake) setExit(command string, status uint32) {
+	f.commandsMu.Lock()
+	defer f.commandsMu.Unlock()
+	if f.exits == nil {
+		f.exits = map[string]uint32{}
+	}
+	f.exits[command] = status
+}
+
+func (f *vmSSHFake) exitFor(command string) (uint32, bool) {
+	f.commandsMu.Lock()
+	defer f.commandsMu.Unlock()
+	status, ok := f.exits[command]
+	return status, ok
+}
+
+func (f *vmSSHFake) setClient(fn func(ssh.Channel)) {
+	f.commandsMu.Lock()
+	defer f.commandsMu.Unlock()
+	f.client = fn
+}
+
+func (f *vmSSHFake) clientFor() func(ssh.Channel) {
+	f.commandsMu.Lock()
+	defer f.commandsMu.Unlock()
+	return f.client
+}
+
+func (f *vmSSHFake) uploaded() [][]byte {
+	f.commandsMu.Lock()
+	defer f.commandsMu.Unlock()
+	out := make([][]byte, len(f.uploads))
+	copy(out, f.uploads)
+	return out
+}
+
+func (f *vmSSHFake) seenCommands() []string {
+	f.commandsMu.Lock()
+	defer f.commandsMu.Unlock()
+	out := make([]string, len(f.commands))
+	copy(out, f.commands)
+	return out
 }
 
 func newVMSSHFake(t *testing.T, ready string, fixture func(ssh.Channel)) *vmSSHFake {
@@ -73,7 +124,9 @@ func newVMSSHFake(t *testing.T, ready string, fixture func(ssh.Channel)) *vmSSHF
 					return
 				}
 				defer server.Close()
-				go func() { _ = server.Wait(); close(f.closed) }()
+				// 客户端路径会按上传/解包/worker 各开一条连接；closed 只表示
+				// 第一条连接结束，供静默场景解阻塞，不能重复关闭。
+				go func() { _ = server.Wait(); f.closeOnce.Do(func() { close(f.closed) }) }()
 				go func() {
 					for req := range requests {
 						if req.Type == "keepalive@openssh.com" {
@@ -113,6 +166,10 @@ func newVMSSHFake(t *testing.T, ready string, fixture func(ssh.Channel)) *vmSSHF
 							f.commands = append(f.commands, payload.Command)
 							f.commandsMu.Unlock()
 							_ = req.Reply(true, nil)
+							if status, ok := f.exitFor(payload.Command); ok {
+								vmSSHExit(ch, status)
+								return
+							}
 							switch payload.Command {
 							case "cat " + vmReadyPath:
 								if ready == "block" {
@@ -121,10 +178,22 @@ func newVMSSHFake(t *testing.T, ready string, fixture func(ssh.Channel)) *vmSSHF
 								}
 								_, _ = io.WriteString(ch, ready)
 								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
-							case "python3 " + vmFixturePath:
+							case vmFixtureWorkerCommand:
 								f.fixtures.Add(1)
 								fixture(ch)
+							case vmClientUploadCommand:
+								data, _ := io.ReadAll(ch)
+								f.commandsMu.Lock()
+								f.uploads = append(f.uploads, data)
+								f.commandsMu.Unlock()
+								vmSSHExit(ch, 0)
+							case vmClientExtractCommand:
+								vmSSHExit(ch, 0)
 							default:
+								if client := f.clientFor(); client != nil && vmClientWorkerPattern.MatchString(payload.Command) {
+									client(ch)
+									return
+								}
 								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{127}))
 							}
 							return

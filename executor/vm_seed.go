@@ -43,6 +43,9 @@ type vmSeedInput struct {
 	InterfaceMAC    string
 	// FixtureSource is trusted local file content, never RunStartPayload command text.
 	FixtureSource string
+	// ClientBundleDir 只给 VM 客户端路径预建 worker 可写的固定 bundle 目录；fixture
+	// 运行的 guest 布局因此保持 U10 原样。
+	ClientBundleDir bool
 }
 
 // vmSeedSensitive contains guest host private material and host-only worker private material.
@@ -129,13 +132,14 @@ func newVMSeed(in vmSeedInput) (*vmSeedSensitive, error) {
 	// Replace the main config, not a drop-in: OpenSSH permits multiple additive HostKey entries.
 	sshConfig := "HostKey /etc/ssh/ssh_host_ed25519_key\nPermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitEmptyPasswords no\nPubkeyAuthentication yes\nAuthenticationMethods publickey\nAllowUsers worker\nAuthorizedKeysFile .ssh/authorized_keys\nUsePAM yes\n"
 	setup := "set -eu\n/bin/sh " + vmClearResolverPath + "\n/usr/sbin/sshd -t\nsysctl -w net.ipv6.conf.worker0.disable_ipv6=1\nsystemctl restart ssh\numask 022\nprintf '%s\\n' '" + in.RunID + "' > " + vmReadyPath + "\nchmod 0444 " + vmReadyPath + "\n"
+	written := []any{file(vmFixturePath, "0444", in.FixtureSource), file(vmClearResolverPath, "0700", vmClearResolverScript), file("/etc/ssh/sshd_config", "0644", sshConfig), file("/etc/sysctl.d/99-ctftutor-ipv6.conf", "0644", "net.ipv6.conf.worker0.disable_ipv6 = 1\n")}
 	user := map[string]any{
 		"hostname": identity, "preserve_hostname": false, "manage_etc_hosts": true,
 		"disable_root": true, "ssh_pwauth": false, "ssh_deletekeys": false,
 		"ssh_keys":    map[string]string{"ed25519_private": string(hostEncoded), "ed25519_public": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostSSH)))},
 		"users":       []any{map[string]any{"name": "worker", "shell": "/bin/bash", "lock_passwd": true, "ssh_authorized_keys": []string{strings.TrimSpace(string(ssh.MarshalAuthorizedKey(userSSH)))}}},
 		"bootcmd":     [][]string{{"systemctl", "mask", "--now", "sshkeys.service", "regenerate-ssh-host-keys.service"}},
-		"write_files": []any{file(vmFixturePath, "0444", in.FixtureSource), file(vmClearResolverPath, "0700", vmClearResolverScript), file("/etc/ssh/sshd_config", "0644", sshConfig), file("/etc/sysctl.d/99-ctftutor-ipv6.conf", "0644", "net.ipv6.conf.worker0.disable_ipv6 = 1\n")},
+		"write_files": written,
 		"runcmd":      [][]string{{"/bin/sh", "-c", setup}},
 	}
 	network := map[string]any{"version": 2, "ethernets": map[string]any{"worker0": map[string]any{"match": map[string]string{"macaddress": mac.String()}, "set-name": "worker0", "dhcp4": false, "dhcp6": false, "accept-ra": false, "link-local": []string{}, "addresses": []string{prefix.String()}}}}

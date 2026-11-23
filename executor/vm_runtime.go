@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,12 @@ type VMRuntime struct {
 	noop          map[string]string
 	active        bool
 	cleanupBudget time.Duration
+	// client 只在 NewVMClientRuntime 构造时非空；fixture 运行保持 U10 行为。
+	client *vmClientSpec
+	// sshAddr 只允许 package 测试替换为本地假 SSH 地址；生产由受信网络派生。
+	sshAddr string
+	// newSeed 只允许 package 测试注入与假 SSH 服务同源的运行身份。
+	newSeed func(vmSeedInput) (*vmSeedSensitive, error)
 	// OnStage receives lifecycle metadata only, never payload or seed contents.
 	OnStage func(stage string, elapsed time.Duration, err error)
 }
@@ -86,6 +93,11 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 		v.markUntouched(p)
 		return result, ErrRequestRejected
 	}
+	// 客户端路径把 kind 绑在受信配置上：载荷声明的 kind 不符时在创建 VM 前拒绝。
+	if v.client != nil && p.RuntimeKind != v.client.kind {
+		v.markUntouched(p)
+		return result, ErrRequestRejected
+	}
 	v.mu.Lock()
 	if v.claimed == nil {
 		v.claimed = make(map[string]struct{})
@@ -124,7 +136,11 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 	if e != nil {
 		return result, e
 	}
-	seed, e := newVMSeed(vmSeedInput{RunID: p.RunID, GuestIPv4Prefix: v.network.GuestIPv4 + "/29", InterfaceMAC: v.network.GuestMAC, FixtureSource: v.source})
+	seedInput := vmSeedInput{RunID: p.RunID, GuestIPv4Prefix: v.network.GuestIPv4 + "/29", InterfaceMAC: v.network.GuestMAC, FixtureSource: v.source, ClientBundleDir: v.client != nil}
+	seed, e := newVMSeed(seedInput)
+	if v.newSeed != nil {
+		seed, e = v.newSeed(seedInput)
+	}
 	if e != nil {
 		return result, e
 	}
@@ -180,7 +196,7 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 	if e = v.backend.attachSeed(ctx, ref, seed); e != nil {
 		return result, e
 	}
-	if e = v.backend.configureNetwork(ctx, ref, spec.Network, v.network); e != nil {
+	if e = v.backend.configureNetworkWithModelForward(ctx, ref, spec.Network, v.network, v.clientForwardPort()); e != nil {
 		return result, e
 	}
 	stageStart = time.Now()
@@ -206,10 +222,26 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 		}
 		return emit(stream, text)
 	}
-	bootCtx, bootCancel := context.WithTimeout(workerCtx, 2*time.Minute)
+	bootTimeout := 2 * time.Minute
+	if v.client != nil {
+		// 固定客户端包约 200 MB，上传/解包在慢盘或负载高时会超过 2 分钟。
+		bootTimeout = 8 * time.Minute
+	}
+	bootCtx, bootCancel := context.WithTimeout(workerCtx, bootTimeout)
 	defer bootCancel()
+	// Guest 启动后先注入受信 bundle：上传或解包失败直接结束本轮，defer 里的
+	// Stop/Collect/Destroy 负责销毁实例，不留下可复用的半成品 VM。
+	if v.client != nil {
+		uploadStart := time.Now()
+		e = v.uploadClientBundle(bootCtx, v.workerAddress(), p.RunID, seed)
+		v.stage("upload", uploadStart, e)
+		if e != nil {
+			return result, e
+		}
+	}
+	command, input := v.clientWorkerInput(p)
 	for {
-		worker, runErr := runVMSSHWorkerContexts(bootCtx, workerCtx, net.JoinHostPort(v.network.GuestIPv4, "22"), p.RunID, seed, WorkerInput{Prompt: p.Prompt}, workerEmit, mcp.Call, (&net.Dialer{Timeout: 10 * time.Second}).DialContext)
+		worker, runErr := runVMSSHWorkerCommandContexts(bootCtx, workerCtx, v.workerAddress(), p.RunID, seed, command, input, workerEmit, mcp.Call, (&net.Dialer{Timeout: 10 * time.Second}).DialContext)
 		result.ExitCode = worker.ExitCode
 		var preSpawn *vmSSHPreSpawnError
 		if runErr == nil || !errors.As(runErr, &preSpawn) {
@@ -308,14 +340,25 @@ func (b *HyperVBackend) attachSeed(ctx context.Context, ref string, seed *vmSeed
 	return nil
 }
 func (b *HyperVBackend) configureNetwork(ctx context.Context, ref, network string, n VMNetwork) error {
+	return b.configureNetworkWithModelForward(ctx, ref, network, n, 0)
+}
+
+// configureNetworkWithModelForward 只额外开放制定端口（本轮仅 3425）的
+// guest→宿主 stateful 规则；0 保持 U10 的三条 ACL。
+func (b *HyperVBackend) configureNetworkWithModelForward(ctx context.Context, ref, network string, n VMNetwork, forwardPort int) error {
 	inst, err := b.instance(ref)
 	if err != nil {
 		return err
 	}
-	out, _, err := b.runner.Run(ctx, []string{"set-run-vm-network.ps1", "-VMName", inst.name, "-RunID", inst.runID, "-SwitchName", network, "-HostIPv4", n.HostIPv4, "-GuestIPv4", n.GuestIPv4, "-GuestMAC", n.GuestMAC})
+	args := []string{"set-run-vm-network.ps1", "-VMName", inst.name, "-RunID", inst.runID, "-SwitchName", network, "-HostIPv4", n.HostIPv4, "-GuestIPv4", n.GuestIPv4, "-GuestMAC", n.GuestMAC}
+	if forwardPort != 0 {
+		args = append(args, "-ModelForwardPort", strconv.Itoa(forwardPort))
+	}
+	out, errOut, err := b.runner.Run(ctx, args)
 	kv := parseKeyValues(out)
 	if err != nil || kv["vm_name"] != inst.name || kv["run_id"] != inst.runID || kv["network_state"] != "configured" {
-		return errors.New("VM network configuration failed")
+		// 仅带固定脚本输出，便于定位 ACL 回读失败；不包含任务/凭据内容。
+		return errors.New("VM network configuration failed: " + strings.TrimSpace(errOut))
 	}
 	return nil
 }

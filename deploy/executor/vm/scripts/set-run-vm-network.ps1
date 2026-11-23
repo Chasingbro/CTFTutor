@@ -5,7 +5,9 @@
 .DESCRIPTION
   Does not configure host/guest IPs or start the VM. SwitchName must identify a
   deployment-registered dedicated Internal switch, never caller task input.
-  Existing ACLs are refused, not removed. Any configuration/readback error is
+  Existing ACLs are refused, not removed. -ModelForwardPort (only 3425) adds one
+  stateful outbound rule for guest->host on that port; every other outbound
+  destination stays denied. Any configuration/readback error is
   terminal for this run: the caller must Stop/Destroy it, never start it or retry
   configuration in place. A cmdlet may apply side effects before throwing, so
   a failed run is not sealed even if it remains Off; no permissive rollback or
@@ -19,7 +21,8 @@ param(
   [Parameter(Mandatory = $true)][string]$HostIPv4,
   [Parameter(Mandatory = $true)][string]$GuestIPv4,
   [Parameter(Mandatory = $true)][string]$GuestMAC,
-  [int]$PrefixLength = 29
+  [int]$PrefixLength = 29,
+  [int]$ModelForwardPort = 0
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -55,9 +58,9 @@ function Test-AllMatch([object]$Value) {
 function Test-HostMatch([object]$Value, [string]$Address) {
   return ([string]$Value -ceq $Address -or [string]$Value -ceq ($Address + '/32'))
 }
-function Assert-ACLReadback($Adapter) {
+function Assert-ACLReadback($Adapter, [int]$ExpectedCount, [int]$ForwardPort) {
   $acl = @(Get-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $Adapter -ErrorAction Stop)
-  if ($acl.Count -ne 3) { throw 'refused: expected exactly three extended ACLs' }
+  if ($acl.Count -ne $ExpectedCount) { throw ('refused: expected exactly ' + $ExpectedCount + ' extended ACLs') }
   $seen = @{}
   foreach ($rule in $acl) {
     foreach ($field in @('Direction', 'Action', 'Weight', 'LocalIPAddress', 'RemoteIPAddress', 'LocalPort', 'RemotePort', 'Protocol', 'Stateful', 'IdleSessionTimeout', 'IsolationID', 'IsTemplate', 'IsDeleted')) {
@@ -81,6 +84,14 @@ function Assert-ACLReadback($Adapter) {
         -not (Test-HostMatch $rule.RemoteIPAddress $HostIPv4) -or
         [string]$rule.Protocol -notin @('TCP', '6') -or [string]$rule.LocalPort -notin @('22', '22-22') -or
         -not (Test-AllMatch $rule.RemotePort)) { throw 'refused: SSH allow readback differs' }
+    } elseif ($key -ceq 'Allow:Outbound' -and $ForwardPort -ne 0) {
+      # 唯一额外放行：guest 只能作为客户端连宿主的中继端口，且必须是 stateful TCP。
+      if ($rule.Weight -ne 1000 -or -not $rule.Stateful -or $rule.IdleSessionTimeout -ne 1800 -or
+        -not (Test-HostMatch $rule.LocalIPAddress $GuestIPv4) -or
+        -not (Test-HostMatch $rule.RemoteIPAddress $HostIPv4) -or
+        [string]$rule.Protocol -notin @('TCP', '6') -or
+        [string]$rule.RemotePort -notin @([string]$ForwardPort, ([string]$ForwardPort + '-' + [string]$ForwardPort)) -or
+        -not (Test-AllMatch $rule.LocalPort)) { throw 'refused: model forward allow readback differs' }
     } else { throw 'refused: unexpected ACL direction/action' }
   }
   if (@(Get-VMNetworkAdapterAcl -VMNetworkAdapter $Adapter -ErrorAction Stop).Count -ne 0) {
@@ -95,6 +106,9 @@ if ([string]::IsNullOrWhiteSpace($SwitchName) -or $SwitchName -match '[\x00-\x1f
 }
 Assert-InternalSwitchName -SwitchName $SwitchName
 if ($PrefixLength -ne 29) { throw 'refused: only /29 supported' }
+if ($ModelForwardPort -ne 0 -and $ModelForwardPort -ne 3425) { throw 'refused: only the fixed model forward port is supported' }
+$expectedAcls = 3
+if ($ModelForwardPort -ne 0) { $expectedAcls = 4 }
 $hostAddress = Convert-PrivateIPv4 $HostIPv4
 $guestAddress = Convert-PrivateIPv4 $GuestIPv4
 if ($hostAddress -eq $guestAddress -or [math]::Floor($hostAddress / 8) -ne [math]::Floor($guestAddress / 8)) {
@@ -123,6 +137,10 @@ Set-VMNetworkAdapter -VMNetworkAdapter $nic -StaticMacAddress $GuestMAC -MacAddr
 Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Direction Inbound -Action Deny -Weight 1 -ErrorAction Stop
 Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Direction Outbound -Action Deny -Weight 1 -ErrorAction Stop
 Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Direction Inbound -Action Allow -Weight 1000 -LocalIPAddress ($GuestIPv4 + '/32') -RemoteIPAddress ($HostIPv4 + '/32') -Protocol TCP -LocalPort 22 -Stateful $true -IdleSessionTimeout 1800 -ErrorAction Stop
+if ($ModelForwardPort -ne 0) {
+  # 只允许 guest 作为客户端连宿主中继端口；不写 RemoteIP 通配，也不加第二条。
+  Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Direction Outbound -Action Allow -Weight 1000 -LocalIPAddress ($GuestIPv4 + '/32') -RemoteIPAddress ($HostIPv4 + '/32') -Protocol TCP -RemotePort $ModelForwardPort -Stateful $true -IdleSessionTimeout 1800 -ErrorAction Stop
+}
 
 $verifiedVM = Get-OwnedVM -VMName $VMName -RunID $RunID
 $verifiedNIC = Assert-NetworkNIC $verifiedVM $switches[0]
@@ -131,7 +149,7 @@ if ([string]$verifiedNIC.Id -ne [string]$nic.Id -or [string]::IsNullOrWhiteSpace
   $verifiedNIC.DynamicMacAddressEnabled -isnot [bool] -or $verifiedNIC.DynamicMacAddressEnabled -or
   [string]$verifiedNIC.MacAddressSpoofing -cne 'Off' -or [string]$verifiedNIC.DhcpGuard -cne 'On' -or
   [string]$verifiedNIC.RouterGuard -cne 'On') { throw 'refused: NIC guard/MAC readback differs' }
-Assert-ACLReadback $verifiedNIC
+Assert-ACLReadback $verifiedNIC $expectedAcls $ModelForwardPort
 Write-Output ('vm_name=' + $VMName)
 Write-Output ('run_id=' + $RunID)
 Write-Output 'network_state=configured'
