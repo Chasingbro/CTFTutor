@@ -2,6 +2,7 @@ package executor
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,9 +29,10 @@ func policyDoc(t *testing.T, mutate func(map[string]any)) []byte {
 		},
 		"images": []any{map[string]any{"id": "worker", "digest": testImageDigest}},
 		"disks": []any{map[string]any{
-			"id":     "ubuntu",
-			"path":   filepath.Join(root, "base", "ubuntu.vhdx"),
-			"digest": testDiskDigest,
+			"id":          "ubuntu",
+			"path":        filepath.Join(root, "base", "ubuntu.vhdx"),
+			"digest":      testDiskDigest,
+			"secure_boot": true,
 		}},
 		"networks": []any{map[string]any{"name": "run-internal", "mode": "internal"}},
 	}
@@ -51,6 +53,43 @@ func loadPolicy(t *testing.T, mutate func(map[string]any)) *Policy {
 		t.Fatalf("解析策略失败: %v", err)
 	}
 	return p
+}
+
+func TestDiskSecureBootPolicyIsExplicit(t *testing.T) {
+	for _, value := range []any{nil, "false", "yes", 0, []any{false}, map[string]any{"on": true}} {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			_, err := ParsePolicy(policyDoc(t, func(doc map[string]any) {
+				disk := doc["disks"].([]any)[0].(map[string]any)
+				if value == nil {
+					delete(disk, "secure_boot")
+				} else {
+					disk["secure_boot"] = value
+				}
+			}))
+			if !errors.Is(err, ErrPolicyInvalid) {
+				t.Fatalf("want invalid firmware policy, got %v", err)
+			}
+		})
+	}
+}
+
+func TestResolveDiskFirmwareBinding(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		p := loadPolicy(t, func(doc map[string]any) { doc["disks"].([]any)[0].(map[string]any)["secure_boot"] = enabled })
+		req := Request{RunID: "firmware", Backend: BackendLinuxVM, Image: "worker", Disk: "ubuntu", Network: "run-internal", Workspace: "firmware", Resources: p.Limits}
+		spec, err := p.resolveSpec(req)
+		if err != nil || spec.SecureBoot == nil || *spec.SecureBoot != enabled || spec.DiskDigest != testDiskDigest {
+			t.Fatalf("firmware/digest not propagated: %+v %v", spec, err)
+		}
+		p.Disks[0].SecureBoot = nil
+		if _, err := p.resolveSpec(req); !errors.Is(err, ErrRequestRejected) {
+			t.Fatalf("missing firmware accepted: %v", err)
+		}
+		req.Backend, req.Disk = BackendContainer, ""
+		if spec, err := p.resolveSpec(req); err != nil || spec.SecureBoot != nil {
+			t.Fatalf("container affected: %+v %v", spec, err)
+		}
+	}
 }
 
 func TestParsePolicyAcceptsRegisteredResources(t *testing.T) {

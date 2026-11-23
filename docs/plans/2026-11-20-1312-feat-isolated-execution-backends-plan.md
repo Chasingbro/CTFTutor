@@ -9,6 +9,8 @@ execution: code
 
 # 任务级容器与临时 Linux VM 隔离执行后端 - Plan
 
+本轮实机验收顺序与 U9–U13 见[Hyper-V 与真实 CLI 配套计划](2026-11-22-hyperv-real-cli-acceptance.md)；本文件继续拥有产品合同。
+
 ## Goal Capsule
 
 - **Objective**：平台能够在不扩大宿主 CLI 信任边界的前提下，为一次人工派题或固定评测运行选择可验证的隔离执行环境，并在结束后证明运行资源已停止、制品已回收且没有跨任务残留。

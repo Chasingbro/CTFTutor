@@ -85,6 +85,8 @@ type Spec struct {
 	Backend     string
 	ImageDigest string
 	DiskPath    string
+	DiskDigest  string
+	SecureBoot  *bool
 	Network     string
 	NetworkMode string
 	Workspace   string

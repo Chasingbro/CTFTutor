@@ -21,7 +21,7 @@ func policyTestServer(t *testing.T) *Server {
 
 func writeServerPolicy(t *testing.T) string {
 	t.Helper()
-	p := executor.Policy{Version: "test", Backends: []string{"container", "linux_vm"}, WorkspaceRoot: t.TempDir(), Concurrency: 1,
+	p := executor.Policy{Version: "test", Backends: []string{"container"}, WorkspaceRoot: t.TempDir(), Concurrency: 1,
 		Limits:   executor.Resources{VCPUs: 1, MemoryBytes: 1 << 30, DiskBytes: 2 << 30, ArtifactBytes: 1 << 20},
 		Images:   []executor.ImagePolicy{{ID: "worker", Digest: "sha256:" + strings.Repeat("1", 64)}},
 		Networks: []executor.NetworkPolicy{{Name: "internal", Mode: "internal"}}}
@@ -50,7 +50,7 @@ func TestIsolatedProductionPolicy(t *testing.T) {
 				}
 			}
 			t.Setenv("CTF_EXECUTOR_POLICY_FILE", path)
-			s := policyTestServer(t)
+			s := &Server{}
 			err := s.ConfigureIsolatedExecutionFromEnv()
 			if kind == "invalid" && err == nil {
 				t.Fatal("invalid policy must return visible error")
@@ -73,6 +73,165 @@ func TestIsolatedProductionPolicy(t *testing.T) {
 			}
 			if _, ok := s.isolatedProfile("linux_vm"); ok {
 				t.Fatal("VM must remain blocked")
+			}
+		})
+	}
+}
+
+func TestIsolatedProductionVMPolicy(t *testing.T) {
+	for _, secureBoot := range []bool{false, true} {
+		t.Run(fmt.Sprintf("secure_boot_%v", secureBoot), func(t *testing.T) {
+			p := serverVMConfigPolicy(t)
+			p.Disks[0].SecureBoot = &secureBoot
+			path := writeServerConfigPolicy(t, p)
+			t.Setenv("CTF_EXECUTOR_POLICY_FILE", "  "+path+"  ")
+			s := &Server{}
+			if err := s.ConfigureIsolatedExecutionFromEnv(); err != nil {
+				t.Fatal(err)
+			}
+			profile, ok := s.isolatedProfile(executor.BackendLinuxVM)
+			if !ok {
+				t.Fatal("explicit linux_vm policy must enable production VM profile")
+			}
+			trusted, err := executor.LoadPolicy(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := isolatedBackendProfile{Image: "worker", Disk: "base", Network: "internal", PolicyDigest: trusted.Digest(),
+				Resources: db.ExecutionResources{VCPUs: 1, MemoryBytes: 1 << 30, DiskBytes: 2 << 30, ArtifactBytes: 1 << 20}}
+			if profile != want {
+				t.Fatalf("profile=%+v, want %+v", profile, want)
+			}
+			for _, backend := range []string{executor.BackendContainer, "server_local", "windows_connector", "unknown"} {
+				if _, ok := s.isolatedProfile(backend); ok {
+					t.Fatalf("unregistered backend %q enabled", backend)
+				}
+			}
+		})
+	}
+}
+
+func serverVMConfigPolicy(t *testing.T) executor.Policy {
+	t.Helper()
+	secureBoot := false
+	return executor.Policy{Version: "test", Backends: []string{executor.BackendLinuxVM}, WorkspaceRoot: t.TempDir(), Concurrency: 1,
+		Limits:   executor.Resources{VCPUs: 1, MemoryBytes: 1 << 30, DiskBytes: 2 << 30, ArtifactBytes: 1 << 20},
+		Images:   []executor.ImagePolicy{{ID: "worker", Digest: "sha256:" + strings.Repeat("1", 64)}},
+		Disks:    []executor.DiskPolicy{{ID: "base", Path: filepath.Join(t.TempDir(), "not-present.vhdx"), Digest: "sha256:" + strings.Repeat("2", 64), SecureBoot: &secureBoot}},
+		Networks: []executor.NetworkPolicy{{Name: "internal", Mode: "internal"}}}
+}
+
+func writeServerConfigPolicy(t *testing.T, p executor.Policy) string {
+	t.Helper()
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestIsolatedProductionPolicyFailClosed(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*executor.Policy)
+	}{
+		{"missing_disk", func(p *executor.Policy) { p.Disks = nil }},
+		{"missing_secure_boot", func(p *executor.Policy) { p.Disks[0].SecureBoot = nil }},
+		{"bad_disk_digest", func(p *executor.Policy) { p.Disks[0].Digest = "sha256:placeholder" }},
+		{"placeholder_disk_digest", func(p *executor.Policy) { p.Disks[0].Digest = "sha256:" + strings.Repeat("0", 64) }},
+		{"placeholder_image_digest", func(p *executor.Policy) { p.Images[0].Digest = "sha256:" + strings.Repeat("0", 64) }},
+		{"missing_image", func(p *executor.Policy) { p.Images = nil }},
+		{"missing_network", func(p *executor.Policy) { p.Networks = nil }},
+		{"multiple_images", func(p *executor.Policy) {
+			p.Images = append(p.Images, executor.ImagePolicy{ID: "other", Digest: p.Images[0].Digest})
+		}},
+		{"multiple_networks", func(p *executor.Policy) {
+			p.Networks = append(p.Networks, executor.NetworkPolicy{Name: "other", Mode: "internal"})
+		}},
+		{"multiple_disks", func(p *executor.Policy) {
+			d := p.Disks[0]
+			d.ID = "other"
+			d.Path = filepath.Join(t.TempDir(), "other.vhdx")
+			p.Disks = append(p.Disks, d)
+		}},
+		{"ambiguous_backends", func(p *executor.Policy) { p.Backends = append(p.Backends, executor.BackendContainer) }},
+		{"refused_backend", func(p *executor.Policy) { p.Backends = []string{"server_local"} }},
+		{"bad_resources", func(p *executor.Policy) { p.Limits.MemoryBytes = 0 }},
+		{"container_disk", func(p *executor.Policy) { p.Backends = []string{executor.BackendContainer} }},
+		{"container_multiple_images", func(p *executor.Policy) {
+			p.Backends = []string{executor.BackendContainer}
+			p.Disks = nil
+			p.Images = append(p.Images, executor.ImagePolicy{ID: "other", Digest: p.Images[0].Digest})
+		}},
+		{"container_multiple_networks", func(p *executor.Policy) {
+			p.Backends = []string{executor.BackendContainer}
+			p.Disks = nil
+			p.Networks = append(p.Networks, executor.NetworkPolicy{Name: "other", Mode: "internal"})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := serverVMConfigPolicy(t)
+			tc.mutate(&p)
+			t.Setenv("CTF_EXECUTOR_POLICY_FILE", writeServerPolicy(t))
+			s := &Server{}
+			if err := s.ConfigureIsolatedExecutionFromEnv(); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := s.isolatedProfile(executor.BackendContainer); !ok {
+				t.Fatal("stale profile fixture not enabled")
+			}
+			t.Setenv("CTF_EXECUTOR_POLICY_FILE", writeServerConfigPolicy(t, p))
+			if err := s.ConfigureIsolatedExecutionFromEnv(); err == nil {
+				t.Error("invalid or ambiguous policy must return visible error")
+			}
+			if s.isolatedProfiles != nil {
+				t.Fatal("failed configuration retained or partially published profiles")
+			}
+		})
+	}
+}
+
+func TestIsolatedProductionPolicyClearsPrevious(t *testing.T) {
+	for _, kind := range []string{"absent", "unreadable", "malformed", "replace_with_container"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("CTF_EXECUTOR_POLICY_FILE", writeServerConfigPolicy(t, serverVMConfigPolicy(t)))
+			s := &Server{}
+			if err := s.ConfigureIsolatedExecutionFromEnv(); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := s.isolatedProfile(executor.BackendLinuxVM); !ok {
+				t.Fatal("VM fixture not enabled")
+			}
+			path := ""
+			switch kind {
+			case "unreadable":
+				path = filepath.Join(t.TempDir(), "missing.json")
+			case "malformed":
+				path = filepath.Join(t.TempDir(), "bad.json")
+				if err := os.WriteFile(path, []byte(`{"unknown":"rejected"}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "replace_with_container":
+				path = writeServerPolicy(t)
+			}
+			t.Setenv("CTF_EXECUTOR_POLICY_FILE", path)
+			err := s.ConfigureIsolatedExecutionFromEnv()
+			if (err != nil) != (kind == "unreadable" || kind == "malformed") {
+				t.Fatalf("unexpected configuration error: %v", err)
+			}
+			if _, ok := s.isolatedProfile(executor.BackendLinuxVM); ok {
+				t.Fatal("stale VM profile retained")
+			}
+			if _, ok := s.isolatedProfile(executor.BackendContainer); ok != (kind == "replace_with_container") {
+				t.Fatal("unexpected container fallback")
+			}
+			if kind != "replace_with_container" && s.isolatedProfiles != nil {
+				t.Fatal("stale profile source retained")
 			}
 		})
 	}

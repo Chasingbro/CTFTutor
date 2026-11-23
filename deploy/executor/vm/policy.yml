@@ -5,6 +5,8 @@ version: "2026-11-20.1"
 backends:
   - linux_vm
 # 占位绝对路径：部署时改为宿主上独立的工作区根，勿写个人目录。
+# workspace_root 与基础盘所在卷都必须有 >= disk_bytes + artifact_bytes 的可用空间；
+# 占位路径不代表宿主容量，容量不足时预检必须阻止启动。
 workspace_root: D:/ctftutor/executor/vm/workspaces
 # 默认并发 1：同一时刻只允许一台运行中 VM。
 concurrency: 1
@@ -21,6 +23,8 @@ disks:
   - id: linux-worker-base-2026-11
     path: D:/ctftutor/executor/vm/images/linux-worker-base.vhdx
     digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    # Kali unsigned kernel: explicit per-disk permission, never an automatic fallback.
+    secure_boot: false
 networks:
   # Hyper-V 内部交换机；不得登记 host / Default Switch 或既有业务网络。
   - name: ctftutor-executor-vm-internal

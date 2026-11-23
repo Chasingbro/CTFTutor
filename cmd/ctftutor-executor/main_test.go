@@ -25,9 +25,10 @@ func writePolicy(t *testing.T, mutate func(map[string]any)) string {
 		},
 		"images": []any{map[string]any{"id": "worker", "digest": "sha256:" + strings.Repeat("a", 64)}},
 		"disks": []any{map[string]any{
-			"id":     "ubuntu",
-			"path":   filepath.Join(root, "ubuntu.vhdx"),
-			"digest": "sha256:" + strings.Repeat("b", 64),
+			"id":          "ubuntu",
+			"path":        filepath.Join(root, "ubuntu.vhdx"),
+			"digest":      "sha256:" + strings.Repeat("b", 64),
+			"secure_boot": false,
 		}},
 		"networks": []any{map[string]any{"name": "run-internal", "mode": "internal"}},
 	}
@@ -43,6 +44,51 @@ func writePolicy(t *testing.T, mutate func(map[string]any)) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestServeRejectsUnknownRuntimeMode(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := run([]string{"serve", "-fixture-only", "-runtime", "host"}, &out, &errOut)
+	if code != 2 || !strings.Contains(errOut.String(), "runtime must be container or linux_vm") {
+		t.Fatalf("mode not explicitly rejected: %d %s", code, errOut.String())
+	}
+}
+
+func TestServeRejectsRuntimeNotEnabledByPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mode     string
+		backends []any
+	}{
+		{name: "vm_runtime_without_vm_backend", mode: "linux_vm", backends: []any{"container"}},
+		{name: "container_runtime_without_container_backend", mode: "container", backends: []any{"linux_vm"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := writePolicy(t, func(doc map[string]any) { doc["backends"] = tc.backends })
+			var out, errOut bytes.Buffer
+			code := run([]string{"serve", "-fixture-only", "-runtime", tc.mode, "-policy", policy,
+				"-platform", "http://127.0.0.1:1",
+				"-device-token-file", filepath.Join(t.TempDir(), "token"),
+				"-ledger", filepath.Join(t.TempDir(), "ledger.json"),
+				"-fixture-script", filepath.Join(t.TempDir(), "worker.py")}, &out, &errOut)
+			if code != 1 || !strings.Contains(errOut.String(), "not enabled by policy") {
+				t.Fatalf("runtime/policy mismatch not rejected: %d %s", code, errOut.String())
+			}
+		})
+	}
+}
+
+func TestServeAcceptsRuntimeEnabledByPolicy(t *testing.T) {
+	policy := writePolicy(t, nil)
+	var out, errOut bytes.Buffer
+	code := run([]string{"serve", "-fixture-only", "-runtime", "linux_vm", "-policy", policy,
+		"-platform", "http://127.0.0.1:1",
+		"-device-token-file", filepath.Join(t.TempDir(), "token"),
+		"-ledger", filepath.Join(t.TempDir(), "ledger.json"),
+		"-fixture-script", filepath.Join(t.TempDir(), "worker.py")}, &out, &errOut)
+	if code != 1 || strings.Contains(errOut.String(), "not enabled by policy") || !strings.Contains(errOut.String(), "device credential unavailable") {
+		t.Fatalf("enabled runtime blocked before credential check: %d %s", code, errOut.String())
+	}
 }
 
 func TestServeFailsClosedWithoutFixtureOptIn(t *testing.T) {

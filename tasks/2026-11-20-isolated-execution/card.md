@@ -84,6 +84,44 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 - 独立审核两项 P1（未确认清理误记 closed、续租截断 MCP token）已修复；回归通过。现有服务未重启、本轮改动未提交；真实 Claude/pi、VM、独立两进程部署验收未跑。
 - 追加（最终版本）：修复迟到裁决覆盖取消（会话级原子守卫 + task→session 锁序）与“单次运行失败即退出”后，重建双进程二进制并以 headless Edge+CDP 真实点击复验题13/14/15：done/failed/canceled，页面显示“已解出/未解出/已取消”；均 1 回合、环境 closed、清理证据一致、ledger 16/16、worker 与网络 0、profiles 0。全量 1335 PASS / 0 FAIL / 11 SKIP。详见 checkpoint。
 
+## U10 无模型 VM 闭环（2026-11-22）
+
+| 判据 | 结果 |
+|---|---|
+| 真实隔离负向 | PASS（413.37s）：DNS 严格 0、正确/错误 pin、宿主诱饵与非 22 拒绝、无默认路由/IPv6、无 sudo |
+| 平台三场景 | PASS（1236.10s，0 SKIP）：correct done / wrong failed / cancel canceled；各 1 回合、环境 closed、cleanup absent、ledger closed |
+| 4G/40G 终局 | PASS：runtime prepare/start/ready/run/stop/destroy 均无错；correct 平台匹配后取消 worker；每场景 Prepare 约 5m34–5m37（冷缓存摘要） |
+| 资源守恒 | VM/diff/seed/workspace、独立 PG 全清理；sealed 盘只读且 LastWrite 未变 |
+| 旧 Kali | 已按确认删除 VM 注册与 19.13 GiB 磁盘；D: 空闲 39.97 GiB |
+| 未证 | IP/MAC/IPv6 spoof、U13 浏览器/全量回归、U11 真实容器客户端 |
+| 状态 | U10 无模型 VM 闭环通过；真实模型未调用；本地提交不推送 |
+
+## U11 容器客户端第一阶段（2026-11-23）
+
+| 判据 | 结果 |
+|---|---|
+| 容器 wrapper | `deploy/executor/client-wrapper.mjs`：回环 MCP 中继、每运行随机令牌、固定五工具、Claude/pi 固定 argv、取消清理；事件 flag 脱敏 |
+| worker 选择 | `executor/container_worker.go` 仅接受受信 `fixture/claude/pi`，默认 fixture；受信 kind 覆盖调用方输入；`HOME=/workspace`，硬化参数不变 |
+| 测试 | `node --test deploy/executor/*.test.mjs` 22 PASS / 0 FAIL；`go test ./executor/ ./cmd/ctftutor-executor/ -count=1` 两包 ok |
+| 真实 smoke | Claude exit 0，调用 `get_task_brief` 并收到 assistant/result；pi exit 0 仅 settled、无 MCP；未再重试 |
+| 修复 | 取消 AUTH_TOKEN→API_KEY 映射；只读根补 `/tmp` tmpfs；pi MCP 改全局 `.pi/agent/mcp.json` + `exposure:direct`；假端点确认请求已带 9 工具，但真实 pi 仍 settled、无 MCP |
+| 平台级真实验收 | Claude/pi 各一次 PASS：session/task done、probe pass、环境 closed、清理证据齐全；pi 用临时工具型模型 |
+| U12 VM 真实验收 | Claude 2.1.326 / pi 1.5.2 在 2G/32G VM 内各一次 PASS；固定 bundle + 3425 ACL；probe、环境 closed、VM/diff/workspace absent |
+| U12 取消 | 真实 Claude ready 后平台取消：session canceled、task created、VM/diff/workspace absent |
+| U12 网络负向 | 4 条 ACL 下 bait/非22 拒绝、默认路由/IPv6/DNS=0、错误 pin 拒绝、worker 无 sudo；清理 absent |
+| spoof 归因 | IP/MAC 独立正负对照 PASS（正确源/MAC 连通，伪造源/MAC 拒绝，恢复后连通）；IPv6 `not_run` 已由用户接受（2026-11-23），不扩边界 |
+| U11 浏览器 | 真实 Edge 打开真实 session：页面 done、flag 探针通过、工具轨迹 get_task_brief/submit_flag（flag 脱敏） |
+| U11 取消 | 真实 Claude 容器 ready 后平台取消：session canceled、task created、环境 closed、容器清理 absent |
+| 仍未启用 | 无（U11/U12 四格已通过；U12 仍需按项目发布/基线策略决定是否固化 bundle 来源） |
+
+## U13 回归（2026-11-23）
+
+- 独立库 `u13_reg_test` 上 `go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/ -count=1 -p 1`：六包全部 `ok`、0 FAIL；库已删除。
+- `executor`/`cmd` 定向测试通过；`tsc --noEmit` exit 0。Biome 被并行会话升级的 `node_modules` 2.6.8 与锁定 2.5.1 不匹配阻塞，未改仓库。
+- 本地栈（`-tags embedui` + 独立 PG）用 headless Edge 完成登录并加载工作台；派题入口在新建题目向导 `dispatchAgent`。
+- **live 浏览器派题/取消已通过（2026-11-23）**：真实配对 isolated connection #3 + fixture executor + draft 绑定；Edge 向导完成保存与「指派智能体」，任务 #1 运行、回合 waiting；点击「取消运行」后页面「已取消」。session canceled、环境 closed、清理 `container=absent network=absent`、ledger closed、无 worker 残留。期间发现并重建了缺少该路由的旧内嵌 UI。
+- 当前代码容器闭环：独立库启用 `CTF_CONTAINER_LOOP_E2E=1`，correct/wrong/cancel 三场景 PASS（11.83s），环境 closed、清理 absent。
+
 ## 交接
 
 - 未提交改动须由控制器审查后决定是否提交。

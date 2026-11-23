@@ -11,15 +11,21 @@ import (
 	"time"
 )
 
+var ErrCleanupFenced = errors.New("cleanup unconfirmed; executor fenced pending manual reconciliation")
+
 type RunResult struct{ ExitCode int }
 type LoopOptions struct {
-	Client        Client
-	PolicyDigest  string
-	LedgerPath    string
-	Run           func(context.Context, RunStartPayload, func(string, string) error) (RunResult, error)
+	Client       Client
+	PolicyDigest string
+	LedgerPath   string
+	// Run is the legacy container-fixture path; VM runtimes must use RunReady.
+	Run func(context.Context, RunStartPayload, func(string, string) error) (RunResult, error)
+	// RunReady signals readiness once, after the run-specific worker handshake.
+	// Exactly one of Run and RunReady must be configured; ready expires on return/cancel.
+	RunReady      func(context.Context, RunStartPayload, func(string, string) error, func() error) (RunResult, error)
 	Clean         func(context.Context, RunStartPayload) (string, error)
 	LeaseInterval time.Duration
-	// OnRunError 记录单次运行的失败；服务循环继续，仅领取/授权错误才退出。
+	// OnRunError 记录可继续服务的单次运行失败；清理未确认时服务退出。
 	OnRunError func(error)
 }
 type loopRecord struct {
@@ -35,7 +41,7 @@ type Loop struct {
 }
 
 func NewLoop(o LoopOptions) (*Loop, error) {
-	if o.Client == nil || o.Run == nil || o.Clean == nil || !digestPattern.MatchString(o.PolicyDigest) || o.LedgerPath == "" {
+	if o.Client == nil || (o.Run == nil) == (o.RunReady == nil) || o.Clean == nil || !digestPattern.MatchString(o.PolicyDigest) || o.LedgerPath == "" {
 		return nil, errors.New("incomplete executor loop configuration")
 	}
 	if o.LeaseInterval <= 0 {
@@ -81,9 +87,27 @@ func (l *Loop) save() error {
 	}
 	return os.Rename(name, l.opts.LedgerPath)
 }
+
+// Ledger records have no backend identity, so uncertainty fences the entire loop.
+// Caller must hold l.mu.
+func (l *Loop) cleanupFence() error {
+	for _, r := range l.records {
+		if !r.Closed {
+			return ErrCleanupFenced
+		}
+	}
+	return nil
+}
+
 func (l *Loop) Serve(ctx context.Context) error {
 	for {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		l.mu.Lock()
+		err := l.cleanupFence()
+		l.mu.Unlock()
+		if err != nil {
 			return err
 		}
 		response, err := l.opts.Client.Claim(ctx)
@@ -92,6 +116,9 @@ func (l *Loop) Serve(ctx context.Context) error {
 		}
 		if response.Run != nil {
 			if err = l.RunOne(ctx, *response.Run); err != nil {
+				if errors.Is(err, ErrCleanupFenced) {
+					return err
+				}
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
@@ -123,6 +150,9 @@ func (l *Loop) RunOne(ctx context.Context, p RunStartPayload) error {
 	if p.PolicyDigest != l.opts.PolicyDigest || !p.Deadline.After(time.Now()) {
 		return errors.New("run policy or deadline rejected")
 	}
+	if err := l.cleanupFence(); err != nil {
+		return err
+	}
 	key := fmt.Sprintf("%d:%d", p.SessionID, p.Epoch)
 	if r, ok := l.records[key]; ok {
 		if r.PayloadID != p.RunID {
@@ -131,7 +161,10 @@ func (l *Loop) RunOne(ctx context.Context, p RunStartPayload) error {
 		if r.Closed {
 			return nil
 		}
-		return errors.New("unresolved previous run requires cleanup reconciliation")
+		return ErrCleanupFenced
+	}
+	if l.opts.RunReady == nil && p.Backend != BackendContainer {
+		return errors.New("runtime readiness required for non-container backend")
 	}
 	lease, err := l.opts.Client.Lease(ctx, RunLeaseRequest{ProtocolVersion: RunProtocolVersion, SessionID: p.SessionID, Epoch: p.Epoch})
 	if err != nil {
@@ -167,6 +200,20 @@ func (l *Loop) RunOne(ctx context.Context, p RunStartPayload) error {
 		}
 		return e
 	}
+	var readinessMu sync.Mutex
+	active, ready := true, l.opts.RunReady == nil
+	signalReady := func() error {
+		readinessMu.Lock()
+		defer readinessMu.Unlock()
+		if !active || runCtx.Err() != nil {
+			return errors.New("run readiness expired")
+		}
+		if ready {
+			return errors.New("run readiness already signaled")
+		}
+		ready = true
+		return nil
+	}
 	done := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	leaseFailure := make(chan error, 1)
@@ -181,7 +228,16 @@ func (l *Loop) RunOne(ctx context.Context, p RunStartPayload) error {
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
-				state, e := l.opts.Client.Lease(runCtx, RunLeaseRequest{ProtocolVersion: RunProtocolVersion, SessionID: p.SessionID, Epoch: p.Epoch, InstanceRef: p.RunID})
+				readinessMu.Lock()
+				instanceRef := ""
+				if active && ready && runCtx.Err() == nil {
+					instanceRef = p.RunID
+				}
+				readinessMu.Unlock()
+				if runCtx.Err() != nil {
+					return
+				}
+				state, e := l.opts.Client.Lease(runCtx, RunLeaseRequest{ProtocolVersion: RunProtocolVersion, SessionID: p.SessionID, Epoch: p.Epoch, InstanceRef: instanceRef})
 				if e != nil || !state.Valid || state.Stop {
 					if e == nil {
 						e = errors.New("platform stopped run")
@@ -193,14 +249,23 @@ func (l *Loop) RunOne(ctx context.Context, p RunStartPayload) error {
 			}
 		}
 	}()
-	result, runErr := l.opts.Run(runCtx, p, emit)
+	var result RunResult
+	var runErr error
+	if l.opts.RunReady != nil {
+		result, runErr = l.opts.RunReady(runCtx, p, emit, signalReady)
+	} else {
+		result, runErr = l.opts.Run(runCtx, p, emit)
+	}
+	readinessMu.Lock()
+	active = false
+	readinessMu.Unlock()
 	close(done)
 	<-heartbeatDone
 	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer finishCancel()
 	evidence, cleanupErr := l.opts.Clean(finishCtx, p)
 	if cleanupErr != nil || evidence == "" {
-		return errors.New("cleanup failed; executor fenced")
+		return ErrCleanupFenced
 	}
 	reason := "run_exited"
 	final := RunFinalStatusFailed
@@ -218,7 +283,9 @@ func (l *Loop) RunOne(ctx context.Context, p RunStartPayload) error {
 	r.Closed = true
 	l.records[key] = r
 	if err = l.save(); err != nil {
-		return err
+		r.Closed = false
+		l.records[key] = r
+		return errors.Join(ErrCleanupFenced, err)
 	}
 	select {
 	case <-leaseFailure:

@@ -106,6 +106,18 @@ function Get-VMOrNull {
     if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound) {
       return $null
     }
+    # Hyper-V 2.0 also reports an absent named VM as this InvalidArgument.
+    # Only a complete, successful enumeration can establish absence in that case.
+    if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::InvalidArgument -and
+        [string]::Equals($_.FullyQualifiedErrorId, 'InvalidParameter,Microsoft.HyperV.PowerShell.Commands.GetVM', [System.StringComparison]::Ordinal)) {
+      $candidates = @(Get-VM -ErrorAction Stop)
+      foreach ($candidate in $candidates) {
+        if ([string]::Equals($candidate.Name, $VMName, [System.StringComparison]::Ordinal)) {
+          return $candidate
+        }
+      }
+      return $null
+    }
     throw ('refused: cannot query VM ' + $VMName + ': ' + $_.Exception.Message.Trim())
   }
 }
