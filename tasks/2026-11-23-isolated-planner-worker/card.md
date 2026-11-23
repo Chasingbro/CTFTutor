@@ -32,7 +32,14 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 
 ## 当前步骤
 
-- W1/U1 实施中：schema 四表 + evaluation_batches 列、WorkerCapability、AdmitSolveRun、三入口委托、builtin_worker 类型。
+- W1/U1 进行中（主会话实现，执行档子 agent 通道两次 ECONNRESET 不可靠）：
+  - ✅ schema 四表 + evaluation_batches 列（幂等验证，提交 6429a22）
+  - ✅ 协议常量 + builtin_worker + model capability 槽（executor 回归 ok）
+  - ✅ WorkerCapability 签发/校验（audience/过期/撤销测试 PASS）
+  - ✅ CollaborativeRun + 规划租约 DB 层
+  - ✅ AdmitSolveRun 统一准入（blocked 零 spawn / request_id 幂等 / 同题互斥测试 PASS，提交 a5848e8）
+  - ⏳ 待办：三派题 handler + 评测启动委托 AdmitSolveRun、隔离派题记 CollaborativeRun、AE6 并发真库测试。
+- 测试 PG：ctftutor-planner-worker-pg @ 127.0.0.1:31470（trust）；已建库 ctftutor_u1_schema_test / _cap_test / _admit_test。
 
 ## 授权边界
 
