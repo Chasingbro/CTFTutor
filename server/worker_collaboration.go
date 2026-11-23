@@ -59,3 +59,11 @@ func (c *CollabService) ConfirmSlotStop(sessionID, epoch, intentID int64, slot i
 func (c *CollabService) RecoverDeadEpoch(sessionID, epoch int64) (int64, error) {
 	return c.pg.RecoverDeadEpoch(sessionID, epoch)
 }
+
+// RecordFact 幂等回写事实并挂到当前意图（worker 能力推导身份）。
+func (c *CollabService) RecordFact(cap WorkerCapability, intentID, generation int64, operationID string, fact map[string]any) (int64, error) {
+	return c.pg.RecordFact(db.RecordFactRequest{
+		SessionID: cap.SessionID, Epoch: cap.Epoch, IntentID: intentID,
+		WorkerSlot: cap.Slot, Generation: generation, OperationID: operationID, Fact: fact,
+	})
+}
