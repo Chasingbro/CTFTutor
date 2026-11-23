@@ -152,7 +152,20 @@ test("planLaunch 为 claude 固定 argv，令牌只写进运行目录配置", ()
   try {
     const plan = planLaunch("claude", { home, relayUrl: "http://127.0.0.1:4040/mcp", token: TOKEN, wrapperPath: "/app/client-wrapper.mjs" });
     assert.equal(plan.command, "claude");
-    assert.deepEqual(plan.args, ["-p", "--output-format", "stream-json", "--verbose", "--mcp-config", plan.configPath]);
+    assert.deepEqual(plan.args, [
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--tools",
+      "",
+      "--dangerously-skip-permissions",
+      "--allowedTools",
+      "mcp__ctftutor__get_task_brief,mcp__ctftutor__list_scope,mcp__ctftutor__get_attachment,mcp__ctftutor__submit_flag,mcp__ctftutor__report_progress",
+      "--strict-mcp-config",
+      "--mcp-config",
+      plan.configPath,
+    ]);
     assert.ok(!plan.args.join(" ").includes(TOKEN));
     assert.equal(plan.files.length, 1);
     assert.equal(plan.files[0].path, plan.configPath);
@@ -170,7 +183,7 @@ test("planLaunch 为 pi 写运行目录 .pi/mcp.json 并用 stdio 桥接同一�
   try {
     const plan = planLaunch("pi", { home, relayUrl: "http://127.0.0.1:4041/mcp", token: TOKEN, wrapperPath: "/app/client-wrapper.mjs" });
     assert.equal(plan.command, "pi");
-    assert.deepEqual(plan.args, ["--mode", "json", "-a"]);
+    assert.deepEqual(plan.args, ["--mode", "json", "-a", "--no-builtin-tools", "--no-extensions", "--no-skills", "--no-context-files"]);
     assert.ok(!plan.args.join(" ").includes(TOKEN));
     assert.equal(plan.configPath, path.join(home, ".pi", "mcp.json"));
     const config = JSON.parse(plan.files[0].content);

@@ -7,12 +7,14 @@
 // - 帧里不接受 URL、命令、shell 参数或环境变量覆盖；kind 只认 claude/pi 两值。
 // - 中继只暴露固定五工具，只监听 127.0.0.1，只接受每次运行随机生成的令牌；
 //   令牌只写进本次运行目录里的客户端配置，不进 argv、不进事件文本。
+// - 客户端配置只从执行器挂载的只读源复制声明清单；模型 base URL 改指容器内
+//   端点。源内容不进事件、日志或错误文本，只读源本身永不写入。
 // - CLI 的 stderr 正文一律丢弃，只上报固定的错误类；事件文本里不写候选 flag。
 // - 取消（stdin 关闭或信号）先停 CLI 与子进程、再关中继，退出码不是判题结论。
 // - 本阶段不接模型出口：真实运行仍由执行器策略与网络授权闸门挡在外面。
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -170,9 +172,23 @@ export function planLaunch(kind, options = {}) {
   if (kind === "claude") {
     const configPath = path.join(home, ".ctftutor-run", "claude-mcp.json");
     const config = { mcpServers: { ctftutor: { type: "http", url: relayUrl, headers: { Authorization: `Bearer ${token}` } } } };
+    const allowed = TOOL_NAMES.map((name) => `mcp__ctftutor__${name}`).join(",");
     return {
       command: "claude",
-      args: ["-p", "--output-format", "stream-json", "--verbose", "--mcp-config", configPath],
+      args: [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--tools",
+        "",
+        "--dangerously-skip-permissions",
+        "--allowedTools",
+        allowed,
+        "--strict-mcp-config",
+        "--mcp-config",
+        configPath,
+      ],
       configPath,
       files: [{ path: configPath, content: `${JSON.stringify(config)}\n` }],
     };
@@ -192,10 +208,150 @@ export function planLaunch(kind, options = {}) {
   };
   return {
     command: "pi",
-    args: ["--mode", "json", "-a"],
+    args: ["--mode", "json", "-a", "--no-builtin-tools", "--no-extensions", "--no-skills", "--no-context-files"],
     configPath,
     files: [{ path: configPath, content: `${JSON.stringify(config)}\n` }],
   };
+}
+
+// ---------- 受信客户端配置 ----------
+
+// 只读源由部署挂载到固定挂载点并用 env 告知；声明清单之外的宿主配置一律不读。
+// 复制目标是各客户端在容器 HOME 下真正会读的位置，不是运行目录。
+export const CLIENT_CONFIG_FILES = {
+  claude: [
+    { src: "claude/settings.json", dst: ".claude/settings.json", rewrite: "claude" },
+    { src: "claude/.claude.json", dst: ".claude.json" },
+  ],
+  pi: [
+    { src: "pi/auth.json", dst: ".pi/agent/auth.json" },
+    { src: "pi/settings.json", dst: ".pi/agent/settings.json" },
+    { src: "pi/models.json", dst: ".pi/agent/models.json", rewrite: "pi" },
+  ],
+};
+
+// 部署侧转发器把宿主模型网关暴露成这个地址；只改写指向它的引用，其他 baseUrl 原样保留。
+const MODEL_FORWARD_ORIGIN = "http://127.0.0.1:3425";
+
+function clientConfigError(code) {
+  const err = new Error(code);
+  err.code = code;
+  return err;
+}
+
+// parseModelEndpoint 只接受容器内固定 http 出口：必须带端口，且无凭据、路径查询。
+function parseModelEndpoint(endpoint) {
+  if (typeof endpoint !== "string") return null;
+  let url;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" || url.username !== "" || url.password !== "") return null;
+  if ((url.pathname !== "" && url.pathname !== "/") || url.search !== "" || url.hash !== "") return null;
+  if (!/^[A-Za-z0-9_.-]+$/.test(url.hostname) || !/^[0-9]{1,5}$/.test(url.port)) return null;
+  const port = Number(url.port);
+  if (port < 1 || port > 65535) return null;
+  return `http://${url.hostname}:${url.port}`;
+}
+
+function readConfigDoc(dir, rel) {
+  let text;
+  try {
+    text = readFileSync(path.join(dir, rel), "utf8");
+  } catch (err) {
+    // 未声明该客户端的配置文件是正常形态；存在但读不了才是错误。
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return null;
+    throw clientConfigError("client_config_unreadable");
+  }
+  let doc;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    throw clientConfigError("client_config_invalid");
+  }
+  if (!isPlainObject(doc)) throw clientConfigError("client_config_invalid");
+  return doc;
+}
+
+function withClaudeEndpoint(settings, endpoint) {
+  const env = isPlainObject(settings.env) ? { ...settings.env } : {};
+  env.ANTHROPIC_BASE_URL = endpoint;
+  return { ...settings, env };
+}
+
+// Claude 只把 ANTHROPIC_API_KEY 认作 API key；宿主配置常写 AUTH_TOKEN。只注入
+// 白名单变量，不把整个宿主环境或任意配置项带进子进程。
+function claudeChildEnv(home) {
+  let settings;
+  try {
+    settings = JSON.parse(readFileSync(path.join(home, ".claude", "settings.json"), "utf8"));
+  } catch {
+    return {};
+  }
+  const env = isPlainObject(settings?.env) ? settings.env : {};
+  const out = {};
+  for (const key of [
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+  ]) {
+    if (typeof env[key] === "string") out[key] = env[key];
+  }
+  if (!out.ANTHROPIC_API_KEY && out.ANTHROPIC_AUTH_TOKEN) out.ANTHROPIC_API_KEY = out.ANTHROPIC_AUTH_TOKEN;
+  return out;
+}
+
+// rewriteBaseUrl 只把指向宿主 Magpie 的 baseUrl 改指容器内转发端点；后缀（如 /v1）
+// 原样保留，缺省时补 /v1。其他 provider 的值不动。
+function rewriteBaseUrl(baseUrl, endpoint) {
+  if (typeof baseUrl !== "string" || !baseUrl.startsWith(MODEL_FORWARD_ORIGIN)) return baseUrl;
+  const suffix = baseUrl.slice(MODEL_FORWARD_ORIGIN.length);
+  return suffix === "" || suffix === "/" ? `${endpoint}/v1` : `${endpoint}${suffix}`;
+}
+
+function withPiEndpoint(models, endpoint) {
+  if (!isPlainObject(models.providers)) return models;
+  const providers = {};
+  for (const [name, provider] of Object.entries(models.providers)) {
+    if (isPlainObject(provider) && typeof provider.baseUrl === "string") {
+      providers[name] = { ...provider, baseUrl: rewriteBaseUrl(provider.baseUrl, endpoint) };
+    } else {
+      providers[name] = provider;
+    }
+  }
+  return { ...models, providers };
+}
+
+// applyClientConfig 从只读源复制本次 kind 的声明清单，并把模型 base URL 指向
+// 容器内端点。源目录只读不写；失败只抛固定错误类，不携带文件内容或路径。
+export function applyClientConfig({ kind, home, configSrc, modelEndpoint }) {
+  if (!RUNTIME_KINDS.includes(kind)) throw new Error("unsupported runtime kind");
+  if (typeof home !== "string" || !path.isAbsolute(home)) throw new Error("config copy needs absolute home");
+  let source;
+  try {
+    source = statSync(String(configSrc ?? ""));
+  } catch {
+    throw clientConfigError("client_config_unavailable");
+  }
+  if (!source.isDirectory()) throw clientConfigError("client_config_unavailable");
+  const endpoint = parseModelEndpoint(modelEndpoint);
+  if (endpoint === null) throw clientConfigError("model_endpoint_rejected");
+  for (const entry of CLIENT_CONFIG_FILES[kind]) {
+    const doc = readConfigDoc(configSrc, entry.src);
+    if (doc === null) continue;
+    const rewritten =
+      entry.rewrite === "claude" ? withClaudeEndpoint(doc, endpoint) : entry.rewrite === "pi" ? withPiEndpoint(doc, endpoint) : doc;
+    const target = path.join(home, entry.dst);
+    mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    writeFileSync(target, `${JSON.stringify(rewritten, null, 2)}\n`, { mode: 0o600 });
+  }
 }
 
 // ---------- 回环 MCP 中继 ----------
@@ -487,6 +643,9 @@ export async function runSession(options = {}) {
     spawnFn = spawn,
     log = () => {},
     limits = LIMITS,
+    // 受信配置只来自执行器注入的 env，start 帧无法覆盖。
+    configSrc,
+    modelEndpoint,
   } = options;
   if (!RUNTIME_KINDS.includes(kind)) throw new Error("unsupported runtime kind");
   if (typeof prompt !== "string") throw new Error("prompt must be a string");
@@ -554,13 +713,16 @@ export async function runSession(options = {}) {
 
   let plan;
   try {
+    if (configSrc !== undefined || modelEndpoint !== undefined) {
+      applyClientConfig({ kind, home, configSrc, modelEndpoint });
+    }
     plan = planLaunch(kind, { home, relayUrl: relay.url, token, wrapperPath: WRAPPER_PATH });
     for (const file of plan.files) {
       mkdirSync(path.dirname(file.path), { recursive: true, mode: 0o700 });
       writeFileSync(file.path, file.content, { mode: 0o600 });
     }
-  } catch {
-    emitError("config_unavailable");
+  } catch (err) {
+    emitError(typeof err?.code === "string" ? err.code : "config_unavailable");
     await relay.close();
     return 1;
   }
@@ -575,7 +737,7 @@ export async function runSession(options = {}) {
   try {
     child = spawnFn(target.exe, [...(target.args ?? []), ...plan.args], {
       cwd: home,
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, ...(kind === "claude" ? claudeChildEnv(home) : {}) },
       stdio: ["pipe", "pipe", "pipe"],
     });
   } catch {
@@ -608,11 +770,14 @@ export async function runSession(options = {}) {
       } catch {}
     },
   });
-  // CLI 的 stderr 只做排空与限量，正文既不转发也不记日志。
+  // CLI 的 stderr 只做排空与限量，正文既不转发也不记日志；仅用于退出后的固定类别。
+  let stderrSample = "";
   consumeLines(child.stderr, {
     maxLineBytes: 4 << 10,
     maxTotalBytes: 64 << 10,
-    onLine: () => {},
+    onLine: (line) => {
+      if (stderrSample.length < 8 << 10) stderrSample += `${line}\n`;
+    },
     onOverflow: () => {
       try {
         child.stderr.destroy();
@@ -659,7 +824,19 @@ export async function runSession(options = {}) {
   }
 
   if (first.code !== 0) {
-    emitError("client_exited", first.code === null ? { signal: String(first.signal ?? "") } : { code: first.code });
+    const reason = /auth|api.?key|unauthor|401|403/i.test(stderrSample)
+      ? "auth"
+      : /permission|not allowed|denied/i.test(stderrSample)
+        ? "permission"
+        : /mcp|mcp__/i.test(stderrSample)
+          ? "mcp"
+          : /unknown option|invalid|usage/i.test(stderrSample)
+            ? "args"
+            : "unknown";
+    emitError("client_exited", {
+      ...(first.code === null ? { signal: String(first.signal ?? "") } : { code: first.code }),
+      reason,
+    });
   }
   rejectPending("run finished");
   await relay.close();
@@ -787,6 +964,13 @@ async function main() {
     process.stderr.write("wrapper: home unavailable\n");
     return 1;
   }
+  // 真实客户端必须拿到受信配置源与容器内端点；缺一项就拒绝，不退化成本地配置。
+  const configSrc = process.env.CTF_CLIENT_CONFIG_SRC;
+  const modelEndpoint = process.env.CTF_MODEL_ENDPOINT;
+  if (typeof configSrc !== "string" || typeof modelEndpoint !== "string") {
+    process.stderr.write("wrapper: client config source missing\n");
+    return 1;
+  }
   return await runSession({
     kind,
     prompt,
@@ -794,6 +978,8 @@ async function main() {
     input: frames,
     output: { write: (text) => process.stdout.write(text) },
     log: (line) => process.stderr.write(`wrapper: ${line}\n`),
+    configSrc,
+    modelEndpoint,
   });
 }
 

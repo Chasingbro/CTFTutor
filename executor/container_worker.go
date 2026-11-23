@@ -9,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,19 +40,36 @@ const (
 
 	fixtureWorkerTarget = "/fixture-worker.mjs"
 	clientWrapperTarget = "/client-wrapper.mjs"
+
+	// clientConfigTarget 是受信只读客户端配置在容器内的固定挂载点。wrapper
+	// 只从这里复制声明清单，不触及宿主真实配置。
+	clientConfigTarget = "/mnt/client-config"
+	// 固定 env 名与 NO_PROXY 值由执行器写入，运行载荷无法覆盖。
+	clientConfigEnv  = "CTF_CLIENT_CONFIG_SRC"
+	modelEndpointEnv = "CTF_MODEL_ENDPOINT"
+	noProxyEnv       = "NO_PROXY"
+	noProxyLoopback  = ",127.0.0.1,localhost"
 )
 
-// ContainerWorkerConfig 的 RuntimeKind 为空即 fixture，保持既有默认。
+// ContainerWorkerConfig 的 RuntimeKind 为空即 fixture，保持既有默认。客户端
+// kind 的其余字段全部来自部署配置，缺一即拒绝。
 type ContainerWorkerConfig struct {
 	Image        string
 	Script       string
 	RuntimeKind  string
 	ClientScript string
+	// ClientConfigDir 是宿主上只读的客户端配置目录，按目录挂载进容器。
+	ClientConfigDir string
+	// ClientNetwork 是已存在的固定共享网络；容器创建后、启动前接入。
+	ClientNetwork string
+	// ModelEndpoint 是容器内唯一允许的模型出口，形如 http://ctftutor-u11-forward:3425。
+	ModelEndpoint string
 }
 type ContainerWorker struct {
 	config               ContainerWorkerConfig
 	kind                 string
 	entry, source        string
+	forwardHost          string
 	runID, name, network string
 	resources            Resources
 	mu                   sync.Mutex
@@ -69,6 +89,72 @@ func normalizeWorkerRuntime(kind string) (string, error) {
 	}
 }
 
+// clientNamePattern 覆盖 Docker 网络名与容器内主机名：不含分隔符、空白或选项字符。
+var clientNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// validModelEndpoint 只接受容器内固定 http 出口：必须带端口，且无凭据、路径、
+// 查询或片段，避免把宿主 URL 或代理形态混进客户端配置。
+func validModelEndpoint(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.Opaque != "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+		return false
+	}
+	if u.Path != "" {
+		return false
+	}
+	host, port, err := net.SplitHostPort(u.Host)
+	if err != nil || !clientNamePattern.MatchString(host) {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n > 0 && n <= 65535
+}
+
+// validateClientInputs 把受信客户端输入与 runtime kind 绑死：fixture 不得携带
+// 任何客户端字段，客户端 kind 缺配置目录、网络或端点即拒绝。
+func validateClientInputs(kind string, c ContainerWorkerConfig) error {
+	if kind == WorkerRuntimeFixture {
+		if strings.TrimSpace(c.ClientScript) != "" {
+			return errors.New("fixture runtime must not mount a client wrapper")
+		}
+		if c.ClientConfigDir != "" || c.ClientNetwork != "" || c.ModelEndpoint != "" {
+			return errors.New("fixture runtime must not carry client configuration")
+		}
+		return nil
+	}
+	if !filepath.IsAbs(c.ClientScript) || strings.ContainsAny(c.ClientScript, ",\r\n\x00") {
+		return errors.New("client runtime requires absolute wrapper path")
+	}
+	if !filepath.IsAbs(c.ClientConfigDir) || strings.ContainsAny(c.ClientConfigDir, ",\r\n\x00") {
+		return errors.New("client runtime requires absolute config directory")
+	}
+	info, err := os.Stat(c.ClientConfigDir)
+	if err != nil || !info.IsDir() {
+		return errors.New("client config directory must exist")
+	}
+	if !clientNamePattern.MatchString(c.ClientNetwork) {
+		return errors.New("client network name rejected")
+	}
+	if !validModelEndpoint(c.ModelEndpoint) {
+		return errors.New("model endpoint rejected")
+	}
+	return nil
+}
+
+// endpointHost 返回已校验端点的容器内主机名，用于固定 NO_PROXY。
+func endpointHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		return ""
+	}
+	return host
+}
+
 func NewContainerWorker(c ContainerWorkerConfig, runID string, r Resources) (*ContainerWorker, error) {
 	if !digestPattern.MatchString(c.Image) || !filepath.IsAbs(c.Script) || strings.ContainsAny(c.Script, ",\r\n\x00") {
 		return nil, errors.New("worker requires image sha256 and absolute script path")
@@ -83,16 +169,14 @@ func NewContainerWorker(c ContainerWorkerConfig, runID string, r Resources) (*Co
 	if err != nil {
 		return nil, err
 	}
+	if err := validateClientInputs(kind, c); err != nil {
+		return nil, err
+	}
 	entry, source := fixtureWorkerTarget, c.Script
-	if kind == WorkerRuntimeFixture {
-		if strings.TrimSpace(c.ClientScript) != "" {
-			return nil, errors.New("fixture runtime must not mount a client wrapper")
-		}
-	} else {
-		if !filepath.IsAbs(c.ClientScript) || strings.ContainsAny(c.ClientScript, ",\r\n\x00") {
-			return nil, errors.New("client runtime requires absolute wrapper path")
-		}
+	forwardHost := ""
+	if kind != WorkerRuntimeFixture {
 		entry, source = clientWrapperTarget, c.ClientScript
+		forwardHost = endpointHost(c.ModelEndpoint)
 	}
 	info, err := os.Stat(source)
 	if err != nil || !info.Mode().IsRegular() {
@@ -103,7 +187,7 @@ func NewContainerWorker(c ContainerWorkerConfig, runID string, r Resources) (*Co
 		return nil, err
 	}
 	name := "ctftutor-worker-" + hex.EncodeToString(nonce[:])
-	return &ContainerWorker{config: c, kind: kind, entry: entry, source: source, runID: runID, name: name, network: name + "-net", resources: r}, nil
+	return &ContainerWorker{config: c, kind: kind, entry: entry, source: source, forwardHost: forwardHost, runID: runID, name: name, network: name + "-net", resources: r}, nil
 }
 
 // workerInput stamps the trusted kind onto the start frame so a wrapper can
@@ -128,8 +212,25 @@ func (w *ContainerWorker) cleanupEvidence() string {
 func (w *ContainerWorker) createArgs(labels []string) []string {
 	r := w.resources
 	args := []string{"create", "--name", w.name, "--network", w.network, "--pull", "never", "--interactive", "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges=true", "--user", "10001:10001", "--pids-limit", "64", "--memory", strconv.FormatInt(r.MemoryBytes, 10), "--memory-swap", strconv.FormatInt(r.MemoryBytes, 10), "--cpus", strconv.Itoa(r.VCPUs), "--env", "HOME=/workspace", "--workdir", "/workspace", "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=" + strconv.FormatInt(r.DiskBytes, 10), "--mount", "type=bind,source=" + filepath.ToSlash(w.source) + ",target=" + w.entry + ",readonly", "--entrypoint", "node", "--log-driver", "none"}
+	if w.kind != WorkerRuntimeFixture {
+		args = append(args,
+			"--mount", "type=bind,source="+filepath.ToSlash(w.config.ClientConfigDir)+",target="+clientConfigTarget+",readonly",
+			"--env", clientConfigEnv+"="+clientConfigTarget,
+			"--env", modelEndpointEnv+"="+w.config.ModelEndpoint,
+			"--env", noProxyEnv+"="+w.forwardHost+noProxyLoopback,
+		)
+	}
 	args = append(args, labels...)
 	return append(args, w.config.Image, w.entry)
+}
+
+// networkConnectArgs 只在客户端 kind 生效：容器创建后、启动前接入部署指定的
+// 共享内部网络；连接失败时不启动并由清理路径接管。
+func (w *ContainerWorker) networkConnectArgs(containerID string) ([]string, bool) {
+	if w.kind == WorkerRuntimeFixture {
+		return nil, false
+	}
+	return []string{"network", "connect", w.config.ClientNetwork, containerID}, true
 }
 
 type workerBudget struct {
@@ -364,6 +465,12 @@ func (w *ContainerWorker) Run(ctx context.Context, in WorkerInput, emit func(str
 	containerID, err = workerDocker(runCtx, args...)
 	if err != nil {
 		return result, err
+	}
+	if connectArgs, ok := w.networkConnectArgs(containerID); ok {
+		if _, err = workerDocker(runCtx, connectArgs...); err != nil {
+			// 未接入受信网络就不启动；defer 清理容器与网络。
+			return result, errors.New("client network attach failed")
+		}
 	}
 	cmd := exec.CommandContext(runCtx, "docker", "start", "--attach", "--interactive", containerID)
 	stdin, e := cmd.StdinPipe()

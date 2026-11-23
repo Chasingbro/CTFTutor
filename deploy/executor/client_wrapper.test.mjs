@@ -179,7 +179,7 @@ test("claude 非零退出只报固定错误类，不转发客户端 stderr", asy
     assert.equal(code, 3);
     assert.deepEqual(
       h.events.filter((event) => event.value.type === "error").map((event) => event.value),
-      [{ type: "error", class: "client_exited", code: 3 }],
+      [{ type: "error", class: "client_exited", code: 3, reason: "unknown" }],
     );
     assert.ok(h.events.every((event) => event.value.type !== "assistant" || !event.value.message.content[0].text.includes("fake-claude")));
   } finally {
