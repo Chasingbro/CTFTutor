@@ -719,6 +719,7 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mcp/grants/{id}/revoke", s.pgRevokeMCPGrant)
 	mux.HandleFunc("POST /api/platform/mcp", s.pgPlatformMCP)
 	mux.HandleFunc("POST /mcp", s.agentMCP)
+	mux.HandleFunc("POST /mcp/worker", s.workerMCP)
 	registerPlatformAdapterRoutes(mux, s)
 	registerPlatformVPNRoutes(mux, s)
 }

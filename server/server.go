@@ -1077,6 +1077,7 @@ func (s *Server) Handler() http.Handler {
 	// /mcp 是给本机 CLI 智能体的入站端点：走同一 mux（会话令牌在 handler 内
 	// 校验），必须挂到 root 上，否则会落到前端兜底 handler。
 	root.Handle("/mcp", api)
+	root.Handle("/mcp/worker", api)
 	root.Handle("/", s.webuiHandler())
 	return root
 }

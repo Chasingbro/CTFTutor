@@ -207,7 +207,7 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 		// Windows 连接器的设备端路径只认设备 token 摘要，由 handler 自己验票；
 		// 这里按精确路径豁免（不使用前缀），用户 JWT 不会被注入 viewer，
 		// 也就无法借用 user 身份调用设备接口。owner 管理接口是 /api/agenthub/connectors/*。
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/platform/mcp" || p == "/mcp" {
+		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/platform/mcp" || p == "/mcp" || p == "/mcp/worker" {
 			h.ServeHTTP(w, r)
 			return
 		}
