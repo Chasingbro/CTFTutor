@@ -203,6 +203,8 @@ export function planLaunch(kind, options = {}) {
         command: nodePath,
         args: [wrapperPath, "--mcp-bridge"],
         env: { CTFTUTOR_RELAY_URL: relayUrl, CTFTUTOR_RELAY_TOKEN: token },
+        // 内置工具已禁用；codemode 需要内置代码工具，故用 direct 暴露固定 MCP 工具。
+        exposure: "direct",
       },
     },
   };
