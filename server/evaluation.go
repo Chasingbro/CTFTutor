@@ -14,6 +14,7 @@ import (
 
 	"github.com/Chasingbro/ctftutor/agenthub/cli"
 	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/executor"
 	"github.com/Chasingbro/ctftutor/probe"
 )
 
@@ -510,15 +511,17 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "task_create_failed")
 		return true, nil
 	}
-	sessID, err := s.m.pg.AdmitCLIRun(db.AdmitCLIRunReq{
+	res, err := s.AdmitSolveRun(AdmitSolveRunRequest{
 		ConnID: conn.ID, TaskID: taskID, Kind: "cli", RuntimeKind: batch.RuntimeKind,
 		Title: "eval-" + strconv.FormatInt(batch.ID, 10) + "-" + item.Name,
 		Owner: s.instanceID, RequestID: fmt.Sprintf("eval-%d", attempt.ID),
+		Strategy: executor.StrategyDirectCLI,
 	})
 	if err != nil {
 		s.settleEvaluationRun(taskID, 0, attempt.ID, item.ID, cliRun{}, "", "error", "admission_failed")
 		return true, nil
 	}
+	sessID := res.SessionID
 	run := cliRun{SessionID: sessID, Owner: s.instanceID, Epoch: 1}
 	evalBarrierHook(evalBarrierBeforeAttach, batch.ID, attempt.ID)
 	if err := s.m.pg.AttachAttemptTask(attempt.ID, taskID, sessID); err != nil {

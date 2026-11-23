@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/Chasingbro/ctftutor/db"
@@ -72,5 +73,58 @@ func TestAdmitSolveRunIdempotentAndTaskBusy(t *testing.T) {
 	req2.RequestID = "req-idem-2"
 	if _, err := s.AdmitSolveRun(req2); !errors.Is(err, db.ErrTaskBusy) {
 		t.Fatalf("second distinct request must be task-busy, got %v", err)
+	}
+}
+
+// U1 合同测试（AE6）：同 request_id 并发只建一份运行，任务行锁串行化。
+func TestAdmitSolveRunConcurrentSameRequestID(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	task, err := s.m.CreateTask("solve concurrent", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
+		Label: "admit-conc-" + serverUniqueSuffix(), AdapterKind: "custom-cli", Command: "true",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	taskID := mustParseInt64(task.ID)
+
+	const n = 8
+	ids := make([]int64, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			r, err := s.AdmitSolveRun(AdmitSolveRunRequest{
+				ConnID: connID, TaskID: taskID, Kind: "cli", RuntimeKind: "claude",
+				Title: "conc", Owner: "owner-conc", RequestID: "req-conc-1", Strategy: executor.StrategyDirectCLI,
+			})
+			ids[i], errs[i] = r.SessionID, err
+		}(i)
+	}
+	wg.Wait()
+	var first int64
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("goroutine %d: %v", i, errs[i])
+		}
+		if first == 0 {
+			first = ids[i]
+		}
+		if ids[i] != first {
+			t.Fatalf("concurrent same request_id created multiple sessions: %v", ids)
+		}
+	}
+	var count int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM agent_sessions WHERE task_id=$1`, taskID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 session, got %d", count)
 	}
 }
