@@ -267,6 +267,28 @@ func (s *Server) buildExecutorRunStart(dev *db.AgentConnector, run *db.ExecutorR
 	}, nil
 }
 
+// issueCollabMCPCapability 为 planner_worker 运行签发 aud=mcp_worker 协作能力
+//（计划 2026-11-23 U3/KTD6）：与旧会话 agent token 分开，guest 经 /mcp/worker
+// 消费九工具。slot 由 supervisor 启动时固定，不由 LLM 自报。U6 builtin_worker
+// 装配 RunStartPayload 时调用本助手替代 issueIsolatedAgentToken。
+func (s *Server) issueCollabMCPCapability(run *db.ExecutorRunSession, deadline time.Time, slot int) (*executor.RunMCPCapability, error) {
+	if run.LeaseExpiresAt == nil || run.Epoch <= 0 || deadline.IsZero() {
+		return nil, errors.New("隔离运行缺少有效租约或截止时间")
+	}
+	now := time.Now()
+	if !now.Before(*run.LeaseExpiresAt) || !now.Before(deadline) {
+		return nil, errors.New("隔离运行授权已过期")
+	}
+	tok, err := s.IssueWorkerCapability(WorkerCapability{
+		Aud: AudMCPWorker, SessionID: run.SessionID, Epoch: run.Epoch,
+		Owner: run.ExecutionOwner, Slot: slot, Deadline: deadline,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &executor.RunMCPCapability{EndpointID: executor.MCPEndpointSession, Token: tok}, nil
+}
+
 // ---------- 输出事件 ----------
 
 func (s *Server) ahExecutorRunEvents(w http.ResponseWriter, r *http.Request) {

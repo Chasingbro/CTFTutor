@@ -113,3 +113,25 @@ func TestWorkerMCPDispatchAndAudience(t *testing.T) {
 		t.Fatalf("claim result must derive slot from capability: %s %v", content, err)
 	}
 }
+
+// U3：planner_worker capability 装配签发 aud=mcp_worker，跨 audience 拒绝、过期拒绝。
+func TestIssueCollabMCPCapability(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	future := time.Now().Add(time.Hour)
+	run := &db.ExecutorRunSession{SessionID: 1, Epoch: 1, ExecutionOwner: "executor:1", LeaseExpiresAt: &future}
+	cap, err := s.issueCollabMCPCapability(run, future, 0)
+	if err != nil || cap.EndpointID != executor.MCPEndpointSession {
+		t.Fatalf("issue collab capability: %+v %v", cap, err)
+	}
+	got, err := s.ConsumeWorkerCapability(cap.Token, AudMCPWorker)
+	if err != nil || got.Slot != 0 || got.SessionID != 1 {
+		t.Fatalf("consume collab capability: %+v %v", got, err)
+	}
+	if _, err := s.ConsumeWorkerCapability(cap.Token, AudWorkerModel); err == nil {
+		t.Fatal("collab mcp token must not authenticate on model audience")
+	}
+	past := time.Now().Add(-time.Hour)
+	if _, err := s.issueCollabMCPCapability(run, past, 0); err == nil {
+		t.Fatal("expired deadline must be rejected")
+	}
+}
