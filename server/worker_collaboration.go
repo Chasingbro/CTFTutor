@@ -13,9 +13,11 @@ import (
 // 不由 LLM 自报；planner 侧控制方法以规划租约权威调用。所有领取/写入/续租经
 // db 层事务 fencing（task→session→意图行锁、代次、operation_id 幂等）。
 
-// CollabService 封装 fencing DB 层。
+// CollabService 封装 fencing DB 层。judgeFlag 为 flag 类 finding 的服务端裁决入口
+// （由 Server 注入，见 worker_records.go）；未注入时 flag finding 一律拒绝。
 type CollabService struct {
-	pg *db.DB
+	pg        *db.DB
+	judgeFlag FlagJudge
 }
 
 // NewCollabService 构造协作服务。
