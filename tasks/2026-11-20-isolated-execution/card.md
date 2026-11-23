@@ -111,7 +111,7 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 
 - 独立库 `u13_reg_test` 上 `go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/ -count=1 -p 1`：六包全部 `ok`、0 FAIL；库已删除。
 - `executor`/`cmd` 定向测试通过；`tsc --noEmit` exit 0。Biome 被并行会话升级的 `node_modules` 2.6.8 与锁定 2.5.1 不匹配阻塞，未改仓库。
-- 本地栈（`-tags embedui` + 独立 PG）用 headless Edge 完成登录并加载工作台；未建任务/连接，派题与取消未执行，不记通过。
+- 本地栈（`-tags embedui` + 独立 PG）用 headless Edge 完成登录并加载工作台；未建任务/连接，派题与取消未执行，不记通过。派题入口在新建题目向导 `dispatchAgent`，复跑需 draft→preview→isolated connection→executor。
 - 当前代码容器闭环：独立库启用 `CTF_CONTAINER_LOOP_E2E=1`，correct/wrong/cancel 三场景 PASS（11.83s），环境 closed、清理 absent。
 
 ## 交接
