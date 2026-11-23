@@ -1,0 +1,339 @@
+package db
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// fencing 意图领取/回写（计划 2026-11-23 U2 / MCP Contract 身份与事务规则）。
+//
+// 领取/写入/续租在单事务内按 task 行→session 行→意图行 FOR UPDATE 加锁，校验
+// 运行活跃、未停止、有效代次后才 CAS。operation_id 幂等经 collab_operations。
+// 本文件消费 U1 冻结的 worker_assignments/collab_operations 表，不改 schema。
+
+// ErrIntentNotOpen 表示意图当前不可领取（已被其他 slot 持有或已终态）。
+var ErrIntentNotOpen = errors.New("intent not open for claim")
+
+// ErrOperationConflict 表示同 operation_id 异正文（幂等冲突）。
+var ErrOperationConflict = errors.New("operation_id conflict")
+
+// WorkerAssignment 镜像 worker_assignments 表。
+type WorkerAssignment struct {
+	ID         int64     `json:"id"`
+	SessionID  int64     `json:"session_id"`
+	Epoch      int64     `json:"epoch"`
+	IntentID   int64     `json:"intent_id"`
+	WorkerSlot int       `json:"worker_slot"`
+	Generation int64     `json:"generation"`
+	State      string    `json:"state"`
+	Expiry     time.Time `json:"expiry"`
+	ControlSeq int64     `json:"control_seq"`
+	ControlAck int64     `json:"control_ack"`
+}
+
+// ClaimWorkRequest 是领取输入。slot 身份由能力推导，不由 LLM 自报。
+type ClaimWorkRequest struct {
+	SessionID   int64
+	Epoch       int64
+	IntentID    int64
+	WorkerSlot  int
+	OperationID string
+	LeaseTTL    time.Duration
+}
+
+func claimRequestSHA(req ClaimWorkRequest) string {
+	b, _ := json.Marshal(req)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// ClaimWork 原子领取本题一个 open 意图：任务锁内串行化，同意图竞争只有一个赢家。
+// 代次按 (session,epoch,intent) 既有最大代次 +1；停止确认后才可换代重派。
+func (d *DB) ClaimWork(req ClaimWorkRequest) (*WorkerAssignment, error) {
+	if req.LeaseTTL <= 0 {
+		req.LeaseTTL = 30 * time.Second
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// session 行锁 + 活跃态/代次校验。
+	var taskID sql.NullInt64
+	var sessStatus string
+	var leaseEpoch int64
+	if err := tx.QueryRow(`SELECT task_id, status, lease_epoch FROM agent_sessions WHERE id=$1 FOR UPDATE`,
+		req.SessionID).Scan(&taskID, &sessStatus, &leaseEpoch); err != nil {
+		return nil, err
+	}
+	if sessStatus != "open" && sessStatus != "awaiting_reply" {
+		return nil, ErrRunStopped
+	}
+	if leaseEpoch != req.Epoch || !taskID.Valid {
+		return nil, ErrStaleAssignment
+	}
+
+	// task 行锁，取 exploration_id 作跨题守卫。
+	var expID int64
+	if err := tx.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1 FOR UPDATE`, taskID.Int64).Scan(&expID); err != nil {
+		return nil, err
+	}
+
+	// 协作运行必须存在（否则不是统一解题运行）。
+	var strategy string
+	if err := tx.QueryRow(`SELECT strategy FROM collaborative_runs WHERE session_id=$1`, req.SessionID).Scan(&strategy); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrRunStopped
+		}
+		return nil, err
+	}
+
+	// operation_id 幂等：同 ID 同正文返回原结果，异正文冲突。
+	reqSHA := claimRequestSHA(req)
+	if req.OperationID != "" {
+		var prevSHA string
+		var prevResult []byte
+		err := tx.QueryRow(`SELECT request_sha256, result FROM collab_operations
+			WHERE session_id=$1 AND epoch=$2 AND tool='claim_intent' AND operation_id=$3`,
+			req.SessionID, req.Epoch, req.OperationID).Scan(&prevSHA, &prevResult)
+		if err == nil {
+			if prevSHA != reqSHA {
+				return nil, ErrOperationConflict
+			}
+			var a WorkerAssignment
+			if err := json.Unmarshal(prevResult, &a); err != nil {
+				return nil, err
+			}
+			return &a, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+
+	// 意图行锁 + 跨题守卫 + 状态校验。
+	var intentState string
+	var intentExp int64
+	if err := tx.QueryRow(`SELECT state, exploration_id FROM exploration_nodes
+		WHERE id=$1 AND kind='intent' FOR UPDATE`, req.IntentID).Scan(&intentState, &intentExp); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrIntentNotOpen
+		}
+		return nil, err
+	}
+	if intentExp != expID {
+		return nil, ErrIntentNotOpen // 跨题意图不可领取
+	}
+	if intentState != "open" {
+		return nil, ErrIntentNotOpen
+	}
+
+	var gen int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(generation),0)+1 FROM worker_assignments
+		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3`, req.SessionID, req.Epoch, req.IntentID).Scan(&gen); err != nil {
+		return nil, err
+	}
+
+	owner := fmt.Sprintf("w%d", req.WorkerSlot)
+	res, err := tx.Exec(`UPDATE exploration_nodes SET state='running', owner=$1, content_version=content_version+1
+		WHERE id=$2 AND kind='intent' AND state='open'`, owner, req.IntentID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, ErrIntentNotOpen
+	}
+
+	a := WorkerAssignment{
+		SessionID: req.SessionID, Epoch: req.Epoch, IntentID: req.IntentID,
+		WorkerSlot: req.WorkerSlot, Generation: gen, State: "running",
+	}
+	if err := tx.QueryRow(`INSERT INTO worker_assignments
+		(session_id, epoch, intent_id, worker_slot, generation, state, expiry)
+		VALUES ($1,$2,$3,$4,$5,'running',now()+make_interval(secs => $6))
+		RETURNING id, expiry`, req.SessionID, req.Epoch, req.IntentID, req.WorkerSlot, gen,
+		int(req.LeaseTTL.Seconds())).Scan(&a.ID, &a.Expiry); err != nil {
+		return nil, err
+	}
+
+	if req.OperationID != "" {
+		result, _ := json.Marshal(a)
+		if _, err := tx.Exec(`INSERT INTO collab_operations(session_id, epoch, tool, operation_id, request_sha256, result)
+			VALUES ($1,$2,'claim_intent',$3,$4,$5)`, req.SessionID, req.Epoch, req.OperationID, reqSHA, result); err != nil {
+			return nil, err
+		}
+	}
+	return &a, tx.Commit()
+}
+
+// ValidateWork 只读校验领取有效（U4 中继鉴权消费）：session 活跃、代次匹配、
+// 领取存在且未停止、未过期。
+func (d *DB) ValidateWork(sessionID, epoch, intentID int64, slot int, generation int64) (*WorkerAssignment, error) {
+	var a WorkerAssignment
+	err := d.QueryRow(`SELECT a.id, a.session_id, a.epoch, a.intent_id, a.worker_slot, a.generation, a.state, a.expiry, a.control_seq, a.control_ack
+		FROM worker_assignments a JOIN agent_sessions s ON s.id=a.session_id
+		WHERE a.session_id=$1 AND a.epoch=$2 AND a.intent_id=$3 AND a.worker_slot=$4 AND a.generation=$5
+		  AND s.status IN ('open','awaiting_reply') AND s.lease_epoch=$2`,
+		sessionID, epoch, intentID, slot, generation).
+		Scan(&a.ID, &a.SessionID, &a.Epoch, &a.IntentID, &a.WorkerSlot, &a.Generation, &a.State, &a.Expiry, &a.ControlSeq, &a.ControlAck)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrStaleAssignment
+		}
+		return nil, err
+	}
+	if a.State == "stopped" {
+		return nil, ErrRunStopped
+	}
+	return &a, nil
+}
+
+// RenewWork 续领取租约并回报控制序列。state=stopping 时调用方应停止该 slot。
+// 领取已过期或代次失效返回 ErrStaleAssignment。
+func (d *DB) RenewWork(sessionID, epoch, intentID int64, slot int, generation, ackSeq int64, ttl time.Duration) (*WorkerAssignment, error) {
+	if ttl <= 0 {
+		ttl = 30 * time.Second
+	}
+	var a WorkerAssignment
+	err := d.QueryRow(`UPDATE worker_assignments
+		SET expiry=now()+make_interval(secs => $7), control_ack=$8
+		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND worker_slot=$4 AND generation=$5 AND state='running'
+		RETURNING id, session_id, epoch, intent_id, worker_slot, generation, state, expiry, control_seq, control_ack`,
+		sessionID, epoch, intentID, slot, generation, int(ttl.Seconds()), ackSeq).
+		Scan(&a.ID, &a.SessionID, &a.Epoch, &a.IntentID, &a.WorkerSlot, &a.Generation, &a.State, &a.Expiry, &a.ControlSeq, &a.ControlAck)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrStaleAssignment
+		}
+		return nil, err
+	}
+	return &a, nil
+}
+
+// SetWorkControl 下发 steer/stop 控制命令（U7 远程 kill/steer 消费），递增 control_seq。
+// stop=true 把领取推进到 stopping（待停止确认）。
+func (d *DB) SetWorkControl(sessionID, epoch, intentID int64, slot int, generation int64, stop bool) (int64, error) {
+	var seq int64
+	err := d.QueryRow(`UPDATE worker_assignments
+		SET control_seq=control_seq+1, state=CASE WHEN $6 THEN 'stopping' ELSE state END
+		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND worker_slot=$4 AND generation=$5 AND state IN ('running','stopping')
+		RETURNING control_seq`, sessionID, epoch, intentID, slot, generation, stop).Scan(&seq)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrStaleAssignment
+		}
+		return 0, err
+	}
+	return seq, nil
+}
+
+// ConfirmSlotStop 确认 slot 已物理停止：stopping→stopped，并把意图 running→stopped。
+// 只有确认后 planner 才可重开意图换代重派（过期不等于已停止）。
+func (d *DB) ConfirmSlotStop(sessionID, epoch, intentID int64, slot int, generation int64) (bool, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`UPDATE worker_assignments SET state='stopped'
+		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND worker_slot=$4 AND generation=$5 AND state='stopping'`,
+		sessionID, epoch, intentID, slot, generation)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(`UPDATE exploration_nodes SET state='stopped', content_version=content_version+1, completed_at=now()
+		WHERE id=$1 AND kind='intent' AND state='running'`, intentID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// CompleteWork 完成意图：CAS running→终态（done/blocked/exhausted），领取置 stopped。
+// 代次失效或意图非 running 返回 false（迟到完成不改终态）。
+func (d *DB) CompleteWork(sessionID, epoch, intentID int64, slot int, generation int64, finalState string) (bool, error) {
+	if finalState != "done" && finalState != "blocked" && finalState != "exhausted" {
+		return false, fmt.Errorf("非法完成态 %q", finalState)
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// 领取必须仍是该代次的 running，且 session 活跃。
+	var st string
+	err = tx.QueryRow(`SELECT a.state FROM worker_assignments a JOIN agent_sessions s ON s.id=a.session_id
+		WHERE a.session_id=$1 AND a.epoch=$2 AND a.intent_id=$3 AND a.worker_slot=$4 AND a.generation=$5
+		  AND s.status IN ('open','awaiting_reply') FOR UPDATE`, sessionID, epoch, intentID, slot, generation).Scan(&st)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if st != "running" {
+		return false, nil
+	}
+	res, err := tx.Exec(`UPDATE exploration_nodes SET state=$1, content_version=content_version+1, completed_at=now()
+		WHERE id=$2 AND kind='intent' AND state='running'`, finalState, intentID)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, nil
+	}
+	if _, err := tx.Exec(`UPDATE worker_assignments SET state='stopped'
+		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND worker_slot=$4 AND generation=$5`,
+		sessionID, epoch, intentID, slot, generation); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// RecoverDeadEpoch 跨运行回收：关闭死代次遗留领取并把其 running 意图置回 open，
+// 使新运行能正常领取（不走 ResetRunningIntents、不放宽 CAS）。
+func (d *DB) RecoverDeadEpoch(sessionID, epoch int64) (int64, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`UPDATE worker_assignments SET state='stopped'
+		WHERE session_id=$1 AND epoch=$2 AND state IN ('running','stopping') RETURNING intent_id`, sessionID, epoch)
+	if err != nil {
+		return 0, err
+	}
+	var intents []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		intents = append(intents, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	var reopened int64
+	for _, id := range intents {
+		res, err := tx.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, content_version=content_version+1
+			WHERE id=$1 AND kind='intent' AND state='running'`, id)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		reopened += n
+	}
+	return reopened, tx.Commit()
+}
