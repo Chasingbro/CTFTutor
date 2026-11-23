@@ -211,7 +211,7 @@ func (w *ContainerWorker) cleanupEvidence() string {
 
 func (w *ContainerWorker) createArgs(labels []string) []string {
 	r := w.resources
-	args := []string{"create", "--name", w.name, "--network", w.network, "--pull", "never", "--interactive", "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges=true", "--user", "10001:10001", "--pids-limit", "64", "--memory", strconv.FormatInt(r.MemoryBytes, 10), "--memory-swap", strconv.FormatInt(r.MemoryBytes, 10), "--cpus", strconv.Itoa(r.VCPUs), "--env", "HOME=/workspace", "--workdir", "/workspace", "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=" + strconv.FormatInt(r.DiskBytes, 10), "--mount", "type=bind,source=" + filepath.ToSlash(w.source) + ",target=" + w.entry + ",readonly", "--entrypoint", "node", "--log-driver", "none"}
+	args := []string{"create", "--name", w.name, "--network", w.network, "--pull", "never", "--interactive", "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges=true", "--user", "10001:10001", "--pids-limit", "64", "--memory", strconv.FormatInt(r.MemoryBytes, 10), "--memory-swap", strconv.FormatInt(r.MemoryBytes, 10), "--cpus", strconv.Itoa(r.VCPUs), "--env", "HOME=/workspace", "--workdir", "/workspace", "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=" + strconv.FormatInt(r.DiskBytes, 10), "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=700", "--mount", "type=bind,source=" + filepath.ToSlash(w.source) + ",target=" + w.entry + ",readonly", "--entrypoint", "node", "--log-driver", "none"}
 	if w.kind != WorkerRuntimeFixture {
 		args = append(args,
 			"--mount", "type=bind,source="+filepath.ToSlash(w.config.ClientConfigDir)+",target="+clientConfigTarget+",readonly",

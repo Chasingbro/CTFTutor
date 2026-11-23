@@ -208,7 +208,7 @@ func TestContainerWorkerCreateArgsKeepHardening(t *testing.T) {
 				" --cap-drop ALL ", " --read-only ", " --security-opt no-new-privileges=true ",
 				" --user 10001:10001 ", " --pids-limit 64 ", " --log-driver none ",
 				" --entrypoint node ", " --label ctftutor.executor=worker ", " --network " + w.network + " ",
-				" --env HOME=/workspace ",
+				" --env HOME=/workspace ", " --tmpfs /tmp:",
 			} {
 				if !strings.Contains(joined, want) {
 					t.Fatalf("missing hardening flag %q", strings.TrimSpace(want))

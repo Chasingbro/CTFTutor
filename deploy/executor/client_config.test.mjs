@@ -9,7 +9,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-import { LIMITS, applyClientConfig, readFrames, runSession } from "./client-wrapper.mjs";
+import { LIMITS, applyClientConfig, claudeChildEnv, readFrames, runSession } from "./client-wrapper.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fakeClaude = path.join(here, "fake-clients", "fake-claude.mjs");
@@ -35,6 +35,22 @@ function sampleSource() {
     },
   };
 }
+
+test("Claude 只透传 AUTH_TOKEN，不改写成 API_KEY", () => {
+  const src = makeSource(sampleSource());
+  const home = makeHome();
+  try {
+    applyClientConfig({ kind: "claude", home, configSrc: src, modelEndpoint: ENDPOINT });
+    const env = claudeChildEnv(home);
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, "FAKE_CLAUDE_TOKEN_4a1");
+    assert.equal(env.ANTHROPIC_BASE_URL, ENDPOINT);
+    assert.equal(Object.hasOwn(env, "ANTHROPIC_API_KEY"), false);
+    assert.equal(Object.hasOwn(env, "PATH"), false);
+  } finally {
+    rmSync(src, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 function snapshot(dir) {
   const files = {};

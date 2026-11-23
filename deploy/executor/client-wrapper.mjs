@@ -283,7 +283,7 @@ function withClaudeEndpoint(settings, endpoint) {
 
 // Claude 只把 ANTHROPIC_API_KEY 认作 API key；宿主配置常写 AUTH_TOKEN。只注入
 // 白名单变量，不把整个宿主环境或任意配置项带进子进程。
-function claudeChildEnv(home) {
+export function claudeChildEnv(home) {
   let settings;
   try {
     settings = JSON.parse(readFileSync(path.join(home, ".claude", "settings.json"), "utf8"));
@@ -304,7 +304,6 @@ function claudeChildEnv(home) {
   ]) {
     if (typeof env[key] === "string") out[key] = env[key];
   }
-  if (!out.ANTHROPIC_API_KEY && out.ANTHROPIC_AUTH_TOKEN) out.ANTHROPIC_API_KEY = out.ANTHROPIC_AUTH_TOKEN;
   return out;
 }
 
