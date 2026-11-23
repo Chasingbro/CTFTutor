@@ -210,7 +210,7 @@ export function planLaunch(kind, options = {}) {
   };
   return {
     command: "pi",
-    args: ["--mode", "json", "-a", "--no-builtin-tools", "--no-extensions", "--no-skills", "--no-context-files"],
+    args: ["--mode", "json", "-a", "--no-skills", "--no-context-files"],
     configPath,
     files: [{ path: configPath, content: `${JSON.stringify(config)}\n` }],
   };

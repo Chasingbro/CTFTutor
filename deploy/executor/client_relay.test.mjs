@@ -183,7 +183,7 @@ test("planLaunch 为 pi 写运行目录 .pi/mcp.json 并用 stdio 桥接同一�
   try {
     const plan = planLaunch("pi", { home, relayUrl: "http://127.0.0.1:4041/mcp", token: TOKEN, wrapperPath: "/app/client-wrapper.mjs" });
     assert.equal(plan.command, "pi");
-    assert.deepEqual(plan.args, ["--mode", "json", "-a", "--no-builtin-tools", "--no-extensions", "--no-skills", "--no-context-files"]);
+    assert.deepEqual(plan.args, ["--mode", "json", "-a", "--no-skills", "--no-context-files"]);
     assert.ok(!plan.args.join(" ").includes(TOKEN));
     assert.equal(plan.configPath, path.join(home, ".pi", "agent", "mcp.json"));
     const config = JSON.parse(plan.files[0].content);
