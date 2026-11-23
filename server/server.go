@@ -1078,6 +1078,7 @@ func (s *Server) Handler() http.Handler {
 	// 校验），必须挂到 root 上，否则会落到前端兜底 handler。
 	root.Handle("/mcp", api)
 	root.Handle("/mcp/worker", api)
+	root.Handle("/worker/model", api)
 	root.Handle("/", s.webuiHandler())
 	return root
 }

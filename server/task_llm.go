@@ -504,6 +504,24 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 	return s.poolForBinding(*id, prov, cfg), cfg, true
 }
 
+// collabProviderForProfile 为协作模型中继构造 provider（计划 2026-11-23 U4/KTD5）：
+// 三层重试全置负数关闭——SDK 建连（ConnectAttempts→MaxRetries）、SDK 空响应
+//（EmptyAttempts→EmptyResponseRetries）、本仓提交前重放（StreamAttempts）。
+// 重试与记账由受管预算层逐 attempt 负责，防止隐藏费用。不改宿主 provider 缓存路径，
+// 普通模式不变；协作模式也不走绑定静默降级与 pool fallback。
+func (s *Server) collabProviderForProfile(id int64) (llm.Provider, agent.Config, bool) {
+	cfg, ok := s.loadProfileConfig(id)
+	if !ok {
+		return nil, agent.Config{}, false
+	}
+	cfg.Retry = agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}
+	prov, err := cfg.NewProvider()
+	if err != nil {
+		return nil, agent.Config{}, false
+	}
+	return prov, cfg, true
+}
+
 // globalProvider returns the process-wide provider (persisted active profile or
 // environment config) — the last resort once a role has neither a binding nor a
 // task chain.
