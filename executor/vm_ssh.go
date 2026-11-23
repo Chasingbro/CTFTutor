@@ -23,6 +23,41 @@ func (e *vmSSHPreSpawnError) Error() string {
 	return "VM SSH readiness rejected"
 }
 
+// vmSSHKeepAliveInterval stays well below the ACL Stateful idle timeout (1800s)
+// and below the platform run deadline (30min). A worker waiting on a model reply
+// emits nothing, so only this traffic keeps the host-to-guest session tracked.
+const vmSSHKeepAliveInterval = 30 * time.Second
+
+// vmSSHKeepAlive sends OpenSSH keepalive global requests until ctx ends or stop is
+// called. A failed send only ends the sender; transport failure still surfaces
+// through the worker session's own reads and Wait.
+func vmSSHKeepAlive(ctx context.Context, conn ssh.Conn, interval time.Duration) (stop func()) {
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-ticker.C:
+				// Fire-and-forget: waiting for a reply would stall every later
+				// request behind one silent peer, and the purpose is traffic.
+				if _, _, err := conn.SendRequest("keepalive@openssh.com", false, nil); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-finished
+	}
+}
+
 // runID and address come from trusted deployment state, never worker input.
 func runVMSSHWorker(ctx context.Context, address, runID string, seed *vmSeedSensitive, input WorkerInput, emit func(string, string) error, mcp func(context.Context, string, json.RawMessage) (json.RawMessage, error)) (WorkerResult, error) {
 	host, port, err := net.SplitHostPort(address)
@@ -42,6 +77,12 @@ func runVMSSHWorkerDial(ctx context.Context, address, runID string, seed *vmSeed
 }
 
 func runVMSSHWorkerContexts(prepCtx, ctx context.Context, address, runID string, seed *vmSeedSensitive, input WorkerInput, emit func(string, string) error, mcp func(context.Context, string, json.RawMessage) (json.RawMessage, error), dial func(context.Context, string, string) (net.Conn, error)) (result WorkerResult, err error) {
+	return runVMSSHWorkerContextsKeepAlive(prepCtx, ctx, address, runID, seed, input, emit, mcp, dial, vmSSHKeepAliveInterval)
+}
+
+// runVMSSHWorkerContextsKeepAlive is the only seam that varies the keepalive
+// interval; package tests inject a short one, deployment keeps the constant.
+func runVMSSHWorkerContextsKeepAlive(prepCtx, ctx context.Context, address, runID string, seed *vmSeedSensitive, input WorkerInput, emit func(string, string) error, mcp func(context.Context, string, json.RawMessage) (json.RawMessage, error), dial func(context.Context, string, string) (net.Conn, error), keepAlive time.Duration) (result WorkerResult, err error) {
 	result.ExitCode = -1
 	if !runIDPattern.MatchString(runID) || seed == nil || seed.hostKey == nil || len(seed.workerKey) != ed25519.PrivateKeySize {
 		return result, errors.New("invalid VM SSH binding")
@@ -50,8 +91,11 @@ func runVMSSHWorkerContexts(prepCtx, ctx context.Context, address, runID string,
 	if config == nil {
 		return result, errors.New("invalid VM SSH identity")
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
+	// The caller's deadline (p.Deadline in deployment) is the only hard upper
+	// bound. An internal cap would end long runs while the loop's own deadline is
+	// still live, so the loop would report run_exited/failed instead of
+	// run_interrupted/canceled.
+	runCtx := ctx
 	// NewClientConn does not implement ClientConfig.Timeout; the socket deadline
 	// and context-driven close cover banner exchange, KEX and authentication.
 	if e := prepCtx.Err(); e != nil {
@@ -93,6 +137,10 @@ func runVMSSHWorkerContexts(prepCtx, ctx context.Context, address, runID string,
 		return result, errors.New("VM SSH handshake rejected")
 	}
 	client := ssh.NewClient(transport, channels, requests)
+	// Register the sender before client.Close so the transport closes first: a send
+	// blocked on a silent peer returns once the mux goes away.
+	keepAliveStop := vmSSHKeepAlive(runCtx, client, keepAlive)
+	defer keepAliveStop()
 	defer client.Close()
 	if e = conn.SetDeadline(time.Time{}); e != nil {
 		return result, errors.New("VM SSH deadline reset failed")

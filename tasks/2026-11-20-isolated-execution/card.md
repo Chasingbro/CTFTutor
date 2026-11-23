@@ -84,6 +84,18 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 - 独立审核两项 P1（未确认清理误记 closed、续租截断 MCP token）已修复；回归通过。现有服务未重启、本轮改动未提交；真实 Claude/pi、VM、独立两进程部署验收未跑。
 - 追加（最终版本）：修复迟到裁决覆盖取消（会话级原子守卫 + task→session 锁序）与“单次运行失败即退出”后，重建双进程二进制并以 headless Edge+CDP 真实点击复验题13/14/15：done/failed/canceled，页面显示“已解出/未解出/已取消”；均 1 回合、环境 closed、清理证据一致、ledger 16/16、worker 与网络 0、profiles 0。全量 1335 PASS / 0 FAIL / 11 SKIP。详见 checkpoint。
 
+## U10 无模型 VM 闭环（2026-11-22）
+
+| 判据 | 结果 |
+|---|---|
+| 真实隔离负向 | PASS（413.37s）：DNS 严格 0、正确/错误 pin、宿主诱饵与非 22 拒绝、无默认路由/IPv6、无 sudo |
+| 平台三场景 | PASS（1236.10s，0 SKIP）：correct done / wrong failed / cancel canceled；各 1 回合、环境 closed、cleanup absent、ledger closed |
+| 4G/40G 终局 | PASS：runtime prepare/start/ready/run/stop/destroy 均无错；correct 平台匹配后取消 worker；每场景 Prepare 约 5m34–5m37（冷缓存摘要） |
+| 资源守恒 | VM/diff/seed/workspace、独立 PG 全清理；sealed 盘只读且 LastWrite 未变 |
+| 旧 Kali | 已按确认删除 VM 注册与 19.13 GiB 磁盘；D: 空闲 39.97 GiB |
+| 未证 | IP/MAC/IPv6 spoof、U13 浏览器/全量回归、U11 真实容器客户端 |
+| 状态 | U10 无模型 VM 闭环通过；真实模型未调用；本地提交不推送 |
+
 ## 交接
 
 - 未提交改动须由控制器审查后决定是否提交。

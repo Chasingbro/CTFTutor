@@ -43,6 +43,10 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "policy rejected")
 		return 1
 	}
+	if !p.Enabled(*mode) {
+		fmt.Fprintf(stderr, "runtime %q not enabled by policy\n", *mode)
+		return 1
+	}
 	credential, err := os.ReadFile(*tokenFile)
 	if err != nil {
 		fmt.Fprintln(stderr, "device credential unavailable")

@@ -45,6 +45,25 @@ func vmErrorClass(err error) string {
 	return fmt.Sprintf("unclassified:%T", err)
 }
 
+// vmErrorDetail adds fixed, non-sensitive markers for the common fast failures.
+// It never logs raw stderr, payloads, seed material or host paths.
+func vmErrorDetail(err error) string {
+	if err == nil {
+		return "none"
+	}
+	for _, marker := range []string{
+		"VM target volume headroom unavailable",
+		"get-vhdx-digest.ps1", "new-run-vm.ps1", "get-run-vm.ps1",
+		"prepare workspace", "VM seed attachment failed",
+		"VM network configuration failed", "VM SSH ",
+	} {
+		if strings.Contains(err.Error(), marker) {
+			return marker
+		}
+	}
+	return vmErrorClass(err)
+}
+
 func vmWaitingEvent(text string) bool {
 	var event struct {
 		Type    string `json:"type"`
@@ -146,6 +165,7 @@ func TestVMLoopRealPlatform(t *testing.T) {
 	if err != nil {
 		t.Fatal("BLOCKED: dedicated VM policy unavailable")
 	}
+	t.Logf("policy version=%s digest=%s backends=%v limits=%+v", policy.Version, policy.Digest(), policy.Backends, policy.Limits)
 	for _, scenario := range []string{"correct", "wrong", "cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, _ := newCTFTestServer(t)
@@ -194,7 +214,7 @@ func TestVMLoopRealPlatform(t *testing.T) {
 				t.Fatal(err)
 			}
 			runtime.OnStage = func(stage string, elapsed time.Duration, err error) {
-				t.Logf("runtime stage=%s elapsed=%s error=%s", stage, elapsed.Round(time.Millisecond), vmErrorClass(err))
+				t.Logf("runtime stage=%s elapsed=%s error=%s detail=%s", stage, elapsed.Round(time.Millisecond), vmErrorClass(err), vmErrorDetail(err))
 			}
 			code, out := f.dispatch(t, s)
 			if code != 200 {
@@ -286,8 +306,11 @@ func TestVMLoopRealPlatform(t *testing.T) {
 			if sess.Status != expected {
 				t.Fatalf("session status=%s want=%s", sess.Status, expected)
 			}
-			if scenario != "cancel" && workerExit != 0 {
-				t.Fatalf("worker exit=%d error=%s", workerExit, vmErrorClass(runtimeErr))
+			// correct is terminalized by the platform as soon as submit_flag matches;
+			// the executor then cancels the worker, so exit -1 is expected. The
+			// session/task/probe assertions below remain the acceptance evidence.
+			if scenario == "wrong" && workerExit != 0 {
+				t.Fatalf("worker exit=%d error=%s detail=%s", workerExit, vmErrorClass(runtimeErr), vmErrorDetail(runtimeErr))
 			}
 			if scenario == "cancel" && !waitingSeen {
 				t.Fatal("cancel did not originate after running worker waiting event")

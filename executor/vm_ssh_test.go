@@ -23,6 +23,7 @@ type vmSSHFake struct {
 	seed       *vmSeedSensitive
 	closed     chan struct{}
 	fixtures   atomic.Int32
+	keepAlives atomic.Int32
 	commandsMu sync.Mutex
 	commands   []string
 }
@@ -73,7 +74,16 @@ func newVMSSHFake(t *testing.T, ready string, fixture func(ssh.Channel)) *vmSSHF
 				}
 				defer server.Close()
 				go func() { _ = server.Wait(); close(f.closed) }()
-				go ssh.DiscardRequests(requests)
+				go func() {
+					for req := range requests {
+						if req.Type == "keepalive@openssh.com" {
+							f.keepAlives.Add(1)
+						}
+						if req.WantReply {
+							_ = req.Reply(false, nil)
+						}
+					}
+				}()
 				var sessions sync.WaitGroup
 				defer sessions.Wait()
 				for incoming := range channels {
@@ -451,4 +461,62 @@ func TestVMSSHHandshakeCancel(t *testing.T) {
 		t.Fatal("handshake did not obey context")
 	}
 	<-done
+}
+
+// The worker must run until the caller's deadline: an earlier internal cap would
+// end long runs as run_exited instead of the loop's run_interrupted.
+func TestVMSSHCallerDeadlineIsTheOnlyBound(t *testing.T) {
+	deadline := time.Now().Add(10 * time.Minute)
+	observed := make(chan time.Time, 1)
+	f := newVMSSHFake(t, "12-34\n", func(ch ssh.Channel) {
+		scanner := bufio.NewScanner(ch)
+		scanner.Scan()
+		_, _ = io.WriteString(ch, "{\"type\":\"mcp\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"list_scope\",\"arguments\":{}}}\n")
+		scanner.Scan()
+		vmSSHExit(ch, 0)
+	})
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	r, err := runVMSSHWorkerAt(ctx, f.address, "12-34", f.seed, WorkerInput{}, nil, func(c context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		if dl, ok := c.Deadline(); ok {
+			observed <- dl
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	})
+	if err != nil || r.ExitCode != 0 {
+		t.Fatalf("worker exchange failed: exit=%d error=%v", r.ExitCode, err)
+	}
+	select {
+	case dl := <-observed:
+		if !dl.Equal(deadline) {
+			t.Fatalf("worker context deadline = %v, want caller deadline %v", dl, deadline)
+		}
+	default:
+		t.Fatal("worker MCP call not observed")
+	}
+}
+
+// A worker waiting on a model reply sends no stdout; keepalive requests keep the
+// ACL Stateful session warm and must stop once the run ends.
+func TestVMSSHKeepAliveWhileQuiet(t *testing.T) {
+	var f *vmSSHFake
+	f = newVMSSHFake(t, "12-34\n", func(ch ssh.Channel) {
+		_, _ = bufio.NewReader(ch).ReadString('\n')
+		<-f.closed
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := runVMSSHWorkerContextsKeepAlive(ctx, ctx, f.address, "12-34", f.seed, WorkerInput{}, nil, nil, (&net.Dialer{}).DialContext, 20*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
+		t.Fatalf("quiet run did not end on the caller deadline: %v", err)
+	}
+	sent := f.keepAlives.Load()
+	if sent < 3 {
+		t.Fatalf("keepalive requests while quiet = %d, want repeated requests", sent)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if after := f.keepAlives.Load(); after != sent {
+		t.Fatalf("keepalive sender survived the run: %d -> %d", sent, after)
+	}
 }

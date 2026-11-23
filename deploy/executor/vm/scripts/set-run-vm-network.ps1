@@ -76,7 +76,7 @@ function Assert-ACLReadback($Adapter) {
         -not (Test-AllMatch $rule.LocalPort) -or -not (Test-AllMatch $rule.RemotePort) -or
         -not (Test-AllMatch $rule.Protocol)) { throw 'refused: default deny readback differs' }
     } elseif ($key -ceq 'Allow:Inbound') {
-      if ($rule.Weight -ne 1000 -or -not $rule.Stateful -or $rule.IdleSessionTimeout -ne 120 -or
+      if ($rule.Weight -ne 1000 -or -not $rule.Stateful -or $rule.IdleSessionTimeout -ne 1800 -or
         -not (Test-HostMatch $rule.LocalIPAddress $GuestIPv4) -or
         -not (Test-HostMatch $rule.RemoteIPAddress $HostIPv4) -or
         [string]$rule.Protocol -notin @('TCP', '6') -or [string]$rule.LocalPort -notin @('22', '22-22') -or
@@ -117,9 +117,12 @@ if (@(Get-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -ErrorAction Stop).
 }
 Set-VMNetworkAdapter -VMNetworkAdapter $nic -StaticMacAddress $GuestMAC -MacAddressSpoofing Off -DhcpGuard On -RouterGuard On -ErrorAction Stop
 # Direction is relative to VM; unqualified denies include IPv4 and IPv6.
+# The stateful idle timeout must not expire before the platform run deadline
+# (30 min), or a worker waiting on a model reply loses its session; the executor
+# also sends OpenSSH keepalives every 30s.
 Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Direction Inbound -Action Deny -Weight 1 -ErrorAction Stop
 Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Direction Outbound -Action Deny -Weight 1 -ErrorAction Stop
-Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Direction Inbound -Action Allow -Weight 1000 -LocalIPAddress ($GuestIPv4 + '/32') -RemoteIPAddress ($HostIPv4 + '/32') -Protocol TCP -LocalPort 22 -Stateful $true -IdleSessionTimeout 120 -ErrorAction Stop
+Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Direction Inbound -Action Allow -Weight 1000 -LocalIPAddress ($GuestIPv4 + '/32') -RemoteIPAddress ($HostIPv4 + '/32') -Protocol TCP -LocalPort 22 -Stateful $true -IdleSessionTimeout 1800 -ErrorAction Stop
 
 $verifiedVM = Get-OwnedVM -VMName $VMName -RunID $RunID
 $verifiedNIC = Assert-NetworkNIC $verifiedVM $switches[0]

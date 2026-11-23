@@ -17,13 +17,17 @@ import (
 type VMNetwork struct{ HostIPv4, GuestIPv4, GuestMAC string }
 
 type VMRuntime struct {
-	policy        *Policy
-	base, source  string
-	network       VMNetwork
-	backend       *HyperVBackend
-	mu            sync.Mutex
-	evidence      map[string]string
-	claimed       map[string]struct{} // Consumed identities cannot start again; cleanup evidence is independent.
+	policy       *Policy
+	base, source string
+	network      VMNetwork
+	backend      *HyperVBackend
+	mu           sync.Mutex
+	evidence     map[string]string
+	claimed      map[string]struct{} // Consumed identities cannot start again; cleanup evidence is independent.
+	// noop records session/epoch identities whose run ended without Prepare
+	// returning a ref, keyed by identity and bound to the exact claim's run_id.
+	// Only these may close with the fixed no-op evidence.
+	noop          map[string]string
 	active        bool
 	cleanupBudget time.Duration
 	// OnStage receives lifecycle metadata only, never payload or seed contents.
@@ -69,12 +73,17 @@ func NewVMRuntime(p *Policy, base, fixture string, network VMNetwork) (*VMRuntim
 func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(string, string) error, ready func() error) (result RunResult, err error) {
 	result.ExitCode = -1
 	if err = ctx.Err(); err != nil {
+		v.markUntouched(p)
 		return
 	}
 	if err = p.Validate(); err != nil {
+		v.markUntouched(p)
 		return
 	}
-	if p.Backend != BackendLinuxVM || p.PolicyDigest != v.policy.Digest() || p.RunID != runIdentity(p.SessionID, p.Epoch) || !p.Deadline.After(time.Now()) || ready == nil {
+	identity := runIdentity(p.SessionID, p.Epoch)
+	if p.Backend != BackendLinuxVM || p.PolicyDigest != v.policy.Digest() || p.RunID != identity || !p.Deadline.After(time.Now()) || ready == nil {
+		// Nothing reached the backend, so this identity may still close.
+		v.markUntouched(p)
 		return result, ErrRequestRejected
 	}
 	v.mu.Lock()
@@ -90,11 +99,19 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 		return result, ErrRequestRejected
 	}
 	v.claimed[p.RunID] = struct{}{}
+	delete(v.noop, identity)
 	v.active = true
 	v.mu.Unlock()
+	entered := false
 	defer func() {
 		v.mu.Lock()
 		v.active = false
+		if !entered {
+			if v.noop == nil {
+				v.noop = make(map[string]string)
+			}
+			v.noop[identity] = p.RunID
+		}
 		v.mu.Unlock()
 	}()
 	ctx, deadlineCancel := context.WithDeadline(ctx, p.Deadline)
@@ -114,6 +131,11 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 	defer seed.destroy()
 	stageStart := time.Now()
 	ref, e := v.backend.Prepare(ctx, spec)
+	// A non-empty ref means the backend owns something even when creation failed
+	// partway; that run keeps the real Destroy evidence path.
+	if ref != "" {
+		entered = true
+	}
 	if ref == "" {
 		v.stage("prepare", stageStart, e)
 		return result, e
@@ -206,11 +228,53 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 
 func runIdentity(session, epoch int64) string { return fmt.Sprintf("%d-%d", session, epoch) }
 
-func (v *VMRuntime) Clean(_ context.Context, p RunStartPayload) (string, error) {
+// vmNoopEvidence states only that this runtime never created an object for the
+// identity; it must not borrow the VM-absence wording of a real Destroy.
+func vmNoopEvidence(session, epoch int64) string {
+	return fmt.Sprintf("vm=none diff_disk=none workspace=none residue=0 session=%d epoch=%d run_id=%s backend=%s",
+		session, epoch, runIdentity(session, epoch), BackendLinuxVM)
+}
+
+// markUntouched records a claim that was rejected before Prepare, so its ledger
+// record can close instead of fencing the executor. A run that owns, owned or
+// still holds the backend for the same identity keeps its own outcome.
+func (v *VMRuntime) markUntouched(p RunStartPayload) {
+	identity := runIdentity(p.SessionID, p.Epoch)
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if evidence := v.evidence[p.RunID]; p.RunID == runIdentity(p.SessionID, p.Epoch) && evidence != "" {
-		return evidence, nil
+	if v.active {
+		return
+	}
+	if _, ok := v.claimed[p.RunID]; ok {
+		return
+	}
+	if _, ok := v.claimed[identity]; ok {
+		return
+	}
+	if v.evidence[identity] != "" {
+		return
+	}
+	if v.noop == nil {
+		v.noop = make(map[string]string)
+	}
+	v.noop[identity] = p.RunID
+}
+
+// Clean closes one finished run. Real Destroy evidence is bound to the canonical
+// session/epoch run_id, so a claim carrying a different run_id never inherits it;
+// an untouched identity closes with the fixed no-op evidence bound to that same
+// session/epoch and to the exact claim that was rejected.
+func (v *VMRuntime) Clean(_ context.Context, p RunStartPayload) (string, error) {
+	identity := runIdentity(p.SessionID, p.Epoch)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if p.RunID == identity {
+		if evidence := v.evidence[p.RunID]; evidence != "" {
+			return evidence, nil
+		}
+	}
+	if claimed, ok := v.noop[identity]; ok && claimed == p.RunID {
+		return vmNoopEvidence(p.SessionID, p.Epoch), nil
 	}
 	return "", ErrCleanupFailed
 }

@@ -674,6 +674,149 @@ func TestVMRuntimeFixedScriptsAllowed(t *testing.T) {
 	}
 }
 
+// A run rejected before Prepare never creates a VM. Its cleanup must close with
+// a session/epoch-bound no-op instead of fencing the whole executor, and it must
+// never claim that a VM was found absent.
+func TestVMRuntimeUntouchedRunPublishesNoopEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*RunStartPayload)
+	}{
+		{name: "container_backend", mutate: func(payload *RunStartPayload) { payload.Backend = BackendContainer }},
+		{name: "run_id_mismatch", mutate: func(payload *RunStartPayload) { payload.RunID = "451-6" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := hyperVTestPolicy(t, nil)
+			p.digest = "sha256:" + strings.Repeat("a", 64)
+			fake := newFakePowerShell()
+			fake.hook = func(context.Context, []string) (string, string, error, bool) {
+				return "", "", errors.New("rejected run touched the backend"), true
+			}
+			v := &VMRuntime{policy: p, base: "http://127.0.0.1:1", source: "# fixture", network: VMNetwork{GuestIPv4: "192.168.253.2", GuestMAC: "02:15:5d:fa:00:02"}, backend: newTestHyperVBackend(t, p, fake), evidence: map[string]string{}}
+			payload := runtimeTestPayload(p)
+			tc.mutate(&payload)
+			if _, err := v.RunReady(context.Background(), payload, func(string, string) error { return nil }, func() error { t.Error("rejected run became ready"); return nil }); !errors.Is(err, ErrRequestRejected) {
+				t.Fatalf("untouched run not rejected: %v", err)
+			}
+			if calls := fake.allCalls(); len(calls) != 0 {
+				t.Fatalf("rejected run reached backend: %v", calls)
+			}
+			evidence, err := v.Clean(context.Background(), payload)
+			if err != nil {
+				t.Fatalf("untouched run did not close: %v", err)
+			}
+			for _, want := range []string{"vm=none", "diff_disk=none", "workspace=none", "residue=0", "session=451", "epoch=5", "run_id=451-5"} {
+				if !strings.Contains(evidence, want) {
+					t.Fatalf("no-op evidence %q misses %q", evidence, want)
+				}
+			}
+			if strings.Contains(evidence, "vm_state=absent") || strings.Contains(evidence, "workspace_state=removed") {
+				t.Fatalf("no-op evidence impersonates a destroyed VM: %q", evidence)
+			}
+			again, err := v.Clean(context.Background(), payload)
+			if err != nil || again != evidence {
+				t.Fatalf("no-op evidence not fixed: %q %v", again, err)
+			}
+			for _, field := range []string{"session", "epoch"} {
+				wrong := payload
+				if field == "session" {
+					wrong.SessionID++
+				} else {
+					wrong.Epoch++
+				}
+				if evidence, err := v.Clean(context.Background(), wrong); err == nil || evidence != "" {
+					t.Fatal("no-op evidence leaked across " + field)
+				}
+			}
+		})
+	}
+}
+
+// A partial Prepare keeps its ref; if the real Destroy then fails, the run must
+// stay fenced instead of borrowing the no-op closure.
+func TestVMRuntimePartialPrepareFailureStaysFenced(t *testing.T) {
+	p := hyperVTestPolicy(t, nil)
+	p.digest = "sha256:" + strings.Repeat("a", 64)
+	fake := newFakePowerShell()
+	fake.hook = func(_ context.Context, args []string) (string, string, error, bool) {
+		switch args[0] {
+		case vmScriptNewRun:
+			runID := argAfter(args, "-RunID")
+			fake.addVM(hyperVName(runID), runID)
+			return "", "", errors.New("partial creation"), true
+		case vmScriptRemoveRun:
+			return "", "", errors.New("uncertain remove"), true
+		}
+		return "", "", nil, false
+	}
+	r := &runtimeSeedRunner{fakePowerShell: fake, fail: true}
+	v := &VMRuntime{policy: p, base: "http://127.0.0.1:1", source: "# fixture", network: VMNetwork{GuestIPv4: "192.168.253.2", GuestMAC: "02:15:5d:fa:00:02"}, backend: newTestHyperVBackend(t, p, fake, WithHyperVPSRunner(r)), evidence: map[string]string{}}
+	payload := runtimeTestPayload(p)
+	_, err := v.RunReady(context.Background(), payload, func(string, string) error { return nil }, func() error { t.Error("partial prepare became ready"); return nil })
+	if !errors.Is(err, ErrCleanupFailed) {
+		t.Fatalf("partial prepare failure lost cleanup uncertainty: %v", err)
+	}
+	if evidence, cleanErr := v.Clean(context.Background(), payload); cleanErr == nil || evidence != "" {
+		t.Fatalf("partial prepare failure falsely closed: %q %v", evidence, cleanErr)
+	}
+}
+
+// The executor loop must not fence, or block later claims, when the runtime
+// rejected a run before it reached the backend.
+func TestLoopRejectedVMRunDoesNotFence(t *testing.T) {
+	p := hyperVTestPolicy(t, nil)
+	p.digest = "sha256:" + strings.Repeat("a", 64)
+	fake := newFakePowerShell()
+	fake.hook = func(context.Context, []string) (string, string, error, bool) {
+		return "", "", errors.New("rejected run touched the backend"), true
+	}
+	v := &VMRuntime{policy: p, base: "http://127.0.0.1:1", source: "# fixture", network: VMNetwork{GuestIPv4: "192.168.253.2", GuestMAC: "02:15:5d:fa:00:02"}, backend: newTestHyperVBackend(t, p, fake), evidence: map[string]string{}}
+	payloads := make([]RunStartPayload, 0, 3)
+	for _, session := range []int64{451, 452, 453} {
+		payload := runtimeTestPayload(p)
+		payload.SessionID, payload.Epoch = session, 1
+		payload.RunID, payload.Workspace = runIdentity(session, 1), runIdentity(session, 1)
+		payload.Backend = BackendContainer
+		payloads = append(payloads, payload)
+	}
+	path := filepath.Join(t.TempDir(), "ledger.json")
+	options := LoopOptions{Client: &serveFakeClient{}, PolicyDigest: p.Digest(), LedgerPath: path, RunReady: v.RunReady, Clean: v.Clean}
+	loop, err := NewLoop(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range payloads[:2] {
+		if err := loop.RunOne(context.Background(), payload); !errors.Is(err, ErrRequestRejected) {
+			t.Fatalf("rejected run did not surface its rejection: %v", err)
+		}
+	}
+	reopened, err := NewLoop(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = reopened.RunOne(context.Background(), payloads[2]); errors.Is(err, ErrCleanupFenced) {
+		t.Fatalf("untouched run fenced the restarted loop: %v", err)
+	} else if !errors.Is(err, ErrRequestRejected) {
+		t.Fatalf("restarted loop lost the rejection: %v", err)
+	}
+	ledger, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records map[string]loopRecord
+	if err = json.Unmarshal(ledger, &records); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"451:1", "452:1", "453:1"} {
+		if record, ok := records[key]; !ok || !record.Closed {
+			t.Fatalf("untouched run %s left unresolved: %+v", key, record)
+		}
+	}
+	if calls := fake.allCalls(); len(calls) != 0 {
+		t.Fatalf("rejected runs reached backend: %v", calls)
+	}
+}
+
 func TestVMRuntimePrepareFailurePreservesOwnership(t *testing.T) {
 	p := hyperVTestPolicy(t, nil)
 	fake := newFakePowerShell()

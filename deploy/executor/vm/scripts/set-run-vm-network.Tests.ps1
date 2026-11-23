@@ -154,7 +154,7 @@ function Invoke-NetworkCase([string]$Case) {
     Assert-Test ($output -contains 'network_state=configured') 'missing verified result'
     Assert-Test ($rules[2].LocalIPAddress -in @($p.GuestIPv4, ($p.GuestIPv4 + '/32'))) 'allow local must be guest/32'
     Assert-Test ($rules[2].RemoteIPAddress -in @($p.HostIPv4, ($p.HostIPv4 + '/32'))) 'allow remote must be host/32'
-    Assert-Test ($rules[2].Weight -eq 1000 -and $rules[2].Stateful -and $rules[2].IdleSessionTimeout -eq 120) 'stateful allow parameters differ'
+    Assert-Test ($rules[2].Weight -eq 1000 -and $rules[2].Stateful -and $rules[2].IdleSessionTimeout -eq 1800) 'stateful allow parameters differ'
   } else {
     Assert-Test ($null -ne $failure) ('must refuse ' + $Case)
     Assert-Test ($output -notcontains 'network_state=configured') 'failure must not claim configured'
