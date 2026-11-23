@@ -139,4 +139,5 @@
 - **U11/U12 四格最终验收（2026-11-23）**：平台级真实客户端四格全部 **PASS**：
   - container/claude 与 container/pi：session/task done、probe pass、环境 closed、`kind=<kind> container=absent network=absent`。
   - linux_vm/claude 与 linux_vm/pi：guest 内真实 CLI（Claude 2.1.326、pi 1.5.2）经固定 bundle 上传（wrapper+config+Node 22 客户端包）运行，guest→宿主仅开放 3425 的 stateful ACL；两格 session/task done、probe pass、环境 closed，清理证据 `vm_state=absent diff_disk_state=absent workspace_state=removed`。U12 使用 2 GiB/32 GiB VM 策略；真实调用只各一次，无重试。
+  - 边界：U11 真实客户端的“浏览器打开对应 session”未单独复跑（浏览器派题/取消证据来自 U13 fixture）；U12 的客户端取消/超时复用 U10 fixture 清理路径，未再跑真实模型取消；开放 3425 后的 U10 网络负向对照未重跑。以上不冒充四格之外的已验项。
   - 未重试已失败的调用；临时配置、转发容器、两条测试网络已删除；未记录配置/凭据正文。后续仍需带 `submit_flag` 的固定任务与平台会话证据。
