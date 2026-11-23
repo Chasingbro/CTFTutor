@@ -105,7 +105,8 @@ acceptance_source: docs/plans/2026-11-20-1312-feat-isolated-execution-backends-p
 | 测试 | `node --test deploy/executor/*.test.mjs` 22 PASS / 0 FAIL；`go test ./executor/ ./cmd/ctftutor-executor/ -count=1` 两包 ok |
 | 真实 smoke | Claude exit 0，调用 `get_task_brief` 并收到 assistant/result；pi exit 0 仅 settled、无 MCP；未再重试 |
 | 修复 | 取消 AUTH_TOKEN→API_KEY 映射；只读根补 `/tmp` tmpfs；pi MCP 改全局 `.pi/agent/mcp.json` + `exposure:direct`；假端点确认请求已带 9 工具，但真实 pi 仍 settled、无 MCP |
-| 仍未启用 | `submit_flag`/平台会话证据、pi MCP、真实模型出口策略仍待补 |
+| 平台级真实验收 | Claude/pi 各一次 PASS：session/task done、probe pass、环境 closed、清理证据齐全；pi 用临时工具型模型 |
+| 仍未启用 | U12 VM 真实客户端、VM 模型出口 |
 
 ## U13 回归（2026-11-23）
 
