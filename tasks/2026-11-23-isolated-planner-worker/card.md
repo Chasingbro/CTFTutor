@@ -16,8 +16,8 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 | 波次 | 单元 | 状态 | 并行 |
 |---|---|---|---|
 | W1 | U1 统一准入 + 角色快照 + schema/DTO/capability 冻结 | done | 独占 |
-| W2 | U2 fencing 意图/证据服务 | active | 独占 |
-| W3 | U3 协作 MCP ∥ U4 模型中继/预算 | planned | 唯一并行对（文件不相交） |
+| W2 | U2 fencing 意图/证据服务 | done | 独占 |
+| W3 | U3 协作 MCP（done）∥ U4 模型中继/预算（planned） | active | 唯一并行对（文件不相交） |
 | W4 | U5 独立 worker 运行时 | planned | 独占 |
 | W5 | U6 executor + 双后端环境 | planned | 独占 |
 | W6 | U7 planner 协调 + 统一 UI + 评测接线 | planned | 独占 |
@@ -40,12 +40,11 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
   - 三派题入口 + 评测启动委托 AdmitSolveRun，AE6 并发真库测试 PASS（2db9fc1）
   - 全量回归绿：db 90.7s / server 280s / executor / probe / score / coach / report 均 ok。
   - 注：builtin_worker 运行时实现属 U5/U6；planner-only 引擎与评测取消/超时接线属 U7。
-- **W2/U2 进行中**：
-  - ✅ fencing DB 层（领取行锁 task→session→意图、代次、operation 幂等、控制/停止确认、跨运行回收）——7 测试 PASS（b6fbae3）
-  - ✅ CollabService 领取/控制/完成服务面（能力推导身份）——服务测试 PASS（c0e661c）
-  - ✅ RecordFact 事务幂等 + intent→fact yields 血缘——测试 PASS（f7f406a）
-  - ⏳ 待办：RecordFinding（flag 同步 probe 裁决，R10）、RecordAssets、GetWorkContext/ListAssets/GetFinding 查询投影。
-- 测试 PG：ctftutor-planner-worker-pg @ 127.0.0.1:31470（trust）；U1/U2 用库 ctftutor_u1_*_test / ctftutor_u2_*_test。
+- **W2/U2 done**：fencing DB 层（领取行锁/代次/operation 幂等/控制停止/跨运行回收）+ CollabService 服务面 + RecordFact/RecordFinding（flag 真探针）/RecordAssets + GetWorkContext/ListAssets/GetFinding allowlist 投影。RecordFact 行锁加固。提交 b6fbae3/c0e661c/f7f406a/8021abd。
+- **W3/U3 done**：executor.CollabTools 九工具单一 registry + /mcp/worker 端点（aud=mcp_worker 鉴权，与旧 agent/模型/设备 token 隔离）+ 九 handler 薄封装 CollabService + CollabMCP executor 中继 + planner_worker capability 装配。旧七工具对协作 capability 不可见。提交 8cf183a + 装配。全量 db+server 回归绿。
+- **子 agent 通道**：U2 派发成功；U3 派发 ECONNRESET，主会话接手实现（如实记录）。
+- **下一步 W3/U4**：模型中继 + 逐 attempt 预算（私有 completion DTO、三层重试关闭、预算预留/结算/回收）。
+- 测试 PG：ctftutor-planner-worker-pg @ 127.0.0.1:31470（trust）；U1/U2/U3 用库 ctftutor_u1/u2/u3_*_test。
 
 ## 授权边界
 
