@@ -144,5 +144,5 @@
   - **U12 真实取消（2026-11-23，通过）**：VM 内真实 Claude 2.1.326 到达 ready 后由平台登记取消；session=1 `canceled`、task `created`，VM/diff/workspace 全部 absent。
 - **U12 网络负向（2026-11-23，通过）**：在 2 GiB/32 GiB VM 上使用 4 条 ACL（新增仅 guest→host TCP/3425 stateful allow）运行已归档 isolation harness：正确 pin/ready、错误 pin 在 fixture 前拒绝 callbacks=0、guest→宿主 bait 拒绝、host→guest 非22 拒绝、默认路由/IPv6 global/DNS nameserver 均为 0、worker 无 sudo；VM/diff/seed/workspace 全部 absent。
   - **IP/MAC spoof 独立归因（2026-11-23，通过）**：host 3425 作为同一端点正负对照。正确源 `192.168.253.2` 连通=true；guest 添加并绑定伪造源 `192.168.253.3` 后连通=false，恢复正确源后连通=true。正确 MAC 前后连通=true；guest 改为非登记 MAC 后连通=false，恢复登记 MAC 后连通=true。
-  - **IPv6 spoof 仍 blocked/not_run**：当前策略只允许 guest→host IPv4 3425，没有可被允许的 IPv6 正向端点；若直接测试 deny-only 无法独立归因。补测需要授权在专用 internal 网段临时增加宿主 IPv6 地址、IPv6 3425 监听与 ACL allow，或明确接受 not_run；未擅自放宽边界。
+  - **IPv6 spoof = not_run（用户已接受，2026-11-23）**：当前策略只允许 guest→host IPv4 3425，没有可被允许的 IPv6 正向端点；deny-only 不能独立归因。用户明确接受该项为 `not_run`，本轮不增加宿主 IPv6 或放宽 ACL，按当前范围收口。
   - 未重试已失败的调用；临时配置、转发容器、两条测试网络已删除；未记录配置/凭据正文。后续仍需带 `submit_flag` 的固定任务与平台会话证据。
