@@ -1091,6 +1091,8 @@ func (s *Server) Handler() http.Handler {
 	// Windows 运行接口（claim/events/lease/stop）：只认设备令牌，豁免表已并入。
 	s.registerAgentConnectorRunRoutes(mux)
 	s.registerExecutorRunRoutes(mux)
+	// 统一解题派题面板与运行态投影（协作运行 planner_worker）。
+	s.registerCollaborativeRunRoutes(mux)
 	// Windows 快速添加/授权/发现：owner-only，挂在 requireAuth 内层，不与设备端豁免混用。
 	s.registerAgentConnectorQuicksetupRoutes(mux)
 	s.registerEvaluationRoutes(mux)
