@@ -2,8 +2,10 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,7 +36,7 @@ func setupRelayFixture(t *testing.T, s *Server, baseURL string) (WorkerCapabilit
 	t.Helper()
 	pid, err := s.m.pg.SaveProfile(&db.LLMProfile{
 		Name: "relay-" + serverUniqueSuffix(), Format: "openai", BaseURL: baseURL,
-		Model: "test-model", APIKey: "test-key-notreal", Streaming: false, ContextWindowK: 200,
+		Model: "test-model", APIKey: "test-key-notreal", Streaming: true, ContextWindowK: 200,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -140,5 +142,43 @@ func TestWorkerModelRelayStaleGenerationRejected(t *testing.T) {
 	r := httptest.NewRequest("POST", "/worker/model", nil)
 	if _, err := s.relayComplete(r, cap, relayRequest(), intentID, 99); err == nil {
 		t.Fatal("stale generation must be rejected")
+	}
+}
+
+// fakeOpenAIStream 起一个返回 SSE 增量块的 OpenAI 兼容流式端点。
+func fakeOpenAIStream(t *testing.T, content string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		f := w.(http.Flusher)
+		fmt.Fprintf(w, "data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"%s\"},\"finish_reason\":null}]}\n\n", content)
+		f.Flush()
+		fmt.Fprintf(w, "data: {\"id\":\"x\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n")
+		f.Flush()
+		fmt.Fprintf(w, "data: [DONE]\n\n")
+		f.Flush()
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// U4：Stream 路径经真实 adapter 回传 SSE DTO 帧（seq 单调）且预算结算。
+func TestWorkerModelRelayStream(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	srv := fakeOpenAIStream(t, "hello")
+	cap, intentID, sessID := setupRelayFixture(t, s, srv.URL)
+	r := httptest.NewRequest("POST", "/worker/model?stream=1", nil)
+	rec := httptest.NewRecorder()
+	s.relayStream(rec, r, cap, relayRequest(), intentID, 1)
+	body := rec.Body.String()
+	if !strings.Contains(body, "text_delta") || !strings.Contains(body, "hello") {
+		t.Fatalf("stream must carry text_delta frames: %s", body)
+	}
+	if !strings.Contains(body, "data: ") {
+		t.Fatalf("stream must be SSE framed: %s", body)
+	}
+	var status string
+	if err := s.m.pg.QueryRow(`SELECT status FROM run_model_calls WHERE session_id=$1 AND call_id='call-1'`, sessID).Scan(&status); err != nil || status != "settled" {
+		t.Fatalf("stream usage must settle: %q %v", status, err)
 	}
 }

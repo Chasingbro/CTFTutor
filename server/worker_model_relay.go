@@ -51,6 +51,10 @@ func (s *Server) workerModelRelay(w http.ResponseWriter, r *http.Request) {
 	intentID, _ := strconv.ParseInt(r.URL.Query().Get("intent_id"), 10, 64)
 	generation, _ := strconv.ParseInt(r.URL.Query().Get("generation"), 10, 64)
 
+	if r.URL.Query().Get("stream") == "1" {
+		s.relayStream(w, r, cap, req, intentID, generation)
+		return
+	}
 	out, relayErr := s.relayComplete(r, cap, req, intentID, generation)
 	if relayErr != nil {
 		s.writeModelRelayError(w, req.CallID, relayErr)
@@ -65,35 +69,32 @@ func (s *Server) workerModelRelay(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(frame)
 }
 
-// relayComplete 执行一次受预算约束的 Complete 调用。
-func (s *Server) relayComplete(r *http.Request, cap WorkerCapability, req executor.CompletionRequestDTO, intentID, generation int64) (executor.CompleteResponseDTO, error) {
-	// 校验有效意图领取（U2 fencing）：停止/旧代次拒绝。
+// relayPrepare 共享校验/预留：领取 fencing → 运行/快照 → profile 轮换 → 负值重试
+// provider → 预算预留。Complete 与 Stream 共用，保证两路径同一守卫。
+func (s *Server) relayPrepare(cap WorkerCapability, req executor.CompletionRequestDTO, intentID, generation int64) (llm.Provider, *db.BudgetLedger, db.ModelCallRef, *db.RunModelCall, error) {
 	if _, err := s.CollabService().ValidateWork(cap, intentID, generation); err != nil {
-		return executor.CompleteResponseDTO{}, err
+		return nil, nil, db.ModelCallRef{}, nil, err
 	}
 	run, err := s.m.pg.CollaborativeRunBySession(cap.SessionID)
 	if err != nil || run.Strategy != db.StrategyPlannerWorker {
-		return executor.CompleteResponseDTO{}, db.ErrRunStopped
+		return nil, nil, db.ModelCallRef{}, nil, db.ErrRunStopped
 	}
 	profileID := run.WorkerProfileID
 	if profileID <= 0 {
-		return executor.CompleteResponseDTO{}, db.ErrRunStopped
+		return nil, nil, db.ModelCallRef{}, nil, db.ErrRunStopped
 	}
-	// profile 轮换检查：当前配置摘要须与快照一致。
 	p, err := s.m.pg.ProfileByID(profileID)
 	if err != nil || p == nil {
-		return executor.CompleteResponseDTO{}, db.ErrRunStopped
+		return nil, nil, db.ModelCallRef{}, nil, db.ErrRunStopped
 	}
 	if run.WorkerSnapshot.ConfigDigest != "" &&
 		profileConfigDigest(p.Format, p.Model, p.BaseURL, p.Proxy) != run.WorkerSnapshot.ConfigDigest {
-		return executor.CompleteResponseDTO{}, ErrProfileRotated
+		return nil, nil, db.ModelCallRef{}, nil, ErrProfileRotated
 	}
-
 	prov, cfg, ok := s.collabProviderForProfile(profileID)
 	if !ok {
-		return executor.CompleteResponseDTO{}, db.ErrRunStopped
+		return nil, nil, db.ModelCallRef{}, nil, db.ErrRunStopped
 	}
-
 	ledger := db.NewBudgetLedger(s.m.pg, int64(cfg.ContextWindowK)*1024)
 	ref := db.ModelCallRef{SessionID: cap.SessionID, Epoch: cap.Epoch, WorkerSlot: cap.Slot, CallID: req.CallID, AttemptNo: req.AttemptNo}
 	call, err := ledger.Reserve(db.ReserveModelCallReq{
@@ -101,26 +102,137 @@ func (s *Server) relayComplete(r *http.Request, cap WorkerCapability, req execut
 		MaxOutputTokens: int64(req.MaxTokens),
 	})
 	if err != nil {
+		return nil, nil, db.ModelCallRef{}, nil, err
+	}
+	if call.Status == "settled" || call.Status == "unsettled_released" {
+		return nil, nil, db.ModelCallRef{}, nil, errOutcomeUnknown
+	}
+	return prov, ledger, ref, call, nil
+}
+
+// relayComplete 执行一次受预算约束的 Complete 调用。
+func (s *Server) relayComplete(r *http.Request, cap WorkerCapability, req executor.CompletionRequestDTO, intentID, generation int64) (executor.CompleteResponseDTO, error) {
+	prov, ledger, ref, _, err := s.relayPrepare(cap, req, intentID, generation)
+	if err != nil {
 		return executor.CompleteResponseDTO{}, err
 	}
-	// 幂等命中已结算行：直接返回 outcome_unknown（无法重放历史响应）。
-	if call.Status == "settled" || call.Status == "unsettled_released" {
-		return executor.CompleteResponseDTO{}, errOutcomeUnknown
-	}
-
-	llmReq := completionRequestFromDTO(req)
-	msg, stopReason, usage, callErr := prov.Complete(r.Context(), llmReq)
+	msg, stopReason, usage, callErr := prov.Complete(r.Context(), completionRequestFromDTO(req))
 	if callErr != nil {
-		// 上游失败：保留预留交给宽限回收（在途断流不按零用量释放）；脱敏错误。
 		_, _ = ledger.Release(ref, "upstream_error")
 		return executor.CompleteResponseDTO{}, errUpstream
 	}
-	dto := completeResponseToDTO(req.CallID, msg, stopReason, usage)
 	_, _ = ledger.Settle(ref, db.ModelCallUsage{
 		InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens),
 		CacheReadTokens: int64(usage.CacheReadTokens), CacheWriteTokens: int64(usage.CacheWriteTokens),
 	}, stopReason)
-	return dto, nil
+	return completeResponseToDTO(req.CallID, msg, stopReason, usage), nil
+}
+
+// relayStream 执行受预算约束的 Stream 调用，按 SSE 逐帧回传 DTO（seq 单调）。
+// 客户端断开（r.Context 取消）即取消上游；usage 到达结算；上游错误保留预留交宽限回收。
+// 中继只转发事件，不执行模型返回的工具。
+func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, cap WorkerCapability, req executor.CompletionRequestDTO, intentID, generation int64) {
+	prov, ledger, ref, _, err := s.relayPrepare(cap, req, intentID, generation)
+	if err != nil {
+		s.writeModelRelayError(w, req.CallID, err)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, 500, "流式响应不支持")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+
+	var seq int64
+	var lastUsage llm.Usage
+	var stopReason string
+	writeEvent := func(dto executor.StreamEventDTO) bool {
+		frame, encErr := executor.EncodeModelFrame(dto)
+		if encErr != nil {
+			return false
+		}
+		if _, wErr := w.Write(append(append([]byte("data: "), frame...), '\n', '\n')); wErr != nil {
+			return false // 客户端断开：停止转发，上游随 r.Context 取消。
+		}
+		flusher.Flush()
+		return true
+	}
+
+	for ev, streamErr := range prov.Stream(r.Context(), completionRequestFromDTO(req)) {
+		if streamErr != nil {
+			_, _ = ledger.Release(ref, "stream_error")
+			writeEvent(executor.StreamEventDTO{
+				ProtocolVersion: executor.ModelProtocolVersion, CallID: req.CallID, Seq: seq + 1,
+				Type: executor.ModelEventError, Error: &executor.ModelErrorDTO{Code: executor.ModelErrorUpstream, Message: executor.ModelErrorUpstream},
+			})
+			return
+		}
+		if ev.Usage.InputTokens > 0 || ev.Usage.OutputTokens > 0 {
+			lastUsage = ev.Usage
+		}
+		if ev.StopReason != "" {
+			stopReason = ev.StopReason
+		}
+		dto, ok := streamEventToDTO(req.CallID, ev, &seq)
+		if !ok {
+			continue // 空增量等不构成合法 DTO 帧，跳过。
+		}
+		if !writeEvent(dto) {
+			return
+		}
+	}
+	// 流正常结束：结算可信 usage（无 usage 时保留预留交宽限回收）。
+	if lastUsage.InputTokens > 0 || lastUsage.OutputTokens > 0 {
+		_, _ = ledger.Settle(ref, db.ModelCallUsage{
+			InputTokens: int64(lastUsage.InputTokens), OutputTokens: int64(lastUsage.OutputTokens),
+			CacheReadTokens: int64(lastUsage.CacheReadTokens), CacheWriteTokens: int64(lastUsage.CacheWriteTokens),
+		}, stopReason)
+	} else {
+		_, _ = ledger.Release(ref, "stream_no_usage")
+	}
+}
+
+// streamEventToDTO 把 norma 流事件转成 DTO 帧并推进单调 seq；不合法/空帧返回 false。
+func streamEventToDTO(callID string, ev llm.StreamEvent, seq *int64) (executor.StreamEventDTO, bool) {
+	dto := executor.StreamEventDTO{ProtocolVersion: executor.ModelProtocolVersion, CallID: callID, Type: string(ev.Type)}
+	switch ev.Type {
+	case llm.SETextDelta, llm.SEThinkingDelta, llm.SEThinkingSignature, llm.SEToolInputJSON:
+		if ev.Text == "" {
+			return dto, false
+		}
+		dto.Text = ev.Text
+	case llm.SEToolUseStart:
+		dto.ToolID, dto.ToolName = ev.ToolID, ev.ToolName
+	case llm.SEMessageDelta:
+		dto.StopReason = ev.StopReason
+		if ev.Usage.InputTokens > 0 || ev.Usage.OutputTokens > 0 {
+			dto.Usage = usageToDTO(ev.Usage)
+		}
+	case llm.SEMessageStart:
+		if ev.Usage.InputTokens > 0 || ev.Usage.OutputTokens > 0 {
+			dto.Usage = usageToDTO(ev.Usage)
+		}
+	case llm.SEMessageStop:
+	default:
+		return dto, false
+	}
+	*seq++
+	dto.Seq = *seq
+	if err := dto.Validate(); err != nil {
+		*seq--
+		return dto, false
+	}
+	return dto, true
+}
+
+func usageToDTO(u llm.Usage) *executor.ModelUsageDTO {
+	return &executor.ModelUsageDTO{
+		InputTokens: int64(u.InputTokens), OutputTokens: int64(u.OutputTokens),
+		CacheReadTokens: int64(u.CacheReadTokens), CacheWriteTokens: int64(u.CacheWriteTokens),
+	}
 }
 
 var (
