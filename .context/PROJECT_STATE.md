@@ -10,13 +10,14 @@
 
 - [009](../plans/README.md)：已合并。
 - 隔离执行：[证据](../docs/checkpoints/isolated-execution-backends.md)；U10/U11/U12 四格真实客户端、U13 live 浏览器派题/取消通过；IPv6 spoof `not_run` 已接受，无测试资源残留。
+- 统一解题 planner_worker：U1–U7 落地、U8 确定性验收绿（未合并）；真实批次待授权。[checkpoint](../docs/checkpoints/unified-planner-worker-acceptance.md)。
 
 - 精简与收口：**done**（`63c5b76` 合并）。计划书 [docs/plans/2026-11-18-lean-and-doc-consolidation.md](../docs/plans/2026-11-18-lean-and-doc-consolidation.md)；CHANGELOG 有释放量明细。
 - 去上游自建镜像：**accepted（2026-11-19 用户确认）**，P0–P3 已合并并推送；`ctftutor:local` 已重建为 `f8ff2e8a32aa`（7.42GB，源码快照 `57d891f`，不含后续 solve-run）。镜像压缩包及验收库导出已本机保存并校验；Windows 检出行尾由 `.gitattributes` 固定。证据见 [计划书](../docs/plans/2026-11-16-de-upstream-self-hosted-image.md)。
 - 统一工作区/Task13：**accepted（2026-11-18）**；E04 实机收尾与 E07 双运行列后续。
 - 平台适配层：GZCTF 本机四项实测通过；NSSCTF 统计相关操作待授权（[任务卡](../tasks/2026-11-18-gzctf-local-verify/card.md)）。
 
-- 解题运行统一化：**accepted（2026-11-19 用户确认）**；U1–U8 及 Claude/pi 真机、隔离 runner 验收见[任务卡](../tasks/2026-11-19-solve-run-dual-mode/card.md)。任务卡顶部验收结论有效，表内部分「待真机」旧描述尚需该模块维护者收敛。两个 runner 候选文件已在本轮收编为正式部署配置。
+- 解题运行统一化：**accepted（2026-11-19 用户确认）**；U1–U8 及 Claude/pi 真机、隔离 runner 验收见[任务卡](../tasks/2026-11-19-solve-run-dual-mode/card.md)。
 - runner 发布验收：**U1–U6 accepted（2026-11-19，偏差接受）**；发布物 `cdec49081bff`、V6 与回滚证据见[checkpoint](../docs/checkpoints/runner-release-acceptance.md)；正式切换已执行（9787/9788，待验收）；已合并并 push 至 `cdec490`。
 - Windows 本机连接器：**accepted（2026-11-20，范围=连接器 + 外部 CLI 识别/接入）**；证据/未证项见[checkpoint](../docs/checkpoints/windows-agent-connector.md)；已合并 `fca9970`（未 push）；自动判题 V6 与产品化 bypass 待补。
 

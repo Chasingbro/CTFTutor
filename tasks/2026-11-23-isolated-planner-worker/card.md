@@ -21,7 +21,7 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 | W4 | U5 独立 worker 运行时（核心 done） | done | 独占 |
 | W5 | U6 executor + 双后端环境（核心 done） | done | 独占 |
 | W6 | U7 planner 协调 + 统一 UI（核心 done） | done | 独占 |
-| W7 | U8 独立验收 + 文档 | planned | 独占 + 只读 reviewer |
+| W7 | U8 独立验收 + 文档（确定性 done） | done | 独占 + 只读 reviewer |
 
 ## 验证基线
 
@@ -78,7 +78,12 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
   - ✅ C3 闭合（95d87cd，GLM 档）：WrapPlannerBudget 接生产协作 planner（planner/goals 计入，coach/kb-extract/mainagent 排除）；planningLeaseLoop 心跳周期回收（宽限 2×调用超时）+ 退出回收终态孤儿；预算耗尽/停止/轮换不误重试。6 测试 PASS，server 全量绿。
   - ✅ 后端协作 API（7980ab7）：POST /tasks/{id}/solve-runs 派题（planner_worker + 双 profile + worker 数 + 预算）+ GET run-state allowlist 投影（run/environment/assignments/events role/slot/intent/model/seq）+ 列表。4 测试 PASS。
   - ✅ 前端 UI（2f7c183/8e63397 + 接线）：solve-run-state.ts 投影模块（9 测试）+ solve-dispatch-panel.tsx 统一派题面板 + solve-run-panel.tsx 运行态展示（时间线徽标/过滤/环境文案/取消/暂停确认/cleanup_failed 阻断）+ solve-run-section.tsx 接入题目详情执行 tab。tsc/biome 全清。
-  - ⏳ 待办（小项）：评测取消/超时接 requestExecutorRunStop；规划写入事务级租约守卫（需 U2 ExplorationStore 写守卫钩子）；平台启动孤儿预留扫描；真实浏览器验收（授权批次）。
+  - ✅ U7 小项补齐（25f887a）：评测取消/超时接 requestExecutorRunStop；ExplorationStore.SetPlanningGuard 事务级租约守卫（startCollaborativePlanner 接线）；BudgetLedger.RecoverOrphanReservations 启动扫描（restoreTaskRuntimes 调用）。测试 PASS。
+- **W7/U8 确定性验收 done**：
+  - 全量回归绿（新库）：db/server/executor/agent/probe/score/coach/report 均 ok。
+  - server/collaborative_loop_e2e_test.go（opt-in CTF_COLLAB_LOOP_E2E=1，AE4/AE6 平台层生命周期）+ scripts/verify-collaborative-worker.mjs（静态门禁 14 PASS / 0 FAIL）。
+  - 验收 checkpoint：docs/checkpoints/unified-planner-worker-acceptance.md（已登记 docs/index.md）；architecture.md 协作行；GPT 隔离 4 critical 闭合。
+  - ⏳ 待授权批次（not_run）：真实容器 guest 闭环（AE1–AE3/AE5 双 slot/双厂商/probe）、真实 VM 复验、双厂商付费、独立浏览器；执行器重启孤儿对账、pids 实测、VM 基础盘装二进制。
   - 注：agent/TestGraphOverviewExpandsAssociatedCompanyScope 预存在失败（与本块无关）。
 - **子 agent 通道**：U2/U4/U5 基础层派发成功；U3/U6 构建派发 ECONNRESET 主会话接手；**隔离验收交 GPT 验证官**（已出 FAIL verdict + 4 critical，如实记录）。
 - 测试 PG：ctftutor-planner-worker-pg（trust，Docker 重启后端口 18971）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
