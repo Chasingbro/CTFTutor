@@ -98,3 +98,117 @@ func TestRunCollaborativeFailClosed(t *testing.T) {
 		t.Fatal("nil-ref activation must not start any runtime")
 	}
 }
+
+// 无 global provider 时，协作 planner 的 provider 选择链须从 collaborative_runs.planner_profile_id
+// 解析（生产场景：任务无 task 级 LLM 绑定、无 global）。resolver 协作感知 planner-only，
+// current() 选中协作 profile，调用经预算链 role=planner 落账。
+func TestCollaborativePlannerProviderSelection(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	fx, profileID := setupPlannerBudgetRun(t, s, `{"max_requests":10,"max_tokens":1000000,"max_output_tokens":1000}`)
+	fake := &fakeBudgetProvider{}
+	useCollabFakeProvider(s, fake)
+	// 关键：不设 global provider（s.llmOn 保持 false），模拟生产协作任务无宿主 LLM。
+	if s.llmOn {
+		t.Fatal("precondition: no global provider")
+	}
+	// planner 角色可解析（协作 profile），worker 角色不可（guest 持有，平台无）。
+	if !s.taskRuntimeAvailable(fx.task, "planner") {
+		t.Fatal("collaborative planner must resolve via planner profile without global LLM")
+	}
+	if _, _, ok, _ := s.collabRoleProvider(fx.task.ID, "worker"); ok {
+		t.Fatal("worker role must not resolve a collaborative platform provider")
+	}
+	// current() 选中协作 profile provider。
+	rt := &taskLLMRuntime{s: s, taskID: fx.task.ID, agentKey: "planner"}
+	sel, err := rt.current()
+	if err != nil {
+		t.Fatalf("current() must resolve collaborative planner provider: %v", err)
+	}
+	if sel.provider == nil {
+		t.Fatal("collaborative planner selection must have a provider")
+	}
+	// 调用经预算链 role=planner 落账。
+	if _, _, _, err := rt.Complete(context.Background(), llm.CompletionRequest{Messages: []llm.Message{llm.UserText("hi")}}); err != nil {
+		t.Fatalf("planner complete: %v", err)
+	}
+	var role string
+	var slot int
+	var profile int64
+	if err := s.m.pg.QueryRow(`SELECT role, worker_slot, profile_id FROM run_model_calls WHERE session_id=$1 ORDER BY id DESC LIMIT 1`, fx.sessID).Scan(&role, &slot, &profile); err != nil {
+		t.Fatal(err)
+	}
+	if role != "planner" || slot != -1 || profile != profileID {
+		t.Fatalf("call must account role=planner slot=-1 profile=%d, got %s %d %d", profileID, role, slot, profile)
+	}
+}
+
+// P1 fail-closed：有活跃协作运行但 provider 构造失败时，current() 必须报错，
+// 绝不回退宿主 global provider（避免账本登记协作 profile 却实际调用宿主）。
+func TestCollaborativeProviderFailClosedOnConstructionFailure(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	fx, _ := setupPlannerBudgetRun(t, s, `{"max_requests":10,"max_tokens":1000000,"max_output_tokens":1000}`)
+	// 协作 profile 构造失败。
+	s.collabProviderOverride = func(int64) (llm.Provider, agent.Config, bool) {
+		return nil, agent.Config{}, false
+	}
+	// 宿主 global 可用——但协作运行存在时不得回退到它。
+	s.llmOn, s.llmProv = true, &fakeBudgetProvider{}
+	rt := &taskLLMRuntime{s: s, taskID: fx.task.ID, agentKey: "planner"}
+	if _, err := rt.current(); err == nil {
+		t.Fatal("collaborative provider construction failure must fail closed, not fall back to global")
+	}
+	if s.taskRuntimeAvailable(fx.task, "planner") {
+		t.Fatal("planner must be unavailable when collaborative provider fails closed")
+	}
+}
+
+// P1 优先级：有 global 时协作 planner 仍选协作 profile（而非 global），身份一致。
+func TestCollaborativeProviderWinsOverGlobal(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	fx, _ := setupPlannerBudgetRun(t, s, `{"max_requests":10,"max_tokens":1000000,"max_output_tokens":1000}`)
+	collabFake := &fakeBudgetProvider{}
+	useCollabFakeProvider(s, collabFake)
+	globalFake := &fakeBudgetProvider{}
+	s.llmOn, s.llmProv = true, globalFake
+	rt := &taskLLMRuntime{s: s, taskID: fx.task.ID, agentKey: "planner"}
+	sel, err := rt.current()
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+	if sel.provider != collabFake {
+		t.Fatal("collaborative planner must select the collaborative profile provider, not global")
+	}
+}
+
+// P1 优先级：planner agent binding 存在时，协作 planner 仍用运行绑定的协作 profile，
+// 绕过 binding/pool（避免账本身份与实际调用不符、隐藏重试）。
+func TestCollaborativeProviderWinsOverBinding(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	fx, _ := setupPlannerBudgetRun(t, s, `{"max_requests":10,"max_tokens":1000000,"max_output_tokens":1000}`)
+	bindingID, err := s.m.pg.SaveProfile(&db.LLMProfile{
+		Name: "bind-" + serverUniqueSuffix(), Format: "openai", BaseURL: "http://127.0.0.1:1",
+		APIKey: "test-key", Model: "binding-model", ContextWindowK: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteProfile(bindingID) })
+	if _, err := s.m.pg.Exec(`UPDATE agents SET llm_profile_id=$1 WHERE key='planner'`, bindingID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`UPDATE agents SET llm_profile_id=NULL WHERE key='planner'`) })
+	// 确认 binding 已生效（普通模式会选它）。
+	if _, _, ok := s.agentBindingProvider("planner"); !ok {
+		t.Fatal("precondition: planner binding must be set")
+	}
+	collabFake := &fakeBudgetProvider{}
+	useCollabFakeProvider(s, collabFake)
+	rt := &taskLLMRuntime{s: s, taskID: fx.task.ID, agentKey: "planner"}
+	sel, err := rt.current()
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+	if sel.provider != collabFake {
+		t.Fatal("collaborative planner must bypass agent binding and use the run's collaborative profile")
+	}
+}

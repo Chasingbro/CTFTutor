@@ -178,6 +178,9 @@ type Server struct {
 	// isolatedProfiles 是隔离执行后端（container/linux_vm）的部署级登记来源。
 	// nil 表示未登记：隔离派题一律被拒，不回退宿主执行（计划 2026-11-20 U6a）。
 	isolatedProfiles isolatedProfileSource
+	// collabProviderOverride 是协作 profile provider 构造的测试注入点（生产 nil，
+	// 走 collabProviderForProfile 真实构造）；预算链单测用它注入 fake provider。
+	collabProviderOverride func(int64) (llm.Provider, agent.Config, bool)
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -252,6 +255,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// that router through Agent bindings and then the global provider, so adding a
 	// first chain to a running task takes effect on its very next LLM call.
 	s.engine.SetAuthoritativeAgentResolver(func(t *Task) (*agent.Planner, *agent.Worker) {
+		if s.plannerWorkerRun(mustParseInt64(t.ID)) != nil {
+			// 协作 planner-only：只需 planner（provider 来自协作 planner profile），
+			// worker 在隔离 guest，平台零宿主 worker。
+			if !s.taskRuntimeAvailable(t, "planner") {
+				return nil, nil
+			}
+			b := s.agentsForTask(t)
+			return b.pl, nil
+		}
 		if !s.taskRuntimeAvailable(t, "planner", "worker") {
 			return nil, nil
 		}

@@ -8,8 +8,18 @@ import (
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/db"
 )
+
+// useCollabFakeProvider 把 fake provider 注入协作 profile 选择链（collabRoleProvider
+// 优先于 global，故预算单测须从协作路径注入 fake，而非仅设 globalProvider）。
+// Retry 负值与 collabProviderForProfile 一致：重试由受管预算层逐 attempt 负责。
+func useCollabFakeProvider(s *Server, prov llm.Provider) {
+	s.collabProviderOverride = func(int64) (llm.Provider, agent.Config, bool) {
+		return prov, agent.Config{Retry: agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}}, true
+	}
+}
 
 // U7 / C3：协作运行预算的生产接线测试（计划 2026-11-23 Model Relay Contract「预算与 key」）。
 // 全部走独立测试库 + fake provider：不启动真实容器/VM，也不调用真实模型。
@@ -66,6 +76,7 @@ func TestPlannerBudgetAccountsCollaborativePlannerCalls(t *testing.T) {
 	fx, profileID := setupPlannerBudgetRun(t, s, `{"max_requests":10,"max_tokens":1000000,"max_output_tokens":1000}`)
 	fake := &fakeBudgetProvider{}
 	s.llmOn, s.llmProv = true, fake
+	useCollabFakeProvider(s, fake)
 
 	planner := &taskLLMRuntime{s: s, taskID: fx.task.ID, agentKey: "planner"}
 	if _, _, _, err := planner.Complete(context.Background(), llm.CompletionRequest{Messages: []llm.Message{llm.UserText("hi")}}); err != nil {
@@ -113,6 +124,7 @@ func TestPlannerBudgetSkipsNonBudgetRoles(t *testing.T) {
 			fx, _ := setupPlannerBudgetRun(t, s, `{"max_requests":1,"max_tokens":1000000,"max_output_tokens":1000}`)
 			fake := &fakeBudgetProvider{}
 			s.llmOn, s.llmProv = true, fake
+			useCollabFakeProvider(s, fake)
 
 			// 先烧掉唯一的请求额度：预算已耗尽。
 			planner := &taskLLMRuntime{s: s, taskID: fx.task.ID, agentKey: "planner"}
@@ -157,6 +169,7 @@ func TestPlannerBudgetKeepsReservationOnDroppedStream(t *testing.T) {
 	fx, _ := setupPlannerBudgetRun(t, s, `{"max_requests":10,"max_tokens":1000000,"max_output_tokens":1000}`)
 	drop := &dropAfterDeltaProvider{}
 	s.llmOn, s.llmProv = true, drop
+	useCollabFakeProvider(s, drop)
 
 	planner := &taskLLMRuntime{s: s, taskID: fx.task.ID, agentKey: "planner"}
 	var streamErr error

@@ -147,3 +147,15 @@ if t, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok {
 3. `agentsForTask` 无协作分支，按 task LLM 态造宿主 planner+worker。
 
 **修复方向（待第二轮设计+审查）**：为 planner/goals 角色增协作 provider 解析（`collabProviderForProfile(run.PlannerProfileID)`），接入 current()/activeCfg()/taskRuntimeAvailable()；resolver/agentsForTask 协作感知（planner-only，不要求宿主 worker）。预算链 `plannerBudgetFor`/`WrapPlannerBudget` 已就绪可复用。需独立审查并发/重启/终态语义后实施，再端到端复验 role=planner 落账 + 自主意图 + guest 领取 + 完成后续规划。
+
+## 第二轮实施与审查（2026-11-24，GPT APPROVE）
+
+**落地**：`collabRoleProvider` 四返回三态（无协作运行→普通链 / 协作可用→用协作 profile / 协作解析失败→err fail-closed）；current()/activeCfg()/taskRuntimeAvailable() 协作检查**置于 agent binding 之前**且遇 err 阻断回退；resolver 协作 planner-only；`collabProviderOverride` 测试注入缝。
+
+**GPT 首轮 REJECT 2 P1 → 修复 → 复审 APPROVE（P1 全 CLOSED）**：
+- P1-1 构造失败静默回退宿主 → 三态 fail-closed（current 返 err / activeCfg+readiness 返 false），禁 task/global 回退。
+- P1-2 binding 抢占协作 profile（pool fallback/隐藏重试/账本身份不符）→ 协作优先于 binding，绕过 pool；Retry 负值。
+
+**验证绿**：新测试 TestCollaborativePlannerProviderSelection（无 global 解析协作 profile + role=planner 落账）/ FailClosedOnConstructionFailure / WinsOverGlobal / WinsOverBinding 全 PASS；预算测试经 useCollabFakeProvider 注入协作路径仍 PASS；全量 server 372s / db 121s / executor 20s ok；verify 15 PASS。GPT 复审 18 测试 PASS/0 FAIL/0 SKIP。
+
+**仍待**：真实模型/guest 端到端（role=planner 落账 + 自主意图 + guest 领取 + 完成后续规划）+ 浏览器 AE6 全绿，需起栈授权批次。

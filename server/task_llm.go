@@ -135,6 +135,14 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
+	// 协作 planner/goals 优先用运行绑定的协作 profile（绕过 binding/pool/global），
+	// 解析失败 fail-closed 报错，不静默降级宿主。
+	if prov, cfg, ok, cerr := r.s.collabRoleProvider(r.taskID, r.agentKey); cerr != nil {
+		return sel, cerr
+	} else if ok {
+		sel.provider, sel.retry = prov, cfg.Retry
+		return sel, nil
+	}
 	if prov, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
@@ -172,6 +180,11 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	pt, err := r.s.m.pg.GetTask(taskNum)
 	if err != nil || pt == nil {
 		return agent.Config{}, false
+	}
+	if _, cfg, ok, cerr := r.s.collabRoleProvider(r.taskID, r.agentKey); cerr != nil {
+		return agent.Config{}, false
+	} else if ok {
+		return cfg, true
 	}
 	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg, true
@@ -536,6 +549,9 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 // 重试与记账由受管预算层逐 attempt 负责，防止隐藏费用。不改宿主 provider 缓存路径，
 // 普通模式不变；协作模式也不走绑定静默降级与 pool fallback。
 func (s *Server) collabProviderForProfile(id int64) (llm.Provider, agent.Config, bool) {
+	if s.collabProviderOverride != nil {
+		return s.collabProviderOverride(id)
+	}
 	cfg, ok := s.loadProfileConfig(id)
 	if !ok {
 		return nil, agent.Config{}, false
@@ -546,6 +562,41 @@ func (s *Server) collabProviderForProfile(id int64) (llm.Provider, agent.Config,
 		return nil, agent.Config{}, false
 	}
 	return prov, cfg, true
+}
+
+// collabRoleProvider 为协作运行的平台 planner/goals 角色解析 planner profile provider。
+// 三态区分（fail-closed，不静默降级宿主）：
+//   - 非 planner/goals 角色，或无活跃协作运行：ok=false, err=nil → 调用方走普通选择链；
+//   - 有活跃协作运行且 profile 可构造：ok=true → 用协作 profile（绕过 binding/pool/global）；
+//   - 有活跃协作运行但解析失败（查询错误/缺 profile/provider 构造失败）：err!=nil → 调用方
+//     必须报错，禁止回退 task/global，避免账本登记协作 profile 却实际调用宿主 provider。
+func (s *Server) collabRoleProvider(taskID, agentKey string) (llm.Provider, agent.Config, bool, error) {
+	if agentKey != "planner" && agentKey != "goals" {
+		return nil, agent.Config{}, false, nil
+	}
+	num, err := parseTaskID(taskID)
+	if err != nil {
+		return nil, agent.Config{}, false, nil
+	}
+	ref, err := activePlannerWorkerRun(s.m.pg, num)
+	if err != nil {
+		return nil, agent.Config{}, false, err
+	}
+	if ref == nil {
+		return nil, agent.Config{}, false, nil
+	}
+	run, err := s.m.pg.CollaborativeRunBySession(ref.SessionID)
+	if err != nil {
+		return nil, agent.Config{}, false, err
+	}
+	if run.PlannerProfileID <= 0 {
+		return nil, agent.Config{}, false, db.ErrRunStopped
+	}
+	prov, cfg, ok := s.collabProviderForProfile(run.PlannerProfileID)
+	if !ok {
+		return nil, agent.Config{}, false, fmt.Errorf("collaborative planner profile #%d unavailable", run.PlannerProfileID)
+	}
+	return prov, cfg, true, nil
 }
 
 // globalProvider returns the process-wide provider (persisted active profile or
@@ -578,6 +629,11 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 		_, _, unboundReady = s.globalProvider()
 	}
 	for _, key := range agentKeys {
+		if _, _, ok, cerr := s.collabRoleProvider(t.ID, key); cerr != nil {
+			return false
+		} else if ok {
+			continue
+		}
 		if _, _, ok := s.agentBindingProvider(key); ok {
 			continue
 		}
