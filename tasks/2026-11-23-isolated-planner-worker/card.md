@@ -72,8 +72,11 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
   - ⏳ 残留（小项/真实验收）：执行器重启按 label 对账孤儿容器/VM；pids-limit 实测调参；VM 基础盘装 worker 二进制；C3 生产周期预算回收调用点（U7）；guest Bash HTTP 出站需隔离层网络强制（真实验收）；docs/architecture 同步。
   - 真实容器/VM/付费模型/镜像构建验收属授权批次，未跑（GPT 审查亦 not_run）。
 - **W6/U7 进行中**（大集成单元，子 agent 长任务 DeepSeek/GLM 均断流，主会话分块实现）：
-  - ✅ 远程 work control（5db0b6b）：RemoteWorkControl 绑定 session/epoch，Kill/Steer 经 U2 SetWorkControl 远程化（kill→stopping，steer→fact+control_seq），db.ActiveAssignmentForIntent/SteerNote。测试 PASS。
-  - ⏳ 待办：planner-only 引擎入口（协作模式零宿主 worker）+ 规划租约心跳接线；评测取消/超时接 requestExecutorRunStop；WrapPlannerBudget 接生产 planner runtime + ReleaseStaleReserved 周期回收（C3 闭合）；协作禁 cold compactor；restore 跳过隔离任务；前端统一派题面板/运行态投影/暂停恢复/环境状态映射。
+  - ✅ 远程 work control（5db0b6b）：RemoteWorkControl Kill/Steer 经 U2 SetWorkControl 远程化。
+  - ✅ planner-only 引擎（0cdedb9，GLM 档）：协作模式零宿主 worker（workers=0）+ 规划租约取/5s 心跳续租（续租失败自我围栏）+ 远程 control 接线 + 协作禁 cold compactor + restore 跳过隔离任务 + 丢弃宿主缓存 bundle。7 测试 PASS。
+  - ✅ KTD8/R6 planner 工具限制：协作 planner 只用 PlannerTools() 领域工具，剔除宿主 Bash/Read/Write/WebFetch 与 MCP/skills 扩展。测试断言宿主-free。
+  - ⏳ 待办：评测取消/超时接 requestExecutorRunStop；WrapPlannerBudget 接生产 planner runtime + ReleaseStaleReserved 周期回收（C3 闭合）；规划写入事务级租约守卫（需 U2 ExplorationStore 写守卫钩子）；前端统一派题面板/运行态投影/暂停恢复/环境状态映射。
+  - 注：agent/TestGraphOverviewExpandsAssociatedCompanyScope 预存在失败（与本块无关）。
 - **子 agent 通道**：U2/U4/U5 基础层派发成功；U3/U6 构建派发 ECONNRESET 主会话接手；**隔离验收交 GPT 验证官**（已出 FAIL verdict + 4 critical，如实记录）。
 - 测试 PG：ctftutor-planner-worker-pg（trust，Docker 重启后端口 18971）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
 
