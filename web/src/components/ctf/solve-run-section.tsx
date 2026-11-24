@@ -28,8 +28,8 @@ interface ProfileRow {
 }
 
 interface SolveRunRow {
-  session_id: number;
-  strategy: string;
+  session: { id: number; status: string };
+  run: { strategy: string };
 }
 
 export interface SolveRunSectionProps {
@@ -54,7 +54,7 @@ export function SolveRunSection({ taskID, taskStatus, canManage }: SolveRunSecti
       setConnections(cres.items.map((c) => ({ id: c.id, label: c.label, execution_location: c.execution_location })));
       setProfiles(pres.profiles.map((p) => ({ id: p.id, name: p.name, model: p.model, format: p.format })));
       setRuns(rres.items);
-      setActiveSession((prev) => prev ?? rres.items[0]?.session_id ?? null);
+      setActiveSession((prev) => prev ?? rres.items[0]?.session?.id ?? null);
     } catch {
       // 静默：面板显示空态
     }
@@ -102,12 +102,12 @@ export function SolveRunSection({ taskID, taskStatus, canManage }: SolveRunSecti
         <div className="flex flex-wrap gap-1.5">
           {runs.map((r) => (
             <button
-              key={r.session_id}
+              key={r.session.id}
               type="button"
-              className={`rounded-md border px-2 py-1 text-xs ${activeSession === r.session_id ? "bg-accent" : ""}`}
-              onClick={() => setActiveSession(r.session_id)}
+              className={`rounded-md border px-2 py-1 text-xs ${activeSession === r.session.id ? "bg-accent" : ""}`}
+              onClick={() => setActiveSession(r.session.id)}
             >
-              会话 {r.session_id}（{r.strategy}）
+              会话 {r.session.id}（{r.run.strategy}）
             </button>
           ))}
         </div>
