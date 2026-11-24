@@ -373,6 +373,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 // including the side-question checkpoint publisher installed during startup.
 func (s *Server) restoreTaskRuntimes() {
 	m := s.m
+	// 启动扫描孤儿预算预留（U7）：会话已终态或超宽限仍 reserved 的预留释放，
+	// 进程重启后不再起 planner 的运行也能回收。
+	if n, err := db.NewBudgetLedger(m.pg, 0).RecoverOrphanReservations(20 * time.Minute); err == nil && n > 0 {
+		log.Printf("[collab] 启动回收 %d 条孤儿预算预留", n)
+	}
 	// 绑定隔离协作运行（planner_worker）的任务由执行器/guest 持有意图：平台重启既不
 	// 重置其 running 意图，也不拉起宿主 planner。跨运行回收走 U2 RecoverDeadEpoch。
 	isolated := map[string]bool{}

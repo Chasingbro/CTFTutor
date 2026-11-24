@@ -99,6 +99,19 @@ func (e *Engine) collaborativeRun(t *Task) *collabRunRef {
 // 先由租约心跳取得本题唯一规划租约，再跑与普通模式相同的 plannerLoop。宿主 worker
 // 池数为 0——意图由隔离 guest 领取。
 func (e *Engine) startCollaborativePlanner(rt *taskRuntime, t *Task, ref *collabRunRef) {
+	// 规划写入事务级租约守卫（KTD2）：写意图/目标同事务校验规划租约仍持有，
+	// 不只在 Plan 前检查。租约失效（过期/被抢）即拒绝写入。
+	owner := e.planningOwner
+	sessionID, epoch := ref.SessionID, ref.Epoch
+	t.Store.SetPlanningGuard(func(tx *sql.Tx) error {
+		var held bool
+		err := tx.QueryRow(`SELECT planning_owner=$2 AND planning_epoch=$3 AND planning_expiry > now()
+			FROM collaborative_runs WHERE session_id=$1`, sessionID, owner, epoch).Scan(&held)
+		if err != nil || !held {
+			return db.ErrRunStopped
+		}
+		return nil
+	})
 	planCtx, cancelPlanning := context.WithCancel(rt.ctx)
 	leaseReady := make(chan struct{})
 	runTaskRoutine(rt, func(context.Context) {

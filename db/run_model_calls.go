@@ -304,6 +304,25 @@ func (l *BudgetLedger) ReleaseStaleReserved(sessionID int64, grace time.Duration
 	return n, nil
 }
 
+// RecoverOrphanReservations 平台启动扫描孤儿预留（U7）：释放会话已终态、或超过宽限
+// 仍 reserved 的预留。进程重启后活跃 epoch 的孤儿若不再起 planner 也能回收。返回释放条数。
+func (l *BudgetLedger) RecoverOrphanReservations(grace time.Duration) (int64, error) {
+	if l == nil || l.db == nil || grace <= 0 {
+		return 0, ErrModelBudgetInvalid
+	}
+	res, err := l.db.Exec(`UPDATE run_model_calls
+		SET status='unsettled_released', error_redacted='startup_orphan'
+		WHERE status='reserved' AND (
+		  updated_at < now()-make_interval(secs => $1)
+		  OR session_id IN (SELECT id FROM agent_sessions WHERE status NOT IN ('open','awaiting_reply'))
+		)`, int(grace.Seconds()))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // RecoverDeadEpoch 释放死 epoch 的孤儿 reserved 预留：session 已不在活跃态或 lease_epoch
 // 已前进时才释放，活 epoch 的在途预留原样保留。返回释放条数。
 func (l *BudgetLedger) RecoverDeadEpoch(sessionID, epoch int64) (int64, error) {

@@ -330,8 +330,13 @@ func (s *Server) cancelRunningAttempts(batchID int64) {
 	for _, a := range attempts {
 		if a.SessionID != nil {
 			if sess, err := s.m.pg.AgentSessionByID(*a.SessionID); err == nil && sess.ExecutionOwner != "" {
-				_, _ = s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "canceled", "batch_canceled")
-				s.cliSup().Cancel(sess.ID)
+				if isExecutorRunSession(sess) {
+					// 隔离运行：登记停止意图交执行器停 guest 并等清理（U7）。
+					_, _, _ = s.requestExecutorRunStop(sess, "canceled", "batch_canceled")
+				} else {
+					_, _ = s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "canceled", "batch_canceled")
+					s.cliSup().Cancel(sess.ID)
+				}
 			}
 		}
 		if won, _ := s.m.pg.FinishEvaluationAttempt(a.ID, "canceled", "batch_canceled"); won {
@@ -436,9 +441,14 @@ func (s *Server) reconcileAttempt(attempt db.EvaluationAttempt) {
 	activeSession := sess.Status == "open" || sess.Status == "awaiting_reply"
 	if activeSession && attempt.DeadlineAt != nil && time.Now().After(*attempt.DeadlineAt) {
 		if sess.ExecutionOwner != "" {
-			_, _ = s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "failed", "attempt_timeout")
+			if isExecutorRunSession(sess) {
+				// 隔离运行：登记停止意图交执行器停 guest 并等清理（U7）。
+				_, _, _ = s.requestExecutorRunStop(sess, "failed", "attempt_timeout")
+			} else {
+				_, _ = s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "failed", "attempt_timeout")
+				s.cliSup().Cancel(sess.ID)
+			}
 		}
-		s.cliSup().Cancel(sess.ID)
 		if won, _ := s.m.pg.FinishEvaluationAttempt(attempt.ID, "timeout", "attempt_timeout"); won {
 			_ = s.m.pg.FinishEvaluationItem(attempt.ItemID, "timeout")
 		}
