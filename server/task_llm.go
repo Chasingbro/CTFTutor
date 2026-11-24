@@ -643,6 +643,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	if kill, steer, remote := s.plannerWorkControl(t); remote {
 		pl.SetKillWork(kill)
 		pl.SetSteerWork(steer)
+		pl.SetRestrictHostTools(true) // KTD8/R6：协作 planner 只用领域工具，禁宿主执行/MCP 扩展
 	}
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
 	main.SetFindingRecorder(s.evidenceStore())

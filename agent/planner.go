@@ -39,6 +39,7 @@ type Planner struct {
 	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
 	compactor         *Compactor                             // cold-node compaction (§7); nil = disabled
+	restrictHostTools bool                                   // collaborative planner: domain tools only, no host execution/MCP extensions (KTD8/R6)
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -53,6 +54,11 @@ func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, 
 }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
+
+// SetRestrictHostTools 限制协作 planner 只用领域工具（图查询/意图目标管理/资产 finding
+// 查询/work-control），剔除宿主执行工具（Bash/Read/Write/WebFetch 等）与任意 MCP/skills
+// 扩展（KTD8/R6：隔离模式 planner 禁宿主执行）。普通模式不变。
+func (p *Planner) SetRestrictHostTools(v bool) { p.restrictHostTools = v }
 
 // SetCompactor wires the cold-node compactor (cold-digest §7). Called each
 // planner wake-up to advance the round counter, maintain cold stamps, and
@@ -372,9 +378,19 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	// 领域工具 + 基础默认工具集（Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash）
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
-	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), actool.DefaultTools()...)
+	// 协作 planner（KTD8/R6）只用领域工具，剔除宿主执行工具与任意 MCP/skills 扩展。
+	domain := tsx.DropCoverageTools(tsx.PlannerTools())
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
-	tools, def, cleanup := AugmentTools(ctx, "planner", base)
+	var tools []actool.CoreTool
+	var def DeferredInfo
+	var cleanup func()
+	if p.restrictHostTools {
+		tools = domain
+		cleanup = func() {}
+	} else {
+		base := append(domain, actool.DefaultTools()...)
+		tools, def, cleanup = AugmentTools(ctx, "planner", base)
+	}
 	defer cleanup()
 	// 关键态势（刚完成的意图 + 预取的完整图）改放【本轮 user 输入】(见下方 input)，system
 	// 只留静态规划正文。move-out 让 system 每轮稳定、更利于缓存；代价是若单轮变长，态势可能
