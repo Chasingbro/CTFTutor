@@ -175,7 +175,7 @@ func (s *Server) solveRunDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	card, mode, _, err := s.m.pg.TaskChallengeMeta(taskID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
@@ -274,6 +274,10 @@ func (s *Server) solveRunDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if res.Existing {
 		// request_id 幂等命中：不重建环境、不重复登记启动授权（AE6）。
+		// 仍做恢复激活检查：首次激活中断窗口可经重试自愈（RunCollaborative 幂等）。
+		if err := s.activateCollaborativePlanner(taskID, card); err != nil {
+			log.Printf("[collab] task %d 幂等恢复激活失败: %v", taskID, err)
+		}
 		if env := s.solveRunEnvironmentView(sessID, 1); env != nil {
 			out["environment_id"], out["environment_state"] = env.ID, env.State
 		}
@@ -314,8 +318,50 @@ func (s *Server) solveRunDispatch(w http.ResponseWriter, r *http.Request) {
 		"environment_id": env.ID, "worker_limit": req.WorkerLimit,
 	})
 	_ = s.m.pg.InsertPlatformAudit("solve_run_dispatched", v.ID, "agent_session", sessID, string(detail))
+	// 激活平台 planner-only 引擎（fail-closed）：bootstrap open goal → 确认活跃 ref →
+	// RunCollaborative。激活失败明确报错并收敛已创建资源，不留无 planner 的半激活运行。
+	if err := s.activateCollaborativePlanner(taskID, card); err != nil {
+		log.Printf("[collab] task %d planner 激活失败: %v", taskID, err)
+		_ = s.m.pg.UpdateExecutionEnvironment(db.ExecutionEnvironmentUpdate{
+			ID: env.ID, UserID: v.ID, Epoch: 1, ManagerOwner: owner, State: "blocked",
+		})
+		_, _ = s.m.pg.CloseAgentRun(sessID, owner, 1, "failed", "planner_activation_failed")
+		writeErr(w, http.StatusInternalServerError, "规划引擎激活失败")
+		return
+	}
 	out["environment_id"], out["environment_state"] = env.ID, env.State
 	writeJSON(w, http.StatusOK, out)
+}
+
+// activateCollaborativePlanner 在派题/恢复后显式拉起平台 planner-only 引擎。
+// fresh defer_start 题无 open goal（plannerLoop 无 goal 不规划），先 bootstrap 一个
+// open goal；再确认活跃协作 ref，fail-closed 调 RunCollaborative（绝不回退宿主 worker）。
+// 取不到内存 task 或活跃 ref 即报错，由调用方收敛资源/重试，不静默成功。
+func (s *Server) activateCollaborativePlanner(taskID int64, card db.ChallengeCard) error {
+	t, ok := s.m.Task(strconv.FormatInt(taskID, 10))
+	if !ok {
+		return errors.New("task not in memory")
+	}
+	if open, _ := t.Store.HasOpenGoal(); !open {
+		text := strings.TrimSpace(taskSeedText(t, card))
+		if text == "" {
+			text = strings.TrimSpace(t.Name)
+		}
+		if text == "" {
+			text = "task-" + strconv.FormatInt(taskID, 10)
+		}
+		if _, err := t.Store.AddGoal(map[string]any{"text": text}, "planner"); err != nil {
+			return err
+		}
+	}
+	ref, err := activePlannerWorkerRun(s.m.pg, taskID)
+	if err != nil {
+		return err
+	}
+	if ref == nil {
+		return errors.New("no active collaborative run")
+	}
+	return s.engine.RunCollaborative(s.ctx, t, ref)
 }
 
 // solveRunTaskID 解析路径题目 id 并做管理者闸门：非管理者 404（与 startTask 一致）。

@@ -233,6 +233,14 @@ func (s *Server) callWorkerTool(ctx context.Context, cap WorkerCapability, name 
 		if err != nil {
 			return nil, err
 		}
+		if ok {
+			// guest 完成意图即唤醒平台 planner 续规划，不等最低 600s 心跳。
+			if sess, e := s.m.pg.AgentSessionByID(cap.SessionID); e == nil && sess.TaskID != nil {
+				if t, found := s.m.Task(strconv.FormatInt(*sess.TaskID, 10)); found {
+					t.NotifyDone(in.IntentID)
+				}
+			}
+		}
 		return map[string]any{"completed": ok}, nil
 	default:
 		return nil, db.ErrWorkerInputInvalid

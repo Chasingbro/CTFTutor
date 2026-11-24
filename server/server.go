@@ -386,7 +386,19 @@ func (s *Server) restoreTaskRuntimes() {
 	for _, t := range m.LoadExisting() {
 		if s.isolatedCollaborativeTask(t.ID) {
 			isolated[t.ID] = true
-			log.Printf("[collab] task %s 绑定隔离协作运行，跳过执行恢复", t.ID)
+			lifecycle := t.lifecycleSnapshot()
+			if lifecycle.Paused {
+				s.engine.Pause(t.ID, agent.AbortPausedOnReload)
+			}
+			// 不重置 guest 持有的 running 意图；仅对非终态活跃运行 fail-closed 拉起
+			// planner-only（goal 缺失的激活中断窗口经 bootstrap 自愈）。终态不启动。
+			if !isTerminalStatus(lifecycle.Status) {
+				taskID := mustParseInt64(t.ID)
+				card, _, _, _ := s.m.pg.TaskChallengeMeta(taskID)
+				if err := s.activateCollaborativePlanner(taskID, card); err != nil {
+					log.Printf("[collab] task %s 重启恢复 planner 失败: %v", t.ID, err)
+				}
+			}
 			continue
 		}
 		lifecycle := t.lifecycleSnapshot()

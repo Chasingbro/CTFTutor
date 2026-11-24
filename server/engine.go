@@ -817,6 +817,41 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	}
 }
 
+// RunCollaborative 以调用方已确认的协作 ref fail-closed 启动 planner-only 引擎。
+// ref 为空即报错，绝不回退宿主 worker 池——消除 Run 内部重新查询 ref 的检查—使用
+// 窗口（查询失败/租约失效在 Run 里会落回普通模式起宿主 worker）。派题入口与重启恢复
+// 在确认活跃协作运行后显式调用本方法。started 按 task 幂等：已启动仅 Notify。
+func (e *Engine) RunCollaborative(ctx context.Context, t *Task, ref *collabRunRef) error {
+	if ref == nil {
+		return errors.New("collaborative run ref required")
+	}
+	if e.m == nil || e.m.pg == nil {
+		return errors.New("collaborative run requires database")
+	}
+	e.deleteMu.RLock()
+	if e.IsDeleting(t.ID) {
+		e.deleteMu.RUnlock()
+		return errors.New("task is being deleted")
+	}
+	if _, loaded := e.started.LoadOrStore(t.ID, true); loaded {
+		e.deleteMu.RUnlock()
+		t.Notify()
+		return nil
+	}
+	rt := e.registerTaskRoutines(ctx, t.ID, 2) // lease heartbeat + planner
+	e.deleteMu.RUnlock()
+	e.touch(t.ID)
+	if e.collabPrepare != nil {
+		e.collabPrepare(t)
+	}
+	e.startCollaborativePlanner(rt, t, ref)
+	e.startDeadlineCoordinator(ctx, t)
+	if has, _ := t.Store.HasActiveIntent(); !has {
+		t.Notify()
+	}
+	return nil
+}
+
 // plannerHeartbeatInterval 解析任务的 planner 心跳间隔。db.CreateTask 已归一
 // (低于 600 一律抬到 600);这里再兜一次底,防内存态异常值。
 func plannerHeartbeatInterval(t *Task) time.Duration {

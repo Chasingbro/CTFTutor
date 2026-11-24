@@ -1,0 +1,127 @@
+---
+title: 协作派题平台 planner 激活接线修复 - Plan
+type: fix
+date: 2026-11-24
+artifact_contract: ce-unified-plan/v1
+product_contract_source: browser-acceptance-ae6-gap
+execution: code
+---
+
+# 协作派题平台 planner 激活接线修复 - Plan
+
+## Goal Capsule
+
+- **Objective**：协作派题（planner_worker）后平台 planner-only 引擎真正激活，自主产出意图供隔离 guest 领取，闭合 planner→意图→worker→模型时间线（AE6 判据 B）。
+- **Means**：在统一派题入口与重启恢复路径接线 `engine.Run`（检测协作 ref → planner-only、零宿主 worker），不改 planner-only 引擎本体语义。
+- **Authority**：根 AGENTS.md 优先；[统一解题计划](2026-11-23-1010-feat-isolated-planner-worker-plan.md) 拥有 KTD2/KTD3 协作合同；本文只修激活接线，不放宽隔离/凭据/裁决边界。
+- **Execution profile**：一份修复交付；本文不是实施/起栈/付费/重启/提交/合并/发布授权。
+- **Stop conditions**：出现宿主 worker 旁路、跨题访问、答案/key 泄漏、旧租约调用、假清理或并发槽语义破坏，停止并报告。
+
+---
+
+## Baseline And Root Cause（2026-11-24 只读核实，基线 master `3da7050`）
+
+**症状**：浏览器/API 派题后 `collaborative_runs.planning_epoch=0`、`planning_owner` 空、`run_model_calls=0`、task 仍 `created`；guest 只能领手工种子意图，自主规划循环不跑。
+
+**根因——planner-only 引擎已实现但无激活路径**（三条路径全断）：
+
+1. **派题不触发引擎**：`solveRunDispatch` 准入+环境+启动授权后直接返回，无 `engine.Run`/`launchTask`/`Notify`（[server/collaborative_run_api.go:240-318](../../server/collaborative_run_api.go)）。
+2. **startTask 被 409**：`HasActiveCLIRun` 把协作会话（kind=cli、status open）计入 → 「已有进行中 CLI 运行，不能同时启动内置引擎」（[server/challenge_dispatch.go:138](../../server/challenge_dispatch.go)；[db/agent_lease.go:163](../../db/agent_lease.go)）。
+3. **重启恢复显式跳过**：`restoreTaskRuntimes` 对 `isolatedCollaborativeTask` 直接 `continue`「跳过执行恢复…不拉起宿主 planner」（[server/server.go:383-389](../../server/server.go)）。
+
+`startCollaborativePlanner`（[server/engine.go:801](../../server/engine.go) → [server/collaborative_engine.go:101](../../server/collaborative_engine.go)）仅经 `engine.Run` 可达；`engine.Run` 对协作 ref 走 planner-only（workers=0、goroutines=2、collabPrepare=dropTaskAgents 已接线 [server/server.go:267](../../server/server.go)）。
+
+**为何既往全绿未暴露**：平台层 E2E 只验准入/投影/取消/清理；builtin 真容器 E2E 用手工 `Exploration.AddIntent(...,"planner")` 种子意图（[server/collaborative_builtin_e2e_test.go:77](../../server/collaborative_builtin_e2e_test.go)），均绕过自主 planner 激活。
+
+**已核实可用要素**：
+- `Manager.Task(id string) (*Task, bool)`（[server/manager.go:1724](../../server/manager.go)）按 ID 取内存 *Task。
+- `engine.Run` 用 `started.LoadOrStore` 幂等（已启动仅 Notify，[server/engine.go:785](../../server/engine.go)）。
+- `plannerLoop` 仅需非 paused/非 terminal（[server/engine.go](../../server/engine.go) plannerLoop 头部），`created` 任务可跑。
+- `activePlannerWorkerRun` 读活跃协作运行（会话 open/awaiting_reply 且租约未过期，[server/collaborative_engine.go:46](../../server/collaborative_engine.go)）。
+
+---
+
+## Fix Design
+
+### U1 派题入口激活（核心）
+
+在 `solveRunDispatch` 新运行成功路径（`CreateExecutorRunStart` + audit 之后、`writeJSON` 之前；`res.Existing` 幂等分支不重复激活）触发：
+
+```go
+if t, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok {
+    s.engine.Run(s.ctx, t)
+}
+```
+
+- `engine.Run` 检测 `collaborativeRun(t)!=nil` → planner-only、零宿主 worker、collabPrepare 丢弃宿主 bundle。
+- 幂等：`started.LoadOrStore` 保证不双启；`res.Existing` 分支提前返回，不激活。
+- 取不到 *Task（理论上不应发生，题已存在）：记日志降级，不阻断派题响应（环境/启动授权已成立，执行器侧仍可领手工意图）——**此降级是否可接受留 GPT 审查**。
+
+### U2 重启恢复激活
+
+`restoreTaskRuntimes` 对协作任务不再整体 `continue`：保留「不重置 running 意图」（guest 持有意图），但调用 `engine.Run` 拉起 planner-only（非宿主 worker）。即把跳过段改为「跳过宿主恢复 + 起协作 planner」。
+
+- 仅对仍有活跃协作运行（`activePlannerWorkerRun!=nil`）的任务激活；终态/无活跃运行不拉起。
+- 与 U1 共用 `engine.Run` 幂等，重启后不双启。
+
+### U3 并发槽与任务状态语义（需 GPT 审查拍板）
+
+- **并发槽**：`engine.Run` 直接调用绕过宿主 FIFO（`admitTask`），但 `occupiesConcurrencySlot` 按 `ActiveLLMCalls` 计数，协作 planner 的 LLM 调用可能占宿主并发槽。决策候选：(a) 协作运行不计宿主并发槽（执行器持有，平台 planner 轻量）；(b) 计入但独立上限。**默认倾向 (a)**，需审查确认不破坏 FIFO 公平性。
+- **任务状态**：协作运行生命周期由 `agent_sessions`/`collaborative_runs` 跟踪，task 状态可保持 `created` 直至 planner goalless finalize 置 done。决策：派题激活时是否同步置 task `running`（UI 文案一致）。**默认保持现状**（plannerLoop 自管终态），需审查确认 UI 不误导。
+
+### U4 回归证据（不手工种子意图）
+
+新增/扩展 opt-in E2E：派题后**不手工 AddIntent**，用 fake planner provider 产出意图，断言：
+- `planning_epoch>0`、`planning_owner` 非空（租约取得）。
+- planner 自主创建意图（`exploration` 节点来源 planner）。
+- `run_model_calls>0`（planner 模型调用落账）。
+- guest 经 MCP 领取自主意图（assignment 落库）。
+- 取消/清理终态一致；宿主 worker=0（独立取证）。
+- 重启恢复：杀引擎再起，协作 planner 续租约/续规划（U2）。
+
+---
+
+## Acceptance Evidence
+
+- 离线：`go test ./server/ ./db/ ./executor/`（独立库）全绿；新 E2E 自主 planner 激活 PASS（无手工 AddIntent）；verify-collaborative-worker.mjs 门禁不退化。
+- 真实浏览器（GPT 验证官，CDP 法）：AE6 判据 B 运行态时间线（role/slot/intent/model/seq）PASS；A DTO 修复渲染（历史按钮「会话 N（planner_worker）」、刷新恢复）PASS；C 取消中间态、D 清理对账、E 终态重派、F 幂等+宿主 worker 零、G assignment 终态收敛逐条取证。
+- 证据含源码 SHA、端口/库名、planning_epoch/run_model_calls/assignments 查询、清理盘点、截图；敏感值脱敏。
+
+## Risks And Rollback
+
+- **风险**：并发槽语义改动可能影响宿主任务 FIFO；重启恢复改动可能误拉起终态运行。U3 默认保守（不计槽/保持状态），U2 仅活跃运行激活。
+- **回滚**：修复集中在 `solveRunDispatch` 尾部 + `restoreTaskRuntimes` 跳过段；单提交可 revert，不动 planner-only 引擎本体与隔离边界。
+- **禁触**：planner-only 引擎本体语义、KTD6 帧管道、凭据/裁决/隔离硬边界、direct_cli 与 3425 ACL。
+
+## Open Decisions（交 GPT 审查）
+
+1. U1 取不到 *Task 的降级是否可接受（还是必须保证激活否则派题失败）。
+2. U3 并发槽：协作运行是否计宿主并发槽（默认不计）。
+3. U3 任务状态：派题激活是否置 running（默认保持）。
+4. U2 重启恢复：是否需续规划租约代次（epoch）还是沿用当前活跃 ref。
+5. U4 fake planner provider 是否足以证明激活，还是必须真实模型批次（付费另授）。
+
+---
+
+## GPT 审查修订（2026-11-24，verdict=APPROVE_WITH_CHANGES）
+
+只读源码审查核实根因三断点成立，但揭示「仅接线 engine.Run」不足以闭合自主循环。修订设计如下（覆盖上文 U1–U4 默认）：
+
+**根因表述更正**：不是「引擎无激活路径」，而是「协作派题与恢复缺少可靠显式激活」。存在第四条路径 `POST /api/active` setActive → `engine.Run`（[server/server.go:1307](../../server/server.go)）；周期 scheduler 5s 并发 reconciliation（[server/scheduler.go:36](../../server/scheduler.go)）。
+
+**P0 必改**：
+1. **goal bootstrap**：fresh defer_start 题无 open goal（[db/tasks.go:212](../../db/tasks.go) 只建 exploration+origin fact），plannerLoop `HasOpenGoal()==false` 直接 return（[server/engine.go:886](../../server/engine.go)）。协作派题须 `t.Store.AddGoal(payload,"planner")` 建 open goal（不复用可能起宿主执行的 launchTask/createGoals 整链）。
+2. **fail-closed 激活**：`collaborativeRun` 查询失败返回 nil → `engine.Run` ref=nil 回退宿主 worker（[server/engine.go:776](../../server/engine.go)）。新增 `Engine.RunCollaborative(ctx,t,ref)` 用**已确认 ref**直起 planner-only，ref=nil 即报错，绝不回退宿主；消除检查—使用窗口。
+3. **started 按 task 去重**：`LoadOrStore` 非 session/epoch；已有宿主 runtime 时只 Notify 不切换。协作任务激活路径（dispatch/active/restore）统一走 RunCollaborative，确保 planner-only；startTask 已被 HasActiveCLIRun 409，不会先起宿主。
+
+**P1**：
+4. **complete_intent 补 NotifyDone**：现 handler 只 CompleteIntent 无 NotifyDone（[server/mcp_worker.go:221](../../server/mcp_worker.go)），planner 心跳最低 600s（[server/engine.go:824](../../server/engine.go)）→ guest 完成后不及时续规划。CompleteIntent 成功后取 *Task 调 `NotifyDone(intentID)`。
+5. **并发槽**：GPT 反对「不计槽」——planner 是真实宿主模型负载，保留全局准入/FIFO（不改 occupiesConcurrencySlot）；独立 planner 上限另决策。
+6. **幂等重试**：res.Existing 分支不永久跳过恢复检查；首次激活中断窗口可重试自愈。
+7. **U2 重启**：仅活跃 ref 激活；terminal 不启、persisted paused 保留 Pause 屏障、guest running 意图/generation 不重置；epoch 沿用 session lease_epoch，新 planning owner 经租约 CAS 接管（旧 owner 写被 fencing 拒）。
+
+**拍板**：① Task 缺失不能静默成功（前置验证或明确失败/待恢复并收敛资源）；② 保留并发准入/FIFO；③ 不写 running（DTO 已投影 running，写持久态破坏幂等准入 [db/agent_lease.go:49](../../db/agent_lease.go)）；④ 重启沿用 session epoch；⑤ fake 足够（保留真实 runtime/预算链，不 mock planner.Plan）。
+
+**U4 回归断言（不手工 AddIntent）**：defer_start 建题零人工 goal/intent → 派题后 goal 就绪 + planning_owner 非空 + epoch 相符 → **role=planner** 模型调用落账 → planner 自主建意图 → guest MCP 领取同一意图 → **guest 完成后下一轮自主规划**（验证 NotifyDone 时效，非仅首轮）→ 宿主 worker 模型/领取/执行零 → 重启新 owner 接管 + guest generation 不变 + paused/terminal 不误启 → 取消停规划 + 清理 + 终态重派。验证 `go test -count=1 -v`，全 SKIP/缓存不算过。
+
+**goalless 终态更正**：created 且 FirstRunAt=0 禁止 goalless finalize（[server/engine.go:1304](../../server/engine.go)）；无 timeout 不盖 first_run（[server/engine_timeout.go:96](../../server/engine_timeout.go)）。
