@@ -25,6 +25,8 @@
 | [plans/2026-11-20-0002-feat-windows-agent-connector-plan.md](plans/2026-11-20-0002-feat-windows-agent-connector-plan.md) | 计划 | Windows Claude/pi 自动发现、配对与快速添加、LLM profile 复用、宿主受管新进程；8 个实施单元，U1–U6 已落地、U7/U8 未完成 |
 | [plans/2026-11-20-1312-feat-isolated-execution-backends-plan.md](plans/2026-11-20-1312-feat-isolated-execution-backends-plan.md) | 计划 | 每次运行独立 Docker 容器与 Hyper-V 临时 Linux VM；统一租约/MCP/裁决，分别收集隔离证据 |
 | [plans/2026-11-22-hyperv-real-cli-acceptance.md](plans/2026-11-22-hyperv-real-cli-acceptance.md) | 验收计划 | U9–U13：权限/基础盘、VM 无模型闭环、容器真实 CLI、VM Claude/pi 与独立复验；逐次授权 |
+| [plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md](plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md) | 实施计划 | 平台 planner、隔离完整 LLM worker：统一派题、MCP 协作、双厂商模型中继与运行验收；尚未实施 |
+| [plans/2026-11-23-1110-refactor-platform-account-ui-plan.md](plans/2026-11-23-1110-refactor-platform-account-ui-plan.md) | 实施计划 | 平台分组账号、账号内凭据管理、基础/高级设置分层；5 个实施单元，仅规划 |
 | [plans/2026-11-18-lean-and-doc-consolidation.md](plans/2026-11-18-lean-and-doc-consolidation.md) | 计划 | 项目精简与收口：磁盘释放清单（删/保护/正式测试边界）、文档体系登记、收尾清理协议；上游计划的执行配套轮 |
 | [plans/2026-11-18-platform-vpn-gateway.md](plans/2026-11-18-platform-vpn-gateway.md) | 计划 | 平台网关 VPN 连接层：容器 sidecar（已拍板）、双层白名单合规、生命周期/凭据/重叠仲裁、P1–P3 分期 |
 | [checkpoints/2026-11-17-unified-workspace-acceptance.md](checkpoints/2026-11-17-unified-workspace-acceptance.md) | 验收清单 | 手填、文字助手、图片、平台选题四条路径；状态重试、归属隔离、三档布局及反馈模板 |
