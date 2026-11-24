@@ -116,9 +116,11 @@ func (e *Engine) startCollaborativePlanner(rt *taskRuntime, t *Task, ref *collab
 
 // planningLeaseLoop 取租约 → 周期续租（KTD2）。取得前不启动规划轮；续租失败说明
 // 租约已被接管或过期，自我围栏并停止规划（重选由 admission 负责，避免与合法
-// planner 抢写）。取消/停止时退出。
+// planner 抢写）。取消/停止时退出。持有租约期间按同一心跳节拍回收本轮运行的
+// 预算预留（C3）；退出时再回收一次本运行孤儿预留。
 func (e *Engine) planningLeaseLoop(ctx context.Context, taskID string, ref *collabRunRef, leaseReady chan struct{}, cancelPlanning context.CancelFunc) {
 	defer cancelPlanning()
+	defer e.recoverRunBudget(ref)
 	ttl, renewal := e.planningLeaseTiming()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -138,6 +140,7 @@ func (e *Engine) planningLeaseLoop(ctx context.Context, taskID string, ref *coll
 				acquired = true
 				close(leaseReady)
 				log.Printf("[collab] 运行 %d 取得规划租约(owner=%s epoch=%d)", ref.SessionID, e.planningOwner, ref.Epoch)
+				e.reclaimRunBudget(ref, e.budgetGrace())
 			case !contendedLogged:
 				contendedLogged = true
 				log.Printf("[collab] 运行 %d 已有 planner 持有规划租约，等待其过期", ref.SessionID)
@@ -155,6 +158,9 @@ func (e *Engine) planningLeaseLoop(ctx context.Context, taskID string, ref *coll
 			// cancelPlanning 中止本轮，不会与新租约并发写图。
 			e.started.Delete(taskID)
 			return
+		default:
+			// 只在持有租约时回收：同一运行同时只有一个 planner 在释放预留。
+			e.reclaimRunBudget(ref, e.budgetGrace())
 		}
 		timer.Reset(renewal)
 	}

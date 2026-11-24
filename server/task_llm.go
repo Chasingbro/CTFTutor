@@ -100,6 +100,18 @@ type taskLLMStreamHooks struct {
 	current    func() (taskLLMSelection, error)
 	exhaust    func(taskLLMSelection, error) (db.TaskLLMTransition, error)
 	transition func(taskLLMSelection, db.TaskLLMTransition, error)
+	// provider 按角色给选中的 provider 再包一层（协作运行的预算 decorator）。
+	// nil = 原样使用选中的 provider。
+	provider func(taskLLMSelection) (llm.Provider, error)
+}
+
+// roleProvider 解析本次调用实际要用的 provider；包装失败必须是硬错误，
+// 不能退回未记账的 provider。
+func (h taskLLMStreamHooks) roleProvider(sel taskLLMSelection) (llm.Provider, error) {
+	if h.provider == nil {
+		return sel.provider, nil
+	}
+	return h.provider(sel)
 }
 
 // current resolves the provider this role runs on, by precedence:
@@ -202,7 +214,8 @@ func parseTaskID(id string) (int64, error) {
 // exhausted, and how to emit a failover transition.
 func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 	return taskLLMStreamHooks{
-		current: r.current,
+		current:  r.current,
+		provider: r.budgetProvider,
 		exhaust: func(selection taskLLMSelection, cause error) (db.TaskLLMTransition, error) {
 			taskNum, _ := parseTaskID(r.taskID)
 			transition, err := r.s.m.pg.MarkTaskLLMProfileQuotaExhaustedAtRevision(taskNum, selection.profileID, selection.revision, cause.Error())
@@ -241,6 +254,10 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if err != nil {
 			return llm.Message{}, "", llm.Usage{}, err
 		}
+		provider, err := hooks.roleProvider(selection)
+		if err != nil {
+			return llm.Message{}, "", llm.Usage{}, err
+		}
 		var (
 			msg     llm.Message
 			sr      string
@@ -251,7 +268,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		// 中途已交付输出的问题,所以任何瞬时失败都可原样重试。
 		retries, backoffOf := sameProviderRetryPolicy(selection.retry)
 		for attempt := 0; ; attempt++ {
-			msg, sr, usage, callErr = selection.provider.Complete(ctx, req)
+			msg, sr, usage, callErr = provider.Complete(ctx, req)
 			if callErr != nil && ctx.Err() == nil &&
 				attempt < retries && isRetryableStreamError(callErr) {
 				backoff := backoffOf(attempt)
@@ -293,6 +310,11 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				yield(llm.StreamEvent{}, err)
 				return
 			}
+			provider, err := hooks.roleProvider(selection)
+			if err != nil {
+				yield(llm.StreamEvent{}, err)
+				return
+			}
 			committed := false
 			var pending []llm.StreamEvent
 			var streamErr error
@@ -304,7 +326,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				committed = false
 				pending = nil
 				streamErr = nil
-				for event, err := range selection.provider.Stream(ctx, req) {
+				for event, err := range provider.Stream(ctx, req) {
 					if err != nil {
 						streamErr = err
 						break
@@ -434,6 +456,10 @@ func isRetryableStreamError(err error) bool {
 		return false
 	}
 	if isQuotaExhaustedError(err) {
+		return false
+	}
+	// 预算耗尽/运行停止/profile 轮换是确定性拒绝，重试无益且浪费退避（C3）。
+	if errors.Is(err, db.ErrModelBudgetExhausted) || errors.Is(err, db.ErrRunStopped) || errors.Is(err, ErrProfileRotated) {
 		return false
 	}
 	s := strings.ToLower(err.Error())

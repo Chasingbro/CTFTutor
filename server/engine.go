@@ -160,6 +160,9 @@ type Engine struct {
 	planningOwner             string
 	planningLeaseTTLValue     time.Duration
 	planningLeaseRenewalValue time.Duration
+	// budgetGraceValue overrides the stale-reservation grace (2×single-call timeout)
+	// for tests; 0 = production default.
+	budgetGraceValue time.Duration
 	// collabPrepare runs once before the planner-only entry starts (server hook:
 	// drop a cached host-mode agent bundle so this run rebuilds collaborative).
 	collabPrepare func(t *Task)
