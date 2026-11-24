@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"regexp"
@@ -372,4 +373,182 @@ func uploadVMClientBundle(ctx context.Context, address, runID string, seed *vmSe
 		return errors.Join(errVMClientUnpackFailed, err)
 	}
 	return nil
+}
+
+// vmBuiltinWorkerCommand 是 VM 内置 worker 的唯一命令形态：固定工作目录、stdio
+// 握手 env 与镜像内固定二进制。端口、令牌与模型端点都不出现在 guest 侧。
+func vmBuiltinWorkerCommand(binary string, session, epoch int64, slots int) string {
+	command := "cd " + vmBuiltinWorkerWorkdir + " && env -i HOME=" + vmBuiltinWorkerWorkdir + " PATH=" + vmBuiltinWorkerPath
+	for _, pair := range builtinStdioPairs(session, epoch, slots) {
+		command += " " + pair[0] + "=" + pair[1]
+	}
+	return command + " " + binary
+}
+
+// runVMSSHBuiltinWorkerContexts 在 host pin 的 SSH 长驻 session 上以 stdio 协议运行
+// 镜像内固定 worker：命令必须由常量重算得到，stdin/stdout 交给转发器，就绪只由
+// 握手回调上报。握手前的失败一律返回可重试的未就绪信号。
+func runVMSSHBuiltinWorkerContexts(prepCtx, ctx context.Context, address, runID string, seed *vmSeedSensitive, command, binary string, forwarder *WorkerForwarder, dial func(context.Context, string, string) (net.Conn, error)) (result WorkerResult, err error) {
+	result.ExitCode = -1
+	if forwarder == nil || forwarder.Relay == nil || forwarder.OnReady == nil {
+		return result, errors.New("incomplete VM builtin worker configuration")
+	}
+	if !validWorkerBinary(binary) || !runIDPattern.MatchString(runID) || seed == nil || seed.hostKey == nil || len(seed.workerKey) != ed25519.PrivateKeySize {
+		return result, errors.New("invalid VM SSH binding")
+	}
+	if command != vmBuiltinWorkerCommand(binary, forwarder.Identity.SessionID, forwarder.Identity.Epoch, forwarder.Identity.Slots) {
+		return result, errors.New("VM SSH worker command rejected")
+	}
+	config := seed.sshClientConfig()
+	if config == nil {
+		return result, errors.New("invalid VM SSH identity")
+	}
+	runCtx := ctx
+	if e := prepCtx.Err(); e != nil {
+		return result, e
+	}
+	conn, e := dial(prepCtx, "tcp", address)
+	if e != nil {
+		if runCtx.Err() != nil {
+			return result, runCtx.Err()
+		}
+		if prepCtx.Err() != nil {
+			return result, prepCtx.Err()
+		}
+		return result, &vmSSHPreSpawnError{stage: "dial"}
+	}
+	stop := context.AfterFunc(runCtx, func() { _ = conn.Close() })
+	defer stop()
+	defer conn.Close()
+	prepStop := context.AfterFunc(prepCtx, func() { _ = conn.Close() })
+	prepared := false
+	defer func() {
+		if prepCtx.Err() != nil && !prepared {
+			err = prepCtx.Err()
+		}
+	}()
+	deadline := time.Now().Add(config.Timeout)
+	if d, ok := prepCtx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if e = conn.SetDeadline(deadline); e != nil {
+		return result, errors.New("VM SSH deadline failed")
+	}
+	transport, channels, requests, e := ssh.NewClientConn(conn, address, config)
+	if e != nil {
+		if runCtx.Err() != nil {
+			return result, runCtx.Err()
+		}
+		return result, &vmSSHPreSpawnError{stage: "dial"}
+	}
+	client := ssh.NewClient(transport, channels, requests)
+	keepAliveStop := vmSSHKeepAlive(runCtx, client, vmSSHKeepAliveInterval)
+	defer keepAliveStop()
+	defer client.Close()
+	if e = conn.SetDeadline(time.Time{}); e != nil {
+		return result, errors.New("VM SSH deadline reset failed")
+	}
+	defer func() {
+		if runCtx.Err() != nil {
+			err = runCtx.Err()
+		}
+	}()
+
+	ready, e := client.NewSession()
+	if e != nil {
+		return result, errors.New("VM SSH ready session failed")
+	}
+	var readyBytes bytes.Buffer
+	ready.Stdout = &workerCappedBuffer{dst: &readyBytes, left: 128}
+	ready.Stderr = &workerCappedBuffer{dst: &bytes.Buffer{}, left: 128}
+	readyStop := context.AfterFunc(runCtx, func() { _ = conn.Close(); _ = ready.Close() })
+	e = ready.Run("cat " + vmReadyPath)
+	readyStop()
+	_ = ready.Close()
+	if e != nil || readyBytes.String() != runID+"\n" {
+		return result, &vmSSHPreSpawnError{stage: "readiness"}
+	}
+	if !prepStop() || prepCtx.Err() != nil {
+		return result, prepCtx.Err()
+	}
+	prepared = true
+	defer prepStop()
+	session, e := client.NewSession()
+	if e != nil {
+		return result, errors.New("VM SSH worker session failed")
+	}
+	defer session.Close()
+	stdin, e := session.StdinPipe()
+	if e != nil {
+		return result, errors.New("VM SSH worker stdin failed")
+	}
+	defer stdin.Close()
+	workerStop := context.AfterFunc(runCtx, func() {
+		_ = conn.Close()
+		_ = session.Close()
+		_ = client.Close()
+	})
+	defer workerStop()
+	// SSH 的 stdout 拷贝协程会一直写 PipeWriter；Wait 会等它结束，因此读端关闭必须
+	// 显式解除阻塞，不能依赖 guest 主动退出。
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	session.Stdout = pw
+	budget := workerBudget{limits: WorkerLimits{Bytes: 2 << 20, Lines: 4096, LineBytes: 64 << 10}}
+	fail := func() { _ = conn.Close() }
+	stderr := workerLines{budget: &budget, frame: func(b []byte) error {
+		if forwarder.Emit == nil {
+			return nil
+		}
+		return forwarder.Emit("stderr", string(b))
+	}, fail: fail}
+	session.Stderr = &stderr
+	if e = session.Start(command); e != nil {
+		return result, errors.New("VM SSH worker start failed")
+	}
+	waitCh := make(chan error, 1)
+	go func() {
+		waitErr := session.Wait()
+		// guest 退出后关闭写端，转发器读循环才能看到 EOF 而不是永远阻塞。
+		_ = pw.CloseWithError(io.EOF)
+		waitCh <- waitErr
+	}()
+	forwardErr := forwarder.Serve(runCtx, pr, stdin)
+	_ = stdin.Close()
+	if runCtx.Err() != nil {
+		// 取消路径不依赖退出码：先解除拷贝阻塞，再关闭会话。
+		_ = pr.Close()
+		_ = session.Close()
+	}
+	var waitErr error
+	select {
+	case waitErr = <-waitCh:
+	case <-time.After(5 * time.Second):
+		// stop_ack 之后 guest 仍不退出：解除拷贝阻塞并强制回收，不无限等待。
+		_ = pr.CloseWithError(io.ErrClosedPipe)
+		_ = session.Close()
+		select {
+		case waitErr = <-waitCh:
+		case <-time.After(5 * time.Second):
+			return result, errors.New("VM SSH worker exit unconfirmed")
+		}
+	}
+	if errors.Is(forwardErr, io.EOF) {
+		forwardErr = nil
+	}
+	if waitErr == nil {
+		result.ExitCode = 0
+	} else {
+		var exit *ssh.ExitError
+		if errors.As(waitErr, &exit) {
+			result.ExitCode = exit.ExitStatus()
+		}
+		// 不把 guest 输出或服务端错误文本带出去。
+		waitErr = fmt.Errorf("VM SSH worker exit %d", result.ExitCode)
+	}
+	err = errors.Join(forwardErr, waitErr, stderr.finish())
+	if err == nil && result.ExitCode != 0 {
+		err = fmt.Errorf("worker exited %d", result.ExitCode)
+	}
+	return result, err
 }

@@ -33,6 +33,8 @@ type VMRuntime struct {
 	cleanupBudget time.Duration
 	// client 只在 NewVMClientRuntime 构造时非空；fixture 运行保持 U10 行为。
 	client *vmClientSpec
+	// builtin 只在 NewVMBuiltinRuntime 构造时非空；镜像自带 worker，无 bundle/模型端口。
+	builtin *vmBuiltinSpec
 	// sshAddr 只允许 package 测试替换为本地假 SSH 地址；生产由受信网络派生。
 	sshAddr string
 	// newSeed 只允许 package 测试注入与假 SSH 服务同源的运行身份。
@@ -50,6 +52,21 @@ func (v *VMRuntime) stage(stage string, start time.Time, err error) {
 }
 
 func NewVMRuntime(p *Policy, base, fixture string, network VMNetwork) (*VMRuntime, error) {
+	v, err := newVMRuntime(p, base, network)
+	if err != nil {
+		return nil, err
+	}
+	source, err := os.ReadFile(fixture)
+	if err != nil || len(source) == 0 || len(source) > 256<<10 {
+		return nil, errors.New("trusted VM fixture unavailable")
+	}
+	v.source = string(source)
+	return v, nil
+}
+
+// newVMRuntime 只校验受信网络与后端；fixture 源码与镜像内 worker 由各自的构造器
+// 补齐，builtin 变体因此不需要 fixture 文件。
+func newVMRuntime(p *Policy, base string, network VMNetwork) (*VMRuntime, error) {
 	if _, err := NewClient(base, "origin-validation-only"); err != nil {
 		return nil, err
 	}
@@ -65,16 +82,12 @@ func NewVMRuntime(p *Policy, base, fixture string, network VMNetwork) (*VMRuntim
 			return nil, ErrRequestRejected
 		}
 	}
-	source, err := os.ReadFile(fixture)
-	if err != nil || len(source) == 0 || len(source) > 256<<10 {
-		return nil, errors.New("trusted VM fixture unavailable")
-	}
 	backend, err := NewHyperVBackend(p)
 	if err != nil {
 		return nil, err
 	}
 	network.GuestMAC = strings.ToUpper(strings.ReplaceAll(mac.String(), ":", ""))
-	return &VMRuntime{policy: p, base: base, source: string(source), network: network, backend: backend, evidence: map[string]string{}}, nil
+	return &VMRuntime{policy: p, base: base, network: network, backend: backend, evidence: map[string]string{}}, nil
 }
 
 func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(string, string) error, ready func() error) (result RunResult, err error) {
@@ -95,6 +108,11 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 	}
 	// 客户端路径把 kind 绑在受信配置上：载荷声明的 kind 不符时在创建 VM 前拒绝。
 	if v.client != nil && p.RuntimeKind != v.client.kind {
+		v.markUntouched(p)
+		return result, ErrRequestRejected
+	}
+	// builtin 路径同理：kind、MCP 与模型能力都必须在创建 VM 前齐备。
+	if v.builtin != nil && (p.RuntimeKind != KindBuiltinWorker || p.MCP == nil || p.Model == nil) {
 		v.markUntouched(p)
 		return result, ErrRequestRejected
 	}
@@ -132,11 +150,15 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 	if e != nil {
 		return result, e
 	}
+	if v.builtin != nil && (spec.ImageDigest != v.builtin.imageDigest || spec.Network != v.builtin.network) {
+		// 清单与载荷不一致时不能建 VM：markUntouched 在 defer 里关门。
+		return result, ErrRequestRejected
+	}
 	mcp, e := NewSessionMCP(v.base, p)
 	if e != nil {
 		return result, e
 	}
-	seedInput := vmSeedInput{RunID: p.RunID, GuestIPv4Prefix: v.network.GuestIPv4 + "/29", InterfaceMAC: v.network.GuestMAC, FixtureSource: v.source, ClientBundleDir: v.client != nil}
+	seedInput := vmSeedInput{RunID: p.RunID, GuestIPv4Prefix: v.network.GuestIPv4 + "/29", InterfaceMAC: v.network.GuestMAC, FixtureSource: v.source, ClientBundleDir: v.client != nil, BuiltinWorker: v.builtin != nil}
 	seed, e := newVMSeed(seedInput)
 	if v.newSeed != nil {
 		seed, e = v.newSeed(seedInput)
@@ -196,7 +218,14 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 	if e = v.backend.attachSeed(ctx, ref, seed); e != nil {
 		return result, e
 	}
-	if e = v.backend.configureNetworkWithModelForward(ctx, ref, spec.Network, v.network, v.clientForwardPort()); e != nil {
+	// builtin 只用 U10 的三条 ACL（forwardPort=0）：模型/MCP 帧走 executor SSH 管道，
+	// 不复用 direct_cli 的 3425 model-forward 规则。
+	if v.builtin != nil {
+		e = v.backend.configureNetwork(ctx, ref, spec.Network, v.network)
+	} else {
+		e = v.backend.configureNetworkWithModelForward(ctx, ref, spec.Network, v.network, v.clientForwardPort())
+	}
+	if e != nil {
 		return result, e
 	}
 	stageStart = time.Now()
@@ -241,7 +270,14 @@ func (v *VMRuntime) RunReady(ctx context.Context, p RunStartPayload, emit func(s
 	}
 	command, input := v.clientWorkerInput(p)
 	for {
-		worker, runErr := runVMSSHWorkerCommandContexts(bootCtx, workerCtx, v.workerAddress(), p.RunID, seed, command, input, workerEmit, mcp.Call, (&net.Dialer{Timeout: 10 * time.Second}).DialContext)
+		var worker WorkerResult
+		var runErr error
+		if v.builtin != nil {
+			// builtin：stdin/stdout 交给 WorkerForwarder，ready 由握手回调上报。
+			worker, runErr = v.runBuiltinWorkerSession(bootCtx, workerCtx, p, seed, emit, ready, (&net.Dialer{Timeout: 10 * time.Second}).DialContext)
+		} else {
+			worker, runErr = runVMSSHWorkerCommandContexts(bootCtx, workerCtx, v.workerAddress(), p.RunID, seed, command, input, workerEmit, mcp.Call, (&net.Dialer{Timeout: 10 * time.Second}).DialContext)
+		}
 		result.ExitCode = worker.ExitCode
 		var preSpawn *vmSSHPreSpawnError
 		if runErr == nil || !errors.As(runErr, &preSpawn) {

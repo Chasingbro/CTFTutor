@@ -46,6 +46,9 @@ type vmSeedInput struct {
 	// ClientBundleDir 只给 VM 客户端路径预建 worker 可写的固定 bundle 目录；fixture
 	// 运行的 guest 布局因此保持 U10 原样。
 	ClientBundleDir bool
+	// BuiltinWorker 表示 guest 镜像自带固定 worker：seed 不再投放 fixture，也不再
+	// 接受 fixture 源码。
+	BuiltinWorker bool
 }
 
 // vmSeedSensitive contains guest host private material and host-only worker private material.
@@ -132,7 +135,13 @@ func newVMSeed(in vmSeedInput) (*vmSeedSensitive, error) {
 	// Replace the main config, not a drop-in: OpenSSH permits multiple additive HostKey entries.
 	sshConfig := "HostKey /etc/ssh/ssh_host_ed25519_key\nPermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitEmptyPasswords no\nPubkeyAuthentication yes\nAuthenticationMethods publickey\nAllowUsers worker\nAuthorizedKeysFile .ssh/authorized_keys\nUsePAM yes\n"
 	setup := "set -eu\n/bin/sh " + vmClearResolverPath + "\n/usr/sbin/sshd -t\nsysctl -w net.ipv6.conf.worker0.disable_ipv6=1\nsystemctl restart ssh\numask 022\nprintf '%s\\n' '" + in.RunID + "' > " + vmReadyPath + "\nchmod 0444 " + vmReadyPath + "\n"
-	written := []any{file(vmFixturePath, "0444", in.FixtureSource), file(vmClearResolverPath, "0700", vmClearResolverScript), file("/etc/ssh/sshd_config", "0644", sshConfig), file("/etc/sysctl.d/99-ctftutor-ipv6.conf", "0644", "net.ipv6.conf.worker0.disable_ipv6 = 1\n")}
+	written := []any{file(vmClearResolverPath, "0700", vmClearResolverScript), file("/etc/ssh/sshd_config", "0644", sshConfig), file("/etc/sysctl.d/99-ctftutor-ipv6.conf", "0644", "net.ipv6.conf.worker0.disable_ipv6 = 1\n")}
+	if in.BuiltinWorker && in.FixtureSource != "" {
+		return nil, errors.New("VM seed: builtin worker does not accept a fixture source")
+	}
+	if !in.BuiltinWorker {
+		written = append([]any{file(vmFixturePath, "0444", in.FixtureSource)}, written...)
+	}
 	user := map[string]any{
 		"hostname": identity, "preserve_hostname": false, "manage_etc_hosts": true,
 		"disable_root": true, "ssh_pwauth": false, "ssh_deletekeys": false,
