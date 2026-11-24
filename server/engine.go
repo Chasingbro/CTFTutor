@@ -151,6 +151,18 @@ type Engine struct {
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
+
+	// Collaborative planner-only entry (KTD2/KTD3, server/collaborative_engine.go).
+	// plannerWorkerRun returns the task's active planner_worker run; nil = 普通模式.
+	plannerWorkerRun func(taskID int64) *collabRunRef
+	// planningOwner identifies this process on the planning lease; epoch comes from
+	// the run's session lease_epoch.
+	planningOwner             string
+	planningLeaseTTLValue     time.Duration
+	planningLeaseRenewalValue time.Duration
+	// collabPrepare runs once before the planner-only entry starts (server hook:
+	// drop a cached host-mode agent bundle so this run rebuilds collaborative).
+	collabPrepare func(t *Task)
 }
 
 type taskRuntime struct {
@@ -390,7 +402,9 @@ func NewEngine(m *Manager) *Engine {
 	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
 		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
-		runtimes: map[string]*taskRuntime{}}
+		runtimes:              map[string]*taskRuntime{},
+		planningOwner:         "planner-" + newInstanceID(),
+		planningLeaseTTLValue: planningLeaseTTL, planningLeaseRenewalValue: planningLeaseRenewal}
 }
 
 // registerWork records the cancel for the work currently running intentID.
@@ -745,8 +759,21 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // Run starts the planner loop + N worker loops for a task. The loops always run
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
+//
+// Collaborative runs (collaborative_runs.strategy=planner_worker) take the
+// planner-only entry: the platform planner runs under a single planning lease and
+// the host worker pool is zero — intents are claimed by the isolated guest (KTD3).
 func (e *Engine) Run(ctx context.Context, t *Task) {
-	workers := e.m.Workers()
+	ref := e.collaborativeRun(t)
+	if ref != nil && (e.m == nil || e.m.pg == nil) {
+		// 没有库就持不了规划租约；协作运行绝不退回宿主 worker 池。
+		log.Printf("[collab] task %s 缺少数据库连接，不启动规划", t.ID)
+		return
+	}
+	workers := 0
+	if ref == nil {
+		workers = e.m.Workers()
+	}
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
@@ -757,13 +784,24 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		t.Notify() // already running — just nudge a planning round
 		return
 	}
-	rt := e.registerTaskRoutines(ctx, t.ID, 1+workers)
+	goroutines := 1 + workers
+	if ref != nil {
+		goroutines = 2 // lease heartbeat + planner
+	}
+	rt := e.registerTaskRoutines(ctx, t.ID, goroutines)
 	e.deleteMu.RUnlock()
 	e.touch(t.ID)
-	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
-	for i := 0; i < workers; i++ {
-		name := fmt.Sprintf("work#%d", i+1)
-		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
+	if ref != nil {
+		if e.collabPrepare != nil {
+			e.collabPrepare(t)
+		}
+		e.startCollaborativePlanner(rt, t, ref)
+	} else {
+		runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
+		for i := 0; i < workers; i++ {
+			name := fmt.Sprintf("work#%d", i+1)
+			runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
+		}
 	}
 	e.startDeadlineCoordinator(ctx, t) // 任务级超时定时器(仅 timeout>0;去重)
 	// 仅在「完全没有活动意图(open+running)」时才 kick 首轮规划。带种子意图的任务:种子已

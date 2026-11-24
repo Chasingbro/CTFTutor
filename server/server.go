@@ -258,6 +258,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		b := s.agentsForTask(t)
 		return b.pl, b.wk
 	})
+	// 协作运行识别（U7/KTD3）：planner_worker 走 planner-only 入口，宿主 worker 池为 0；
+	// 规划租约 owner 绑本进程实例标识，重启后旧租约自然过期。
+	s.engine.SetPlannerWorkerRunLookup(s.plannerWorkerRun)
+	s.engine.SetPlanningOwner("planner-" + s.instanceID)
+	// 协作运行开跑前丢弃可能缓存自上一轮宿主运行的 agent bundle：那一套 planner 挂着
+	// 宿主 work control 与冷压缩器，本轮必须按协作语义重建。
+	s.engine.SetCollaborativeRunPrepare(func(t *Task) { s.dropTaskAgents(t.ID) })
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -366,9 +373,17 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 // including the side-question checkpoint publisher installed during startup.
 func (s *Server) restoreTaskRuntimes() {
 	m := s.m
+	// 绑定隔离协作运行（planner_worker）的任务由执行器/guest 持有意图：平台重启既不
+	// 重置其 running 意图，也不拉起宿主 planner。跨运行回收走 U2 RecoverDeadEpoch。
+	isolated := map[string]bool{}
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
+		if s.isolatedCollaborativeTask(t.ID) {
+			isolated[t.ID] = true
+			log.Printf("[collab] task %s 绑定隔离协作运行，跳过执行恢复", t.ID)
+			continue
+		}
 		lifecycle := t.lifecycleSnapshot()
 		// clear stale 'running' intents from a prior crash/restart (no live worker
 		// owns them) so they re-claim instead of spinning forever in the UI.
@@ -389,10 +404,22 @@ func (s *Server) restoreTaskRuntimes() {
 	// occupants without live loops, which could permanently block the persistent
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
+		if isolated[t.ID] {
+			continue
+		}
 		if shouldRestoreRuntime(t.lifecycleSnapshot()) {
 			s.engine.Run(s.ctx, t)
 		}
 	}
+}
+
+// isolatedCollaborativeTask reports whether the task is bound to an active
+// planner_worker run (isolated collaborative execution). Startup restore skips
+// both ResetRunningIntents and the host engine for these tasks: the guest owns the
+// intents and platform restart must not reclaim them (U2 RecoverDeadEpoch does
+// the cross-run cleanup during admission).
+func (s *Server) isolatedCollaborativeTask(taskID string) bool {
+	return s.plannerWorkerRun(mustParseInt64(taskID)) != nil
 }
 
 // shouldRestoreRuntime 判定启动自恢复是否应给该任务拉起引擎循环。

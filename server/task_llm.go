@@ -568,6 +568,14 @@ func (s *Server) invalidateTaskAgents() {
 	s.taskAgentMu.Unlock()
 }
 
+// dropTaskAgents 丢弃单个任务的 agent bundle。协作运行开跑前用它重建 planner，
+// 避免把上一轮宿主运行的 work control 与冷压缩器带进新运行。
+func (s *Server) dropTaskAgents(taskID string) {
+	s.taskAgentMu.Lock()
+	delete(s.taskAgents, taskID)
+	s.taskAgentMu.Unlock()
+}
+
 func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	s.taskAgentMu.Lock()
 	defer s.taskAgentMu.Unlock()
@@ -623,7 +631,19 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
 	// (agentsForTask),Compactor 必须接在这里。走任务路由的 planner provider(§4:与 agent
 	// 同模型,随任务 LLM 链解析),压缩用 Complete 一次性生成 body。
-	pl.SetCompactor(agent.NewCompactor(plannerRuntime, "task-router"))
+	if s.plannerColdCompactionEnabled(t) {
+		pl.SetCompactor(agent.NewCompactor(plannerRuntime, "task-router"))
+	} else {
+		// 协作运行不启后台 cold compactor（WithoutCancel 且写图无 fencing），
+		// 只保留 SDK Session compaction。
+		pl.SetCompactor(nil)
+	}
+	// 协作运行的意图在隔离 guest 里跑：kill_work/steer_work 落远程 work control，
+	// 不操作宿主 worker 池（KTD3）。
+	if kill, steer, remote := s.plannerWorkControl(t); remote {
+		pl.SetKillWork(kill)
+		pl.SetSteerWork(steer)
+	}
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
 	main.SetFindingRecorder(s.evidenceStore())
 	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)
