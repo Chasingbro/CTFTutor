@@ -159,3 +159,17 @@ if t, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok {
 **验证绿**：新测试 TestCollaborativePlannerProviderSelection（无 global 解析协作 profile + role=planner 落账）/ FailClosedOnConstructionFailure / WinsOverGlobal / WinsOverBinding 全 PASS；预算测试经 useCollabFakeProvider 注入协作路径仍 PASS；全量 server 372s / db 121s / executor 20s ok；verify 15 PASS。GPT 复审 18 测试 PASS/0 FAIL/0 SKIP。
 
 **仍待**：真实模型/guest 端到端（role=planner 落账 + 自主意图 + guest 领取 + 完成后续规划）+ 浏览器 AE6 全绿，需起栈授权批次。
+
+## 真实端到端 + 浏览器 AE6（2026-11-24 起栈批次）
+
+**真实模型/guest 端到端实证（修复版后端 + Magpie deepseek-v4.1-flash + builtin executor）**：派题即 planning_epoch=1/owner=set；planner 真实模型 2 settled 调用 + **自主创建 2 意图**（无手工 AddIntent）；guest 经 MCP 领取 2 意图（assignments=2）+ 17 settled worker 调用（2 断流宽限回收）。**激活+provider 修复端到端成立**。guest worker 后 exit 1（worker 运行时层面，独立于本修复）。
+
+**浏览器 AE6（GPT 验证官 CDP）**：
+- **A DTO 修复 PASS**：历史按钮「会话 N（planner_worker）」、切换、刷新恢复（浏览器实证）。
+- **B 统一派题 PASS / E 终态重派新环境 PASS / F 幂等 PASS**（existing:true 不多建，host_owned_assignment=0）。
+- **C 运行态 planner 身份 FAIL**：session 4 有 4 planner settled 但 planning_epoch=0；已取消 session 3 规划租约仍有效——取消时 planner 租约未释放、同题重派 ref/租约切换异常。
+- **D 取消收敛 FAIL**：物理清理 PASS（env closed/容器网络 absent），但取消后 assignment 仍 running、规划租约仍有效——终态收敛不完整。
+- **worker_limit 缺口**：worker_limit=1 实际 guest 起 slot 0/1 两活跃槽（guest 用 manifest slots=2 而非运行 worker_limit）。
+- 取消中间文案实际「停止中」（非判据「取消中/清理中」）。
+
+**新发现（待后续轮，独立于激活/provider 修复）**：① 取消时 planner 租约释放 + 同题重派租约/ref 切换；② 取消/executor 终止后 assignment 终态收敛；③ guest 槽位数须受运行 worker_limit 约束（非仅 manifest slots）。这些属取消/收敛/并发约束链路，早前 E2E 未深覆盖。
