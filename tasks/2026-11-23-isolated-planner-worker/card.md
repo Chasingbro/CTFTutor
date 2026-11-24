@@ -58,10 +58,17 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
   - db-free 审计：guest 二进制仅依赖 executor+worker，无 db/server/agent。测试 PASS（RelayProvider/MCP/core/supervisor 集成），全量回归绿。
   - 待 refinement：宿主 agent/worker.go 抽核心共享（现宿主循环保留原行为）、双 slot 同环境并发/进程组回收/compaction 不丢 mandate 测试、构建 manifest（U6）。
 - **W5/U6 进行中**：
-  - ✅ executor/worker_transport.go：guest↔executor stdio JSONL 帧协议（KTD6 管道核心）——类型化帧（hello/mcp/model/renew/stop/error）、单调 seq、控制/bulk 双车道（续租/停止优先不被模型背压饿死）、帧/调用字节上限、严格解码；PlatformRelay 转发固定平台端点、WorkerForwarder 按 call_id/slot 分发、StdioWorker/StdioModelStream guest 侧。帧测试 PASS，executor 回归绿。
-  - ⏳ 待办：builtin_worker_runtime.go（容器/VM 内受信 argv 启动固定 worker 二进制 + 握手 ready）、serve.go 真实运行入口（策略登记+manifest+运行前授权三门禁）、U5 RelayProvider/CollabClient 接 stdio transport、VM 网络移除 3425 转发段、Dockerfile/构建 manifest。
-  - 真实容器/VM 隔离验收属 U8 授权批次，本单元未跑（明示）。
-- **子 agent 通道**：U2/U4/U5 基础层派发成功；U3/U6 派发 ECONNRESET 主会话接手（U6 修复子 agent 遗留的 WorkerError 命名冲突）（如实记录）。
+  - ✅ executor/worker_transport.go：KTD6 stdio 帧协议（类型化帧/单调 seq/控制-bulk 双车道/字节上限/严格解码）+ PlatformRelay/WorkerForwarder/StdioWorker。帧测试 PASS。
+  - ✅ builtin 容器脚手架：BuiltinWorkerEnv 握手 + 受信 base-url/token 校验 + WorkerRuntimeBuiltin（container_worker.go）。
+  - ✅ **GPT 验证官隔离审查（FAIL verdict）4 项 critical 已修 3**（463999a）：
+    - C2 领取 expiry fencing（ValidateWork/RenewWork/lockWorkerAssignment 查 expiry>now + session 活跃；修 RenewWork 占位符潜 bug）。
+    - C3 断流/取消/无 usage/上游失败保留预留，加 ReleaseStaleReserved 宽限回收（不立即释放防超发）。
+    - C4 complete_intent operation_id 幂等 + summary 落库。
+    - 回归测试 PASS，db+server 全量绿。
+  - ⏳ **C1 未修（隔离阻断项）**：guest 主路径（cmd/ctftutor-worker + worker.RelayProvider/CollabClient）仍走 HTTP 直连，未接 KTD6 stdio 管道——需 worker transport 抽象（HTTP/stdio 双实现）+ executor builtin runtime 启动二进制并转发帧。
+  - ⏳ 待办：builtin Run 启动路径、serve.go 真实入口三门禁、VM 网络移除 3425、Dockerfile/manifest。
+  - 真实容器/VM/付费模型验收属授权批次，未跑（GPT 审查亦 not_run）。
+- **子 agent 通道**：U2/U4/U5 基础层派发成功；U3/U6 构建派发 ECONNRESET 主会话接手；**隔离验收交 GPT 验证官**（已出 FAIL verdict + 4 critical，如实记录）。
 - 测试 PG：ctftutor-planner-worker-pg（trust，Docker 重启后端口 18971）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
 
 ## 授权边界
