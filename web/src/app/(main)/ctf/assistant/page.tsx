@@ -57,8 +57,10 @@ function ChallengeAssistantRoute() {
   return (
     <div className="flex min-w-0 flex-col gap-6 p-4 sm:p-6">
       <div>
-        <h1 className="font-semibold text-2xl">建题助手</h1>
-        <p className="mt-1 text-muted-foreground text-sm">描述题目或粘贴截图，确认助手整理的题目表单后继续编辑。</p>
+        <h1 className="font-semibold text-2xl tracking-tight">建题助手</h1>
+        <p className="mt-1 text-muted-foreground text-sm">
+          输入题面描述或直接粘贴截图，AI 助手将自动结构化提取题目信息并生成可编辑草稿。
+        </p>
       </div>
       {error ? (
         <Alert variant="destructive">
@@ -95,9 +97,19 @@ function ChallengeAssistantRoute() {
           <DraftAssistant key={draftId} draftId={draftId} onDraftChange={setDraft} onBusyChange={setAssistantBusy} />
         ) : (
           <Card>
-            <CardContent className="flex h-full min-h-48 flex-col items-center justify-center gap-2 p-6 text-muted-foreground text-sm">
-              <Sparkles className="size-6 opacity-50" />
-              <p>点击「新对话」，描述题目或粘贴截图。</p>
+            <CardContent className="flex h-full min-h-64 flex-col items-center justify-center gap-4 p-8 text-center">
+              <div className="flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+                <Sparkles className="size-6" />
+              </div>
+              <div className="space-y-1">
+                <p className="font-medium text-sm">开始一段新对话</p>
+                <p className="max-w-sm text-muted-foreground text-xs">
+                  粘贴题面文字、连接信息或截图，助手会自动整理出结构化的题目草稿。
+                </p>
+              </div>
+              <Button disabled={busy || assistantBusy} onClick={createDraft} size="sm" type="button">
+                {busy ? <Loader2 className="animate-spin" /> : <Plus />} 立即新建对话
+              </Button>
             </CardContent>
           </Card>
         )}

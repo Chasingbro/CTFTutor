@@ -41,10 +41,13 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild>
+            <SidebarMenuButton size="lg" asChild>
               <Link prefetch={false} href="/ctf/challenges">
-                <BrandMark size={40} className="shrink-0" />
-                <span className="font-semibold text-base">{APP_CONFIG.name}</span>
+                <BrandMark size={34} className="shrink-0" />
+                <div className="grid flex-1 text-left leading-tight">
+                  <span className="truncate font-semibold text-sm tracking-tight">{APP_CONFIG.name}</span>
+                  <span className="truncate text-[11px] text-muted-foreground">CTF 解题与教学工作台</span>
+                </div>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>

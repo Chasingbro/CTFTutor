@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { useRouter } from "next/navigation";
 
+import { AuthHeroPanel } from "@/components/auth-hero-panel";
 import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,26 +64,24 @@ export default function SetupPage() {
   if (checking) return null;
 
   return (
-    <div className="flex h-dvh">
-      {/* Left panel */}
-      <div className="hidden flex-col items-center justify-center bg-primary p-12 text-center lg:flex lg:w-1/3">
-        <div className="relative flex items-center justify-center">
-          <div className="absolute size-80 rounded-full border border-primary-foreground/10" />
-          <div className="absolute size-60 rounded-full border border-primary-foreground/15" />
-          <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
-          <BrandMark size={160} tone="mono" className="relative" />
-        </div>
-      </div>
+    <div className="flex min-h-dvh">
+      <AuthHeroPanel />
 
       {/* Right panel */}
-      <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
-          <div className="space-y-4 text-center">
-            <h2 className="text-2xl font-medium tracking-tight">{unavailable ? "无法确认初始化状态" : "初始化密码"}</h2>
-            <p className="mx-auto max-w-xl text-muted-foreground">
+      <div className="flex w-full items-center justify-center bg-background p-6 sm:p-10 lg:w-[58%]">
+        <div className="w-full max-w-md space-y-8">
+          <div className="flex items-center justify-center gap-2.5 lg:hidden">
+            <BrandMark size={36} />
+            <span className="font-semibold text-lg tracking-tight">CTFTutor</span>
+          </div>
+          <div className="space-y-2 text-center lg:text-left">
+            <h2 className="font-semibold text-2xl tracking-tight">
+              {unavailable ? "无法确认初始化状态" : "初始化管理员账户"}
+            </h2>
+            <p className="text-muted-foreground text-sm">
               {unavailable
                 ? "后端或数据库暂时不可用。为避免覆盖实例上已有的密码，初始化入口已临时关闭——请恢复服务后重试。"
-                : "首次使用 CTFTutor，请为账户设置一个登录密码（至少 8 位）"}
+                : "首次使用 CTFTutor，请设置管理员用户名与登录密码（至少 8 位）"}
             </p>
           </div>
           {unavailable ? (

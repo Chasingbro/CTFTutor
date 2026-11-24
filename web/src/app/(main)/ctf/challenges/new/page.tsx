@@ -29,9 +29,9 @@ function NewChallengeRoute() {
   return (
     <div className="flex flex-col gap-6 p-6">
       <div>
-        <h1 className="font-semibold text-2xl">新建题目</h1>
+        <h1 className="font-semibold text-2xl tracking-tight">新建题目</h1>
         <p className="mt-1 text-muted-foreground text-sm">
-          题目信息 → 选择智能体 → 对齐预览 → 保存与指派；保存成功后才能指派。
+          按步骤填写题目信息、配置执行智能体并预览对齐，保存后即可派发解题。
         </p>
       </div>
       <ChallengeCreateWizard

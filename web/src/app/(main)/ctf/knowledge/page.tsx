@@ -89,9 +89,9 @@ export default function CtfKnowledgePage() {
     <div className="flex flex-col gap-6 p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-semibold text-2xl">知识库</h1>
+          <h1 className="font-semibold text-2xl tracking-tight">知识库</h1>
           <p className="mt-1 text-muted-foreground text-sm">
-            已发布的概念图。每个节点都来自某道题的确定性轨迹，点击可看定义、识别信号、操作步骤与本题例子。
+            沉淀自真实解题轨迹的 CTF 知识图谱。点击任意节点即可查看核心概念、识别信号、实操步骤与关联例题。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -101,7 +101,7 @@ export default function CtfKnowledgePage() {
           </Button>
           <Button variant="outline" disabled={!!exporting} onClick={() => void exportTo("zip")}>
             {exporting === "zip" ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
-            下载 zip
+            导出压缩包
           </Button>
         </div>
       </header>

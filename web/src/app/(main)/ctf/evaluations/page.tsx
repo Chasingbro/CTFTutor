@@ -198,9 +198,9 @@ export default function EvaluationsPage() {
     <div className="flex flex-col gap-6 p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-semibold text-2xl">评测中心</h1>
+          <h1 className="font-semibold text-2xl tracking-tight">评测中心</h1>
           <p className="mt-1 text-muted-foreground text-sm">
-            无人值守只跑已授权的本地题集；每次尝试独立建题，解出只认确定性探针。
+            针对已授权的本地题集运行无人值守批量评测；每次尝试独立建题，仅由确定性探针判定解出。
           </p>
         </div>
         <Button variant="outline" onClick={() => void loadBatches()}>
@@ -210,7 +210,7 @@ export default function EvaluationsPage() {
 
       {hubDisabled ? (
         <div className="rounded-md border bg-muted px-4 py-2 text-muted-foreground text-sm">
-          Agent 平台接入未启用：先在「系统 → 智能体」开启并添加 claude-cli / pi-cli 连接，才能创建评测批次。
+          智能体平台未启用：请先前往「智能体」添加并启用 claude-cli / pi-cli 连接，再创建评测批次。
         </div>
       ) : null}
 
@@ -222,9 +222,9 @@ export default function EvaluationsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">新建批次</CardTitle>
+          <CardTitle className="text-base">新建评测批次</CardTitle>
           <CardDescription>
-            模板题必须为 solve + 自动验证，且只含 flag 类 checkpoint；远程目标与平台在线题暂不支持。
+            模板题需为 AI 解题模式且开启自动验证（仅含 Flag 类 Checkpoint）；暂不支持远程目标与平台在线题。
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">

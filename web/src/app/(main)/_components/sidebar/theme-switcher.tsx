@@ -8,6 +8,12 @@ import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 const THEME_CYCLE = ["light", "dark", "system"] as const;
 
+const THEME_LABELS: Record<(typeof THEME_CYCLE)[number], string> = {
+  light: "浅色",
+  dark: "深色",
+  system: "跟随系统",
+};
+
 export function ThemeSwitcher() {
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
@@ -20,16 +26,18 @@ export function ThemeSwitcher() {
     void persistPreference("theme_mode", nextTheme);
   };
 
+  const label = `当前主题：${THEME_LABELS[themeMode] ?? themeMode}（点击切换）`;
+
   return (
-    <Button size="icon" onClick={cycleTheme} aria-label={`Current theme: ${themeMode}. Click to cycle themes`}>
+    <Button variant="ghost" size="icon" onClick={cycleTheme} aria-label={label} title={label}>
       {/* SYSTEM */}
-      <Monitor className="hidden [html[data-theme-mode=system]_&]:block" />
+      <Monitor className="hidden size-4 [html[data-theme-mode=system]_&]:block" />
 
       {/* DARK (resolved) */}
-      <Sun className="hidden dark:block [html[data-theme-mode=system]_&]:hidden" />
+      <Sun className="hidden size-4 dark:block [html[data-theme-mode=system]_&]:hidden" />
 
       {/* LIGHT (resolved) */}
-      <Moon className="block dark:hidden [html[data-theme-mode=system]_&]:hidden" />
+      <Moon className="block size-4 dark:hidden [html[data-theme-mode=system]_&]:hidden" />
     </Button>
   );
 }

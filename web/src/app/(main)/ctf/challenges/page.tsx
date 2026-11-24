@@ -150,20 +150,32 @@ export default function CtfChallengesPage() {
     modeFilter !== ALL ||
     statusFilter !== ALL;
 
+  const stats = React.useMemo(() => {
+    let running = 0;
+    let done = 0;
+    let coach = 0;
+    for (const t of tasks) {
+      if (t.status === "running") running++;
+      else if (t.status === "done") done++;
+      if (t.mode === "coach") coach++;
+    }
+    return { total: tasks.length, running, done, coach };
+  }, [tasks]);
+
   return (
     <div className="flex flex-col gap-6 p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-2 font-semibold text-2xl">
-            <Flag className="size-6" /> 题库
+          <h1 className="flex items-center gap-2 font-semibold text-2xl tracking-tight">
+            <Flag className="size-6 text-primary" /> 题库
           </h1>
           <p className="mt-1 text-muted-foreground text-sm">
-            只显示 CTF 题目（mode = solve / coach）。渗透测试任务仍在「任务」页。
+            集中管理 AI 解题与教学引导题目，支持多维筛选、批量导入与智能体派发。
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" onClick={() => openDrawer()}>
-            <Bot /> Agent 平台
+            <Bot className="size-4" /> 管理智能体
           </Button>
           <Button asChild variant="outline">
             <Link href="/ctf/evaluations">评测中心</Link>
@@ -174,11 +186,39 @@ export default function CtfChallengesPage() {
               <Rocket className="size-4" /> 新建题目
             </Link>
           </Button>
-          <Button variant="outline" size="icon" aria-label="刷新" onClick={() => void load()} disabled={loading}>
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="刷新题库"
+            title="刷新题库"
+            onClick={() => void load()}
+            disabled={loading}
+          >
             {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           </Button>
         </div>
       </header>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-xl border bg-card px-4 py-3">
+          <div className="text-muted-foreground text-xs">全部题目</div>
+          <div className="mt-1 font-semibold text-2xl tabular-nums">{stats.total}</div>
+        </div>
+        <div className="rounded-xl border bg-card px-4 py-3">
+          <div className="text-muted-foreground text-xs">运行中</div>
+          <div className="mt-1 font-semibold text-2xl text-primary tabular-nums">{stats.running}</div>
+        </div>
+        <div className="rounded-xl border bg-card px-4 py-3">
+          <div className="text-muted-foreground text-xs">已完成</div>
+          <div className="mt-1 font-semibold text-2xl text-emerald-600 tabular-nums dark:text-emerald-400">
+            {stats.done}
+          </div>
+        </div>
+        <div className="rounded-xl border bg-card px-4 py-3">
+          <div className="text-muted-foreground text-xs">教学引导模式</div>
+          <div className="mt-1 font-semibold text-2xl tabular-nums">{stats.coach}</div>
+        </div>
+      </div>
 
       {error ? (
         <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-destructive text-sm">
