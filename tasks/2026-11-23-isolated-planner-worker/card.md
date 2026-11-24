@@ -1,6 +1,6 @@
 ---
 title: 平台 Planner 与隔离 Worker 统一解题
-status: active
+status: done
 date: 2026-11-23
 branch: feat/isolated-planner-worker
 baseline: master 6837b83
@@ -90,8 +90,13 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 
 ## 授权边界
 
-- 已授权：开分支、本地提交（不 push）、独立测试库、纯平台侧编码与单测。
-- 未授权：push/合并/发布、真实容器/VM 实例、网络变更、重启、付费模型批次。
+- 已授权：开分支、本地提交（不 push）、独立测试库、纯平台侧编码与单测、真实容器/双 slot/双厂商/VM fixture 批次、合并 master。
+- 未授权：push/发布、网络变更、重启、双厂商付费批次、独立浏览器批次。
+
+## 收尾（2026-11-24）
+
+- 真实批次 PASS：容器隔离/协作平台层/builtin guest 闭环、双 slot 单赢家（AE1）、双厂商独立 profile（AE2）、VM fixture correct/wrong/cancel（根因 `CTF_EXECUTOR_VM_SCRIPTS` 相对路径，设绝对脚本目录后通过）。verify 15 PASS。
+- 合并：隔离树（detached master `7def907`）merge 分支解 3 文档冲突（PROJECT_STATE/index/plan），合并树全量回归绿（db 129.7s/server 459.3s）+ tsc 0 错 + 前端 9 PASS，合并提交 `208e478` 快进 master。主树另一会话平台账号/VPN 未提交改动完整保留（25 修改 + 9 untracked），schema.sql/platform_api.go 重叠留其自行 reconcile。未 push。
 
 ## 协作约定
 

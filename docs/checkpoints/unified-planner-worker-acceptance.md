@@ -1,7 +1,7 @@
 # 统一解题（planner_worker）验收 checkpoint
 
 > 状态：U1–U7 核心落地 + U8 确定性验收绿 + 真实容器批次（容器隔离/协作平台层/builtin guest/双 slot/双厂商）PASS + 真实 VM fixture 三场景 PASS；浏览器/付费批次待授权。
-> 分支 `feat/isolated-planner-worker`（基线 master `6837b83`），合并收尾中。
+> 分支 `feat/isolated-planner-worker`（基线 master `6837b83`）已合并 master `208e478`（隔离树合并解 3 文档冲突，全量回归绿；未 push）。
 > 计划书：[2026-11-23-1010-feat-isolated-planner-worker-plan.md](../plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md)。
 
 ## 实施落点（U1–U7）
