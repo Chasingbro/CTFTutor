@@ -65,8 +65,9 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
     - C3 断流/取消/无 usage/上游失败保留预留，加 ReleaseStaleReserved 宽限回收（不立即释放防超发）。
     - C4 complete_intent operation_id 幂等 + summary 落库。
     - 回归测试 PASS，db+server 全量绿。
-  - ⏳ **C1 未修（隔离阻断项）**：guest 主路径（cmd/ctftutor-worker + worker.RelayProvider/CollabClient）仍走 HTTP 直连，未接 KTD6 stdio 管道——需 worker transport 抽象（HTTP/stdio 双实现）+ executor builtin runtime 启动二进制并转发帧。
-  - ⏳ 待办：builtin Run 启动路径、serve.go 真实入口三门禁、VM 网络移除 3425、Dockerfile/manifest。
+  - ✅ **C1 已修**（4bdeda7）：guest 隔离路径不再走 HTTP——worker.StdioRelayProvider/StdioCollabClient 经 StdioWorker 帧管道；Supervisor 传输无关（TransportFor/ProviderFor 按 slot 工厂）；cmd/ctftutor-worker stdio 模式（CTF_WORKER_TRANSPORT=stdio）握手后经 stdin/stdout 运行，guest 不持 URL/平台 token/key。修 forwarder hello_ack 回显 frame.ID bug。端到端测试 PASS（guest claim+模型 Complete 经帧管道，无 HTTP）。
+  - **GPT 4 项 critical 全部处理**（C1/C2/C3/C4）。
+  - ⏳ 待办（真实容器集成）：builtin Run 启动路径（executor 在容器/VM 内启动二进制并接 WorkerForwarder）、serve.go 真实入口三门禁、VM 网络移除 3425、Dockerfile/manifest。
   - 真实容器/VM/付费模型验收属授权批次，未跑（GPT 审查亦 not_run）。
 - **子 agent 通道**：U2/U4/U5 基础层派发成功；U3/U6 构建派发 ECONNRESET 主会话接手；**隔离验收交 GPT 验证官**（已出 FAIL verdict + 4 critical，如实记录）。
 - 测试 PG：ctftutor-planner-worker-pg（trust，Docker 重启后端口 18971）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
