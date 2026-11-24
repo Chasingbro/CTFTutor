@@ -66,8 +66,11 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
     - C4 complete_intent operation_id 幂等 + summary 落库。
     - 回归测试 PASS，db+server 全量绿。
   - ✅ **C1 已修**（4bdeda7）：guest 隔离路径不再走 HTTP——worker.StdioRelayProvider/StdioCollabClient 经 StdioWorker 帧管道；Supervisor 传输无关（TransportFor/ProviderFor 按 slot 工厂）；cmd/ctftutor-worker stdio 模式（CTF_WORKER_TRANSPORT=stdio）握手后经 stdin/stdout 运行，guest 不持 URL/平台 token/key。修 forwarder hello_ack 回显 frame.ID bug。端到端测试 PASS（guest claim+模型 Complete 经帧管道，无 HTTP）。
-  - **GPT 4 项 critical 全部处理**（C1/C2/C3/C4）。
-  - ⏳ 待办（真实容器集成）：builtin Run 启动路径（executor 在容器/VM 内启动二进制并接 WorkerForwarder）、serve.go 真实入口三门禁、VM 网络移除 3425、Dockerfile/manifest。
+  - **GPT 4 项 critical 代码层处理 + 深层缺口修复**（f72e158）：C2 WorkerFence 补 expiry；C3 Complete 无 usage 保留预留不零结算；C4 CompleteWork 行锁先于幂等查询（并发重放串行化，8 协程测试 PASS）。db+server 全量绿。
+  - ⏳ **GPT 复核仍 FAIL 的残留（真实容器集成层）**：
+    - C1：stdio 适配成立，但 executor 生产启动路径（container_worker.go Run）仍选 Node wrapper，未消费 WorkerBinary/WorkerEnv、未注入 CTF_WORKER_TRANSPORT=stdio、未接 WorkerForwarder.Serve。需 builtin Run 启动固定二进制 + stdio 转发接线。guest Bash 工具的 HTTP 出站能力需隔离层网络强制（真实验收）。
+    - C3：ReleaseStaleReserved 无生产周期调用点；宽限按年龄需区分在途/终态（U7 回收接线）。
+  - ⏳ 待办：builtin Run 启动路径、serve.go 三门禁、VM 移除 3425、Dockerfile/manifest、生产预算回收接线。
   - 真实容器/VM/付费模型验收属授权批次，未跑（GPT 审查亦 not_run）。
 - **子 agent 通道**：U2/U4/U5 基础层派发成功；U3/U6 构建派发 ECONNRESET 主会话接手；**隔离验收交 GPT 验证官**（已出 FAIL verdict + 4 critical，如实记录）。
 - 测试 PG：ctftutor-planner-worker-pg（trust，Docker 重启后端口 18971）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
