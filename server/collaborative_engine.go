@@ -167,9 +167,9 @@ func (e *Engine) planningLeaseLoop(ctx context.Context, taskID string, ref *coll
 			log.Printf("[collab] 运行 %d 续租规划租约失败: %v", ref.SessionID, err)
 		case !ok:
 			log.Printf("[collab] 运行 %d 规划租约已失效(被接管或过期)，停止规划", ref.SessionID)
-			// 交回入口让 admission 重选后能重新拉起规划；旧 planner goroutine 随
-			// cancelPlanning 中止本轮，不会与新租约并发写图。
-			e.started.Delete(taskID)
+			// 交回入口让 admission 重选后能重新拉起规划。退役须在 collabMu 屏障内 cancel
+			// runtime + 删 started，使新 Run 新建 runtime（不复用 canceled ctx），与 Stop 一致。
+			e.retireCollaborativeRuntime(taskID, ref.SessionID, ref.Epoch)
 			return
 		default:
 			// 只在持有租约时回收：同一运行同时只有一个 planner 在释放预留。

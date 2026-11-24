@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -240,12 +241,17 @@ func (s *Server) buildExecutorRunStart(dev *db.AgentConnector, run *db.ExecutorR
 	// 协作运行（planner_worker）的 guest 只拿 aud 分离的 MCP/模型能力：旧会话 agent
 	// token 不自动获得协作工具，设备长期 token 也不进 guest（KTD6）。
 	var (
-		mcp    *executor.RunMCPCapability
-		model  *executor.RunModelCapability
-		prompt = buildCLIDispatchPrompt(task, card, cps)
+		mcp         *executor.RunMCPCapability
+		model       *executor.RunModelCapability
+		prompt      = buildCLIDispatchPrompt(task, card, cps)
+		workerLimit int
 	)
-	if cr, cerr := s.m.pg.CollaborativeRunBySession(run.SessionID); cerr == nil && cr != nil &&
-		cr.Strategy == db.StrategyPlannerWorker {
+	cr, cerr := s.m.pg.CollaborativeRunBySession(run.SessionID)
+	if cerr != nil && !errors.Is(cerr, sql.ErrNoRows) {
+		// DB 错误不当普通运行（fail-closed），避免协作运行静默退回宿主 token 分支。
+		return nil, cerr
+	}
+	if cerr == nil && cr != nil && cr.Strategy == db.StrategyPlannerWorker {
 		mcp, err = s.issueCollabMCPCapability(run, deadline, 0)
 		if err != nil {
 			return nil, err
@@ -255,6 +261,12 @@ func (s *Server) buildExecutorRunStart(dev *db.AgentConnector, run *db.ExecutorR
 			return nil, err
 		}
 		prompt = buildCollaborativeDispatchPrompt(task, card)
+		// guest 槽位受运行声明的 worker_limit 约束（从持久化运行读，非重试请求值）；
+		// 缺失/非法 fail-closed，不退 manifest 全槽。
+		workerLimit = cr.WorkerLimit
+		if workerLimit <= 0 {
+			return nil, errors.New("协作运行 worker_limit 缺失或非法")
+		}
 	} else {
 		token, terr := s.issueIsolatedAgentToken(run, deadline)
 		if terr != nil {
@@ -286,6 +298,7 @@ func (s *Server) buildExecutorRunStart(dev *db.AgentConnector, run *db.ExecutorR
 		Deadline:     deadline,
 		MCP:          mcp,
 		Model:        model,
+		WorkerLimit:  workerLimit,
 	}, nil
 }
 
@@ -556,6 +569,17 @@ func (s *Server) ahExecutorRunStop(w http.ResponseWriter, r *http.Request) {
 	s.markExecutorEnvironmentStopping(dev, run)
 	_, _ = s.m.pg.AckExecutorRunStop(dev.ID, run.SessionID, run.Epoch, "stopped", reason)
 	_, _ = s.m.pg.MarkExecutorRunStart(run.SessionID, run.Epoch, "stopped", reason)
+	// 协作运行 executor 自发退出/失败：同样停 planner + 收敛 assignment/intent 终态。
+	if cr, cerr := s.m.pg.CollaborativeRunBySession(run.SessionID); cerr == nil && cr.Strategy == db.StrategyPlannerWorker {
+		if run.TaskID != nil {
+			s.engine.StopCollaborativePlanner(strconv.FormatInt(*run.TaskID, 10), run.SessionID, run.Epoch)
+		}
+		if _, serr := s.m.pg.StopCollaborativeRun(run.SessionID, run.Epoch); serr != nil {
+			log.Printf("[collab] 运行 %d executor 退出收敛失败: %v", run.SessionID, serr)
+		}
+	} else if cerr != nil {
+		log.Printf("[collab] 运行 %d 协作判定查询失败: %v", run.SessionID, cerr)
+	}
 	s.revokeAgentToken(run.SessionID)
 	releaseConnectorRunStream(run.SessionID, run.Epoch)
 	status := finalStatus

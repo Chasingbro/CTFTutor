@@ -118,6 +118,15 @@ func builtinStdioPairs(session, epoch int64, slots int) [len(builtinWorkerStdioE
 	}
 }
 
+// effectiveBuiltinSlots 取 manifest 槽位与运行 worker_limit 的较小值：worker_limit>0
+// 时 guest 并发不得超运行声明（容器/VM 两路径共用，服务端 claim 另校验）。
+func effectiveBuiltinSlots(manifestSlots, workerLimit int) int {
+	if workerLimit > 0 && workerLimit < manifestSlots {
+		return workerLimit
+	}
+	return manifestSlots
+}
+
 // BuiltinContainerRuntime 是容器后端的 builtin_worker 运行时。它只消费
 // ContainerWorker 已建的 builtin 路径：固定二进制、stdio env 与 Ready 钩子。
 type BuiltinContainerRuntime struct {
@@ -197,7 +206,7 @@ func (r *BuiltinContainerRuntime) workerConfig(p RunStartPayload, ready func() e
 		ModelToken: p.Model.Token,
 		SessionID:  p.SessionID,
 		Epoch:      p.Epoch,
-		Slots:      r.manifest.Slots,
+		Slots:      effectiveBuiltinSlots(r.manifest.Slots, p.WorkerLimit),
 	}
 	if err := env.Validate(); err != nil {
 		return empty, Resources{}, err
@@ -276,13 +285,14 @@ func (v *VMRuntime) runBuiltinWorkerSession(prepCtx, ctx context.Context, p RunS
 	if err != nil {
 		return WorkerResult{ExitCode: -1}, err
 	}
-	command := vmBuiltinWorkerCommand(v.builtin.binary, p.SessionID, p.Epoch, v.builtin.slots)
+	slots := effectiveBuiltinSlots(v.builtin.slots, p.WorkerLimit)
+	command := vmBuiltinWorkerCommand(v.builtin.binary, p.SessionID, p.Epoch, slots)
 	forwarder := &WorkerForwarder{
 		Relay: relay,
 		Identity: WorkerIdentity{
 			SessionID:   p.SessionID,
 			Epoch:       p.Epoch,
-			Slots:       v.builtin.slots,
+			Slots:       slots,
 			RuntimeKind: KindBuiltinWorker,
 		},
 		Deadline: p.Deadline,

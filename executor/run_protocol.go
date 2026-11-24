@@ -154,6 +154,9 @@ type RunStartPayload struct {
 	Deadline        time.Time         `json:"deadline"`
 	MCP             *RunMCPCapability `json:"mcp,omitempty"`
 	Model           *RunModelCapability `json:"model,omitempty"`
+	// WorkerLimit 是协作运行声明的 guest 并发槽上限（0=非协作/不约束）。builtin guest
+	// 槽位取 min(manifest.Slots, WorkerLimit)；服务端 claim 另按此校验 slot 范围。
+	WorkerLimit int `json:"worker_limit,omitempty"`
 }
 
 func (p *RunStartPayload) Validate() error {

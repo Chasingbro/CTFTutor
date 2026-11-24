@@ -35,7 +35,7 @@ func setupClaimFixture(t *testing.T) (*DB, int64, int64, int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.CreateCollaborativeRun(CollaborativeRun{SessionID: sessID, Strategy: StrategyPlannerWorker, WorkerLimit: 2}); err != nil {
+	if err := d.CreateCollaborativeRun(CollaborativeRun{SessionID: sessID, Strategy: StrategyPlannerWorker, WorkerLimit: 3}); err != nil {
 		t.Fatal(err)
 	}
 	es := d.Exploration(task.ExplorationID)

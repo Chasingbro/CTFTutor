@@ -25,6 +25,43 @@ var ErrNoWork = errors.New("no open intent available")
 // ErrOperationConflict 表示同 operation_id 异正文（幂等冲突）。
 var ErrOperationConflict = errors.New("operation_id conflict")
 
+// ErrWorkerSlotInvalid 表示领取槽位超出运行声明的 worker_limit 并发上限。
+var ErrWorkerSlotInvalid = errors.New("worker slot out of run worker_limit")
+
+// ErrWorkerSlotBusy 表示该槽位已有活跃领取（同槽不得同时持多个活跃 assignment）。
+var ErrWorkerSlotBusy = errors.New("worker slot already has an active assignment")
+
+// ErrRunStopping 表示运行已请求停止，禁止新领取（停止屏障）。
+var ErrRunStopping = errors.New("run stop requested, claim rejected")
+
+// guardClaimSlot 在领取事务内（已持 session 行锁）建立停止屏障与同槽防御：
+//   - 运行已请求停止（executor_run_starts stopping/stopped）→ 拒绝新领取，防 guest 收到
+//     停止前再领 open 意图、或并发 claim 在收敛后重新产生 running assignment；
+//   - 同 session/epoch/slot 已有活跃 assignment → 拒绝（一槽一活跃领取，兑现并发上限）。
+//
+// 查询错误（非无行）fail-closed 返回错误，不当作可领取。
+func guardClaimSlot(tx *sql.Tx, sessionID, epoch int64, slot int) error {
+	var runStatus string
+	err := tx.QueryRow(`SELECT status FROM executor_run_starts WHERE session_id=$1 AND epoch=$2`, sessionID, epoch).Scan(&runStatus)
+	if err == nil {
+		if runStatus == "stopping" || runStatus == "stopped" {
+			return ErrRunStopping
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var active int
+	if err := tx.QueryRow(`SELECT count(*) FROM worker_assignments
+		WHERE session_id=$1 AND epoch=$2 AND worker_slot=$3 AND state IN ('running','stopping')`,
+		sessionID, epoch, slot).Scan(&active); err != nil {
+		return err
+	}
+	if active > 0 {
+		return ErrWorkerSlotBusy
+	}
+	return nil
+}
+
 // WorkerAssignment 镜像 worker_assignments 表。
 type WorkerAssignment struct {
 	ID         int64     `json:"id"`
@@ -90,14 +127,20 @@ func (d *DB) ClaimWork(req ClaimWorkRequest) (*WorkerAssignment, error) {
 
 	// 协作运行必须存在（否则不是统一解题运行）。
 	var strategy string
-	if err := tx.QueryRow(`SELECT strategy FROM collaborative_runs WHERE session_id=$1`, req.SessionID).Scan(&strategy); err != nil {
+	var workerLimit int
+	if err := tx.QueryRow(`SELECT strategy, worker_limit FROM collaborative_runs WHERE session_id=$1`, req.SessionID).Scan(&strategy, &workerLimit); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrRunStopped
 		}
 		return nil, err
 	}
+	// worker_limit 服务端双保险：slot 须落在运行声明的并发上限内（guest 限槽之外的防御）。
+	if workerLimit > 0 && (req.WorkerSlot < 0 || req.WorkerSlot >= workerLimit) {
+		return nil, ErrWorkerSlotInvalid
+	}
 
-	// operation_id 幂等：同 ID 同正文返回原结果，异正文冲突。
+	// operation_id 幂等：同 ID 同正文返回原结果，异正文冲突。须先于停止/同槽 guard，
+	// 否则成功领取后的同 operation_id 重放会被自身活跃 assignment 误拒。
 	reqSHA := claimRequestSHA(req)
 	if req.OperationID != "" {
 		var prevSHA string
@@ -118,6 +161,9 @@ func (d *DB) ClaimWork(req ClaimWorkRequest) (*WorkerAssignment, error) {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
+	}
+	if err := guardClaimSlot(tx, req.SessionID, req.Epoch, req.WorkerSlot); err != nil {
+		return nil, err
 	}
 
 	// 意图行锁 + 跨题守卫 + 状态校验。
@@ -205,11 +251,15 @@ func (d *DB) ClaimAnyWork(req ClaimWorkRequest) (*WorkerAssignment, error) {
 		return nil, err
 	}
 	var strategy string
-	if err := tx.QueryRow(`SELECT strategy FROM collaborative_runs WHERE session_id=$1`, req.SessionID).Scan(&strategy); err != nil {
+	var workerLimit int
+	if err := tx.QueryRow(`SELECT strategy, worker_limit FROM collaborative_runs WHERE session_id=$1`, req.SessionID).Scan(&strategy, &workerLimit); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrRunStopped
 		}
 		return nil, err
+	}
+	if workerLimit > 0 && (req.WorkerSlot < 0 || req.WorkerSlot >= workerLimit) {
+		return nil, ErrWorkerSlotInvalid
 	}
 
 	reqSHA := claimRequestSHA(req)
@@ -232,6 +282,9 @@ func (d *DB) ClaimAnyWork(req ClaimWorkRequest) (*WorkerAssignment, error) {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
+	}
+	if err := guardClaimSlot(tx, req.SessionID, req.Epoch, req.WorkerSlot); err != nil {
+		return nil, err
 	}
 
 	// 选一个 open 意图（跳过已被其他事务锁定的）。
@@ -524,4 +577,51 @@ func (d *DB) RecoverDeadEpoch(sessionID, epoch int64) (int64, error) {
 		reopened += n
 	}
 	return reopened, tx.Commit()
+}
+
+// StopCollaborativeRun 是取消/运行停止的终态收敛（区别于 RecoverDeadEpoch 的重启重领）：
+// 活跃 assignment（running/stopping）→stopped，对应 running intent→stopped（**不重开**），
+// 保留已完成的 done/blocked/exhausted。事务内先锁 assignment 再锁 intent，与 CompleteWork
+// 同锁序形成明确胜负：完成先提交则保留结果，取消先提交则迟到完成不改终态。
+func (d *DB) StopCollaborativeRun(sessionID, epoch int64) (int64, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// session 行锁与 claim 串行化：claim 持 session 锁建 running assignment，本收敛持同锁
+	// 后置 stopped。无论谁先提交，收敛后不得残留 running（claim 先提交则被收敛，收敛先提交
+	// 则 claim guard 读 stopping 拒领）。
+	if _, err := tx.Exec(`SELECT id FROM agent_sessions WHERE id=$1 FOR UPDATE`, sessionID); err != nil {
+		return 0, err
+	}
+	rows, err := tx.Query(`UPDATE worker_assignments SET state='stopped'
+		WHERE session_id=$1 AND epoch=$2 AND state IN ('running','stopping') RETURNING intent_id`, sessionID, epoch)
+	if err != nil {
+		return 0, err
+	}
+	var intents []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		intents = append(intents, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	var stopped int64
+	for _, id := range intents {
+		res, err := tx.Exec(`UPDATE exploration_nodes SET state='stopped', completed_at=now(), content_version=content_version+1
+			WHERE id=$1 AND kind='intent' AND state='running'`, id)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		stopped += n
+	}
+	return stopped, tx.Commit()
 }

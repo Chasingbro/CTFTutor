@@ -267,6 +267,18 @@ func (s *Server) requestExecutorRunStop(sess db.AgentSession, finalStatus, reaso
 	if err != nil {
 		return db.ExecutorRunStop{}, false, err
 	}
+	// 协作运行（按被取消 session 持久化 strategy 判定）：停止请求持久化即停 planner +
+	// 收敛 assignment/intent 终态，不等 settled。身份 fencing 防迟到旧 session 停新 session。
+	if run, rerr := s.m.pg.CollaborativeRunBySession(sess.ID); rerr == nil && run.Strategy == db.StrategyPlannerWorker {
+		if sess.TaskID != nil {
+			s.engine.StopCollaborativePlanner(strconv.FormatInt(*sess.TaskID, 10), sess.ID, sess.LeaseEpoch)
+		}
+		if _, cerr := s.m.pg.StopCollaborativeRun(sess.ID, sess.LeaseEpoch); cerr != nil {
+			log.Printf("[collab] 运行 %d 取消收敛失败: %v", sess.ID, cerr)
+		}
+	} else if rerr != nil {
+		log.Printf("[agenthub] 运行 %d 协作判定查询失败: %v", sess.ID, rerr)
+	}
 	s.revokeAgentToken(sess.ID)
 	owner := db.ExecutorExecutionOwner(connectorID)
 	state := "stopping"

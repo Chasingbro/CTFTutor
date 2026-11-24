@@ -133,3 +133,18 @@ func (d *DB) RenewPlanningLease(sessionID int64, owner string, epoch int64, ttl 
 	n, err := res.RowsAffected()
 	return n > 0, err
 }
+
+// ReleasePlanningLease 显式释放规划租约（取消/停止 planner 时），owner+epoch fencing
+// 幂等：仅当前持有者能释放，清空 owner/epoch/expiry 使同题重派可立即重新 acquire，
+// 不必等 TTL 过期。旧 holder 迟到释放不影响新 holder（owner/epoch 不匹配）。
+func (d *DB) ReleasePlanningLease(sessionID int64, owner string, epoch int64) (bool, error) {
+	res, err := d.Exec(`UPDATE collaborative_runs
+		SET planning_owner='', planning_epoch=0, planning_expiry=NULL
+		WHERE session_id=$1 AND planning_owner=$2 AND planning_epoch=$3`,
+		sessionID, owner, epoch)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}

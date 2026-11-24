@@ -225,3 +225,15 @@ func TestBuiltinContainerRuntimeCleanEvidence(t *testing.T) {
 		t.Fatal("cleanup evidence leaked across run identities")
 	}
 }
+
+// guest 槽位取 min(manifest.Slots, worker_limit)：worker_limit>0 时不得超运行声明。
+func TestEffectiveBuiltinSlots(t *testing.T) {
+	cases := []struct{ manifest, limit, want int }{
+		{2, 1, 1}, {2, 0, 2}, {2, 3, 2}, {1, 1, 1}, {4, 2, 2},
+	}
+	for _, c := range cases {
+		if got := effectiveBuiltinSlots(c.manifest, c.limit); got != c.want {
+			t.Fatalf("effectiveBuiltinSlots(%d,%d)=%d want %d", c.manifest, c.limit, got, c.want)
+		}
+	}
+}

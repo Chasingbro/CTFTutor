@@ -173,3 +173,64 @@ if t, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok {
 - 取消中间文案实际「停止中」（非判据「取消中/清理中」）。
 
 **新发现（待后续轮，独立于激活/provider 修复）**：① 取消时 planner 租约释放 + 同题重派租约/ref 切换；② 取消/executor 终止后 assignment 终态收敛；③ guest 槽位数须受运行 worker_limit 约束（非仅 manifest slots）。这些属取消/收敛/并发约束链路，早前 E2E 未深覆盖。
+
+---
+
+## 第三轮：取消/收敛/worker_limit（设计待 GPT 审查）
+
+### 根因（已核实）
+- **C 取消不停 planner**：`requestExecutorRunStop`（[server/isolated_run_dispatch.go:254](../../server/isolated_run_dispatch.go)，调用点 agenthub_sessions.go:166 user_canceled / evaluation.go / timeout）只停 executor+会话+环境，**不调引擎停 planner**。plannerLoop 按 **task** 状态判终态（task=created 非终态），session 取消后 planner 继续跑/续租。`planningLeaseLoop` 退出**不显式释放租约**（靠 TTL 30s 过期，[server/collaborative_engine.go:134](../../server/collaborative_engine.go)）。`engine.started` 按 **task** 去重 → 同题重派 `RunCollaborative` LoadOrStore 已 true 仅 Notify，新 session planner 不起（planning_epoch=0）。
+- **D assignment 不收敛**：`RecoverDeadEpoch`（[db/worker_assignments.go:492](../../db/worker_assignments.go)）收敛 assignment→stopped 但**重开 intent→open**（为重启重领），且由 planner 租约循环退出触发。C 不修 planner 不停 → 不触发收敛 → assignment 滞留 running。取消语义应 stop intent 而非重开。
+- **worker_limit 未兑现**：`RunStartPayload` **无 WorkerLimit 字段**（[executor/run_protocol.go](../../executor/run_protocol.go)）；guest slots 取 `manifest.Slots`（[executor/builtin_worker_runtime.go:200](../../executor/builtin_worker_runtime.go) → CTF_WORKER_SLOTS → worker.Supervisor）。运行 worker_limit 未传到 guest。
+
+### 修复设计
+**U1 取消停 planner + 释放租约**：
+- 新增 `Engine.StopCollaborativePlanner(taskID)`：cancel rt.ctx + wg.Wait + `started.Delete(taskID)`，**不设 deleting 标志**（区别于 StopTask 的删除语义），使同题重派可重新 RunCollaborative。
+- 新增 `db.ReleasePlanningLease(sessionID, owner)`：`UPDATE collaborative_runs SET planning_owner='', planning_epoch=0, planning_expiry=NULL WHERE session_id=$1 AND planning_owner=$2`。
+- `requestExecutorRunStop` 对协作运行（plannerWorkerRun!=nil 或 sess 属协作）：停 planner + 释放租约 + U2 收敛。
+
+**U2 取消终态收敛**：
+- 新增 `db.StopCollaborativeRun(sessionID, epoch)`：assignment running/stopping→stopped + 对应 intent→stopped（**不重开**，区别于 RecoverDeadEpoch 的重启重领语义）。
+- 取消路径调用，确保 env closed 同时 assignment/intent 终态一致。
+
+**U3 worker_limit 约束 guest 槽位**：
+- `RunStartPayload` 加 `WorkerLimit int`；派题/executor run start 从 collaborative_runs.worker_limit 填入。
+- builtin runtime guest slots = `min(manifest.Slots, p.WorkerLimit)`（WorkerLimit>0 时）；容器/VM 两路径一致。
+- 备选/补充：服务端 ClaimWork 按 worker_limit 拒绝超额 slot（防御 guest 不守约）。**默认 guest slots 约束 + 服务端校验双保险，留 GPT 拍板**。
+
+### 验收
+- 新回归：取消协作运行 → planner 停（租约释放 planning_owner=''）+ assignment/intent stopped + env closed；同题重派 → 新 session planning_epoch>0 + planner 起；worker_limit=1 → guest 仅 slot 0（DB worker_assignments distinct slot=1）。
+- 浏览器 AE6 C/D 转 PASS；worker_limit 兑现。全量回归绿。
+
+### 开放决策（交 GPT）
+1. StopCollaborativePlanner 与 StopTask 边界（deleting 标志）；取消是否复用现有停止机制。
+2. 取消收敛 intent 应 stopped 还是 open（重派重领）；与 RecoverDeadEpoch 语义区分。
+3. worker_limit 约束放 guest slots / 服务端 claim / 双保险。
+4. 取消触发点（requestExecutorRunStop settled vs 发起即停 planner）。
+
+### GPT 审查纠正（APPROVE_WITH_CHANGES，实施须守）
+- **D 根因纠正**：planner 租约循环 defer 调的是 `BudgetLedger.RecoverDeadEpoch`（仅回收预算，planner_budget.go:165），**非** `CollabService.RecoverDeadEpoch`（assignment 收敛，worker_collaboration.go:71，生产无调用）。修 C 不自动收敛 D；U2 须显式接取消/executor 退出路径。
+- **U1 P1**：① 停止须安全移除旧 runtime（registerTaskRoutines 复用已存在 runtime 不重建 canceled ctx，engine.go:242）；仅 started.Delete 不够。② 停止校验 task+session+epoch+runtime 身份/模式（taskRuntime 无身份字段，需补），防迟到旧 session 取消停掉新 session/误停宿主。③ RunCollaborative 与 Stop 并发须生命周期串行化/停止屏障，wg.Wait 不放阻塞 routine 退出的锁内。④ 共享 deadline coordinator（coordStarted 去重）取消后保留或重建明确。⑤ 不复用 StopTask 全清（暂停/task deadline 等 task 级语义不被会话取消顺手清）。ReleasePlanningLease 匹配 owner+epoch（续租已用），fencing 幂等，旧循环确认退出后再许重激活。
+- **U2 P1**：事务化、仅改匹配 session/epoch 活跃 assignment、保留 done/blocked/exhausted、与 CompleteWork 同 assignment 行锁序（完成先提交保留结果，取消先提交迟到完成不改终态）。stopped intent 不阻新 planner 建新意图；重派须证 planner 产可领取 open intent（非仅 epoch>0）。**须覆盖 executor 自发退出/失败落终态路径**（isolated_run_endpoints.go:550），非仅 requestExecutorRunStop。
+- **U3 P1**：payload 构造点 isolated_run_endpoints.go:265 按 session 从持久化 collaborative_runs 读 limit（非重试请求值），读失败/builtin limit≤0 fail-closed 不退 manifest 全槽。容器 env+VM 命令+VM forwarder identity 三处同有效槽数。**服务端双保险必需**：ClaimWork 与 ClaimAnyWork 都校验 0≤slot<worker_limit + 防同槽多活跃 assignment。distinct slot=1 不足证只起一槽（空闲二槽可能未领），须 guest 启动/hello 槽数证据。
+- **边界**：按**被取消 session 持久化 strategy** 判协作（plannerWorkerRun(taskID) 查的是当前活跃运行非被取消 session），DB 错误不当普通运行。严格限 planner_worker；direct_cli/宿主 StopTask/KTD6/凭据/裁决不变。「禁触引擎本体」收窄为「不改规划/执行/裁决语义，允许本轮明确生命周期修复」。
+- **停止时序（决策 4）**：停止请求成功持久化即停规划+禁新 claim，**不等 settled**；assignment 先 stopping、物理停止确认后 stopped（不以逻辑 stopped 伪装物理清理）；env 须 cleanup 证据才 closed；未启动/确定无进程的 settled 分支可直接收敛。NotifyDone 须在取消屏障下避免唤醒旧 planner/旧 session 通知误唤醒新 runtime（mcp_worker.go:236 仅凭 CompleteWork true，幂等重放也返历史 true）。
+
+### 拍板
+1. 独立 StopCollaborativePlanner，不复用 StopTask；不设 deleting，但须会话身份+并发停止屏障+安全移除 runtime。
+2. 取消 intent=stopped；恢复才 open；新派发由新 planner 建意图。
+3. guest 限槽 + 服务端双保险二者都必须；覆盖两 claim + 容器/VM。
+4. 停止请求持久化即停规划禁新 claim，不等 settled；assignment stopping→stopped 两阶段。
+
+## 第三轮实施状态（2026-11-24，核心已修+生命周期硬化，P1-A 留单独决策轮）
+
+**已落地并验证（全量回归 db/server/executor 绿，-race 并发 PASS）**：
+- **C 取消停 planner+释放租约**：`Engine.StopCollaborativePlanner`（collabMu 身份 fencing、cancel+锁外 wg.Wait、指针比较清理 runtime/started/coordStarted、租约释放入锁原子）；`db.ReleasePlanningLease`（owner+epoch fencing）；requestExecutorRunStop + executor 自发退出两路径接入。
+- **D 终态收敛**：`db.StopCollaborativeRun`（session 行锁与 claim 串行，assignment running/stopping→stopped + running intent→stopped 不重开，保留 done/blocked，锁序同 CompleteWork）。
+- **worker_limit**：ClaimWork/ClaimAnyWork 校验 slot<worker_limit（ErrWorkerSlotInvalid）+ 同槽活跃防御（ErrWorkerSlotBusy）+ 停止屏障（ErrRunStopping，guard 在幂等重放之后）；RunStartPayload.WorkerLimit 从持久化读 fail-closed；effectiveBuiltinSlots=min(manifest.Slots,worker_limit) 容器/VM 三处。
+- **生命周期硬化（GPT P1-B CLOSED）**：collabMu 屏障 + stopping 重试（Run loaded 见 stopping 等待重试不丢启动）；registerTaskRoutines canceled runtime 不复用即新建；retireCollaborativeRuntime 续租失败统一退役；execContextFor parent.Err() 检查（canceled parent 不借活 ctx）；plannerLoop debounce ctx.Done() 退出；Engine.Run 协作分支统一委托 RunCollaborative（消除 goals.go 旁路）；ExplorationStore.guardMu RWMutex（SetPlanningGuard 持写锁排空在途 AddNode）。
+- 幂等回归修复：guardClaimSlot 移到 operation_id 幂等块之后（重放返原结果）。
+
+**已知限制 P1-A（GPT 第七审 REJECT，留单独架构决策轮）**：旧 planner 已入 add_intent 工具、在取得 AddNode 读锁前挂起，恢复后仍读新 Run 替换的共享 Store guard 写图（guardMu 只封闭已持读锁的在途事务，封闭不了读锁前 TOCTOU；add_intent 忽略 ctx）。根治需写入绑定发起 planner 的**不可变运行身份**：每协作 planner 用私有 immutable-guard Store handle，或工具上下文传 session/epoch 到 AddNode 事务级 fencing。属 Store/工具层重构，罕见竞态，单独决策。
+
+**测试**：server/collaborative_cancel_test.go（停止释放租约+重派+身份 fencing、收敛不重开、worker_limit 双 claim、同槽 busy、停止屏障、4 goroutine×25 轮真并发 Run/Stop -race）；executor TestEffectiveBuiltinSlots。心跳测试单独 PASS（并发负载下时序 flaky，非回归）。

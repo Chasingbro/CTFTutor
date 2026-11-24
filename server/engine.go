@@ -114,6 +114,12 @@ type Engine struct {
 	runtimeMu sync.Mutex
 	runtimes  map[string]*taskRuntime
 
+	// collabMu 串行化协作 planner 的启动/停止生命周期：started 标记、runtime 注册与
+	// 协作身份发布须原子可见，Stop 的身份校验与 started/runtime 清理须在同一屏障内，
+	// 封闭「Run 已置 started 未发布 runtime → Stop 见 nil 漏停」与双 Stop 误清新运行窗口。
+	// wg.Wait 不在本锁内（routine 退出可能需要 runtimeMu）。
+	collabMu sync.Mutex
+
 	// per-task execution context: each planner.Plan / worker.Execute runs under it,
 	// so pausing can CANCEL an in-flight run (not just skip the next one). Recreated
 	// on resume since cancelling is one-shot. Every cancellation carries a named
@@ -172,6 +178,13 @@ type taskRuntime struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+	// collabSession/collabEpoch 记录本 runtime 当前承载的协作运行身份（0=非协作）。
+	// StopCollaborativePlanner 据此 fencing：迟到的旧 session 取消不得停掉新 session。
+	collabSession int64
+	collabEpoch   int64
+	// stopping 标记本 runtime 正在停止（cancel 已发、wg.Wait 进行中）。RunCollaborative
+	// 的 loaded 分支见此标志须等停止完成再重试，不得仅 Notify 返回成功（否则启动请求丢失）。
+	stopping bool
 }
 
 type workExecution struct {
@@ -240,7 +253,10 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 	e.runtimeMu.Lock()
 	defer e.runtimeMu.Unlock()
 	rt := e.runtimes[taskID]
-	if rt == nil {
+	// 已取消的 runtime 不得复用：Stop cancel 后、清理前，或续租失败删 started 后，新 Run
+	// 若复用旧 canceled ctx 会启动即退出（丢失启动）。遇取消即新建，旧 runtime 由其 Stop
+	// 指针比较独立清理，不影响新 runtime。
+	if rt == nil || rt.ctx.Err() != nil {
 		ctx, cancel := context.WithCancel(parent)
 		rt = &taskRuntime{ctx: ctx, cancel: cancel}
 		e.runtimes[taskID] = rt
@@ -339,6 +355,13 @@ func (e *Engine) Resume(t *Task) {
 func (e *Engine) execContextFor(parent context.Context, taskID string) context.Context {
 	e.execMu.Lock()
 	defer e.execMu.Unlock()
+	// parent 已取消（旧 planner 退役/停止后残留轮次）不得借用任务级缓存的活 context
+	// （可能属于新 runtime），否则旧 planner 借新 execCtx 继续 Plan。返回随 parent 取消的 ctx。
+	if parent.Err() != nil {
+		c, cancel := context.WithCancelCause(parent)
+		cancel(context.Canceled)
+		return c
+	}
 	if e.IsPaused(taskID) {
 		// never hand out a live context while paused (guards the claim→Execute race)
 		c, cancel := context.WithCancelCause(parent)
@@ -768,15 +791,16 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // the host worker pool is zero — intents are claimed by the isolated guest (KTD3).
 func (e *Engine) Run(ctx context.Context, t *Task) {
 	ref := e.collaborativeRun(t)
-	if ref != nil && (e.m == nil || e.m.pg == nil) {
-		// 没有库就持不了规划租约；协作运行绝不退回宿主 worker 池。
-		log.Printf("[collab] task %s 缺少数据库连接，不启动规划", t.ID)
+	if ref != nil {
+		// 协作运行统一走 RunCollaborative 生命周期屏障（collabMu 身份发布/stopping 重试/
+		// coordinator 入屏障），消除旁路：goals.go/restore 等经 Run 的协作入口与派题入口
+		// 遵守同一屏障，Stop/retire 的身份 fencing 才能匹配。
+		if err := e.RunCollaborative(ctx, t, ref); err != nil {
+			log.Printf("[collab] task %s 协作启动失败: %v", t.ID, err)
+		}
 		return
 	}
-	workers := 0
-	if ref == nil {
-		workers = e.m.Workers()
-	}
+	workers := e.m.Workers()
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
@@ -787,24 +811,13 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		t.Notify() // already running — just nudge a planning round
 		return
 	}
-	goroutines := 1 + workers
-	if ref != nil {
-		goroutines = 2 // lease heartbeat + planner
-	}
-	rt := e.registerTaskRoutines(ctx, t.ID, goroutines)
+	rt := e.registerTaskRoutines(ctx, t.ID, 1+workers)
 	e.deleteMu.RUnlock()
 	e.touch(t.ID)
-	if ref != nil {
-		if e.collabPrepare != nil {
-			e.collabPrepare(t)
-		}
-		e.startCollaborativePlanner(rt, t, ref)
-	} else {
-		runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
-		for i := 0; i < workers; i++ {
-			name := fmt.Sprintf("work#%d", i+1)
-			runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
-		}
+	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
+	for i := 0; i < workers; i++ {
+		name := fmt.Sprintf("work#%d", i+1)
+		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
 	}
 	e.startDeadlineCoordinator(ctx, t) // 任务级超时定时器(仅 timeout>0;去重)
 	// 仅在「完全没有活动意图(open+running)」时才 kick 首轮规划。带种子意图的任务:种子已
@@ -828,28 +841,113 @@ func (e *Engine) RunCollaborative(ctx context.Context, t *Task, ref *collabRunRe
 	if e.m == nil || e.m.pg == nil {
 		return errors.New("collaborative run requires database")
 	}
-	e.deleteMu.RLock()
-	if e.IsDeleting(t.ID) {
+	for {
+		e.collabMu.Lock()
+		e.deleteMu.RLock()
+		if e.IsDeleting(t.ID) {
+			e.deleteMu.RUnlock()
+			e.collabMu.Unlock()
+			return errors.New("task is being deleted")
+		}
+		if _, loaded := e.started.LoadOrStore(t.ID, true); loaded {
+			e.runtimeMu.Lock()
+			rt := e.runtimes[t.ID]
+			stopping := rt != nil && rt.stopping
+			e.runtimeMu.Unlock()
+			e.deleteMu.RUnlock()
+			e.collabMu.Unlock()
+			if stopping {
+				// 旧 runtime 正在停止（Stop 已 cancel、wg.Wait 中）：不能仅 Notify 返回成功
+				// （Stop 随后清 started 会丢失本次启动）。等停止完成后重试。
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(10 * time.Millisecond):
+				}
+				continue
+			}
+			t.Notify()
+			return nil
+		}
+		rt := e.registerTaskRoutines(ctx, t.ID, 2) // lease heartbeat + planner
+		e.runtimeMu.Lock()
+		rt.collabSession = ref.SessionID
+		rt.collabEpoch = ref.Epoch
+		rt.stopping = false
+		e.runtimeMu.Unlock()
 		e.deleteMu.RUnlock()
-		return errors.New("task is being deleted")
-	}
-	if _, loaded := e.started.LoadOrStore(t.ID, true); loaded {
-		e.deleteMu.RUnlock()
-		t.Notify()
+		e.touch(t.ID)
+		if e.collabPrepare != nil {
+			e.collabPrepare(t)
+		}
+		e.startCollaborativePlanner(rt, t, ref)
+		// coordinator 注册（可能 registerTaskRoutines）须在 collabMu 屏障内，否则 Stop
+		// 清除旧 runtime 后原 Run 才注册 coordinator 会凭空产生无协作身份的新 runtime。
+		e.startDeadlineCoordinator(ctx, t)
+		e.collabMu.Unlock()
+		if has, _ := t.Store.HasActiveIntent(); !has {
+			t.Notify()
+		}
 		return nil
 	}
-	rt := e.registerTaskRoutines(ctx, t.ID, 2) // lease heartbeat + planner
-	e.deleteMu.RUnlock()
-	e.touch(t.ID)
-	if e.collabPrepare != nil {
-		e.collabPrepare(t)
+}
+
+// StopCollaborativePlanner 停止协作 planner-only 引擎（会话取消/运行停止）。与 StopTask
+// 区别：不设删除标志、不清 task 级状态（暂停/deadline 等保留），仅停协作 planner。
+// 身份 fencing：runtime 承载的 session/epoch 须匹配，迟到的旧 session 取消不得停掉新
+// session 或宿主 runtime。wg.Wait 在 runtimeMu 外（不阻塞 routine 退出）；旧循环确认退出
+// 后移除 runtime + started 并释放规划租约，使同题重派可立即重新 RunCollaborative。
+func (e *Engine) StopCollaborativePlanner(taskID string, sessionID, epoch int64) {
+	e.collabMu.Lock()
+	e.runtimeMu.Lock()
+	rt := e.runtimes[taskID]
+	if rt == nil || rt.collabSession != sessionID || rt.collabEpoch != epoch {
+		e.runtimeMu.Unlock()
+		e.collabMu.Unlock()
+		return
 	}
-	e.startCollaborativePlanner(rt, t, ref)
-	e.startDeadlineCoordinator(ctx, t)
-	if has, _ := t.Store.HasActiveIntent(); !has {
-		t.Notify()
+	rt.stopping = true // RunCollaborative loaded 分支见此须等停止完成重试，不丢启动
+	rt.cancel()
+	e.runtimeMu.Unlock()
+	e.collabMu.Unlock()
+	rt.wg.Wait() // 锁外等待，不阻塞 routine 退出
+	// 清理须再持 collabMu 并指针比较：双 Stop 或停止后重派时，runtime 已换则不得误删
+	// 新运行的 started/coordStarted，也不得释放新租约。租约释放与清理同在 collabMu 内
+	// 原子完成（仅本次确认停止的旧 runtime 才释放），封闭「迟到旧 Stop 释放同 session
+	// 重启后新租约」窗口——Run 重派须待本锁释放后才能 acquire。
+	e.collabMu.Lock()
+	e.runtimeMu.Lock()
+	if e.runtimes[taskID] == rt {
+		delete(e.runtimes, taskID)
+		e.started.Delete(taskID)
+		e.coordStarted.Delete(taskID)
+		if e.m != nil && e.m.pg != nil {
+			if _, err := e.m.pg.ReleasePlanningLease(sessionID, e.planningOwner, epoch); err != nil {
+				log.Printf("[collab] 运行 %d 释放规划租约失败: %v", sessionID, err)
+			}
+		}
 	}
-	return nil
+	e.runtimeMu.Unlock()
+	e.collabMu.Unlock()
+}
+
+// retireCollaborativeRuntime 由续租失败的 heartbeat goroutine 调用（自身属于 rt.wg，
+// 不能 Wait 自己）：在 collabMu 屏障内 cancel runtime + 指针匹配移除 + 删 started，使新
+// Run 新建 runtime 而非复用 canceled ctx。其余 goroutine 随 ctx 取消自然退出。身份 fencing
+// 防迟到退役误清新 session。不释放租约（租约已被接管/过期，新 holder 持有）。
+func (e *Engine) retireCollaborativeRuntime(taskID string, sessionID, epoch int64) {
+	e.collabMu.Lock()
+	e.runtimeMu.Lock()
+	rt := e.runtimes[taskID]
+	if rt != nil && rt.collabSession == sessionID && rt.collabEpoch == epoch {
+		rt.stopping = true
+		rt.cancel()
+		delete(e.runtimes, taskID)
+		e.started.Delete(taskID)
+		e.coordStarted.Delete(taskID)
+	}
+	e.runtimeMu.Unlock()
+	e.collabMu.Unlock()
 }
 
 // plannerHeartbeatInterval 解析任务的 planner 心跳间隔。db.CreateTask 已归一
@@ -888,10 +986,16 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	drain:
 		for {
 			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return // 退役/停止：debounce 期间 ctx 取消即退出，不借新 runtime 继续 Plan
 			case <-t.notify:
 			case <-timer.C:
 				break drain
 			}
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		planner, _ := e.snapshotFor(t)
 		if planner == nil {

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -175,10 +176,19 @@ type ExplorationStore struct {
 	// planningGuard 是协作规划写入的事务级租约守卫（U7/KTD2）：每次写节点同事务
 	// 校验规划租约仍持有；nil=无守卫（普通模式）。
 	planningGuard func(tx *sql.Tx) error
+	// guardMu 使守卫替换与在途写入串行：写节点持 RLock，SetPlanningGuard 持 Lock
+	// 等待在途旧写入排空后才替换。封闭「旧 planner 已入工具 → 新 Run 替换 guard →
+	// 旧写入读新 guard 写图」交错（旧写入用旧 guard 完成或被其租约 fencing 拒绝）。
+	guardMu sync.RWMutex
 }
 
-// SetPlanningGuard 设置规划写入事务级守卫（协作 planner 用）。
-func (s *ExplorationStore) SetPlanningGuard(g func(tx *sql.Tx) error) { s.planningGuard = g }
+// SetPlanningGuard 设置规划写入事务级守卫（协作 planner 用）。持写锁等待在途写入排空，
+// 确保护卫替换不与旧轮次写入并发。
+func (s *ExplorationStore) SetPlanningGuard(g func(tx *sql.Tx) error) {
+	s.guardMu.Lock()
+	defer s.guardMu.Unlock()
+	s.planningGuard = g
+}
 
 // CreateExploration creates a new exploration root and returns its id.
 func (d *DB) CreateExploration(description, goal string) (int64, error) {
@@ -201,6 +211,8 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 
 // AddNode writes a typed reasoning node with optional anchors to asset ids.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	s.guardMu.RLock()
+	defer s.guardMu.RUnlock()
 	raw, _ := json.Marshal(payload)
 	tx, err := s.db.Begin()
 	if err != nil {
