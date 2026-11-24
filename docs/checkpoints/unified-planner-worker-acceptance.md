@@ -1,7 +1,7 @@
 # 统一解题（planner_worker）验收 checkpoint
 
-> 状态：U1–U7 核心落地 + U8 确定性验收绿 + 真实容器批次（容器隔离/协作平台层/builtin guest 闭环）PASS；双 slot/双厂商/VM/浏览器待授权批次。
-> 分支 `feat/isolated-planner-worker`（基线 master `6837b83`），未合并/未 push。
+> 状态：U1–U7 核心落地 + U8 确定性验收绿 + 真实容器批次（容器隔离/协作平台层/builtin guest/双 slot/双厂商）PASS + 真实 VM fixture 三场景 PASS；浏览器/付费批次待授权。
+> 分支 `feat/isolated-planner-worker`（基线 master `6837b83`），合并收尾中。
 > 计划书：[2026-11-23-1010-feat-isolated-planner-worker-plan.md](../plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md)。
 
 ## 实施落点（U1–U7）
@@ -20,7 +20,7 @@
 
 - 全量回归绿（新库 `ctftutor_u8_reg2_test`，trust 仅回环）：db 91.9s / server 348.8s / executor 19.7s / agent / probe / score / coach / report 均 ok，无 FAIL。
 - 关键用例：AE1 领取单赢家并发、operation 幂等/异正文冲突、代次 fencing、跨题拒绝、取消竞态、跨运行回收；flag finding 真探针；预算两 slot 抢最后额度/断流保留/宽限回收/coach 排除；planner-only 零宿主 worker；KTD8 协作 planner 宿主-free；stdio 帧管道端到端（guest claim+模型 Complete 无 HTTP）。
-- verify 静态门禁：`node scripts/verify-collaborative-worker.mjs` → **14 PASS / 0 FAIL**（协作 API/builtin runtime/guest db-free/镜像固定二进制/KTD8/KTD6 控制车道/C3 回收/E2E 门禁）。
+- verify 静态门禁：`node scripts/verify-collaborative-worker.mjs` → **15 PASS / 0 FAIL**（协作 API/builtin runtime/guest db-free/镜像固定二进制/KTD8/KTD6 控制车道/C3 回收/E2E 门禁）。
 - 前端：tsc --noEmit 0 错；改动文件 biome 0 错；solve-run-state node:test 9 PASS。
 - 文档门禁：`node scripts/check-docs.mjs` errors=0；doc-keeper lint 0/0。
 
@@ -35,10 +35,20 @@
 - **协作平台层生命周期**（`CTF_COLLAB_LOOP_E2E=1`）：correct/wrong/cancel 派题→run-state 投影→取消→清理，3 PASS。
 - **真实 builtin_worker guest 容器闭环**（`CTF_COLLAB_BUILTIN_E2E=1`，镜像 `ctftutor-worker:u8`）：平台派题 planner_worker→签发 aud 分离 MCP/模型能力→builtin runtime 起真容器（固定二进制 stdio 模式）→guest 经真 `/mcp/worker` 领取意图（assignment 落库）→调模型中继（fake provider）→complete→`container=absent network=absent`，**PASS**，握手 ready=true，无容器/网络残留。guest 无 HTTP 出站（KTD6 stdio 管道）。idle guest 由 ctx 超时收尾（exit=137，预期）。
 
+## 双 slot / 双厂商批次（2026-11-24 用户授权，已跑）
+
+- **双 slot 同环境并发**（`CTF_COLLAB_DUALSLOT_E2E=1`，AE1）：单容器两 worker 各领一意图，intentA/intentB 各单赢家（assignment=1），`distinctSlots=2`，能力令牌绑定运行、slot 由 guest 帧经 `X-CTF-Worker-Slot` 推导，**PASS**。
+- **双厂商独立 profile**（`CTF_COLLAB_DUALVENDOR_E2E=1`，AE2）：中继按 worker 快照 profile B 路由、planner profile A 独立，profile 配置摘要轮换检查生效，原始 key 不入 guest，**PASS**。
+- 多 slot 修复落点：`executor/worker_transport.go`（forwarder 注入帧 slot ctx + 中继发 `X-CTF-Worker-Slot`）、`server/mcp_worker.go`/`worker_model_relay.go`（读 header 覆盖 cap.Slot）。
+
+## 真实 VM 复验（2026-11-24 用户授权，已跑）
+
+- **VM fixture 三场景**（`CTF_VM_LOOP_E2E=1`，独立库 `ctftutor_u8_vm_test`，policy `u10-local-fixture-40g`，基础盘 `E:/linux-worker-sealed.vhdx`）：correct=done / wrong=failed / cancel=canceled，各环境 closed、`vm_state=absent workspace_state=removed`，**3 PASS**（correct 438.79s / wrong 429.77s / cancel 422.31s，总 1290.88s）。cancel 由运行中 worker waiting 事件触发平台取消，exit=-1 canceled=true（预期）。
+- **排障根因**：首轮 prepare 6.35s 快速失败 `get-vhdx-digest.ps1`，因 `defaultHyperVScriptDir()` 返回相对路径 `deploy/executor/vm/scripts`，`go test ./server/` 从 `server/` 解析到不存在目录。设 `CTF_EXECUTOR_VM_SCRIPTS=<绝对脚本目录>` 后 prepare 成功；基础盘 digest 实测 `sha256:8229327a…` 与 policy 一致。每场景重算 15.7GB digest（I/O 密集，~2–5min）。
+- VM builtin（镜像内 worker）仍需基础盘装 worker 二进制（待办）；本轮为 fixture worker 复验 host pin/seed/差分盘/无 3425 出口。
+
 ## 待授权批次（not_run）
 
-- 双 slot 同环境并发（AE1 两 worker 领两意图单环境）与双厂商真实模型 probe 裁决（AE2/AE5）。
-- 真实 VM 同版本复验（host pin/seed/差分盘/无 3425）。
 - 双厂商付费批次（厂商/profile/次数/时限/费用范围另授）。
 - 独立浏览器统一派题/查看/取消/清理。
 - 执行器重启孤儿容器/VM 按 label 对账；pids-limit 实测调参；VM 基础盘装 worker 二进制。

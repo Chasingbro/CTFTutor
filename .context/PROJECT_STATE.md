@@ -10,7 +10,7 @@
 
 - [009](../plans/README.md)：已合并。
 - 隔离执行：[证据](../docs/checkpoints/isolated-execution-backends.md)；U10/U11/U12 四格真实客户端、U13 live 浏览器派题/取消通过；IPv6 spoof `not_run` 已接受，无测试资源残留。
-- 统一解题 planner_worker：U1–U7 落地、U8 确定性验收绿（未合并）；真实批次待授权。[checkpoint](../docs/checkpoints/unified-planner-worker-acceptance.md)。
+- 统一解题 planner_worker：U1–U8 落地、验收绿；容器/双 slot/双厂商/VM 批次 PASS，合并 master 收尾；浏览器/付费待授权。[checkpoint](../docs/checkpoints/unified-planner-worker-acceptance.md)。
 
 - 精简与收口：**done**（`63c5b76` 合并）。计划书 [docs/plans/2026-11-18-lean-and-doc-consolidation.md](../docs/plans/2026-11-18-lean-and-doc-consolidation.md)；CHANGELOG 有释放量明细。
 - 去上游自建镜像：**accepted（2026-11-19 用户确认）**，P0–P3 已合并并推送；`ctftutor:local` 已重建为 `f8ff2e8a32aa`（7.42GB，源码快照 `57d891f`，不含后续 solve-run）。镜像压缩包及验收库导出已本机保存并校验；Windows 检出行尾由 `.gitattributes` 固定。证据见 [计划书](../docs/plans/2026-11-16-de-upstream-self-hosted-image.md)。
@@ -24,8 +24,8 @@
 ## 阻塞与下一步
 
 - 去上游：镜像与验收库已备份，两个验收容器已移除；保留 `ctftutor_pgdata`、共享 `data/`/`skills/` 和开发库 `ctftutor-postgres`。本地配置如用旧 `ARTEX_*` 需改为 `CTF_*`（无兼容）；新功能镜像发布另行验证，不把旧快照宣称为最新 master。
-- 用户已将「CTF 平台网关 VPN 连接层」方向交并行会话（另树、方案先行），主树与其以分支隔离，互不触碰对方文件。
-- `data/archives/pg-backup-2026-11-12-pre-cleanup.sql.gz` 保留至约 **2026-12-18** 后删（无自动机制，靠本行提醒）。
+- 用户已将「CTF 平台网关 VPN 连接层」方向交并行会话（另树、方案先行），主树与其分支隔离互不触碰。
+- `data/archives/pg-backup-2026-11-12-pre-cleanup.sql.gz` 约 **2026-12-18** 后删（靠本行提醒）。
 - 11-16 编排任务 **accepted**，复盘门禁关闭；本次[原文更正](../feedback/2026-11-16-agent-orchestration.md#本次原文回填与更正2026-11-19)是新计划依据：输入/会话映射与校验、CLI 生命周期、人工派题与无人值守评测；范围已确认，[新计划](../docs/plans/2026-11-19-solve-run-dual-mode.md)已实施并获验收；后续真实平台或付费运行仍须逐次授权。Q3 账号通知保留，平台适配层问卷待填。
 - 学习待办：按[建题与收验步骤](../docs/playbooks/operations.md#建题输入与会话显示分别检查)核对，理解[派发/MCP/历史区别](../docs/playbooks/concepts.md#本地智能体派发mcp-与会话历史)。凭据轮换未授权未执行；`.qoder/`、`secrets/` 不提交。
 

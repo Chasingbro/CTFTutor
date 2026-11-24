@@ -31,7 +31,7 @@
 | [checkpoints/runner-release-acceptance.md](checkpoints/runner-release-acceptance.md) | 验收证据 | runner 发布 U1–U6：构建清单 99 项、全量回归、隔离网络/配置、Linux 进程树、假 CLI 三题与浏览器、独立恢复库回滚、V6 真机记录 |
 | [checkpoints/windows-agent-connector.md](checkpoints/windows-agent-connector.md) | 验收证据 | Windows 连接器 U1–U8 证据骨架：已回填项、待回填的 V5/V6/V7、安全边界与未证项 |
 | [checkpoints/isolated-execution-backends.md](checkpoints/isolated-execution-backends.md) | 验收证据 | 隔离执行后端：容器正向+负向实机证据、VM 实机 blocked 原因、未证项与安全边界（分支未合并） |
-| [checkpoints/unified-planner-worker-acceptance.md](checkpoints/unified-planner-worker-acceptance.md) | 验收证据 | 统一解题 planner_worker：U1–U7 落点、确定性验收绿、GPT 隔离 4 critical 闭合、verify 14 PASS、待授权真实批次（分支未合并） |
+| [checkpoints/unified-planner-worker-acceptance.md](checkpoints/unified-planner-worker-acceptance.md) | 验收证据 | 统一解题 planner_worker：U1–U7 落点、确定性验收绿、GPT 隔离 4 critical 闭合、verify 15 PASS、真实容器/双 slot/双厂商批次 PASS |
 
 ## playbooks/
 
