@@ -43,6 +43,12 @@ func (s *Server) workerModelRelay(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "模型能力令牌无效或已失效")
 		return
 	}
+	// 多 slot 运行：executor 按 guest 帧注入 slot（能力令牌绑定运行，slot 由帧推导）。
+	if raw := r.Header.Get("X-CTF-Worker-Slot"); raw != "" {
+		if slot, perr := strconv.Atoi(raw); perr == nil && slot >= 0 {
+			cap.Slot = slot
+		}
+	}
 	req, err := executor.DecodeModelRequest(http.MaxBytesReader(w, r.Body, executor.MaxModelCallBytes))
 	if err != nil {
 		writeErr(w, 400, "模型请求协议错误")

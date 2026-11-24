@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,12 @@ func (s *Server) workerMCP(w http.ResponseWriter, r *http.Request) {
 		// audience 不符/无效/过期统一 404，不暴露令牌是否存在。
 		writeErr(w, 404, "协作能力令牌无效或已失效")
 		return
+	}
+	// 多 slot 运行：executor 按 guest 帧注入 slot（能力令牌绑定运行，slot 由帧推导）。
+	if raw := r.Header.Get("X-CTF-Worker-Slot"); raw != "" {
+		if slot, perr := strconv.Atoi(raw); perr == nil && slot >= 0 {
+			cap.Slot = slot
+		}
 	}
 	var req struct {
 		JSONRPC string          `json:"jsonrpc"`

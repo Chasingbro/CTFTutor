@@ -658,6 +658,9 @@ func (r *PlatformRelay) MCP(ctx context.Context, method string, params json.RawM
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.mcpToken)
 	req.Header.Set("X-CTF-Run-Epoch", fmt.Sprintf("%d", r.epoch))
+	if slot := WorkerSlotFromContext(ctx); slot >= 0 {
+		req.Header.Set("X-CTF-Worker-Slot", fmt.Sprintf("%d", slot))
+	}
 	res, err := r.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: MCP transport failed", ErrWorkerRelayRejected)
@@ -695,6 +698,9 @@ func (r *PlatformRelay) postModel(ctx context.Context, target WorkerModelTarget,
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+r.modelToken)
+	if slot := WorkerSlotFromContext(ctx); slot >= 0 {
+		httpReq.Header.Set("X-CTF-Worker-Slot", fmt.Sprintf("%d", slot))
+	}
 	res, err := r.http.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("%w: model transport failed", ErrWorkerRelayRejected)
@@ -969,7 +975,22 @@ func (f *WorkerForwarder) verifyHello(hello WorkerHello, tools []string) error {
 	return nil
 }
 
+// workerSlotKey 是 forwarder 向中继传递 guest 帧 slot 的 ctx 键（多 slot 运行：
+// 能力令牌绑定运行，slot 由帧推导，平台据此区分 worker）。
+type workerSlotKeyType struct{}
+
+var workerSlotKey = workerSlotKeyType{}
+
+// WorkerSlotFromContext 取 forwarder 注入的 guest slot（无则 -1）。
+func WorkerSlotFromContext(ctx context.Context) int {
+	if v, ok := ctx.Value(workerSlotKey).(int); ok {
+		return v
+	}
+	return -1
+}
+
 func (f *WorkerForwarder) forwardMCP(ctx context.Context, writer *workerFrameWriter, id int64, slot int, call WorkerMCPCall) {
+	ctx = context.WithValue(ctx, workerSlotKey, slot)
 	if call.Method != "tools/call" {
 		f.writeError(writer, WorkerFrame{Type: WorkerFrameMCP, CallID: "", Slot: slot}, id, WorkerErrorRejected, "MCP method rejected")
 		return
@@ -1012,7 +1033,7 @@ func (f *WorkerForwarder) forwardRenew(ctx context.Context, writer *workerFrameW
 }
 
 func (f *WorkerForwarder) forwardModel(ctx context.Context, writer *workerFrameWriter, registry *workerCallRegistry, slot int, callID string, call WorkerModelCall) {
-	callCtx, cancel := context.WithCancel(ctx)
+	callCtx, cancel := context.WithCancel(context.WithValue(ctx, workerSlotKey, slot))
 	defer cancel()
 	if err := registry.open(callID, slot, cancel); err != nil {
 		f.writeModelError(writer, callID, ModelErrorProtocol, "call rejected")
