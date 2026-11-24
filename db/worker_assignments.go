@@ -386,6 +386,20 @@ func (d *DB) CompleteWork(sessionID, epoch, intentID int64, slot int, generation
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// 先锁领取行（即使已 stopped 也锁）串行化并发完成/重放，使幂等判断原子。
+	var st string
+	var valid bool
+	err = tx.QueryRow(`SELECT a.state, (a.expiry > now() AND s.status IN ('open','awaiting_reply') AND s.lease_epoch=$2)
+		FROM worker_assignments a JOIN agent_sessions s ON s.id=a.session_id
+		WHERE a.session_id=$1 AND a.epoch=$2 AND a.intent_id=$3 AND a.worker_slot=$4 AND a.generation=$5
+		FOR UPDATE OF a`, sessionID, epoch, intentID, slot, generation).Scan(&st, &valid)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+
 	reqSHA := sha256.Sum256([]byte(fmt.Sprintf("%d|%d|%d|%s|%s", intentID, generation, slot, finalState, summary)))
 	shaHex := hex.EncodeToString(reqSHA[:])
 	if operationID != "" {
@@ -410,18 +424,7 @@ func (d *DB) CompleteWork(sessionID, epoch, intentID int64, slot int, generation
 	}
 
 	// 领取必须仍是该代次 running 且未过期，session 活跃。
-	var st string
-	err = tx.QueryRow(`SELECT a.state FROM worker_assignments a JOIN agent_sessions s ON s.id=a.session_id
-		WHERE a.session_id=$1 AND a.epoch=$2 AND a.intent_id=$3 AND a.worker_slot=$4 AND a.generation=$5
-		  AND a.state='running' AND a.expiry > now() AND s.status IN ('open','awaiting_reply') FOR UPDATE`,
-		sessionID, epoch, intentID, slot, generation).Scan(&st)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		return false, err
-	}
-	if st != "running" {
+	if st != "running" || !valid {
 		return false, nil
 	}
 	res, err := tx.Exec(`UPDATE exploration_nodes SET state=$1, content_version=content_version+1, completed_at=now(),

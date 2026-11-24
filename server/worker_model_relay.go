@@ -121,10 +121,13 @@ func (s *Server) relayComplete(r *http.Request, cap WorkerCapability, req execut
 		// 上游失败：保留预留交宽限回收，不立即释放。
 		return executor.CompleteResponseDTO{}, errUpstream
 	}
-	_, _ = ledger.Settle(ref, db.ModelCallUsage{
-		InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens),
-		CacheReadTokens: int64(usage.CacheReadTokens), CacheWriteTokens: int64(usage.CacheWriteTokens),
-	}, stopReason)
+	// 仅可信 usage 结算；无 usage 保留预留交宽限回收，不零结算。
+	if usage.InputTokens > 0 || usage.OutputTokens > 0 {
+		_, _ = ledger.Settle(ref, db.ModelCallUsage{
+			InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens),
+			CacheReadTokens: int64(usage.CacheReadTokens), CacheWriteTokens: int64(usage.CacheWriteTokens),
+		}, stopReason)
+	}
 	return completeResponseToDTO(req.CallID, msg, stopReason, usage), nil
 }
 

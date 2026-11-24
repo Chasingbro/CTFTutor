@@ -70,10 +70,13 @@ func (p *budgetProvider) Complete(ctx context.Context, req llm.CompletionRequest
 		// 上游失败：保留预留交宽限回收（可能已计费），不立即释放。
 		return llm.Message{}, "", llm.Usage{}, callErr
 	}
-	_, _ = p.ledger.Settle(ref, db.ModelCallUsage{
-		InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens),
-		CacheReadTokens: int64(usage.CacheReadTokens), CacheWriteTokens: int64(usage.CacheWriteTokens),
-	}, stop)
+	// 仅在可信 usage 到达时结算；无 usage 保留预留交宽限回收，不零结算解除预留。
+	if usage.InputTokens > 0 || usage.OutputTokens > 0 {
+		_, _ = p.ledger.Settle(ref, db.ModelCallUsage{
+			InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens),
+			CacheReadTokens: int64(usage.CacheReadTokens), CacheWriteTokens: int64(usage.CacheWriteTokens),
+		}, stop)
+	}
 	return msg, stop, usage, nil
 }
 

@@ -259,6 +259,35 @@ func TestCompleteWorkIdempotencyAndSummary(t *testing.T) {
 	}
 }
 
+// Critical 4：并发同 operation_id 同正文完成全部返回 true（行锁串行化幂等），无冲突。
+func TestCompleteWorkConcurrentReplay(t *testing.T) {
+	d, sessID, _, intentID := setupClaimFixture(t)
+	if _, err := d.ClaimWork(ClaimWorkRequest{SessionID: sessID, Epoch: 1, IntentID: intentID, WorkerSlot: 0}); err != nil {
+		t.Fatal(err)
+	}
+	const n = 8
+	results := make([]bool, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ok, err := d.CompleteWork(sessID, 1, intentID, 0, 1, "done", "concurrent-op", "same summary")
+			results[i], errs[i] = ok, err
+		}(i)
+	}
+	wg.Wait()
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("goroutine %d error: %v", i, errs[i])
+		}
+		if !results[i] {
+			t.Fatalf("goroutine %d must return completed=true via idempotency, got false", i)
+		}
+	}
+}
+
 // expIDOf 取会话对应任务的 exploration_id（测试助手）。
 func (d *DB) expIDOf(t *testing.T, sessID int64) int64 {
 	t.Helper()
