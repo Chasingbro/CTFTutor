@@ -17,7 +17,7 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 |---|---|---|---|
 | W1 | U1 统一准入 + 角色快照 + schema/DTO/capability 冻结 | done | 独占 |
 | W2 | U2 fencing 意图/证据服务 | done | 独占 |
-| W3 | U3 协作 MCP（done）∥ U4 模型中继/预算（planned） | active | 唯一并行对（文件不相交） |
+| W3 | U3 协作 MCP（done）∥ U4 模型中继/预算（done） | done | 唯一并行对（文件不相交） |
 | W4 | U5 独立 worker 运行时 | planned | 独占 |
 | W5 | U6 executor + 双后端环境 | planned | 独占 |
 | W6 | U7 planner 协调 + 统一 UI + 评测接线 | planned | 独占 |
@@ -43,12 +43,14 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 - **W2/U2 done**：fencing DB 层（领取行锁/代次/operation 幂等/控制停止/跨运行回收）+ CollabService 服务面 + RecordFact/RecordFinding（flag 真探针）/RecordAssets + GetWorkContext/ListAssets/GetFinding allowlist 投影。RecordFact 行锁加固。提交 b6fbae3/c0e661c/f7f406a/8021abd。
 - **W3/U3 done**：executor.CollabTools 九工具单一 registry + /mcp/worker 端点（aud=mcp_worker 鉴权，与旧 agent/模型/设备 token 隔离）+ 九 handler 薄封装 CollabService + CollabMCP executor 中继 + planner_worker capability 装配。旧七工具对协作 capability 不可见。提交 8cf183a + 装配。全量 db+server 回归绿。
 - **子 agent 通道**：U2 派发成功；U3 派发 ECONNRESET，主会话接手实现（如实记录）。
-- **W3/U4 进行中**：
-  - ✅ 版本化模型 DTO（严格解码拒 URL/key/headers/profile 覆盖、seq 单调、帧上限）+ BudgetLedger（Reserve/Settle/Release/死 epoch 回收、call_id 幂等）——子 agent 实现，14 测试 PASS（e1dbb2b）。
-  - ✅ /worker/model 中继 Complete 路径：aud=worker_model 鉴权 + U2 领取 fencing + profile 轮换摘要检查 + 逐 attempt 预算 + collabProviderForProfile（三层重试负值关闭）+ 真实 adapter 调 fake provider 回传 DTO 不执行工具 + 结算。测试 PASS，全量回归绿。
-  - ⏳ 待办：Stream（SSE）路径、planner 预算 decorator 接入 task_llmRuntime（coach/kb-extract 不计入）、AE2 双角色/去重/取消竞态测试。
+- **W3/U4 done**：
+  - 版本化模型 DTO（严格解码拒 URL/key/headers/profile 覆盖、seq 单调、帧上限）+ BudgetLedger（Reserve/Settle/Release/死 epoch 回收、call_id 幂等）——子 agent，14 测试（e1dbb2b）。
+  - /worker/model 中继 Complete + Stream（SSE）路径：aud=worker_model 鉴权 + U2 领取 fencing + profile 轮换摘要检查 + 逐 attempt 预算 + collabProviderForProfile（三层重试负值关闭）+ 真实 adapter 调 fake provider 回传 DTO 不执行工具 + 结算/取消上游。
+  - planner 预算 decorator（WrapPlannerBudget）：goals/critic/压缩计入本轮账（role=planner/slot=-1），coach/kb-extract 不包装不计入；预算耗尽拒绝。
+  - 测试 PASS（Complete/Stream/轮换/代次/decorator 记账/耗尽/coach 排除），全量 db+server+executor 回归绿。
+  - 注：decorator 接入 planner-only 引擎属 U7；真实双厂商互通属 U8 授权批次。
 - **子 agent 通道**：U2/U4 基础层派发成功；U3 派发 ECONNRESET 主会话接手（如实记录）。
-- 测试 PG：ctftutor-planner-worker-pg @ 127.0.0.1:31470（trust）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
+- 测试 PG：ctftutor-planner-worker-pg（trust，Docker 重启后端口 18971）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
 
 ## 授权边界
 
