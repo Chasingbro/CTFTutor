@@ -35,6 +35,9 @@ data/archives/
 /.archify/
 /screenshots/
 
+# 评测数据集（体积大，本机留存，不入库）
+/.eval/
+
 # docs
 # 白名单模式：默认忽略 docs/ 全部内容，只放行登记过的结构化文档
 # （清单见 docs/index.md 与 AGENTS.md 的「文档地图」）。作者原稿保持本机留存，不入库。

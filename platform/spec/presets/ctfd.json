@@ -21,6 +21,9 @@
     "list_challenges": {
       "method": "GET",
       "url": "{{base_url}}/api/v1/challenges",
+      "headers": {
+        "Content-Type": "application/json"
+      },
       "query": {
         "page": "{{page}}",
         "limit": "{{limit}}",
@@ -43,6 +46,9 @@
     "challenge_detail": {
       "method": "GET",
       "url": "{{base_url}}/api/v1/challenges/{{challenge_id}}",
+      "headers": {
+        "Content-Type": "application/json"
+      },
       "envelope": {
         "ok_path": "$.success",
         "data_path": "$.data"
