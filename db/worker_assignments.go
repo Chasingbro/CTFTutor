@@ -451,6 +451,42 @@ func (d *DB) CompleteWork(sessionID, epoch, intentID int64, slot int, generation
 	return true, tx.Commit()
 }
 
+// SteerNote 把 planner 的转向提示写成锚定意图的 fact（guest 经 work context 读取，
+// 在下一工具边界注入）。不改变意图状态。
+func (d *DB) SteerNote(sessionID, epoch, intentID int64, msg string) (int64, error) {
+	var expID int64
+	if err := d.QueryRow(`SELECT exploration_id FROM exploration_nodes WHERE id=$1 AND kind='intent'`, intentID).Scan(&expID); err != nil {
+		return 0, err
+	}
+	payload, _ := json.Marshal(map[string]any{"summary": msg, "steer": true})
+	var factID int64
+	err := d.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+		VALUES ($1,'fact',$2,0,'confirmed','planner') RETURNING id`, expID, string(payload)).Scan(&factID)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := d.Exec(`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
+		VALUES ($1,$2,'yields',$3) ON CONFLICT DO NOTHING`, expID, intentID, factID); err != nil {
+		return 0, err
+	}
+	return factID, nil
+}
+
+// ActiveAssignmentForIntent 返回本题该意图当前 running 且未过期的领取（远程 kill/steer
+// 定位 slot/generation 用）；无活跃领取返回 sql.ErrNoRows。
+func (d *DB) ActiveAssignmentForIntent(sessionID, epoch, intentID int64) (*WorkerAssignment, error) {
+	var a WorkerAssignment
+	err := d.QueryRow(`SELECT id, session_id, epoch, intent_id, worker_slot, generation, state, expiry, control_seq, control_ack
+		FROM worker_assignments
+		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND state='running' AND expiry > now()
+		ORDER BY generation DESC LIMIT 1`, sessionID, epoch, intentID).
+		Scan(&a.ID, &a.SessionID, &a.Epoch, &a.IntentID, &a.WorkerSlot, &a.Generation, &a.State, &a.Expiry, &a.ControlSeq, &a.ControlAck)
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
 // RecoverDeadEpoch 跨运行回收：关闭死代次遗留领取并把其 running 意图置回 open，
 // 使新运行能正常领取（不走 ResetRunningIntents、不放宽 CAS）。
 func (d *DB) RecoverDeadEpoch(sessionID, epoch int64) (int64, error) {
