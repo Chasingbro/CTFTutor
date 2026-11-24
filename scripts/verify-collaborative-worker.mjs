@@ -67,6 +67,8 @@ need('grace + orphan recovery', ledger.includes('ReleaseStaleReserved') && ledge
 // 8. opt-in E2E 门禁存在。
 const e2e = read('server/collaborative_loop_e2e_test.go');
 need('collaborative E2E opt-in gate', e2e.includes('CTF_COLLAB_LOOP_E2E'));
+const builtinE2e = read('server/collaborative_builtin_e2e_test.go');
+need('builtin guest real-container E2E gate', builtinE2e.includes('CTF_COLLAB_BUILTIN_E2E'));
 
 let pass = 0;
 let fail = 0;

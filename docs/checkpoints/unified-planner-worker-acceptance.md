@@ -1,6 +1,6 @@
 # 统一解题（planner_worker）验收 checkpoint
 
-> 状态：U1–U7 核心落地 + U8 确定性验收绿；真实容器/VM/双厂商/浏览器验收待授权批次。
+> 状态：U1–U7 核心落地 + U8 确定性验收绿 + 真实容器批次（容器隔离/协作平台层/builtin guest 闭环）PASS；双 slot/双厂商/VM/浏览器待授权批次。
 > 分支 `feat/isolated-planner-worker`（基线 master `6837b83`），未合并/未 push。
 > 计划书：[2026-11-23-1010-feat-isolated-planner-worker-plan.md](../plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md)。
 
@@ -29,9 +29,15 @@
 - 4 项 critical 已闭合：C1 guest stdio 管道（生产容器启动路径 + 无 HTTP 出站）；C2 领取 expiry fencing（含 WorkerFence 只读路径）；C3 断流保留预留 + 宽限/孤儿回收 + 预算错误不误重试；C4 complete operation_id 幂等（行锁先于幂等查询，并发重放串行化）。
 - guest 二进制依赖图仅 executor+worker，无 db/server/agent。
 
+## 真实容器批次（2026-11-24 用户授权，已跑）
+
+- **容器隔离后端**（`CTF_CONTAINER_LOOP_E2E=1`，独立库）：correct=done / wrong=failed / cancel=canceled，各环境 closed、`container=absent network=absent`，3 PASS。
+- **协作平台层生命周期**（`CTF_COLLAB_LOOP_E2E=1`）：correct/wrong/cancel 派题→run-state 投影→取消→清理，3 PASS。
+- **真实 builtin_worker guest 容器闭环**（`CTF_COLLAB_BUILTIN_E2E=1`，镜像 `ctftutor-worker:u8`）：平台派题 planner_worker→签发 aud 分离 MCP/模型能力→builtin runtime 起真容器（固定二进制 stdio 模式）→guest 经真 `/mcp/worker` 领取意图（assignment 落库）→调模型中继（fake provider）→complete→`container=absent network=absent`，**PASS**，握手 ready=true，无容器/网络残留。guest 无 HTTP 出站（KTD6 stdio 管道）。idle guest 由 ctx 超时收尾（exit=137，预期）。
+
 ## 待授权批次（not_run）
 
-- 真实容器 guest 闭环（AE1–AE3/AE5 双 slot/双厂商/probe 裁决）：`CTF_COLLAB_LOOP_E2E=1` + builtin runtime + 真实模型。
+- 双 slot 同环境并发（AE1 两 worker 领两意图单环境）与双厂商真实模型 probe 裁决（AE2/AE5）。
 - 真实 VM 同版本复验（host pin/seed/差分盘/无 3425）。
 - 双厂商付费批次（厂商/profile/次数/时限/费用范围另授）。
 - 独立浏览器统一派题/查看/取消/清理。
