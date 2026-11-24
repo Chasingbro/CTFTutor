@@ -19,7 +19,7 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 | W2 | U2 fencing 意图/证据服务 | done | 独占 |
 | W3 | U3 协作 MCP（done）∥ U4 模型中继/预算（done） | done | 唯一并行对（文件不相交） |
 | W4 | U5 独立 worker 运行时（核心 done） | done | 独占 |
-| W5 | U6 executor + 双后端环境（传输层 done） | active | 独占 |
+| W5 | U6 executor + 双后端环境（核心 done） | done | 独占 |
 | W6 | U7 planner 协调 + 统一 UI + 评测接线 | planned | 独占 |
 | W7 | U8 独立验收 + 文档 | planned | 独占 + 只读 reviewer |
 
@@ -68,8 +68,9 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
   - ✅ **C1 已修**（4bdeda7）：guest 隔离路径不再走 HTTP——worker.StdioRelayProvider/StdioCollabClient 经 StdioWorker 帧管道；Supervisor 传输无关（TransportFor/ProviderFor 按 slot 工厂）；cmd/ctftutor-worker stdio 模式（CTF_WORKER_TRANSPORT=stdio）握手后经 stdin/stdout 运行，guest 不持 URL/平台 token/key。修 forwarder hello_ack 回显 frame.ID bug。端到端测试 PASS（guest claim+模型 Complete 经帧管道，无 HTTP）。
   - **GPT 4 项 critical 代码层处理 + 深层缺口修复**（f72e158）：C2 WorkerFence 补 expiry；C3 Complete 无 usage 保留预留不零结算；C4 CompleteWork 行锁先于幂等查询（并发重放串行化，8 协程测试 PASS）。db+server 全量绿。
   - ✅ **C1 生产容器启动路径已建**（b8f82d6，子 agent 实现 + 主控核实/清死代码）：builtin 以固定二进制作 entrypoint（无 node/脚本挂载），只注入 CTF_WORKER_TRANSPORT=stdio + session/epoch/slots（URL/令牌留 executor 侧 PlatformRelay），保留全部硬化，pids-limit 128；Run 接 WorkerForwarder.Serve（OnReady 握手后上报）；builtin 校验拒绝非法二进制/env、禁客户端脚本/网络/model-endpoint、不接 model-forward。离线 argv/env 合同测试 PASS（executor 184 PASS）。
-  - ⏳ 残留：serve.go 三门禁真实入口 + loop ready 门禁接线；VM builtin 路径（移除 3425）；Dockerfile/镜像固定路径验证；C3 生产周期预算回收调用点（U7）；guest Bash HTTP 出站需隔离层网络强制（真实验收）。
-  - 真实容器/VM/付费模型验收属授权批次，未跑（GPT 审查亦 not_run）。
+  - ✅ **serve 入口 + VM 路径 + Dockerfile 已建**（ceea6dc，GLM-5.3-Flash 回退档实现，DeepSeek 断流后）：serve.go -runtime-kind builtin_worker -worker-manifest 三门禁（策略启用→清单装载+策略登记一致→设备凭据），fixture-only 默认守卫不变；builtin_worker_runtime.go（BuiltinWorkerManifest 严格 YAML + Policy.CheckBuiltinManifest + 容器/VM 装配 + Ready 接 loop RunReady + 清理证据熔断）；VM builtin 用 configureNetwork（forwardPort=0 无 3425）+ SSH 长驻 stdio 接 WorkerForwarder + host pin/seed/差分盘，无 fixture seed；Dockerfile 多阶段 golang:1.26 静态编译 cmd/ctftutor-worker → /opt/ctftutor/ctftutor-worker（root 0555）。离线合同测试 211 PASS。
+  - ⏳ 残留（小项/真实验收）：执行器重启按 label 对账孤儿容器/VM；pids-limit 实测调参；VM 基础盘装 worker 二进制；C3 生产周期预算回收调用点（U7）；guest Bash HTTP 出站需隔离层网络强制（真实验收）；docs/architecture 同步。
+  - 真实容器/VM/付费模型/镜像构建验收属授权批次，未跑（GPT 审查亦 not_run）。
 - **子 agent 通道**：U2/U4/U5 基础层派发成功；U3/U6 构建派发 ECONNRESET 主会话接手；**隔离验收交 GPT 验证官**（已出 FAIL verdict + 4 critical，如实记录）。
 - 测试 PG：ctftutor-planner-worker-pg（trust，Docker 重启后端口 18971）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
 
