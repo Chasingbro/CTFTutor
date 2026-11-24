@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -52,18 +53,16 @@ const (
 	modelEndpointEnv = "CTF_MODEL_ENDPOINT"
 	noProxyEnv       = "NO_PROXY"
 	noProxyLoopback  = ",127.0.0.1,localhost"
-)
 
-// builtinWorkerEnvNames 是固定 worker 二进制的握手 env 名（与 cmd/ctftutor-worker
-// 读取的变量一一对应）；顺序固定，容器与 VM 两条路径产出同一份。
-var builtinWorkerEnvNames = [...]string{
-	"CTF_WORKER_BASE_URL",
-	"CTF_WORKER_MCP_TOKEN",
-	"CTF_WORKER_MODEL_TOKEN",
-	"CTF_WORKER_SESSION_ID",
-	"CTF_WORKER_EPOCH",
-	"CTF_WORKER_SLOTS",
-}
+	// builtinWorkerStdioTransport 是隔离生产传输模式：guest 只经 stdin/stdout 帧管道
+	// 通信，不读平台基址或能力令牌（cmd/ctftutor-worker 按此值切到 stdio supervisor）。
+	builtinWorkerStdioTransport = "stdio"
+
+	// workerPidsLimit 是 fixture/客户端容器的既有上限。builtin 容器里还要跑 supervisor、
+	// 各 slot 与 shell 子进程，64 对 2 slots 偏紧；按策略上限放宽到 128，其余硬化不变。
+	workerPidsLimit        = 64
+	builtinWorkerPidsLimit = 128
+)
 
 // BuiltinWorkerEnv 是一次 builtin_worker 运行的握手 env：基址来自部署配置，两个
 // 令牌是本次运行按 audience 分离的能力，slot/session/epoch 由启动授权回显。
@@ -76,8 +75,6 @@ type BuiltinWorkerEnv struct {
 	Epoch      int64
 	Slots      int
 }
-
-type BuiltinWorkerEnvPairs [len(builtinWorkerEnvNames)][2]string
 
 func (e BuiltinWorkerEnv) Validate() error {
 	if !validBuiltinBaseURL(e.BaseURL) {
@@ -97,17 +94,32 @@ func (e BuiltinWorkerEnv) Validate() error {
 	return nil
 }
 
-// pairs 返回固定顺序的 env 名值对；值已通过 Validate，可直接作为 docker --env 或
-// VM 固定命令的一部分（不含空白、引号或 shell 元字符）。
-func (e BuiltinWorkerEnv) pairs() BuiltinWorkerEnvPairs {
-	return BuiltinWorkerEnvPairs{
-		{builtinWorkerEnvNames[0], e.BaseURL},
-		{builtinWorkerEnvNames[1], e.MCPToken},
-		{builtinWorkerEnvNames[2], e.ModelToken},
-		{builtinWorkerEnvNames[3], strconv.FormatInt(e.SessionID, 10)},
-		{builtinWorkerEnvNames[4], strconv.FormatInt(e.Epoch, 10)},
-		{builtinWorkerEnvNames[5], strconv.Itoa(e.Slots)},
+// builtinWorkerStdioEnvNames 是容器路径唯一注入 guest 的 env 名：传输模式与本次运行
+// 身份回显。基址与两个 audience 令牌留在 executor 侧 PlatformRelay（KTD6）。
+var builtinWorkerStdioEnvNames = [...]string{
+	"CTF_WORKER_TRANSPORT",
+	"CTF_WORKER_SESSION_ID",
+	"CTF_WORKER_EPOCH",
+	"CTF_WORKER_SLOTS",
+}
+
+// stdioPairs 返回容器 start env 的固定顺序名值对；调用前须已通过 Validate。
+func (e BuiltinWorkerEnv) stdioPairs() [len(builtinWorkerStdioEnvNames)][2]string {
+	return [len(builtinWorkerStdioEnvNames)][2]string{
+		{builtinWorkerStdioEnvNames[0], builtinWorkerStdioTransport},
+		{builtinWorkerStdioEnvNames[1], strconv.FormatInt(e.SessionID, 10)},
+		{builtinWorkerStdioEnvNames[2], strconv.FormatInt(e.Epoch, 10)},
+		{builtinWorkerStdioEnvNames[3], strconv.Itoa(e.Slots)},
 	}
+}
+
+// workerBinaryPattern 限定镜像内固定二进制路径（POSIX 绝对路径，容器内路径不用
+// filepath.IsAbs）：只允许常规路径字符，禁空白、shell 元字符与挂载分隔符，避免
+// --entrypoint 注入或路径逃逸。
+var workerBinaryPattern = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$`)
+
+func validWorkerBinary(p string) bool {
+	return workerBinaryPattern.MatchString(p) && path.Clean(p) == p
 }
 
 // builtinWorkerTokenPattern 是 32B 能力令牌的 hex 形态（IssueWorkerCapability 签发）。
@@ -155,8 +167,10 @@ type ContainerWorker struct {
 	forwardHost          string
 	runID, name, network string
 	resources            Resources
-	mu                   sync.Mutex
-	used                 bool
+	// Ready 可选：builtin 握手通过后调用一次，运行循环据此上报 ready；其余 kind 不读。
+	Ready func() error
+	mu    sync.Mutex
+	used  bool
 }
 
 func normalizeWorkerRuntime(kind string) (string, error) {
@@ -199,7 +213,8 @@ func validModelEndpoint(raw string) bool {
 // validateClientInputs 把受信客户端输入与 runtime kind 绑死：fixture 不得携带
 // 任何客户端字段，客户端 kind 缺配置目录、网络或端点即拒绝。
 func validateClientInputs(kind string, c ContainerWorkerConfig) error {
-	if kind == WorkerRuntimeFixture {
+	switch kind {
+	case WorkerRuntimeFixture:
 		if strings.TrimSpace(c.ClientScript) != "" {
 			return errors.New("fixture runtime must not mount a client wrapper")
 		}
@@ -207,6 +222,9 @@ func validateClientInputs(kind string, c ContainerWorkerConfig) error {
 			return errors.New("fixture runtime must not carry client configuration")
 		}
 		return nil
+	case WorkerRuntimeClaude, WorkerRuntimePi:
+	default:
+		return errors.New("client runtime kind rejected")
 	}
 	if !filepath.IsAbs(c.ClientScript) || strings.ContainsAny(c.ClientScript, ",\r\n\x00") {
 		return errors.New("client runtime requires absolute wrapper path")
@@ -227,6 +245,24 @@ func validateClientInputs(kind string, c ContainerWorkerConfig) error {
 	return nil
 }
 
+// validateBuiltinInputs 只接受受信配置的固定二进制路径与本次握手 env。builtin 不挂载
+// 脚本，也不需要客户端配置目录、共享网络或模型端点：模型/MCP 帧全由 executor 中继。
+func validateBuiltinInputs(c ContainerWorkerConfig) error {
+	if !validWorkerBinary(c.WorkerBinary) {
+		return errors.New("builtin worker requires a fixed absolute binary path")
+	}
+	if c.WorkerEnv == nil {
+		return errors.New("builtin worker requires handshake env")
+	}
+	if err := c.WorkerEnv.Validate(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.ClientScript) != "" || c.ClientConfigDir != "" || c.ClientNetwork != "" || c.ModelEndpoint != "" {
+		return errors.New("builtin worker must not carry client configuration")
+	}
+	return nil
+}
+
 // endpointHost 返回已校验端点的容器内主机名，用于固定 NO_PROXY。
 func endpointHost(raw string) string {
 	u, err := url.Parse(raw)
@@ -241,8 +277,8 @@ func endpointHost(raw string) string {
 }
 
 func NewContainerWorker(c ContainerWorkerConfig, runID string, r Resources) (*ContainerWorker, error) {
-	if !digestPattern.MatchString(c.Image) || !filepath.IsAbs(c.Script) || strings.ContainsAny(c.Script, ",\r\n\x00") {
-		return nil, errors.New("worker requires image sha256 and absolute script path")
+	if !digestPattern.MatchString(c.Image) {
+		return nil, errors.New("worker requires image sha256")
 	}
 	if err := validRunID(runID); err != nil {
 		return nil, err
@@ -254,18 +290,33 @@ func NewContainerWorker(c ContainerWorkerConfig, runID string, r Resources) (*Co
 	if err != nil {
 		return nil, err
 	}
-	if err := validateClientInputs(kind, c); err != nil {
-		return nil, err
+	if kind == WorkerRuntimeBuiltin {
+		if err := validateBuiltinInputs(c); err != nil {
+			return nil, err
+		}
+	} else {
+		if !filepath.IsAbs(c.Script) || strings.ContainsAny(c.Script, ",\r\n\x00") {
+			return nil, errors.New("worker requires absolute script path")
+		}
+		if err := validateClientInputs(kind, c); err != nil {
+			return nil, err
+		}
 	}
 	entry, source := fixtureWorkerTarget, c.Script
 	forwardHost := ""
-	if kind != WorkerRuntimeFixture {
+	switch kind {
+	case WorkerRuntimeBuiltin:
+		// 二进制固定在镜像只读根内，不挂载脚本，也不接 model-forward 共享网络。
+		entry, source = c.WorkerBinary, ""
+	case WorkerRuntimeClaude, WorkerRuntimePi:
 		entry, source = clientWrapperTarget, c.ClientScript
 		forwardHost = endpointHost(c.ModelEndpoint)
 	}
-	info, err := os.Stat(source)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("worker script must be a regular file")
+	if source != "" {
+		info, err := os.Stat(source)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, errors.New("worker script must be a regular file")
+		}
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -296,7 +347,21 @@ func (w *ContainerWorker) cleanupEvidence() string {
 
 func (w *ContainerWorker) createArgs(labels []string) []string {
 	r := w.resources
-	args := []string{"create", "--name", w.name, "--network", w.network, "--pull", "never", "--interactive", "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges=true", "--user", "10001:10001", "--pids-limit", "64", "--memory", strconv.FormatInt(r.MemoryBytes, 10), "--memory-swap", strconv.FormatInt(r.MemoryBytes, 10), "--cpus", strconv.Itoa(r.VCPUs), "--env", "HOME=/workspace", "--workdir", "/workspace", "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=" + strconv.FormatInt(r.DiskBytes, 10), "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=700", "--mount", "type=bind,source=" + filepath.ToSlash(w.source) + ",target=" + w.entry + ",readonly", "--entrypoint", "node", "--log-driver", "none"}
+	pids := workerPidsLimit
+	if w.kind == WorkerRuntimeBuiltin {
+		pids = builtinWorkerPidsLimit
+	}
+	args := []string{"create", "--name", w.name, "--network", w.network, "--pull", "never", "--interactive", "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges=true", "--user", "10001:10001", "--pids-limit", strconv.Itoa(pids), "--memory", strconv.FormatInt(r.MemoryBytes, 10), "--memory-swap", strconv.FormatInt(r.MemoryBytes, 10), "--cpus", strconv.Itoa(r.VCPUs), "--env", "HOME=/workspace", "--workdir", "/workspace", "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=700,size=" + strconv.FormatInt(r.DiskBytes, 10), "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=700", "--log-driver", "none"}
+	if w.kind == WorkerRuntimeBuiltin {
+		// 二进制作 entrypoint，不挂载脚本、不用 node；guest 只拿传输模式与身份回显。
+		args = append(args, "--entrypoint", w.entry)
+		for _, pair := range w.config.WorkerEnv.stdioPairs() {
+			args = append(args, "--env", pair[0]+"="+pair[1])
+		}
+		args = append(args, labels...)
+		return append(args, w.config.Image)
+	}
+	args = append(args, "--mount", "type=bind,source="+filepath.ToSlash(w.source)+",target="+w.entry+",readonly", "--entrypoint", "node")
 	if w.kind != WorkerRuntimeFixture {
 		args = append(args,
 			"--mount", "type=bind,source="+filepath.ToSlash(w.config.ClientConfigDir)+",target="+clientConfigTarget+",readonly",
@@ -310,9 +375,10 @@ func (w *ContainerWorker) createArgs(labels []string) []string {
 }
 
 // networkConnectArgs 只在客户端 kind 生效：容器创建后、启动前接入部署指定的
-// 共享内部网络；连接失败时不启动并由清理路径接管。
+// 共享内部网络；连接失败时不启动并由清理路径接管。builtin 不接 model-forward
+// 共享网络（guest 无 3425 出口），模型/MCP 帧由 executor 中继。
 func (w *ContainerWorker) networkConnectArgs(containerID string) ([]string, bool) {
-	if w.kind == WorkerRuntimeFixture {
+	if w.kind != WorkerRuntimeClaude && w.kind != WorkerRuntimePi {
 		return nil, false
 	}
 	return []string{"network", "connect", w.config.ClientNetwork, containerID}, true
@@ -563,17 +629,36 @@ func (w *ContainerWorker) Run(ctx context.Context, in WorkerInput, emit func(str
 		return result, e
 	}
 	defer stdin.Close()
-	p := workerProtocol{ctx: runCtx, input: stdin, mcp: mcp, emit: emit}
 	budget := workerBudget{limits: WorkerLimits{Bytes: 2 << 20, Lines: 4096, LineBytes: 64 << 10}}
-	stdout := workerLines{budget: &budget, frame: p.frame, fail: cancel}
 	stderr := workerLines{budget: &budget, frame: func(b []byte) error {
 		if emit == nil {
 			return nil
 		}
 		return emit("stderr", string(b))
 	}, fail: cancel}
-	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	// builtin 的 guest 帧不走 JSONL start 协议：容器 stdin/stdout 直接交给
+	// WorkerForwarder，MCP/模型请求由 executor 持本次运行能力中继；guest 无 HTTP 出口。
+	var p workerProtocol
+	var stdout workerLines
+	var forwarder *WorkerForwarder
+	var guestOut io.Reader
+	if w.kind == WorkerRuntimeBuiltin {
+		fwd, ferr := w.builtinForwarder()
+		if ferr != nil {
+			return result, ferr
+		}
+		forwarder = fwd
+		pipe, perr := cmd.StdoutPipe()
+		if perr != nil {
+			return result, errors.New("worker attach failed")
+		}
+		guestOut = pipe
+	} else {
+		p = workerProtocol{ctx: runCtx, input: stdin, mcp: mcp, emit: emit}
+		stdout = workerLines{budget: &budget, frame: p.frame, fail: cancel}
+		cmd.Stdout = &stdout
+	}
 	if err = cmd.Start(); err != nil {
 		return result, errors.New("worker attach failed")
 	}
@@ -591,11 +676,20 @@ func (w *ContainerWorker) Run(ctx context.Context, in WorkerInput, emit func(str
 		case <-watchDone:
 		}
 	}()
-	sendErr := p.send(struct {
-		Type  string      `json:"type"`
-		Input WorkerInput `json:"input"`
-	}{"start", w.workerInput(in)})
-	if sendErr != nil {
+	var pipeErr error
+	if forwarder != nil {
+		pipeErr = forwarder.Serve(runCtx, guestOut, stdin)
+		// guest 关闭管道后由容器退出码裁决；EOF 本身不是故障。
+		if errors.Is(pipeErr, io.EOF) {
+			pipeErr = nil
+		}
+	} else {
+		pipeErr = p.send(struct {
+			Type  string      `json:"type"`
+			Input WorkerInput `json:"input"`
+		}{"start", w.workerInput(in)})
+	}
+	if pipeErr != nil {
 		cancel()
 	}
 	waitErr := cmd.Wait()
@@ -603,8 +697,10 @@ func (w *ContainerWorker) Run(ctx context.Context, in WorkerInput, emit func(str
 	<-watchStopped
 	if ctx.Err() != nil {
 		err = ctx.Err()
+	} else if forwarder != nil {
+		err = errors.Join(pipeErr, waitErr, stderr.finish())
 	} else {
-		err = errors.Join(sendErr, waitErr, stdout.finish(), stderr.finish())
+		err = errors.Join(pipeErr, waitErr, stdout.finish(), stderr.finish())
 	}
 	inspectCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
@@ -617,4 +713,41 @@ func (w *ContainerWorker) Run(ctx context.Context, in WorkerInput, emit func(str
 		err = fmt.Errorf("worker exited %d", result.ExitCode)
 	}
 	return result, err
+}
+
+// builtinForwarder 由受信 WorkerEnv 组装本次运行的 guest 转发器：identity 回显
+// session/epoch/slots，relay 持两个 audience 的能力令牌，guest 全程看不到。
+// 它不接触 docker，可在离线测试中直接断言。
+func (w *ContainerWorker) builtinForwarder() (*WorkerForwarder, error) {
+	env := w.config.WorkerEnv
+	if env == nil {
+		return nil, errors.New("builtin worker requires handshake env")
+	}
+	relay, err := NewPlatformRelay(PlatformRelayConfig{
+		BaseURL:    env.BaseURL,
+		MCPToken:   env.MCPToken,
+		ModelToken: env.ModelToken,
+		Epoch:      env.Epoch,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &WorkerForwarder{
+		Relay: relay,
+		Identity: WorkerIdentity{
+			SessionID:   env.SessionID,
+			Epoch:       env.Epoch,
+			Slots:       env.Slots,
+			RuntimeKind: WorkerRuntimeBuiltin,
+		},
+		OnReady: w.reportReady,
+	}, nil
+}
+
+// reportReady 只在握手通过后上报就绪事实，不回传任何运行状态给 guest。
+func (w *ContainerWorker) reportReady(WorkerHello) error {
+	if w.Ready == nil {
+		return nil
+	}
+	return w.Ready()
 }
