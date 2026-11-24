@@ -20,7 +20,7 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 | W3 | U3 协作 MCP（done）∥ U4 模型中继/预算（done） | done | 唯一并行对（文件不相交） |
 | W4 | U5 独立 worker 运行时（核心 done） | done | 独占 |
 | W5 | U6 executor + 双后端环境（核心 done） | done | 独占 |
-| W6 | U7 planner 协调 + 统一 UI + 评测接线 | planned | 独占 |
+| W6 | U7 planner 协调 + 统一 UI + 评测接线（进行中） | active | 独占 |
 | W7 | U8 独立验收 + 文档 | planned | 独占 + 只读 reviewer |
 
 ## 验证基线
@@ -71,6 +71,9 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
   - ✅ **serve 入口 + VM 路径 + Dockerfile 已建**（ceea6dc，GLM-5.3-Flash 回退档实现，DeepSeek 断流后）：serve.go -runtime-kind builtin_worker -worker-manifest 三门禁（策略启用→清单装载+策略登记一致→设备凭据），fixture-only 默认守卫不变；builtin_worker_runtime.go（BuiltinWorkerManifest 严格 YAML + Policy.CheckBuiltinManifest + 容器/VM 装配 + Ready 接 loop RunReady + 清理证据熔断）；VM builtin 用 configureNetwork（forwardPort=0 无 3425）+ SSH 长驻 stdio 接 WorkerForwarder + host pin/seed/差分盘，无 fixture seed；Dockerfile 多阶段 golang:1.26 静态编译 cmd/ctftutor-worker → /opt/ctftutor/ctftutor-worker（root 0555）。离线合同测试 211 PASS。
   - ⏳ 残留（小项/真实验收）：执行器重启按 label 对账孤儿容器/VM；pids-limit 实测调参；VM 基础盘装 worker 二进制；C3 生产周期预算回收调用点（U7）；guest Bash HTTP 出站需隔离层网络强制（真实验收）；docs/architecture 同步。
   - 真实容器/VM/付费模型/镜像构建验收属授权批次，未跑（GPT 审查亦 not_run）。
+- **W6/U7 进行中**（大集成单元，子 agent 长任务 DeepSeek/GLM 均断流，主会话分块实现）：
+  - ✅ 远程 work control（5db0b6b）：RemoteWorkControl 绑定 session/epoch，Kill/Steer 经 U2 SetWorkControl 远程化（kill→stopping，steer→fact+control_seq），db.ActiveAssignmentForIntent/SteerNote。测试 PASS。
+  - ⏳ 待办：planner-only 引擎入口（协作模式零宿主 worker）+ 规划租约心跳接线；评测取消/超时接 requestExecutorRunStop；WrapPlannerBudget 接生产 planner runtime + ReleaseStaleReserved 周期回收（C3 闭合）；协作禁 cold compactor；restore 跳过隔离任务；前端统一派题面板/运行态投影/暂停恢复/环境状态映射。
 - **子 agent 通道**：U2/U4/U5 基础层派发成功；U3/U6 构建派发 ECONNRESET 主会话接手；**隔离验收交 GPT 验证官**（已出 FAIL verdict + 4 critical，如实记录）。
 - 测试 PG：ctftutor-planner-worker-pg（trust，Docker 重启后端口 18971）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
 
