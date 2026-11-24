@@ -879,7 +879,7 @@ func (f *WorkerForwarder) Serve(ctx context.Context, in io.Reader, out io.Writer
 			if err != nil {
 				return err
 			}
-			if err := writer.Send(WorkerFrame{Type: WorkerFrameHelloAck, Payload: ack}); err != nil {
+			if err := writer.Send(WorkerFrame{Type: WorkerFrameHelloAck, ID: frame.ID, Payload: ack}); err != nil {
 				return err
 			}
 			handshaken = true
