@@ -29,7 +29,7 @@ export interface DispatchProfile {
 }
 
 export interface SolveDispatchPanelProps {
-  taskID: number;
+  taskID: number | string;
   connections: DispatchConnection[];
   profiles: DispatchProfile[];
   initialStrategy?: "direct_cli" | "planner_worker";
