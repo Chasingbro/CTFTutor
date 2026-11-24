@@ -125,3 +125,25 @@ if t, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok {
 **U4 回归断言（不手工 AddIntent）**：defer_start 建题零人工 goal/intent → 派题后 goal 就绪 + planning_owner 非空 + epoch 相符 → **role=planner** 模型调用落账 → planner 自主建意图 → guest MCP 领取同一意图 → **guest 完成后下一轮自主规划**（验证 NotifyDone 时效，非仅首轮）→ 宿主 worker 模型/领取/执行零 → 重启新 owner 接管 + guest generation 不变 + paused/terminal 不误启 → 取消停规划 + 清理 + 终态重派。验证 `go test -count=1 -v`，全 SKIP/缓存不算过。
 
 **goalless 终态更正**：created 且 FirstRunAt=0 禁止 goalless finalize（[server/engine.go:1304](../../server/engine.go)）；无 timeout 不盖 first_run（[server/engine_timeout.go:96](../../server/engine_timeout.go)）。
+
+---
+
+## 第一轮实施与验证（2026-11-24，提交 `77c3e24`）
+
+**已落地**：`Engine.RunCollaborative`（fail-closed，confirmed ref，无宿主回退）；`activateCollaborativePlanner`（goal bootstrap + 确认 ref + RunCollaborative）接派题新运行/幂等恢复/重启恢复；`complete_intent` 补 `NotifyDone`。
+
+**验证绿**：
+- 新回归 `server/collaborative_activation_test.go` 3 PASS（自主激活：无 open goal→bootstrap→取得规划租约→planner 跑模型轮；幂等不重复 goal；fail-closed nil ref 报错不起 runtime）。
+- 全量回归 db 105s / server 476.8s / executor 19.8s ok（db 须单独库跑，db+server 同库并行会因 notification_events 交叉污染假失败）。verify 15 PASS。
+- **端到端 API 实证（修复版后端 + 真实 Magpie profile + builtin executor）**：派题即 `planning_epoch=1 / planning_owner=set / goals=1`（修复前全 0）——**激活接线缺口已闭合**。
+
+## 第二轮待修：协作 planner provider 选择（端到端实证新发现）
+
+**症状**：激活后 planner 取得租约+bootstrap goal，但 60s 内 `run_model_calls(role=planner)=0`、无自主意图；后端日志「no LLM provider configured — engine idle」，无「规划中」。
+
+**根因（第二层，独立于激活接线）**：
+1. `taskLLMRuntime.current()`（[server/task_llm.go:123](../../server/task_llm.go)）只从 agent 绑定 / 任务 LLM 链 `pt.LLMProfileIDs` / globalProvider 选 provider，**不认 `collaborative_runs.planner_profile_id`**。协作任务无 task 级 LLM 绑定 → current() 报「no available fallback LLM provider」。
+2. resolver（[server/server.go:254](../../server/server.go)）先查 `taskRuntimeAvailable(t,"planner","worker")`（[server/task_llm.go](../../server/task_llm.go)），同样不认协作 planner profile；且要求 planner+worker 双就绪，协作是 planner-only（worker 在 guest）。
+3. `agentsForTask` 无协作分支，按 task LLM 态造宿主 planner+worker。
+
+**修复方向（待第二轮设计+审查）**：为 planner/goals 角色增协作 provider 解析（`collabProviderForProfile(run.PlannerProfileID)`），接入 current()/activeCfg()/taskRuntimeAvailable()；resolver/agentsForTask 协作感知（planner-only，不要求宿主 worker）。预算链 `plannerBudgetFor`/`WrapPlannerBudget` 已就绪可复用。需独立审查并发/重启/终态语义后实施，再端到端复验 role=planner 落账 + 自主意图 + guest 领取 + 完成后续规划。
