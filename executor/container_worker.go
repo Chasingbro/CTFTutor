@@ -37,6 +37,9 @@ const (
 	WorkerRuntimeFixture = "fixture"
 	WorkerRuntimeClaude  = "claude"
 	WorkerRuntimePi      = "pi"
+	// WorkerRuntimeBuiltin 是隔离环境内完整 LLM worker：二进制固定在镜像里，
+	// 不挂载脚本，题面无法提供启动命令或额外参数。
+	WorkerRuntimeBuiltin = KindBuiltinWorker
 
 	fixtureWorkerTarget = "/fixture-worker.mjs"
 	clientWrapperTarget = "/client-wrapper.mjs"
@@ -51,6 +54,81 @@ const (
 	noProxyLoopback  = ",127.0.0.1,localhost"
 )
 
+// builtinWorkerEnvNames 是固定 worker 二进制的握手 env 名（与 cmd/ctftutor-worker
+// 读取的变量一一对应）；顺序固定，容器与 VM 两条路径产出同一份。
+var builtinWorkerEnvNames = [...]string{
+	"CTF_WORKER_BASE_URL",
+	"CTF_WORKER_MCP_TOKEN",
+	"CTF_WORKER_MODEL_TOKEN",
+	"CTF_WORKER_SESSION_ID",
+	"CTF_WORKER_EPOCH",
+	"CTF_WORKER_SLOTS",
+}
+
+// BuiltinWorkerEnv 是一次 builtin_worker 运行的握手 env：基址来自部署配置，两个
+// 令牌是本次运行按 audience 分离的能力，slot/session/epoch 由启动授权回显。
+// guest 不持有设备长期 token、provider key 或可覆盖的 URL。
+type BuiltinWorkerEnv struct {
+	BaseURL    string
+	MCPToken   string
+	ModelToken string
+	SessionID  int64
+	Epoch      int64
+	Slots      int
+}
+
+type BuiltinWorkerEnvPairs [len(builtinWorkerEnvNames)][2]string
+
+func (e BuiltinWorkerEnv) Validate() error {
+	if !validBuiltinBaseURL(e.BaseURL) {
+		return errors.New("builtin worker base url rejected")
+	}
+	for _, token := range []string{e.MCPToken, e.ModelToken} {
+		if !builtinWorkerTokenPattern.MatchString(token) {
+			return errors.New("builtin worker capability token rejected")
+		}
+	}
+	if e.SessionID <= 0 || e.Epoch <= 0 {
+		return errors.New("builtin worker requires session and epoch")
+	}
+	if e.Slots < 1 || e.Slots > workerMaxSlots {
+		return errors.New("builtin worker slots rejected")
+	}
+	return nil
+}
+
+// pairs 返回固定顺序的 env 名值对；值已通过 Validate，可直接作为 docker --env 或
+// VM 固定命令的一部分（不含空白、引号或 shell 元字符）。
+func (e BuiltinWorkerEnv) pairs() BuiltinWorkerEnvPairs {
+	return BuiltinWorkerEnvPairs{
+		{builtinWorkerEnvNames[0], e.BaseURL},
+		{builtinWorkerEnvNames[1], e.MCPToken},
+		{builtinWorkerEnvNames[2], e.ModelToken},
+		{builtinWorkerEnvNames[3], strconv.FormatInt(e.SessionID, 10)},
+		{builtinWorkerEnvNames[4], strconv.FormatInt(e.Epoch, 10)},
+		{builtinWorkerEnvNames[5], strconv.Itoa(e.Slots)},
+	}
+}
+
+// builtinWorkerTokenPattern 是 32B 能力令牌的 hex 形态（IssueWorkerCapability 签发）。
+var builtinWorkerTokenPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// validBuiltinBaseURL 校验固定平台基址：http/https、有 host、无 userinfo/query/fragment，
+// guest 不可经此注入自由 URL。与 executor client 基址校验同口径。
+func validBuiltinBaseURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	return u.Path == "" || u.Path == "/"
+}
+
 // ContainerWorkerConfig 的 RuntimeKind 为空即 fixture，保持既有默认。客户端
 // kind 的其余字段全部来自部署配置，缺一即拒绝。
 type ContainerWorkerConfig struct {
@@ -64,6 +142,11 @@ type ContainerWorkerConfig struct {
 	ClientNetwork string
 	// ModelEndpoint 是容器内唯一允许的模型出口，形如 http://ctftutor-u11-forward:3425。
 	ModelEndpoint string
+	// WorkerBinary 是 builtin_worker 在镜像只读根内的固定绝对路径；不挂载脚本。
+	WorkerBinary string
+	// WorkerEnv 是 builtin_worker 的握手 env（基址/能力/槽位），全部来自受信配置与
+	// 本次启动授权。
+	WorkerEnv *BuiltinWorkerEnv
 }
 type ContainerWorker struct {
 	config               ContainerWorkerConfig
@@ -84,6 +167,8 @@ func normalizeWorkerRuntime(kind string) (string, error) {
 		return WorkerRuntimeClaude, nil
 	case WorkerRuntimePi:
 		return WorkerRuntimePi, nil
+	case WorkerRuntimeBuiltin:
+		return WorkerRuntimeBuiltin, nil
 	default:
 		return "", errors.New("unsupported worker runtime kind")
 	}

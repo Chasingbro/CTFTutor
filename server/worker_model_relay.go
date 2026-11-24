@@ -118,7 +118,7 @@ func (s *Server) relayComplete(r *http.Request, cap WorkerCapability, req execut
 	}
 	msg, stopReason, usage, callErr := prov.Complete(r.Context(), completionRequestFromDTO(req))
 	if callErr != nil {
-		_, _ = ledger.Release(ref, "upstream_error")
+		// 上游失败：保留预留交宽限回收，不立即释放。
 		return executor.CompleteResponseDTO{}, errUpstream
 	}
 	_, _ = ledger.Settle(ref, db.ModelCallUsage{
@@ -163,7 +163,7 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, cap WorkerC
 
 	for ev, streamErr := range prov.Stream(r.Context(), completionRequestFromDTO(req)) {
 		if streamErr != nil {
-			_, _ = ledger.Release(ref, "stream_error")
+			// 在途断流：保留预留交宽限回收，不立即释放。
 			writeEvent(executor.StreamEventDTO{
 				ProtocolVersion: executor.ModelProtocolVersion, CallID: req.CallID, Seq: seq + 1,
 				Type: executor.ModelEventError, Error: &executor.ModelErrorDTO{Code: executor.ModelErrorUpstream, Message: executor.ModelErrorUpstream},
@@ -184,14 +184,12 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, cap WorkerC
 			return
 		}
 	}
-	// 流正常结束：结算可信 usage（无 usage 时保留预留交宽限回收）。
+	// 流正常结束：结算可信 usage；无 usage 保留预留交宽限回收（ReleaseStaleReserved）。
 	if lastUsage.InputTokens > 0 || lastUsage.OutputTokens > 0 {
 		_, _ = ledger.Settle(ref, db.ModelCallUsage{
 			InputTokens: int64(lastUsage.InputTokens), OutputTokens: int64(lastUsage.OutputTokens),
 			CacheReadTokens: int64(lastUsage.CacheReadTokens), CacheWriteTokens: int64(lastUsage.CacheWriteTokens),
 		}, stopReason)
-	} else {
-		_, _ = ledger.Release(ref, "stream_no_usage")
 	}
 }
 

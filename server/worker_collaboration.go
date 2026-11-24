@@ -49,9 +49,10 @@ func (c *CollabService) ValidateWork(cap WorkerCapability, intentID, generation 
 	return c.pg.ValidateWork(cap.SessionID, cap.Epoch, intentID, cap.Slot, generation)
 }
 
-// CompleteIntent 完成意图（done/blocked/exhausted）；迟到完成不改终态。
-func (c *CollabService) CompleteIntent(cap WorkerCapability, intentID, generation int64, finalState string) (bool, error) {
-	return c.pg.CompleteWork(cap.SessionID, cap.Epoch, intentID, cap.Slot, generation, finalState)
+// CompleteIntent 完成意图（done/blocked/exhausted）；operation_id 幂等，summary 落库；
+// 迟到完成不改终态。
+func (c *CollabService) CompleteIntent(cap WorkerCapability, intentID, generation int64, finalState, operationID, summary string) (bool, error) {
+	return c.pg.CompleteWork(cap.SessionID, cap.Epoch, intentID, cap.Slot, generation, finalState, operationID, summary)
 }
 
 // SetWorkControl 是 planner 远程 steer/kill（U7 消费），递增 control_seq；

@@ -67,7 +67,7 @@ func (p *budgetProvider) Complete(ctx context.Context, req llm.CompletionRequest
 	}
 	msg, stop, usage, callErr := p.inner.Complete(ctx, req)
 	if callErr != nil {
-		_, _ = p.ledger.Release(ref, "upstream_error")
+		// 上游失败：保留预留交宽限回收（可能已计费），不立即释放。
 		return llm.Message{}, "", llm.Usage{}, callErr
 	}
 	_, _ = p.ledger.Settle(ref, db.ModelCallUsage{
@@ -88,7 +88,7 @@ func (p *budgetProvider) Stream(ctx context.Context, req llm.CompletionRequest) 
 		var stop string
 		for ev, e := range p.inner.Stream(ctx, req) {
 			if e != nil {
-				_, _ = p.ledger.Release(ref, "stream_error")
+				// 在途断流：保留预留（供应商可能已计费），交宽限回收，不立即释放。
 				yield(llm.StreamEvent{}, e)
 				return
 			}
@@ -99,8 +99,7 @@ func (p *budgetProvider) Stream(ctx context.Context, req llm.CompletionRequest) 
 				stop = ev.StopReason
 			}
 			if !yield(ev, nil) {
-				// 消费方取消：在途断流保留预留交宽限回收。
-				_, _ = p.ledger.Release(ref, "stream_canceled")
+				// 消费方取消：在途保留预留交宽限回收。
 				return
 			}
 		}
@@ -109,8 +108,7 @@ func (p *budgetProvider) Stream(ctx context.Context, req llm.CompletionRequest) 
 				InputTokens: int64(lastUsage.InputTokens), OutputTokens: int64(lastUsage.OutputTokens),
 				CacheReadTokens: int64(lastUsage.CacheReadTokens), CacheWriteTokens: int64(lastUsage.CacheWriteTokens),
 			}, stop)
-		} else {
-			_, _ = p.ledger.Release(ref, "stream_no_usage")
 		}
+		// 无 usage：保留预留交宽限回收（ReleaseStaleReserved），不按零用量立即释放。
 	}
 }

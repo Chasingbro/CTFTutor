@@ -47,7 +47,7 @@ func TestCollabServiceClaimValidateComplete(t *testing.T) {
 	if _, err := svc.ValidateWork(cap, intentID, 1); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
-	ok, err := svc.CompleteIntent(cap, intentID, 1, "done")
+	ok, err := svc.CompleteIntent(cap, intentID, 1, "done", "", "")
 	if err != nil || !ok {
 		t.Fatalf("complete: %v %v", ok, err)
 	}

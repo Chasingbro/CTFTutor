@@ -283,12 +283,14 @@ func (d *DB) ClaimAnyWork(req ClaimWorkRequest) (*WorkerAssignment, error) {
 // 领取存在且未停止、未过期。
 func (d *DB) ValidateWork(sessionID, epoch, intentID int64, slot int, generation int64) (*WorkerAssignment, error) {
 	var a WorkerAssignment
-	err := d.QueryRow(`SELECT a.id, a.session_id, a.epoch, a.intent_id, a.worker_slot, a.generation, a.state, a.expiry, a.control_seq, a.control_ack
+	var expired bool
+	err := d.QueryRow(`SELECT a.id, a.session_id, a.epoch, a.intent_id, a.worker_slot, a.generation, a.state, a.expiry, a.control_seq, a.control_ack,
+		(a.expiry <= now()) AS expired
 		FROM worker_assignments a JOIN agent_sessions s ON s.id=a.session_id
 		WHERE a.session_id=$1 AND a.epoch=$2 AND a.intent_id=$3 AND a.worker_slot=$4 AND a.generation=$5
 		  AND s.status IN ('open','awaiting_reply') AND s.lease_epoch=$2`,
 		sessionID, epoch, intentID, slot, generation).
-		Scan(&a.ID, &a.SessionID, &a.Epoch, &a.IntentID, &a.WorkerSlot, &a.Generation, &a.State, &a.Expiry, &a.ControlSeq, &a.ControlAck)
+		Scan(&a.ID, &a.SessionID, &a.Epoch, &a.IntentID, &a.WorkerSlot, &a.Generation, &a.State, &a.Expiry, &a.ControlSeq, &a.ControlAck, &expired)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrStaleAssignment
@@ -297,6 +299,9 @@ func (d *DB) ValidateWork(sessionID, epoch, intentID int64, slot int, generation
 	}
 	if a.State == "stopped" {
 		return nil, ErrRunStopped
+	}
+	if expired || a.State != "running" {
+		return nil, ErrStaleAssignment
 	}
 	return &a, nil
 }
@@ -309,8 +314,11 @@ func (d *DB) RenewWork(sessionID, epoch, intentID int64, slot int, generation, a
 	}
 	var a WorkerAssignment
 	err := d.QueryRow(`UPDATE worker_assignments
-		SET expiry=now()+make_interval(secs => $7), control_ack=$8
-		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND worker_slot=$4 AND generation=$5 AND state='running'
+		SET expiry=now()+make_interval(secs => $6), control_ack=$7
+		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND worker_slot=$4 AND generation=$5
+		  AND state='running' AND expiry > now()
+		  AND EXISTS(SELECT 1 FROM agent_sessions s WHERE s.id=worker_assignments.session_id
+		    AND s.status IN ('open','awaiting_reply') AND s.lease_epoch=worker_assignments.epoch)
 		RETURNING id, session_id, epoch, intent_id, worker_slot, generation, state, expiry, control_seq, control_ack`,
 		sessionID, epoch, intentID, slot, generation, int(ttl.Seconds()), ackSeq).
 		Scan(&a.ID, &a.SessionID, &a.Epoch, &a.IntentID, &a.WorkerSlot, &a.Generation, &a.State, &a.Expiry, &a.ControlSeq, &a.ControlAck)
@@ -365,9 +373,10 @@ func (d *DB) ConfirmSlotStop(sessionID, epoch, intentID int64, slot int, generat
 	return true, tx.Commit()
 }
 
-// CompleteWork 完成意图：CAS running→终态（done/blocked/exhausted），领取置 stopped。
-// 代次失效或意图非 running 返回 false（迟到完成不改终态）。
-func (d *DB) CompleteWork(sessionID, epoch, intentID int64, slot int, generation int64, finalState string) (bool, error) {
+// CompleteWork 完成意图：CAS running→终态（done/blocked/exhausted），领取置 stopped，
+// summary 落库。operation_id 幂等（同 ID 同正文返回原结果，异正文冲突）。
+// 代次失效/过期或意图非 running 返回 false（迟到完成不改终态）。
+func (d *DB) CompleteWork(sessionID, epoch, intentID int64, slot int, generation int64, finalState, operationID, summary string) (bool, error) {
 	if finalState != "done" && finalState != "blocked" && finalState != "exhausted" {
 		return false, fmt.Errorf("非法完成态 %q", finalState)
 	}
@@ -376,11 +385,36 @@ func (d *DB) CompleteWork(sessionID, epoch, intentID int64, slot int, generation
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// 领取必须仍是该代次的 running，且 session 活跃。
+
+	reqSHA := sha256.Sum256([]byte(fmt.Sprintf("%d|%d|%d|%s|%s", intentID, generation, slot, finalState, summary)))
+	shaHex := hex.EncodeToString(reqSHA[:])
+	if operationID != "" {
+		var prevSHA string
+		var prevResult []byte
+		err := tx.QueryRow(`SELECT request_sha256, result FROM collab_operations
+			WHERE session_id=$1 AND epoch=$2 AND tool='complete_intent' AND operation_id=$3`,
+			sessionID, epoch, operationID).Scan(&prevSHA, &prevResult)
+		if err == nil {
+			if prevSHA != shaHex {
+				return false, ErrOperationConflict
+			}
+			var out struct {
+				Completed bool `json:"completed"`
+			}
+			_ = json.Unmarshal(prevResult, &out)
+			return out.Completed, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+	}
+
+	// 领取必须仍是该代次 running 且未过期，session 活跃。
 	var st string
 	err = tx.QueryRow(`SELECT a.state FROM worker_assignments a JOIN agent_sessions s ON s.id=a.session_id
 		WHERE a.session_id=$1 AND a.epoch=$2 AND a.intent_id=$3 AND a.worker_slot=$4 AND a.generation=$5
-		  AND s.status IN ('open','awaiting_reply') FOR UPDATE`, sessionID, epoch, intentID, slot, generation).Scan(&st)
+		  AND a.state='running' AND a.expiry > now() AND s.status IN ('open','awaiting_reply') FOR UPDATE`,
+		sessionID, epoch, intentID, slot, generation).Scan(&st)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
@@ -390,8 +424,9 @@ func (d *DB) CompleteWork(sessionID, epoch, intentID int64, slot int, generation
 	if st != "running" {
 		return false, nil
 	}
-	res, err := tx.Exec(`UPDATE exploration_nodes SET state=$1, content_version=content_version+1, completed_at=now()
-		WHERE id=$2 AND kind='intent' AND state='running'`, finalState, intentID)
+	res, err := tx.Exec(`UPDATE exploration_nodes SET state=$1, content_version=content_version+1, completed_at=now(),
+		payload=jsonb_set(payload,'{summary}',to_jsonb($3::text))
+		WHERE id=$2 AND kind='intent' AND state='running'`, finalState, intentID, summary)
 	if err != nil {
 		return false, err
 	}
@@ -402,6 +437,13 @@ func (d *DB) CompleteWork(sessionID, epoch, intentID int64, slot int, generation
 		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND worker_slot=$4 AND generation=$5`,
 		sessionID, epoch, intentID, slot, generation); err != nil {
 		return false, err
+	}
+	if operationID != "" {
+		result, _ := json.Marshal(map[string]any{"completed": true})
+		if _, err := tx.Exec(`INSERT INTO collab_operations(session_id, epoch, tool, operation_id, request_sha256, result)
+			VALUES ($1,$2,'complete_intent',$3,$4,$5)`, sessionID, epoch, operationID, shaHex, result); err != nil {
+			return false, err
+		}
 	}
 	return true, tx.Commit()
 }

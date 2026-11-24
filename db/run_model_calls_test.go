@@ -361,3 +361,34 @@ func TestRedactModelError(t *testing.T) {
 		t.Fatalf("截断必须落在 rune 边界且不超上限: %d", len(long))
 	}
 }
+
+// Critical 3：断流预留经有界宽限后才释放，不立即释放（防预算超发）。
+func TestReleaseStaleReservedGrace(t *testing.T) {
+	_, l, sess := setupBudgetFixture(t, `{"max_tokens":1000000,"max_output_tokens":100}`)
+	if _, err := reserveWorker(l, sess, 0, "c1", 1, 400); err != nil {
+		t.Fatal(err)
+	}
+	// 宽限内的新预留不释放。
+	n, err := l.ReleaseStaleReserved(sess, time.Hour)
+	if err != nil || n != 0 {
+		t.Fatalf("recent reserved must not release: %d %v", n, err)
+	}
+	// 置旧后超过宽限才释放（禁用自动 updated_at 触发器模拟陈旧预留）。
+	if _, err := l.db.Exec(`ALTER TABLE run_model_calls DISABLE TRIGGER trg_run_model_calls_upd`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.db.Exec(`UPDATE run_model_calls SET updated_at=now()-interval '2 hours' WHERE session_id=$1`, sess); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.db.Exec(`ALTER TABLE run_model_calls ENABLE TRIGGER trg_run_model_calls_upd`); err != nil {
+		t.Fatal(err)
+	}
+	n, err = l.ReleaseStaleReserved(sess, time.Hour)
+	if err != nil || n != 1 {
+		t.Fatalf("stale reserved must release after grace: %d %v", n, err)
+	}
+	var status string
+	if err := l.db.QueryRow(`SELECT status FROM run_model_calls WHERE session_id=$1 AND call_id='c1'`, sess).Scan(&status); err != nil || status != ModelCallUnsettledReleased {
+		t.Fatalf("released status: %q %v", status, err)
+	}
+}

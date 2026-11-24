@@ -101,7 +101,7 @@ func TestClaimWorkGenerationFencing(t *testing.T) {
 	if err != nil || a1.Generation != 1 {
 		t.Fatalf("first claim gen1: %v %v", a1, err)
 	}
-	ok, err := d.CompleteWork(sessID, 1, intentID, 0, 1, "blocked")
+	ok, err := d.CompleteWork(sessID, 1, intentID, 0, 1, "blocked", "", "")
 	if err != nil || !ok {
 		t.Fatalf("complete: %v %v", ok, err)
 	}
@@ -212,6 +212,50 @@ func TestClaimAnyWork(t *testing.T) {
 	// 队列空 → ErrNoWork。
 	if _, err := d.ClaimAnyWork(ClaimWorkRequest{SessionID: sessID, Epoch: 1, WorkerSlot: 2}); !errors.Is(err, ErrNoWork) {
 		t.Fatalf("empty queue must return ErrNoWork, got %v", err)
+	}
+}
+
+// Critical 2：过期领取不可校验/续租（expiry fencing）。
+func TestClaimWorkExpiryFencing(t *testing.T) {
+	d, sessID, _, intentID := setupClaimFixture(t)
+	if _, err := d.ClaimWork(ClaimWorkRequest{SessionID: sessID, Epoch: 1, IntentID: intentID, WorkerSlot: 0}); err != nil {
+		t.Fatal(err)
+	}
+	// 把领取置为过期。
+	if _, err := d.Exec(`UPDATE worker_assignments SET expiry=now()-interval '1 second' WHERE session_id=$1`, sessID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ValidateWork(sessID, 1, intentID, 0, 1); !errors.Is(err, ErrStaleAssignment) {
+		t.Fatalf("expired assignment must be stale, got %v", err)
+	}
+	if _, err := d.RenewWork(sessID, 1, intentID, 0, 1, 0, 30*time.Second); !errors.Is(err, ErrStaleAssignment) {
+		t.Fatalf("expired assignment must not renew, got %v", err)
+	}
+}
+
+// Critical 4：complete_intent operation_id 幂等 + summary 落库。
+func TestCompleteWorkIdempotencyAndSummary(t *testing.T) {
+	d, sessID, _, intentID := setupClaimFixture(t)
+	if _, err := d.ClaimWork(ClaimWorkRequest{SessionID: sessID, Epoch: 1, IntentID: intentID, WorkerSlot: 0}); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := d.CompleteWork(sessID, 1, intentID, 0, 1, "done", "complete-op-1", "solved it")
+	if err != nil || !ok {
+		t.Fatalf("complete: %v %v", ok, err)
+	}
+	// 同 operation 同正文重放返回原结果。
+	ok2, err := d.CompleteWork(sessID, 1, intentID, 0, 1, "done", "complete-op-1", "solved it")
+	if err != nil || !ok2 {
+		t.Fatalf("idempotent replay: %v %v", ok2, err)
+	}
+	// 异正文同 operation 冲突。
+	if _, err := d.CompleteWork(sessID, 1, intentID, 0, 1, "done", "complete-op-1", "different"); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("different body same op must conflict, got %v", err)
+	}
+	// summary 落库。
+	var summary string
+	if err := d.QueryRow(`SELECT payload->>'summary' FROM exploration_nodes WHERE id=$1`, intentID).Scan(&summary); err != nil || summary != "solved it" {
+		t.Fatalf("summary must persist: %q %v", summary, err)
 	}
 }
 

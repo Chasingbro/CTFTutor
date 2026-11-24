@@ -286,6 +286,24 @@ func (l *BudgetLedger) Release(ref ModelCallRef, reason string) (*RunModelCall, 
 	return row, tx.Commit()
 }
 
+// ReleaseStaleReserved 宽限回收：释放超过 grace 仍未结算的 reserved 预留（断流/取消/
+// 无 usage 的终态尝试）。在途断流先保留预留（供应商可能已计费），经此有界宽限后才释放，
+// 避免流处理函数立即释放造成预算超发。由回收任务周期调用，不在流路径内立即释放。
+func (l *BudgetLedger) ReleaseStaleReserved(sessionID int64, grace time.Duration) (int64, error) {
+	if l == nil || l.db == nil || grace <= 0 {
+		return 0, ErrModelBudgetInvalid
+	}
+	res, err := l.db.Exec(`UPDATE run_model_calls
+		SET status='unsettled_released', error_redacted='grace_expired'
+		WHERE session_id=$1 AND status='reserved' AND updated_at < now()-make_interval(secs => $2)`,
+		sessionID, int(grace.Seconds()))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // RecoverDeadEpoch 释放死 epoch 的孤儿 reserved 预留：session 已不在活跃态或 lease_epoch
 // 已前进时才释放，活 epoch 的在途预留原样保留。返回释放条数。
 func (l *BudgetLedger) RecoverDeadEpoch(sessionID, epoch int64) (int64, error) {

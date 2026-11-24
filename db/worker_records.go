@@ -165,7 +165,7 @@ func lockWorkerAssignment(ctx context.Context, tx *sql.Tx, sessionID, epoch, int
 		JOIN agent_sessions s ON s.id=a.session_id
 		JOIN exploration_nodes n ON n.id=a.intent_id
 		WHERE a.session_id=$1 AND a.epoch=$2 AND a.intent_id=$3 AND a.worker_slot=$4 AND a.generation=$5
-		  AND a.state='running' AND s.status IN ('open','awaiting_reply') AND s.lease_epoch=$2
+		  AND a.state='running' AND a.expiry > now() AND s.status IN ('open','awaiting_reply') AND s.lease_epoch=$2
 		FOR UPDATE OF a`, sessionID, epoch, intentID, slot, generation))
 }
 

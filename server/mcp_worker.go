@@ -222,7 +222,7 @@ func (s *Server) callWorkerTool(ctx context.Context, cap WorkerCapability, name 
 		if err := json.Unmarshal(args, &in); err != nil {
 			return nil, db.ErrWorkerInputInvalid
 		}
-		ok, err := svc.CompleteIntent(cap, in.IntentID, in.Generation, in.FinalState)
+		ok, err := svc.CompleteIntent(cap, in.IntentID, in.Generation, in.FinalState, in.OperationID, in.Summary)
 		if err != nil {
 			return nil, err
 		}
