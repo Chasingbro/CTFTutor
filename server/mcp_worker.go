@@ -123,6 +123,16 @@ func (s *Server) callWorkerTool(ctx context.Context, cap WorkerCapability, name 
 			IntentID    int64  `json:"intent_id"`
 		}
 		_ = json.Unmarshal(args, &in)
+		if in.IntentID == 0 {
+			a, err := svc.ClaimAnyWork(cap, in.OperationID, 30*time.Second)
+			if errors.Is(err, db.ErrNoWork) {
+				return map[string]any{"wait": true}, nil // 队列暂空，不表示运行结束
+			}
+			if err != nil {
+				return nil, err
+			}
+			return a, nil
+		}
 		a, err := svc.ClaimWork(cap, in.IntentID, in.OperationID, 30*time.Second)
 		if err != nil {
 			return nil, err

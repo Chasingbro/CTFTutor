@@ -186,6 +186,35 @@ func TestRecoverDeadEpoch(t *testing.T) {
 	}
 }
 
+// claim-any：领取任一 open 意图；队列空返回 ErrNoWork；两 slot 领不同意图。
+func TestClaimAnyWork(t *testing.T) {
+	d, sessID, expID, intentID := setupClaimFixture(t)
+	es := d.Exploration(expID)
+	intent2, err := es.AddIntent(map[string]any{"summary": "second"}, 3, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1, err := d.ClaimAnyWork(ClaimWorkRequest{SessionID: sessID, Epoch: 1, WorkerSlot: 0})
+	if err != nil {
+		t.Fatalf("claim any: %v", err)
+	}
+	a2, err := d.ClaimAnyWork(ClaimWorkRequest{SessionID: sessID, Epoch: 1, WorkerSlot: 1})
+	if err != nil {
+		t.Fatalf("claim any second: %v", err)
+	}
+	if a1.IntentID == a2.IntentID {
+		t.Fatalf("two slots must claim different intents: %d %d", a1.IntentID, a2.IntentID)
+	}
+	claimed := map[int64]bool{a1.IntentID: true, a2.IntentID: true}
+	if !claimed[intentID] || !claimed[intent2] {
+		t.Fatalf("must claim both open intents: %v", claimed)
+	}
+	// 队列空 → ErrNoWork。
+	if _, err := d.ClaimAnyWork(ClaimWorkRequest{SessionID: sessID, Epoch: 1, WorkerSlot: 2}); !errors.Is(err, ErrNoWork) {
+		t.Fatalf("empty queue must return ErrNoWork, got %v", err)
+	}
+}
+
 // expIDOf 取会话对应任务的 exploration_id（测试助手）。
 func (d *DB) expIDOf(t *testing.T, sessID int64) int64 {
 	t.Helper()

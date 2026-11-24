@@ -31,6 +31,14 @@ func (c *CollabService) ClaimWork(cap WorkerCapability, intentID int64, operatio
 	})
 }
 
+// ClaimAnyWork 领取本题任一 open 意图（intent_id=0）；队列暂空返回 db.ErrNoWork。
+func (c *CollabService) ClaimAnyWork(cap WorkerCapability, operationID string, ttl time.Duration) (*db.WorkerAssignment, error) {
+	return c.pg.ClaimAnyWork(db.ClaimWorkRequest{
+		SessionID: cap.SessionID, Epoch: cap.Epoch,
+		WorkerSlot: cap.Slot, OperationID: operationID, LeaseTTL: ttl,
+	})
+}
+
 // RenewWork 续领取租约并回报控制序列（supervisor 固定轮询）。
 func (c *CollabService) RenewWork(cap WorkerCapability, intentID, generation, ackSeq int64, ttl time.Duration) (*db.WorkerAssignment, error) {
 	return c.pg.RenewWork(cap.SessionID, cap.Epoch, intentID, cap.Slot, generation, ackSeq, ttl)

@@ -19,6 +19,9 @@ import (
 // ErrIntentNotOpen 表示意图当前不可领取（已被其他 slot 持有或已终态）。
 var ErrIntentNotOpen = errors.New("intent not open for claim")
 
+// ErrNoWork 表示本题当前没有 open 意图（队列暂空，不表示运行结束）。
+var ErrNoWork = errors.New("no open intent available")
+
 // ErrOperationConflict 表示同 operation_id 异正文（幂等冲突）。
 var ErrOperationConflict = errors.New("operation_id conflict")
 
@@ -162,6 +165,110 @@ func (d *DB) ClaimWork(req ClaimWorkRequest) (*WorkerAssignment, error) {
 		return nil, err
 	}
 
+	if req.OperationID != "" {
+		result, _ := json.Marshal(a)
+		if _, err := tx.Exec(`INSERT INTO collab_operations(session_id, epoch, tool, operation_id, request_sha256, result)
+			VALUES ($1,$2,'claim_intent',$3,$4,$5)`, req.SessionID, req.Epoch, req.OperationID, reqSHA, result); err != nil {
+			return nil, err
+		}
+	}
+	return &a, tx.Commit()
+}
+
+// ClaimAnyWork 领取本题任一 open 意图（intent_id=0 语义）：事务内按优先级选一个
+// open 意图 FOR UPDATE SKIP LOCKED 后 CAS 领取。队列暂空返回 ErrNoWork（不表示结束）。
+func (d *DB) ClaimAnyWork(req ClaimWorkRequest) (*WorkerAssignment, error) {
+	if req.LeaseTTL <= 0 {
+		req.LeaseTTL = 30 * time.Second
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var taskID sql.NullInt64
+	var sessStatus string
+	var leaseEpoch int64
+	if err := tx.QueryRow(`SELECT task_id, status, lease_epoch FROM agent_sessions WHERE id=$1 FOR UPDATE`,
+		req.SessionID).Scan(&taskID, &sessStatus, &leaseEpoch); err != nil {
+		return nil, err
+	}
+	if sessStatus != "open" && sessStatus != "awaiting_reply" {
+		return nil, ErrRunStopped
+	}
+	if leaseEpoch != req.Epoch || !taskID.Valid {
+		return nil, ErrStaleAssignment
+	}
+	var expID int64
+	if err := tx.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1 FOR UPDATE`, taskID.Int64).Scan(&expID); err != nil {
+		return nil, err
+	}
+	var strategy string
+	if err := tx.QueryRow(`SELECT strategy FROM collaborative_runs WHERE session_id=$1`, req.SessionID).Scan(&strategy); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrRunStopped
+		}
+		return nil, err
+	}
+
+	reqSHA := claimRequestSHA(req)
+	if req.OperationID != "" {
+		var prevSHA string
+		var prevResult []byte
+		err := tx.QueryRow(`SELECT request_sha256, result FROM collab_operations
+			WHERE session_id=$1 AND epoch=$2 AND tool='claim_intent' AND operation_id=$3`,
+			req.SessionID, req.Epoch, req.OperationID).Scan(&prevSHA, &prevResult)
+		if err == nil {
+			if prevSHA != reqSHA {
+				return nil, ErrOperationConflict
+			}
+			var a WorkerAssignment
+			if err := json.Unmarshal(prevResult, &a); err != nil {
+				return nil, err
+			}
+			return &a, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+
+	// 选一个 open 意图（跳过已被其他事务锁定的）。
+	var intentID int64
+	err = tx.QueryRow(`SELECT id FROM exploration_nodes
+		WHERE exploration_id=$1 AND kind='intent' AND state='open'
+		ORDER BY priority DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED`, expID).Scan(&intentID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNoWork
+		}
+		return nil, err
+	}
+
+	var gen int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(generation),0)+1 FROM worker_assignments
+		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3`, req.SessionID, req.Epoch, intentID).Scan(&gen); err != nil {
+		return nil, err
+	}
+	owner := fmt.Sprintf("w%d", req.WorkerSlot)
+	res, err := tx.Exec(`UPDATE exploration_nodes SET state='running', owner=$1, content_version=content_version+1
+		WHERE id=$2 AND kind='intent' AND state='open'`, owner, intentID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, ErrIntentNotOpen
+	}
+	a := WorkerAssignment{SessionID: req.SessionID, Epoch: req.Epoch, IntentID: intentID,
+		WorkerSlot: req.WorkerSlot, Generation: gen, State: "running"}
+	if err := tx.QueryRow(`INSERT INTO worker_assignments
+		(session_id, epoch, intent_id, worker_slot, generation, state, expiry)
+		VALUES ($1,$2,$3,$4,$5,'running',now()+make_interval(secs => $6))
+		RETURNING id, expiry`, req.SessionID, req.Epoch, intentID, req.WorkerSlot, gen,
+		int(req.LeaseTTL.Seconds())).Scan(&a.ID, &a.Expiry); err != nil {
+		return nil, err
+	}
 	if req.OperationID != "" {
 		result, _ := json.Marshal(a)
 		if _, err := tx.Exec(`INSERT INTO collab_operations(session_id, epoch, tool, operation_id, request_sha256, result)
