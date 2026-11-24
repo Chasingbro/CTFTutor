@@ -19,7 +19,7 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 | W2 | U2 fencing 意图/证据服务 | done | 独占 |
 | W3 | U3 协作 MCP（done）∥ U4 模型中继/预算（done） | done | 唯一并行对（文件不相交） |
 | W4 | U5 独立 worker 运行时（核心 done） | done | 独占 |
-| W5 | U6 executor + 双后端环境 | planned | 独占 |
+| W5 | U6 executor + 双后端环境（传输层 done） | active | 独占 |
 | W6 | U7 planner 协调 + 统一 UI + 评测接线 | planned | 独占 |
 | W7 | U8 独立验收 + 文档 | planned | 独占 + 只读 reviewer |
 
@@ -57,7 +57,11 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
   - worker/runtime.go：Supervisor 固定 slots，claim→循环→complete→再 claim，idle 等待不提前退出；cmd/ctftutor-worker 二进制（env 握手）。
   - db-free 审计：guest 二进制仅依赖 executor+worker，无 db/server/agent。测试 PASS（RelayProvider/MCP/core/supervisor 集成），全量回归绿。
   - 待 refinement：宿主 agent/worker.go 抽核心共享（现宿主循环保留原行为）、双 slot 同环境并发/进程组回收/compaction 不丢 mandate 测试、构建 manifest（U6）。
-- **子 agent 通道**：U2/U4 基础层派发成功；U3 派发 ECONNRESET 主会话接手（如实记录）。
+- **W5/U6 进行中**：
+  - ✅ executor/worker_transport.go：guest↔executor stdio JSONL 帧协议（KTD6 管道核心）——类型化帧（hello/mcp/model/renew/stop/error）、单调 seq、控制/bulk 双车道（续租/停止优先不被模型背压饿死）、帧/调用字节上限、严格解码；PlatformRelay 转发固定平台端点、WorkerForwarder 按 call_id/slot 分发、StdioWorker/StdioModelStream guest 侧。帧测试 PASS，executor 回归绿。
+  - ⏳ 待办：builtin_worker_runtime.go（容器/VM 内受信 argv 启动固定 worker 二进制 + 握手 ready）、serve.go 真实运行入口（策略登记+manifest+运行前授权三门禁）、U5 RelayProvider/CollabClient 接 stdio transport、VM 网络移除 3425 转发段、Dockerfile/构建 manifest。
+  - 真实容器/VM 隔离验收属 U8 授权批次，本单元未跑（明示）。
+- **子 agent 通道**：U2/U4/U5 基础层派发成功；U3/U6 派发 ECONNRESET 主会话接手（U6 修复子 agent 遗留的 WorkerError 命名冲突）（如实记录）。
 - 测试 PG：ctftutor-planner-worker-pg（trust，Docker 重启后端口 18971）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
 
 ## 授权边界
