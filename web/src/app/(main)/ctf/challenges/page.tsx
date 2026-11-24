@@ -382,37 +382,6 @@ export default function CtfChallengesPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {loading && tasks.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={8} className="py-10 text-center text-muted-foreground text-sm">
-                    加载中…
-                  </TableCell>
-                </TableRow>
-              ) : null}
-              {!loading && tasks.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={8} className="py-8">
-                    <Empty className="border-none">
-                      <EmptyHeader>
-                        <EmptyTitle>还没有 CTF 题目</EmptyTitle>
-                        <EmptyDescription>点右上角「新建题目」或「批量导入」开始。</EmptyDescription>
-                      </EmptyHeader>
-                    </Empty>
-                  </TableCell>
-                </TableRow>
-              ) : null}
-              {!loading && tasks.length > 0 && sorted.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={8} className="py-8">
-                    <Empty className="border-none">
-                      <EmptyHeader>
-                        <EmptyTitle>没有符合筛选条件的题目</EmptyTitle>
-                        <EmptyDescription>调整搜索词或清除筛选后重试。</EmptyDescription>
-                      </EmptyHeader>
-                    </Empty>
-                  </TableCell>
-                </TableRow>
-              ) : null}
               {sorted.map((task) => (
                 <TableRow key={task.id}>
                   <TableCell className="min-w-64">
@@ -461,6 +430,29 @@ export default function CtfChallengesPage() {
             </TableBody>
           </Table>
         </div>
+        {loading && tasks.length === 0 ? (
+          <div className="py-10 text-center text-muted-foreground text-sm">加载中…</div>
+        ) : null}
+        {!loading && tasks.length === 0 ? (
+          <div className="py-8">
+            <Empty className="border-none">
+              <EmptyHeader>
+                <EmptyTitle>还没有 CTF 题目</EmptyTitle>
+                <EmptyDescription>点右上角「新建题目」或「批量导入」开始。</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </div>
+        ) : null}
+        {!loading && tasks.length > 0 && sorted.length === 0 ? (
+          <div className="py-8">
+            <Empty className="border-none">
+              <EmptyHeader>
+                <EmptyTitle>没有符合筛选条件的题目</EmptyTitle>
+                <EmptyDescription>调整搜索词或清除筛选后重试。</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </div>
+        ) : null}
       </Card>
     </div>
   );
