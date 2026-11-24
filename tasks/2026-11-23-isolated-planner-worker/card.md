@@ -18,7 +18,7 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
 | W1 | U1 统一准入 + 角色快照 + schema/DTO/capability 冻结 | done | 独占 |
 | W2 | U2 fencing 意图/证据服务 | done | 独占 |
 | W3 | U3 协作 MCP（done）∥ U4 模型中继/预算（done） | done | 唯一并行对（文件不相交） |
-| W4 | U5 独立 worker 运行时 | planned | 独占 |
+| W4 | U5 独立 worker 运行时（核心 done） | done | 独占 |
 | W5 | U6 executor + 双后端环境 | planned | 独占 |
 | W6 | U7 planner 协调 + 统一 UI + 评测接线 | planned | 独占 |
 | W7 | U8 独立验收 + 文档 | planned | 独占 + 只读 reviewer |
@@ -49,6 +49,14 @@ plan: docs/plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md
   - planner 预算 decorator（WrapPlannerBudget）：goals/critic/压缩计入本轮账（role=planner/slot=-1），coach/kb-extract 不包装不计入；预算耗尽拒绝。
   - 测试 PASS（Complete/Stream/轮换/代次/decorator 记账/耗尽/coach 排除），全量 db+server+executor 回归绿。
   - 注：decorator 接入 planner-only 引擎属 U7；真实双厂商互通属 U8 授权批次。
+- **W4/U5 核心 done**（db-free guest worker，复用 norma agentcore 同一 SDK 框架）：
+  - worker/relay_provider.go：RelayProvider 实现 llm.Provider，经 U4 DTO 调 /worker/model（Complete+Stream/SSE），不持 key/URL/profile。
+  - worker/mcp_client.go：guest 协作客户端经 executor.CollabMCP 调九工具（db-free Assignment 投影）。
+  - worker/core.go：RunIntent 完整 LLM—工具循环（agentcore + tool.DefaultTools 沙箱本地工具，不经 AugmentTools），SDK compaction，终态原因/错误回传。
+  - db.ClaimAnyWork（intent_id=0 领任一 open 意图，空队列 wait）+ handler。
+  - worker/runtime.go：Supervisor 固定 slots，claim→循环→complete→再 claim，idle 等待不提前退出；cmd/ctftutor-worker 二进制（env 握手）。
+  - db-free 审计：guest 二进制仅依赖 executor+worker，无 db/server/agent。测试 PASS（RelayProvider/MCP/core/supervisor 集成），全量回归绿。
+  - 待 refinement：宿主 agent/worker.go 抽核心共享（现宿主循环保留原行为）、双 slot 同环境并发/进程组回收/compaction 不丢 mandate 测试、构建 manifest（U6）。
 - **子 agent 通道**：U2/U4 基础层派发成功；U3 派发 ECONNRESET 主会话接手（如实记录）。
 - 测试 PG：ctftutor-planner-worker-pg（trust，Docker 重启后端口 18971）；U1–U4 用库 ctftutor_u1/u2/u3/u4_*_test。
 
