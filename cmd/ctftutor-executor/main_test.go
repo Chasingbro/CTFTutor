@@ -162,3 +162,105 @@ func TestVersion(t *testing.T) {
 		t.Fatalf("stdout = %s", out.String())
 	}
 }
+
+// writeWorkerManifest 与 writePolicy 的镜像/网络登记保持一致，便于逐门禁断言。
+func writeWorkerManifest(t *testing.T, mutate func(map[string]any)) string {
+	t.Helper()
+	doc := map[string]any{
+		"version":       "u6.1",
+		"image":         map[string]any{"id": "worker", "digest": "sha256:" + strings.Repeat("a", 64)},
+		"worker_binary": "/opt/ctftutor/ctftutor-worker",
+		"network":       "run-internal",
+		"slots":         2,
+	}
+	if mutate != nil {
+		mutate(doc)
+	}
+	data, err := yaml.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "builtin-worker.yml")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func builtinServeArgs(policy, manifest, token string) []string {
+	return []string{"serve", "-runtime-kind", "builtin_worker", "-runtime", "container",
+		"-policy", policy, "-platform", "http://127.0.0.1:1",
+		"-device-token-file", token, "-ledger", filepath.Join(filepath.Dir(policy), "ledger.json"),
+		"-worker-manifest", manifest}
+}
+
+func TestServeRejectsUnknownRuntimeKind(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"serve", "-runtime-kind", "host", "-fixture-only"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "fixture or builtin_worker") {
+		t.Fatalf("unknown runtime kind not rejected: %d %s", code, errOut.String())
+	}
+}
+
+// fixture-only 守卫不被 builtin 入口削弱：真实运行必须显式换 kind。
+func TestServeBuiltinRejectsFixtureOnlyMode(t *testing.T) {
+	var out, errOut bytes.Buffer
+	args := append(builtinServeArgs(writePolicy(t, nil), writeWorkerManifest(t, nil), filepath.Join(t.TempDir(), "token")), "-fixture-only")
+	if code := run(args, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "cannot run in fixture-only mode") {
+		t.Fatalf("fixture-only builtin accepted: %d %s", code, errOut.String())
+	}
+}
+
+func TestServeBuiltinRequiresManifest(t *testing.T) {
+	var out, errOut bytes.Buffer
+	args := []string{"serve", "-runtime-kind", "builtin_worker", "-runtime", "container",
+		"-policy", writePolicy(t, nil), "-platform", "http://127.0.0.1:1",
+		"-device-token-file", filepath.Join(t.TempDir(), "token"),
+		"-ledger", filepath.Join(t.TempDir(), "ledger.json")}
+	if code := run(args, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "worker-manifest") {
+		t.Fatalf("missing manifest accepted: %d %s", code, errOut.String())
+	}
+}
+
+// 门禁一：策略未启用该后端时，清单再完整也不能起真实运行。
+func TestServeBuiltinRequiresEnabledBackend(t *testing.T) {
+	policy := writePolicy(t, func(doc map[string]any) { doc["backends"] = []any{"linux_vm"} })
+	var out, errOut bytes.Buffer
+	if code := run(builtinServeArgs(policy, writeWorkerManifest(t, nil), filepath.Join(t.TempDir(), "token")), &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "not enabled by policy") {
+		t.Fatalf("disabled backend accepted: %d %s", code, errOut.String())
+	}
+}
+
+// 门禁二：清单里的镜像/网络必须已登记在策略中，漂移即拒绝。
+func TestServeBuiltinRejectsUnregisteredManifest(t *testing.T) {
+	manifest := writeWorkerManifest(t, func(doc map[string]any) {
+		doc["image"] = map[string]any{"id": "worker", "digest": "sha256:" + strings.Repeat("b", 64)}
+	})
+	var out, errOut bytes.Buffer
+	if code := run(builtinServeArgs(writePolicy(t, nil), manifest, filepath.Join(t.TempDir(), "token")), &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "not registered by policy") {
+		t.Fatalf("unregistered manifest accepted: %d %s", code, errOut.String())
+	}
+	bad := writeWorkerManifest(t, func(doc map[string]any) { doc["network"] = "other-network" })
+	out.Reset()
+	errOut.Reset()
+	if code := run(builtinServeArgs(writePolicy(t, nil), bad, filepath.Join(t.TempDir(), "token")), &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "not registered by policy") {
+		t.Fatalf("unregistered network accepted: %d %s", code, errOut.String())
+	}
+}
+
+// 门禁三：设备凭据与本次能力。凭据缺失时必须在装配运行时之前拒绝。
+func TestServeBuiltinRequiresDeviceCredential(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := run(builtinServeArgs(writePolicy(t, nil), writeWorkerManifest(t, nil), filepath.Join(t.TempDir(), "token")), &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "device credential unavailable") {
+		t.Fatalf("builtin started without device credential: %d %s", code, errOut.String())
+	}
+}
+
+// fixture 默认路径不变：没有 -fixture-only 仍然无条件拒绝真实运行。
+func TestServeBuiltinRejectsFixtureScript(t *testing.T) {
+	var out, errOut bytes.Buffer
+	args := append(builtinServeArgs(writePolicy(t, nil), writeWorkerManifest(t, nil), filepath.Join(t.TempDir(), "token")), "-fixture-script", "worker.py")
+	if code := run(args, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "no -fixture-only") {
+		t.Fatalf("fixture script accepted by builtin: %d %s", code, errOut.String())
+	}
+}

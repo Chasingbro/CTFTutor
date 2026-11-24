@@ -26,6 +26,7 @@ import {
 import { KnowledgeGraph } from "@/components/ctf/kb-graph";
 import { KnowledgeSteps } from "@/components/ctf/kb-steps";
 import { TaskExecutionPanel } from "@/components/ctf/task-execution-panel";
+import { SolveRunSection } from "@/components/ctf/solve-run-section";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -671,7 +672,12 @@ function CtfChallengeDetailContent({
 
         <TabsContent value="execution" className="flex flex-col gap-4">
           {/* 只在选中该 tab 时挂载：面板内的回合轮询不应在其他 tab 后台跑。 */}
-          {tab === "execution" ? <TaskExecutionPanel taskId={taskId} initialSessionId={initialSessionId} /> : null}
+          {tab === "execution" ? (
+            <>
+              <SolveRunSection taskID={taskId} taskStatus={task.status} canManage={agg.can_manage && ctfMode} />
+              <TaskExecutionPanel taskId={taskId} initialSessionId={initialSessionId} />
+            </>
+          ) : null}
         </TabsContent>
 
         <TabsContent value="demo" className="flex flex-col gap-4">

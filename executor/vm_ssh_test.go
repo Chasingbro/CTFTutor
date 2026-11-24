@@ -30,6 +30,9 @@ type vmSSHFake struct {
 	uploads [][]byte
 	// client 只对匹配 vmClientWorkerPattern 的固定 wrapper 命令生效。
 	client func(ssh.Channel)
+	// builtin 只对未匹配固定命令的内置 worker stdio 命令生效。
+	builtin     func(ssh.Channel)
+	builtinRuns atomic.Int32
 	// exits 按命令注入退出码，用于上传/解包失败场景。
 	exits     map[string]uint32
 	closeOnce sync.Once
@@ -61,6 +64,18 @@ func (f *vmSSHFake) clientFor() func(ssh.Channel) {
 	f.commandsMu.Lock()
 	defer f.commandsMu.Unlock()
 	return f.client
+}
+
+func (f *vmSSHFake) setBuiltin(fn func(ssh.Channel)) {
+	f.commandsMu.Lock()
+	defer f.commandsMu.Unlock()
+	f.builtin = fn
+}
+
+func (f *vmSSHFake) builtinFor() func(ssh.Channel) {
+	f.commandsMu.Lock()
+	defer f.commandsMu.Unlock()
+	return f.builtin
 }
 
 func (f *vmSSHFake) uploaded() [][]byte {
@@ -192,6 +207,11 @@ func newVMSSHFake(t *testing.T, ready string, fixture func(ssh.Channel)) *vmSSHF
 							default:
 								if client := f.clientFor(); client != nil && vmClientWorkerPattern.MatchString(payload.Command) {
 									client(ch)
+									return
+								}
+								if builtin := f.builtinFor(); builtin != nil {
+									f.builtinRuns.Add(1)
+									builtin(ch)
 									return
 								}
 								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{127}))

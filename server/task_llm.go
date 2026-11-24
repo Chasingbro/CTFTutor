@@ -100,6 +100,18 @@ type taskLLMStreamHooks struct {
 	current    func() (taskLLMSelection, error)
 	exhaust    func(taskLLMSelection, error) (db.TaskLLMTransition, error)
 	transition func(taskLLMSelection, db.TaskLLMTransition, error)
+	// provider 按角色给选中的 provider 再包一层（协作运行的预算 decorator）。
+	// nil = 原样使用选中的 provider。
+	provider func(taskLLMSelection) (llm.Provider, error)
+}
+
+// roleProvider 解析本次调用实际要用的 provider；包装失败必须是硬错误，
+// 不能退回未记账的 provider。
+func (h taskLLMStreamHooks) roleProvider(sel taskLLMSelection) (llm.Provider, error) {
+	if h.provider == nil {
+		return sel.provider, nil
+	}
+	return h.provider(sel)
 }
 
 // current resolves the provider this role runs on, by precedence:
@@ -202,7 +214,8 @@ func parseTaskID(id string) (int64, error) {
 // exhausted, and how to emit a failover transition.
 func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 	return taskLLMStreamHooks{
-		current: r.current,
+		current:  r.current,
+		provider: r.budgetProvider,
 		exhaust: func(selection taskLLMSelection, cause error) (db.TaskLLMTransition, error) {
 			taskNum, _ := parseTaskID(r.taskID)
 			transition, err := r.s.m.pg.MarkTaskLLMProfileQuotaExhaustedAtRevision(taskNum, selection.profileID, selection.revision, cause.Error())
@@ -241,6 +254,10 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if err != nil {
 			return llm.Message{}, "", llm.Usage{}, err
 		}
+		provider, err := hooks.roleProvider(selection)
+		if err != nil {
+			return llm.Message{}, "", llm.Usage{}, err
+		}
 		var (
 			msg     llm.Message
 			sr      string
@@ -251,7 +268,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		// 中途已交付输出的问题,所以任何瞬时失败都可原样重试。
 		retries, backoffOf := sameProviderRetryPolicy(selection.retry)
 		for attempt := 0; ; attempt++ {
-			msg, sr, usage, callErr = selection.provider.Complete(ctx, req)
+			msg, sr, usage, callErr = provider.Complete(ctx, req)
 			if callErr != nil && ctx.Err() == nil &&
 				attempt < retries && isRetryableStreamError(callErr) {
 				backoff := backoffOf(attempt)
@@ -293,6 +310,11 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				yield(llm.StreamEvent{}, err)
 				return
 			}
+			provider, err := hooks.roleProvider(selection)
+			if err != nil {
+				yield(llm.StreamEvent{}, err)
+				return
+			}
 			committed := false
 			var pending []llm.StreamEvent
 			var streamErr error
@@ -304,7 +326,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				committed = false
 				pending = nil
 				streamErr = nil
-				for event, err := range selection.provider.Stream(ctx, req) {
+				for event, err := range provider.Stream(ctx, req) {
 					if err != nil {
 						streamErr = err
 						break
@@ -436,6 +458,10 @@ func isRetryableStreamError(err error) bool {
 	if isQuotaExhaustedError(err) {
 		return false
 	}
+	// 预算耗尽/运行停止/profile 轮换是确定性拒绝，重试无益且浪费退避（C3）。
+	if errors.Is(err, db.ErrModelBudgetExhausted) || errors.Is(err, db.ErrRunStopped) || errors.Is(err, ErrProfileRotated) {
+		return false
+	}
 	s := strings.ToLower(err.Error())
 	if strings.Contains(s, "too long") || strings.Contains(s, "context length") ||
 		strings.Contains(s, "context_length") || strings.Contains(s, "maximum context") ||
@@ -504,6 +530,24 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 	return s.poolForBinding(*id, prov, cfg), cfg, true
 }
 
+// collabProviderForProfile 为协作模型中继构造 provider（计划 2026-11-23 U4/KTD5）：
+// 三层重试全置负数关闭——SDK 建连（ConnectAttempts→MaxRetries）、SDK 空响应
+//（EmptyAttempts→EmptyResponseRetries）、本仓提交前重放（StreamAttempts）。
+// 重试与记账由受管预算层逐 attempt 负责，防止隐藏费用。不改宿主 provider 缓存路径，
+// 普通模式不变；协作模式也不走绑定静默降级与 pool fallback。
+func (s *Server) collabProviderForProfile(id int64) (llm.Provider, agent.Config, bool) {
+	cfg, ok := s.loadProfileConfig(id)
+	if !ok {
+		return nil, agent.Config{}, false
+	}
+	cfg.Retry = agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}
+	prov, err := cfg.NewProvider()
+	if err != nil {
+		return nil, agent.Config{}, false
+	}
+	return prov, cfg, true
+}
+
 // globalProvider returns the process-wide provider (persisted active profile or
 // environment config) — the last resort once a role has neither a binding nor a
 // task chain.
@@ -547,6 +591,14 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 func (s *Server) invalidateTaskAgents() {
 	s.taskAgentMu.Lock()
 	s.taskAgents = map[string]*taskAgentBundle{}
+	s.taskAgentMu.Unlock()
+}
+
+// dropTaskAgents 丢弃单个任务的 agent bundle。协作运行开跑前用它重建 planner，
+// 避免把上一轮宿主运行的 work control 与冷压缩器带进新运行。
+func (s *Server) dropTaskAgents(taskID string) {
+	s.taskAgentMu.Lock()
+	delete(s.taskAgents, taskID)
 	s.taskAgentMu.Unlock()
 }
 
@@ -605,7 +657,20 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
 	// (agentsForTask),Compactor 必须接在这里。走任务路由的 planner provider(§4:与 agent
 	// 同模型,随任务 LLM 链解析),压缩用 Complete 一次性生成 body。
-	pl.SetCompactor(agent.NewCompactor(plannerRuntime, "task-router"))
+	if s.plannerColdCompactionEnabled(t) {
+		pl.SetCompactor(agent.NewCompactor(plannerRuntime, "task-router"))
+	} else {
+		// 协作运行不启后台 cold compactor（WithoutCancel 且写图无 fencing），
+		// 只保留 SDK Session compaction。
+		pl.SetCompactor(nil)
+	}
+	// 协作运行的意图在隔离 guest 里跑：kill_work/steer_work 落远程 work control，
+	// 不操作宿主 worker 池（KTD3）。
+	if kill, steer, remote := s.plannerWorkControl(t); remote {
+		pl.SetKillWork(kill)
+		pl.SetSteerWork(steer)
+		pl.SetRestrictHostTools(true) // KTD8/R6：协作 planner 只用领域工具，禁宿主执行/MCP 扩展
+	}
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
 	main.SetFindingRecorder(s.evidenceStore())
 	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)

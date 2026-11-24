@@ -79,6 +79,11 @@ type Server struct {
 	agentTokensMu sync.Mutex
 	agentTokens   map[string]agentTokenEntry
 
+	// workerCaps 是协作运行的受限能力令牌表（aud=mcp_worker/worker_model，只存内存，
+	// 独立于旧 agentTokens）。U1 冻结签发/校验，U3/U4 消费；设备 token 不入 guest。
+	workerCapsMu sync.Mutex
+	workerCaps   map[string]WorkerCapability
+
 	// cliSup 是 CLI 智能体进程表（懒初始化）。
 	cliSupMu  sync.Mutex
 	cliSupVal *cliSupervisor
@@ -253,6 +258,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		b := s.agentsForTask(t)
 		return b.pl, b.wk
 	})
+	// 协作运行识别（U7/KTD3）：planner_worker 走 planner-only 入口，宿主 worker 池为 0；
+	// 规划租约 owner 绑本进程实例标识，重启后旧租约自然过期。
+	s.engine.SetPlannerWorkerRunLookup(s.plannerWorkerRun)
+	s.engine.SetPlanningOwner("planner-" + s.instanceID)
+	// 协作运行开跑前丢弃可能缓存自上一轮宿主运行的 agent bundle：那一套 planner 挂着
+	// 宿主 work control 与冷压缩器，本轮必须按协作语义重建。
+	s.engine.SetCollaborativeRunPrepare(func(t *Task) { s.dropTaskAgents(t.ID) })
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -361,9 +373,22 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 // including the side-question checkpoint publisher installed during startup.
 func (s *Server) restoreTaskRuntimes() {
 	m := s.m
+	// 启动扫描孤儿预算预留（U7）：会话已终态或超宽限仍 reserved 的预留释放，
+	// 进程重启后不再起 planner 的运行也能回收。
+	if n, err := db.NewBudgetLedger(m.pg, 0).RecoverOrphanReservations(20 * time.Minute); err == nil && n > 0 {
+		log.Printf("[collab] 启动回收 %d 条孤儿预算预留", n)
+	}
+	// 绑定隔离协作运行（planner_worker）的任务由执行器/guest 持有意图：平台重启既不
+	// 重置其 running 意图，也不拉起宿主 planner。跨运行回收走 U2 RecoverDeadEpoch。
+	isolated := map[string]bool{}
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
+		if s.isolatedCollaborativeTask(t.ID) {
+			isolated[t.ID] = true
+			log.Printf("[collab] task %s 绑定隔离协作运行，跳过执行恢复", t.ID)
+			continue
+		}
 		lifecycle := t.lifecycleSnapshot()
 		// clear stale 'running' intents from a prior crash/restart (no live worker
 		// owns them) so they re-claim instead of spinning forever in the UI.
@@ -384,10 +409,22 @@ func (s *Server) restoreTaskRuntimes() {
 	// occupants without live loops, which could permanently block the persistent
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
+		if isolated[t.ID] {
+			continue
+		}
 		if shouldRestoreRuntime(t.lifecycleSnapshot()) {
 			s.engine.Run(s.ctx, t)
 		}
 	}
+}
+
+// isolatedCollaborativeTask reports whether the task is bound to an active
+// planner_worker run (isolated collaborative execution). Startup restore skips
+// both ResetRunningIntents and the host engine for these tasks: the guest owns the
+// intents and platform restart must not reclaim them (U2 RecoverDeadEpoch does
+// the cross-run cleanup during admission).
+func (s *Server) isolatedCollaborativeTask(taskID string) bool {
+	return s.plannerWorkerRun(mustParseInt64(taskID)) != nil
 }
 
 // shouldRestoreRuntime 判定启动自恢复是否应给该任务拉起引擎循环。
@@ -1059,6 +1096,8 @@ func (s *Server) Handler() http.Handler {
 	// Windows 运行接口（claim/events/lease/stop）：只认设备令牌，豁免表已并入。
 	s.registerAgentConnectorRunRoutes(mux)
 	s.registerExecutorRunRoutes(mux)
+	// 统一解题派题面板与运行态投影（协作运行 planner_worker）。
+	s.registerCollaborativeRunRoutes(mux)
 	// Windows 快速添加/授权/发现：owner-only，挂在 requireAuth 内层，不与设备端豁免混用。
 	s.registerAgentConnectorQuicksetupRoutes(mux)
 	s.registerEvaluationRoutes(mux)
@@ -1072,6 +1111,8 @@ func (s *Server) Handler() http.Handler {
 	// /mcp 是给本机 CLI 智能体的入站端点：走同一 mux（会话令牌在 handler 内
 	// 校验），必须挂到 root 上，否则会落到前端兜底 handler。
 	root.Handle("/mcp", api)
+	root.Handle("/mcp/worker", api)
+	root.Handle("/worker/model", api)
 	root.Handle("/", s.webuiHandler())
 	return root
 }

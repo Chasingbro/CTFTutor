@@ -144,7 +144,7 @@ func (s *Server) ahDispatchIsolatedRun(w http.ResponseWriter, r *http.Request, c
 		title = "task-" + strconv.FormatInt(taskID, 10)
 	}
 	owner := db.ExecutorExecutionOwner(dev.ID)
-	sessID, err := s.m.pg.AdmitCLIRun(db.AdmitCLIRunReq{
+	res, err := s.AdmitSolveRun(AdmitSolveRunRequest{
 		ConnID:      conn.ID,
 		TaskID:      taskID,
 		Kind:        "cli",
@@ -153,6 +153,7 @@ func (s *Server) ahDispatchIsolatedRun(w http.ResponseWriter, r *http.Request, c
 		CreatedBy:   v.ID,
 		Owner:       owner,
 		RequestID:   strings.TrimSpace(requestID),
+		Strategy:    executor.StrategyDirectCLI,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskBusy) {
@@ -162,6 +163,7 @@ func (s *Server) ahDispatchIsolatedRun(w http.ResponseWriter, r *http.Request, c
 		writeErr(w, 500, "创建会话失败: "+err.Error())
 		return
 	}
+	sessID := res.SessionID
 	env, err := s.m.pg.CreateExecutionEnvironment(db.ExecutionEnvironmentRequest{
 		SessionID:    sessID,
 		Epoch:        1,

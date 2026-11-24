@@ -1,0 +1,70 @@
+package worker
+
+import (
+	"context"
+
+	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/compaction"
+	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/permission"
+	"github.com/Autumn-27/norma/tool"
+)
+
+// LLM 循环核心（计划 2026-11-23 U5 / KTD4）。复用 norma agentcore（与宿主同一 SDK
+// 框架），不依赖平台 db：Provider 由 RelayProvider 注入，工具是 guest 本地工具
+// （tool.DefaultTools，沙箱内自动批准），不经宿主 AugmentTools/skills/扩展。
+// 协作回写（record_fact/complete）由 supervisor 经 CollabClient 程序化完成。
+
+// CoreConfig 是一次意图 LLM 循环的配置。
+type CoreConfig struct {
+	Provider      llm.Provider
+	SystemPrompt  []string
+	ContextWindow int // >0 启用 SDK Session compaction（首版禁后台 cold compactor）
+}
+
+// CoreResult 是循环收尾结果。Reason 为 SDK 终态原因；不伪报 done（解题终态由探针裁决）。
+type CoreResult struct {
+	Summary string
+	Turns   int
+	Reason  string
+	Usage   llm.Usage
+}
+
+// RunIntent 跑一个意图的完整 LLM—工具循环，drain 事件直到终态。ctx 取消即停止
+// 模型请求与工具子进程（agentcore 随 ctx 取消）。db-free，可在 guest 独立运行。
+func RunIntent(ctx context.Context, cfg CoreConfig, mandate string) (CoreResult, error) {
+	opts := agentcore.Options{
+		Provider:       cfg.Provider,
+		SystemPrompt:   cfg.SystemPrompt,
+		Tools:          tool.DefaultTools(),
+		PermissionMode: permission.ModeBypass, // guest 沙箱内本地工具自动批准
+	}
+	if cfg.ContextWindow > 0 {
+		opts.Compaction = &compaction.Config{ContextWindow: cfg.ContextWindow}
+	}
+	s := agentcore.NewSession(opts)
+	defer s.Close()
+
+	var res CoreResult
+	var text string
+	var termErr error
+	for ev, err := range s.Prompt(ctx, mandate) {
+		if err != nil {
+			return res, err
+		}
+		switch ev.Kind {
+		case harness.KindText:
+			text += ev.Text
+		case harness.KindResult:
+			if ev.Terminal != nil {
+				res.Turns = ev.Terminal.Turns
+				res.Reason = string(ev.Terminal.Reason)
+				res.Usage = ev.Terminal.Usage
+				termErr = ev.Terminal.Err
+			}
+		}
+	}
+	res.Summary = text
+	return res, termErr
+}

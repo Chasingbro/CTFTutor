@@ -24,8 +24,10 @@ func usage(w io.Writer) {
   ctftutor-executor check -policy <策略文件>
   ctftutor-executor version
   ctftutor-executor serve -fixture-only -policy <策略> -platform <固定地址> -device-token-file <设备凭据> -ledger <账本> -fixture-script <脚本>
+  ctftutor-executor serve -runtime-kind builtin_worker -runtime container|linux_vm -policy <策略> -platform <固定地址> -device-token-file <设备凭据> -ledger <账本> -worker-manifest <清单> [-vm-host-ipv4 ... -vm-guest-ipv4 ... -vm-guest-mac ...]
 
 check 校验版本化策略并把摘要提供给账本；后端不可用会被明确列出。
+builtin_worker 是唯一真实运行入口，需策略登记、清单就绪与运行前授权三门禁同时满足。
 `)
 }
 

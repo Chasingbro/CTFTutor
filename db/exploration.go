@@ -172,7 +172,13 @@ func (d *DB) TokenDailyAll(days int) ([]DailyTokenBucket, error) {
 type ExplorationStore struct {
 	db    *DB
 	expID int64
+	// planningGuard 是协作规划写入的事务级租约守卫（U7/KTD2）：每次写节点同事务
+	// 校验规划租约仍持有；nil=无守卫（普通模式）。
+	planningGuard func(tx *sql.Tx) error
 }
+
+// SetPlanningGuard 设置规划写入事务级守卫（协作 planner 用）。
+func (s *ExplorationStore) SetPlanningGuard(g func(tx *sql.Tx) error) { s.planningGuard = g }
 
 // CreateExploration creates a new exploration root and returns its id.
 func (d *DB) CreateExploration(description, goal string) (int64, error) {
@@ -201,6 +207,11 @@ func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority
 		return 0, err
 	}
 	defer tx.Rollback()
+	if s.planningGuard != nil {
+		if err := s.planningGuard(tx); err != nil {
+			return 0, err
+		}
+	}
 	var id int64
 	if err := tx.QueryRow(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)

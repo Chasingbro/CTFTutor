@@ -14,6 +14,7 @@ import (
 
 	"github.com/Chasingbro/ctftutor/agenthub/cli"
 	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/executor"
 	"github.com/Chasingbro/ctftutor/probe"
 )
 
@@ -329,8 +330,13 @@ func (s *Server) cancelRunningAttempts(batchID int64) {
 	for _, a := range attempts {
 		if a.SessionID != nil {
 			if sess, err := s.m.pg.AgentSessionByID(*a.SessionID); err == nil && sess.ExecutionOwner != "" {
-				_, _ = s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "canceled", "batch_canceled")
-				s.cliSup().Cancel(sess.ID)
+				if isExecutorRunSession(sess) {
+					// 隔离运行：登记停止意图交执行器停 guest 并等清理（U7）。
+					_, _, _ = s.requestExecutorRunStop(sess, "canceled", "batch_canceled")
+				} else {
+					_, _ = s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "canceled", "batch_canceled")
+					s.cliSup().Cancel(sess.ID)
+				}
 			}
 		}
 		if won, _ := s.m.pg.FinishEvaluationAttempt(a.ID, "canceled", "batch_canceled"); won {
@@ -435,9 +441,14 @@ func (s *Server) reconcileAttempt(attempt db.EvaluationAttempt) {
 	activeSession := sess.Status == "open" || sess.Status == "awaiting_reply"
 	if activeSession && attempt.DeadlineAt != nil && time.Now().After(*attempt.DeadlineAt) {
 		if sess.ExecutionOwner != "" {
-			_, _ = s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "failed", "attempt_timeout")
+			if isExecutorRunSession(sess) {
+				// 隔离运行：登记停止意图交执行器停 guest 并等清理（U7）。
+				_, _, _ = s.requestExecutorRunStop(sess, "failed", "attempt_timeout")
+			} else {
+				_, _ = s.m.pg.CloseAgentRun(sess.ID, sess.ExecutionOwner, sess.LeaseEpoch, "failed", "attempt_timeout")
+				s.cliSup().Cancel(sess.ID)
+			}
 		}
-		s.cliSup().Cancel(sess.ID)
 		if won, _ := s.m.pg.FinishEvaluationAttempt(attempt.ID, "timeout", "attempt_timeout"); won {
 			_ = s.m.pg.FinishEvaluationItem(attempt.ItemID, "timeout")
 		}
@@ -510,15 +521,17 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "task_create_failed")
 		return true, nil
 	}
-	sessID, err := s.m.pg.AdmitCLIRun(db.AdmitCLIRunReq{
+	res, err := s.AdmitSolveRun(AdmitSolveRunRequest{
 		ConnID: conn.ID, TaskID: taskID, Kind: "cli", RuntimeKind: batch.RuntimeKind,
 		Title: "eval-" + strconv.FormatInt(batch.ID, 10) + "-" + item.Name,
 		Owner: s.instanceID, RequestID: fmt.Sprintf("eval-%d", attempt.ID),
+		Strategy: executor.StrategyDirectCLI,
 	})
 	if err != nil {
 		s.settleEvaluationRun(taskID, 0, attempt.ID, item.ID, cliRun{}, "", "error", "admission_failed")
 		return true, nil
 	}
+	sessID := res.SessionID
 	run := cliRun{SessionID: sessID, Owner: s.instanceID, Epoch: 1}
 	evalBarrierHook(evalBarrierBeforeAttach, batch.ID, attempt.ID)
 	if err := s.m.pg.AttachAttemptTask(attempt.ID, taskID, sessID); err != nil {

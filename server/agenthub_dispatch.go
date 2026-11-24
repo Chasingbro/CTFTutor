@@ -19,6 +19,7 @@ import (
 	"github.com/Chasingbro/ctftutor/agenthub"
 	"github.com/Chasingbro/ctftutor/agenthub/cli"
 	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/executor"
 	"github.com/Chasingbro/ctftutor/probe"
 )
 
@@ -857,7 +858,7 @@ func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.A
 		title = "task-" + strconv.FormatInt(taskID, 10)
 	}
 	v, _ := viewerFrom(r)
-	sessID, err := s.m.pg.AdmitCLIRun(db.AdmitCLIRunReq{
+	res, err := s.AdmitSolveRun(AdmitSolveRunRequest{
 		ConnID:      conn.ID,
 		TaskID:      taskID,
 		Kind:        "cli",
@@ -866,6 +867,7 @@ func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.A
 		CreatedBy:   v.ID,
 		Owner:       s.instanceID,
 		RequestID:   strings.TrimSpace(requestID),
+		Strategy:    executor.StrategyDirectCLI,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskBusy) {
@@ -875,6 +877,7 @@ func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.A
 		writeErr(w, 500, "创建会话失败: "+err.Error())
 		return
 	}
+	sessID := res.SessionID
 	run := cliRun{SessionID: sessID, Owner: s.instanceID, Epoch: 1}
 	if err := s.startCLIProcess(sessID, conn, buildCLIDispatchPrompt(dbTask, card, cps), run); err != nil {
 		_, _ = s.m.pg.CloseAgentRun(sessID, run.Owner, run.Epoch, "failed", "spawn_error")

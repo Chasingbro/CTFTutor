@@ -25,7 +25,7 @@
 | [plans/2026-11-20-0002-feat-windows-agent-connector-plan.md](plans/2026-11-20-0002-feat-windows-agent-connector-plan.md) | 计划 | Windows Claude/pi 自动发现、配对与快速添加、LLM profile 复用、宿主受管新进程；8 个实施单元，U1–U6 已落地、U7/U8 未完成 |
 | [plans/2026-11-20-1312-feat-isolated-execution-backends-plan.md](plans/2026-11-20-1312-feat-isolated-execution-backends-plan.md) | 计划 | 每次运行独立 Docker 容器与 Hyper-V 临时 Linux VM；统一租约/MCP/裁决，分别收集隔离证据 |
 | [plans/2026-11-22-hyperv-real-cli-acceptance.md](plans/2026-11-22-hyperv-real-cli-acceptance.md) | 验收计划 | U9–U13：权限/基础盘、VM 无模型闭环、容器真实 CLI、VM Claude/pi 与独立复验；逐次授权 |
-| [plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md](plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md) | 实施计划 | 平台 planner、隔离完整 LLM worker：统一派题、MCP 协作、双厂商模型中继与运行验收；尚未实施 |
+| [plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md](plans/2026-11-23-1010-feat-isolated-planner-worker-plan.md) | 实施计划 | 平台 planner、隔离完整 LLM worker：统一派题、MCP 协作、双厂商模型中继与运行验收；U1–U8 落地，容器/双 slot/双厂商/VM 批次 PASS |
 | [plans/2026-11-23-1110-refactor-platform-account-ui-plan.md](plans/2026-11-23-1110-refactor-platform-account-ui-plan.md) | 实施计划 | 平台分组账号、账号内凭据管理、基础/高级设置分层；5 个实施单元，仅规划 |
 | [plans/2026-11-18-lean-and-doc-consolidation.md](plans/2026-11-18-lean-and-doc-consolidation.md) | 计划 | 项目精简与收口：磁盘释放清单（删/保护/正式测试边界）、文档体系登记、收尾清理协议；上游计划的执行配套轮 |
 | [plans/2026-11-18-platform-vpn-gateway.md](plans/2026-11-18-platform-vpn-gateway.md) | 计划 | 平台网关 VPN 连接层：容器 sidecar（已拍板）、双层白名单合规、生命周期/凭据/重叠仲裁、P1–P3 分期 |
@@ -33,6 +33,7 @@
 | [checkpoints/runner-release-acceptance.md](checkpoints/runner-release-acceptance.md) | 验收证据 | runner 发布 U1–U6：构建清单 99 项、全量回归、隔离网络/配置、Linux 进程树、假 CLI 三题与浏览器、独立恢复库回滚、V6 真机记录 |
 | [checkpoints/windows-agent-connector.md](checkpoints/windows-agent-connector.md) | 验收证据 | Windows 连接器 U1–U8 证据骨架：已回填项、待回填的 V5/V6/V7、安全边界与未证项 |
 | [checkpoints/isolated-execution-backends.md](checkpoints/isolated-execution-backends.md) | 验收证据 | 隔离执行后端：容器正向+负向实机证据、VM 实机 blocked 原因、未证项与安全边界（分支未合并） |
+| [checkpoints/unified-planner-worker-acceptance.md](checkpoints/unified-planner-worker-acceptance.md) | 验收证据 | 统一解题 planner_worker：U1–U7 落点、确定性验收绿、GPT 隔离 4 critical 闭合、verify 15 PASS、真实容器/双 slot/双厂商批次 PASS |
 
 ## playbooks/
 

@@ -237,9 +237,30 @@ func (s *Server) buildExecutorRunStart(dev *db.AgentConnector, run *db.ExecutorR
 		return nil, errors.New("会话不存在")
 	}
 	deadline := sess.CreatedAt.Add(timeout).UTC()
-	token, err := s.issueIsolatedAgentToken(run, deadline)
-	if err != nil {
-		return nil, err
+	// 协作运行（planner_worker）的 guest 只拿 aud 分离的 MCP/模型能力：旧会话 agent
+	// token 不自动获得协作工具，设备长期 token 也不进 guest（KTD6）。
+	var (
+		mcp    *executor.RunMCPCapability
+		model  *executor.RunModelCapability
+		prompt = buildCLIDispatchPrompt(task, card, cps)
+	)
+	if cr, cerr := s.m.pg.CollaborativeRunBySession(run.SessionID); cerr == nil && cr != nil &&
+		cr.Strategy == db.StrategyPlannerWorker {
+		mcp, err = s.issueCollabMCPCapability(run, deadline, 0)
+		if err != nil {
+			return nil, err
+		}
+		model, err = s.issueCollabModelCapability(run, deadline, 0)
+		if err != nil {
+			return nil, err
+		}
+		prompt = buildCollaborativeDispatchPrompt(task, card)
+	} else {
+		token, terr := s.issueIsolatedAgentToken(run, deadline)
+		if terr != nil {
+			return nil, terr
+		}
+		mcp = &executor.RunMCPCapability{EndpointID: executor.MCPEndpointSession, Token: token}
 	}
 	return &executor.RunStartPayload{
 		ProtocolVersion: executor.RunProtocolVersion,
@@ -260,11 +281,54 @@ func (s *Server) buildExecutorRunStart(dev *db.AgentConnector, run *db.ExecutorR
 			DiskBytes: env.Resources.DiskBytes, ArtifactBytes: env.Resources.ArtifactBytes,
 		},
 		PolicyDigest: env.PolicyDigest,
-		Prompt:       buildCLIDispatchPrompt(task, card, cps),
+		Prompt:       prompt,
 		TimeoutMS:    int(timeout / time.Millisecond),
 		Deadline:     deadline,
-		MCP:          &executor.RunMCPCapability{EndpointID: executor.MCPEndpointSession, Token: token},
+		MCP:          mcp,
+		Model:        model,
 	}, nil
+}
+
+// issueCollabModelCapability 为 planner_worker 运行签发 aud=worker_model 中继能力
+//（U4 端点消费）。slot 与 MCP 能力一致，模型调用因此按同一 slot 记账与校验。
+func (s *Server) issueCollabModelCapability(run *db.ExecutorRunSession, deadline time.Time, slot int) (*executor.RunModelCapability, error) {
+	if run.LeaseExpiresAt == nil || run.Epoch <= 0 || deadline.IsZero() {
+		return nil, errors.New("隔离运行缺少有效租约或截止时间")
+	}
+	now := time.Now()
+	if !now.Before(*run.LeaseExpiresAt) || !now.Before(deadline) {
+		return nil, errors.New("隔离运行授权已过期")
+	}
+	tok, err := s.IssueWorkerCapability(WorkerCapability{
+		Aud: AudWorkerModel, SessionID: run.SessionID, Epoch: run.Epoch,
+		Owner: run.ExecutionOwner, Slot: slot, Deadline: deadline,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &executor.RunModelCapability{EndpointID: executor.MCPEndpointWorkerModel, Token: tok}, nil
+}
+
+// issueCollabMCPCapability 为 planner_worker 运行签发 aud=mcp_worker 协作能力
+//（计划 2026-11-23 U3/KTD6）：与旧会话 agent token 分开，guest 经 /mcp/worker
+// 消费九工具。slot 由 supervisor 启动时固定，不由 LLM 自报。U6 builtin_worker
+// 装配 RunStartPayload 时调用本助手替代 issueIsolatedAgentToken。
+func (s *Server) issueCollabMCPCapability(run *db.ExecutorRunSession, deadline time.Time, slot int) (*executor.RunMCPCapability, error) {
+	if run.LeaseExpiresAt == nil || run.Epoch <= 0 || deadline.IsZero() {
+		return nil, errors.New("隔离运行缺少有效租约或截止时间")
+	}
+	now := time.Now()
+	if !now.Before(*run.LeaseExpiresAt) || !now.Before(deadline) {
+		return nil, errors.New("隔离运行授权已过期")
+	}
+	tok, err := s.IssueWorkerCapability(WorkerCapability{
+		Aud: AudMCPWorker, SessionID: run.SessionID, Epoch: run.Epoch,
+		Owner: run.ExecutionOwner, Slot: slot, Deadline: deadline,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &executor.RunMCPCapability{EndpointID: executor.MCPEndpointSession, Token: tok}, nil
 }
 
 // ---------- 输出事件 ----------
