@@ -10,11 +10,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/Autumn-27/norma/llm"
@@ -41,10 +44,22 @@ func main() {
 		fmt.Fprintln(os.Stderr, "worker init failed:", err)
 		os.Exit(2)
 	}
-	if err := sup.Run(ctx); err != nil && ctx.Err() == nil {
+	if err := sup.Run(ctx); err != nil && ctx.Err() == nil && !isGracefulStopError(err) {
 		fmt.Fprintln(os.Stderr, "worker stopped:", err)
 		os.Exit(1)
 	}
+}
+
+// isGracefulStopError 识别平台正常停机/取消/管道关闭，避免正常取消被记成 exit 1 异常退出。
+func isGracefulStopError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "run stopped") ||
+		strings.Contains(msg, "run stopping") ||
+		strings.Contains(msg, "closed pipe") ||
+		strings.Contains(msg, "eof")
 }
 
 // newStdioSupervisor 建隔离 stdio supervisor：guest 只经帧管道通信，不持 URL/token。

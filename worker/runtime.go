@@ -39,6 +39,7 @@ type SupervisorConfig struct {
 	SystemPrompt  []string
 	ContextWindow int
 	IdleWait      time.Duration // 队列空时的等待间隔
+	RenewInterval time.Duration // 执行意图期间的续租间隔（默认 10s，明显小于 30s 租约 TTL）
 
 	// TransportFor 按 slot 构造协作传输（stdio 每 slot 独立帧 slot 号）；nil 回退 HTTP。
 	TransportFor func(slot int) CollabTransport
@@ -58,6 +59,9 @@ func NewSupervisor(cfg SupervisorConfig) (*Supervisor, error) {
 	}
 	if cfg.IdleWait <= 0 {
 		cfg.IdleWait = 2 * time.Second
+	}
+	if cfg.RenewInterval <= 0 {
+		cfg.RenewInterval = 10 * time.Second
 	}
 	if cfg.TransportFor == nil {
 		c, err := NewCollabClient(cfg.BaseURL, cfg.MCPToken, cfg.SessionID, cfg.Epoch)
@@ -120,6 +124,8 @@ func (s *Supervisor) RunSlot(ctx context.Context, slot int) error {
 
 // runOneIntent 跑一个意图的 LLM 循环并回写完成态。解题终态由平台探针裁决，
 // worker 只报意图完成（done）或受阻（blocked），不伪报 task done。
+// 执行前先拉取 GetWorkContext 注入真实意图内容，执行期维持 RenewWork 心跳（防 30s
+// 租约过期并及时响应 stopping 取消），完成后回写事实与 complete_intent。
 func (s *Supervisor) runOneIntent(ctx context.Context, slot int, a *Assignment, collab CollabTransport) {
 	var prov llm.Provider
 	if s.cfg.ProviderFor != nil {
@@ -127,14 +133,76 @@ func (s *Supervisor) runOneIntent(ctx context.Context, slot int, a *Assignment, 
 	} else {
 		prov = NewRelayProvider(s.cfg.BaseURL, s.cfg.ModelToken, a.IntentID, a.Generation)
 	}
-	mandate := fmt.Sprintf("Work on CTF intent %d. Investigate with local tools, record facts and findings via the platform, and submit flag candidates for probe adjudication.", a.IntentID)
-	res, runErr := RunIntent(ctx, CoreConfig{
+
+	intentCtx, cancelIntent := context.WithCancel(ctx)
+	defer cancelIntent()
+
+	// 执行期续租心跳：保持 worker_assignments 租约活跃，收到 stopping 立即取消当前循环。
+	renewDone := make(chan struct{})
+	go func() {
+		defer close(renewDone)
+		ticker := time.NewTicker(s.cfg.RenewInterval)
+		defer ticker.Stop()
+		ackSeq := a.ControlSeq
+		for {
+			select {
+			case <-intentCtx.Done():
+				return
+			case <-ticker.C:
+				updated, err := collab.RenewWork(intentCtx, a.IntentID, a.Generation, ackSeq)
+				if err != nil {
+					if intentCtx.Err() == nil {
+						cancelIntent()
+					}
+					return
+				}
+				if updated != nil {
+					if updated.ControlSeq > ackSeq {
+						ackSeq = updated.ControlSeq
+					}
+					if updated.State == "stopping" || updated.State == "stopped" {
+						cancelIntent()
+						return
+					}
+				}
+			}
+		}
+	}()
+
+	mandate := buildIntentMandate(intentCtx, collab, a)
+	res, runErr := RunIntent(intentCtx, CoreConfig{
 		Provider: prov, SystemPrompt: s.cfg.SystemPrompt, ContextWindow: s.cfg.ContextWindow,
 	}, mandate)
+	cancelIntent()
+	<-renewDone
+
+	if ctx.Err() != nil {
+		return
+	}
 	finalState := "done"
 	if runErr != nil || (res.Reason != "completed" && res.Reason != "") {
 		finalState = "blocked"
 	}
+	summary := res.Summary
+	if summary == "" && runErr != nil {
+		summary = runErr.Error()
+	}
+	if finalState == "done" && summary != "" {
+		factOp := fmt.Sprintf("s%d-fact-%d", slot, time.Now().UnixNano())
+		_, _ = collab.RecordFact(ctx, factOp, a.IntentID, a.Generation, map[string]any{
+			"summary":    summary,
+			"confidence": "observed",
+		})
+	}
 	completeOp := fmt.Sprintf("s%d-complete-%d", slot, time.Now().UnixNano())
-	_, _ = collab.CompleteIntent(ctx, completeOp, a.IntentID, a.Generation, finalState, res.Summary)
+	_, _ = collab.CompleteIntent(ctx, completeOp, a.IntentID, a.Generation, finalState, summary)
+}
+
+func buildIntentMandate(ctx context.Context, collab CollabTransport, a *Assignment) string {
+	base := fmt.Sprintf("Work on CTF intent %d. Follow the intent summary and constraints below, use local tools only when needed, and return a concise conclusion.", a.IntentID)
+	raw, err := collab.GetWorkContext(ctx, a.IntentID, a.Generation, "", 50)
+	if err != nil || len(raw) == 0 {
+		return base
+	}
+	return base + "\n\nWork context (JSON):\n" + string(raw)
 }
