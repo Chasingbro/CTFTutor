@@ -57,24 +57,19 @@ func plannerBudgetRole(agentKey string) bool {
 	}
 }
 
-// plannerBudgetFor 解析本任务当前活跃协作运行的预算作用域。没有活跃运行（普通模式、
-// 运行已结束）时返回 nil：调用原样透传，既不计入也不被限额阻断。运行仍活跃但快照/
-// 配置不可用时返回错误——宁可让本轮规划报错，也不发送不受管的请求。
-func (s *Server) plannerBudgetFor(taskID string) (*plannerBudgetScope, error) {
-	if s == nil || s.m == nil || s.m.pg == nil {
+// plannerBudgetForRef 解析指定不可变协作运行身份 ref 的预算作用域；校验该会话与代次仍活跃，
+// 防止退役中的旧运行借用同题目新运行的预算账本或使用已失效运行发送不受管请求。
+func (s *Server) plannerBudgetForRef(ref *collabRunRef, owner string) (*plannerBudgetScope, error) {
+	if s == nil || s.m == nil || s.m.pg == nil || ref == nil {
 		return nil, nil
 	}
-	num, err := parseTaskID(taskID)
-	if err != nil {
-		return nil, nil
-	}
-	ref, err := activePlannerWorkerRun(s.m.pg, num)
-	if err != nil {
+	if err := s.verifyBoundCollabRef(ref, owner); err != nil {
 		return nil, err
 	}
-	if ref == nil {
-		return nil, nil
-	}
+	return s.buildPlannerBudgetScope(ref)
+}
+
+func (s *Server) buildPlannerBudgetScope(ref *collabRunRef) (*plannerBudgetScope, error) {
 	run, err := s.m.pg.CollaborativeRunBySession(ref.SessionID)
 	if err != nil {
 		return nil, err
@@ -104,14 +99,43 @@ func (s *Server) plannerBudgetFor(taskID string) (*plannerBudgetScope, error) {
 	}, nil
 }
 
+// plannerBudgetFor 解析本任务当前活跃协作运行的预算作用域。没有活跃运行（普通模式、
+// 运行已结束）时返回 nil：调用原样透传，既不计入也不被限额阻断。运行仍活跃但快照/
+// 配置不可用时返回错误——宁可让本轮规划报错，也不发送不受管的请求。
+func (s *Server) plannerBudgetFor(taskID string) (*plannerBudgetScope, error) {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return nil, nil
+	}
+	num, err := parseTaskID(taskID)
+	if err != nil {
+		return nil, nil
+	}
+	ref, err := activePlannerWorkerRun(s.m.pg, num)
+	if err != nil {
+		return nil, err
+	}
+	if ref == nil {
+		return nil, nil
+	}
+	return s.buildPlannerBudgetScope(ref)
+}
+
 // budgetProvider 是 provider 钩子：角色计入本轮预算且任务处于活跃协作运行时，把选中
-// 的 provider 包进 WrapPlannerBudget。每次调用重新解析活跃运行——运行结束后立即回到
-// 普通透传，缓存自上一轮运行的 agent bundle 不会拿已结束的运行账本锁死后续任务。
+// 的 provider 包进 WrapPlannerBudget。固定绑定 collabRef 的私有协作 planner 只对自身
+// (session, epoch) 记账；普通任务级 runtime 则每次调用动态解析活跃运行。
 func (r *taskLLMRuntime) budgetProvider(sel taskLLMSelection) (llm.Provider, error) {
 	if sel.provider == nil || r.s == nil || !plannerBudgetRole(r.agentKey) {
 		return sel.provider, nil
 	}
-	scope, err := r.s.plannerBudgetFor(r.taskID)
+	var (
+		scope *plannerBudgetScope
+		err   error
+	)
+	if r.collabRef != nil {
+		scope, err = r.s.plannerBudgetForRef(r.collabRef, r.planningOwner)
+	} else {
+		scope, err = r.s.plannerBudgetFor(r.taskID)
+	}
 	if err != nil {
 		return nil, err
 	}

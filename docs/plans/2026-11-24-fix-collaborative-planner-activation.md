@@ -231,6 +231,36 @@ if t, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok {
 - **生命周期硬化（GPT P1-B CLOSED）**：collabMu 屏障 + stopping 重试（Run loaded 见 stopping 等待重试不丢启动）；registerTaskRoutines canceled runtime 不复用即新建；retireCollaborativeRuntime 续租失败统一退役；execContextFor parent.Err() 检查（canceled parent 不借活 ctx）；plannerLoop debounce ctx.Done() 退出；Engine.Run 协作分支统一委托 RunCollaborative（消除 goals.go 旁路）；ExplorationStore.guardMu RWMutex（SetPlanningGuard 持写锁排空在途 AddNode）。
 - 幂等回归修复：guardClaimSlot 移到 operation_id 幂等块之后（重放返原结果）。
 
-**已知限制 P1-A（GPT 第七审 REJECT，留单独架构决策轮）**：旧 planner 已入 add_intent 工具、在取得 AddNode 读锁前挂起，恢复后仍读新 Run 替换的共享 Store guard 写图（guardMu 只封闭已持读锁的在途事务，封闭不了读锁前 TOCTOU；add_intent 忽略 ctx）。根治需写入绑定发起 planner 的**不可变运行身份**：每协作 planner 用私有 immutable-guard Store handle，或工具上下文传 session/epoch 到 AddNode 事务级 fencing。属 Store/工具层重构，罕见竞态，单独决策。
+**已知限制 P1-A（GPT 第七审 REJECT → 已于第四轮架构重构根治闭合）**：旧实现用 `t.Store.SetPlanningGuard(...)` 在共享 `Task.Store` 上可变替换守卫，若旧 planner 已进入 `add_intent` 等写工具并在取得 `AddNode` 读锁前挂起，恢复后会读取新 Run 替换后的共享守卫写图；同时还会在停止后把死守卫残留在 `Task.Store` 上，导致同题重派前目标已空时 `activateCollaborativePlanner` 的 `AddGoal` 失败。详见下方第四轮重构。
 
 **测试**：server/collaborative_cancel_test.go（停止释放租约+重派+身份 fencing、收敛不重开、worker_limit 双 claim、同槽 busy、停止屏障、4 goroutine×25 轮真并发 Run/Stop -race）；executor TestEffectiveBuiltinSlots。心跳测试单独 PASS（并发负载下时序 flaky，非回归）。
+
+---
+
+## 第四轮：P1-A 不可变规划运行身份围栏（2026-11-25）
+
+### 根因与全通道审计
+旧协作入口调用 `t.Store.SetPlanningGuard(...)` 原地修改共享 `Task.Store.planningGuard`，存在两类结构性缺陷：
+1. **读锁前 TOCTOU（P1-A）**：旧运行 planner 已进入写工具（如 `add_intent`）、在进入 DB 写方法前挂起；期间旧运行失租退役、同题新运行替换了 `t.Store.planningGuard`；旧工具恢复后读取到**新运行**的守卫闭包并通过事务校验。
+2. **共享句柄污染与旁路通道**：① 停止运行后死守卫残留在 `Task.Store` 上，阻塞重派 bootstrap `AddGoal` 与宿主普通写操作；② `prove_goal`（忽略 `Link`/`SetNodeState` 返回错误）、`goal_met`、`report_finding`（`evidence.Store` 独立事务）、`kill_work`/`steer_work`、`add_task_scope`/`add_company_scope`、模型 runtime 预算记账（动态按 task 查最新 session，旧运行恢复后可能串扣新 session 预算）及 `plannerLoop` / 超时协调器 `runFinalPlannerRound` 判 `done` 路径均未绑定发起 planner 的不可变运行身份。
+
+### 架构重构落点
+采用候选方案 (a) **每协作运行派生绑定不可变身份 `(sessionID, planningOwner, epoch)` 的私有能力集**，彻底移除生产路径对共享 `Task.Store.SetPlanningGuard` 的调用：
+- **不可变事务级规划守卫**（[db/collaborative_runs.go](../../db/collaborative_runs.go) `CheckPlanningLeaseTx` / `PlanningGuardFor`）：在调用方传入的同一 `*sql.Tx` 中校验 `cr.planning_owner=$2 AND cr.planning_epoch=$3 AND cr.planning_expiry > now() AND s.status IN ('open','awaiting_reply') AND s.lease_epoch=$3`。
+- **私有图句柄与全写路径同事务守卫**（[db/exploration.go](../../db/exploration.go)、[db/finding_traffic.go](../../db/finding_traffic.go)、[evidence/store.go](../../evidence/store.go)、[db/task_scope.go](../../db/task_scope.go)、[db/companies.go](../../db/companies.go)、[agent/tools.go](../../agent/tools.go)、[agent/tools_insert.go](../../agent/tools_insert.go)）：
+  - `(*ExplorationStore).WithPlanningGuard(g)` 返回共享底层 `*DB` 与 `expID`、但固定携带不可变守卫的新句柄，`Task.Store` 保持无守卫；
+  - `AddNode`、`AddIntentWithLineage`（节点+锚点+血缘边单事务原子写入）、`Anchor`、`Link`、`SetNodeState`、`ProveGoal` 全部经 `withGuardedTx` 同事务校验；
+  - `proveGoal` 检查 `ProveGoal` 返回错误（失租即报错，不置 `GoalMet`）；`goalMet` 校验 `VerifyPlanningGuard`；
+  - `report_finding` 将 `t.ts.CheckPlanningGuard` 注入 `RecordFindingInput.Guard`，在 `evidence.Store.Record` 落盘前及 `RecordFindingTx` 持任务证据锁后同事务校验；
+  - `add_task_scope` / `add_company_scope` 经 `AddAgentScopeGuarded` / `UpsertCompanyAndAddScopeGuarded` 同事务校验守卫；各写工具入口同时快速检查 `ctx.Err()`。
+- **私有远程控制、模型路由与引擎终局围栏**（[db/worker_assignments.go](../../db/worker_assignments.go)、[server/remote_work_control.go](../../server/remote_work_control.go)、[server/task_llm.go](../../server/task_llm.go)、[server/planner_budget.go](../../server/planner_budget.go)、[server/collaborative_engine.go](../../server/collaborative_engine.go)、[server/engine.go](../../server/engine.go)、[server/engine_timeout.go](../../server/engine_timeout.go)）：
+  - `NewGuardedRemoteWorkControl` 走 `SetWorkControlGuarded` / `SteerNoteAndControlGuarded`，同一事务先验规划租约再写 steer fact 或置 `stopping`；
+  - `Server.collaborativePlannerFor(t, ref, owner)` 为单次协作运行构造不入 `s.taskAgents` 缓存的私有 `*agent.Planner`，其 `taskLLMRuntime` 固定绑定 `collabRef` + `planningOwner`——调用模型与预算预留只针对本 `(sessionID, epoch)` 且校验租约仍有效，绝不串读或借扣同题后续新运行；
+  - `startCollaborativePlanner` 构造 `collaborativePlannerScope` 传给 `plannerLoopWithScope` 与 `startDeadlineCoordinatorWithScope`（并挂入 `rt.collabScope` 覆盖建题期预启的超时协调器）；`goalless` 与 `met` 落 `done` 前二次校验 `store.VerifyPlanningGuard()`。
+
+### 验证证据
+- [db/planning_guard_test.go](../../db/planning_guard_test.go) `TestWithPlanningGuardImmutableIsolation`：旧句柄失租且同题新运行取得新租约并派生新句柄后，旧句柄全部图/证据/范围写入均返回 `ErrRunStopped`，新句柄与基础 `ExplorationStore` 正常可写。
+- [server/collaborative_fencing_test.go](../../server/collaborative_fencing_test.go)：
+  - `TestStalePlannerInFlightAddIntentPausedBeforeAddNodeRejectedAfterNewRun`（`-race`）：确定性钩子将 Run 1 planner 挂起在 `add_intent` 工具内、`AddIntentWithLineage` 取锁/开事务前 → Run 1 租约过期并由心跳自动退役 → 同题重派 Run 2 取得新租约并成功写入 `fresh-run2-intent` → 放行旧 Run 1 工具：旧写入确定性拒绝（0 条入图），且 Run 2 预算账本零串扣；
+  - `TestRedispatchBootstrapGoalSucceedsAfterPreviousCollaborativeStop`（`-race`）：停止协作运行并删空旧目标后，同题重派 bootstrap `AddGoal` 不再受残留死守卫影响；
+  - `TestStaleCollaborativeCapabilitiesCannotMutateGoalFindingOrWorkControl`（`-race`）：覆盖同会话租约被接管与跨会话重派两场景，`prove_goal`/`goal_met`/`report_finding`/`kill_work`/`steer_work`/`add_task_scope` 与模型调用全部 fail-closed。

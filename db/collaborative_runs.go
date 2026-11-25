@@ -148,3 +148,28 @@ func (d *DB) ReleasePlanningLease(sessionID int64, owner string, epoch int64) (b
 	n, err := res.RowsAffected()
 	return n > 0, err
 }
+
+// CheckPlanningLeaseTx 在给定事务内校验协作运行的规划租约仍由 (owner, epoch) 持有且未过期，
+// 同时核对会话仍处于活跃代次。用于绑定发起 planner 不可变运行身份的事务级写围栏（KTD2）。
+func CheckPlanningLeaseTx(tx *sql.Tx, sessionID int64, owner string, epoch int64) error {
+	if tx == nil || sessionID <= 0 || owner == "" || epoch <= 0 {
+		return ErrRunStopped
+	}
+	var held bool
+	err := tx.QueryRow(`SELECT cr.planning_owner=$2 AND cr.planning_epoch=$3 AND cr.planning_expiry > now()
+			AND s.status IN ('open','awaiting_reply') AND s.lease_epoch=$3
+		FROM collaborative_runs cr
+		JOIN agent_sessions s ON s.id=cr.session_id
+		WHERE cr.session_id=$1`, sessionID, owner, epoch).Scan(&held)
+	if err != nil || !held {
+		return ErrRunStopped
+	}
+	return nil
+}
+
+// PlanningGuardFor 返回固定绑定 (sessionID, owner, epoch) 不可变身份的事务级规划守卫闭包。
+func PlanningGuardFor(sessionID int64, owner string, epoch int64) func(tx *sql.Tx) error {
+	return func(tx *sql.Tx) error {
+		return CheckPlanningLeaseTx(tx, sessionID, owner, epoch)
+	}
+}

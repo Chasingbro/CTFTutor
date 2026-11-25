@@ -39,6 +39,7 @@ type Planner struct {
 	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
 	compactor         *Compactor                             // cold-node compaction (§7); nil = disabled
+	walkAddNodeHook func()                                 // test-only deterministic hook right before add_intent calls AddIntentWithLineage
 	restrictHostTools bool                                   // collaborative planner: domain tools only, no host execution/MCP extensions (KTD8/R6)
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
@@ -52,6 +53,9 @@ type Planner struct {
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
 	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[int64]*actool.TodoStore{}}
 }
+
+// SetBeforeAddIntentHook 为并发交错单测注入 add_intent 写图前的确定性挂起钩子；生产路径为 nil。
+func (p *Planner) SetBeforeAddIntentHook(fn func()) { p.walkAddNodeHook = fn }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
 
@@ -365,6 +369,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// runs in a detached goroutine so it never adds latency to this round.
 	p.compactor.OnPlannerRound(ctx, ts)
 	tsx := NewToolSet(ts, "planner")
+	tsx.beforeAddIntent = p.walkAddNodeHook
 	tsx.SetFindingRecorder(p.findingRecorder)
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())

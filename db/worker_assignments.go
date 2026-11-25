@@ -401,6 +401,43 @@ func (d *DB) SetWorkControl(sessionID, epoch, intentID int64, slot int, generati
 	return seq, nil
 }
 
+// SetWorkControlGuarded 在单一事务中先校验规划租约守卫 guard，再下发远程控制指令。
+// 用于协作 planner 的 kill_work/steer_work，确保失租/退役的旧 planner 不能控制运行中的 slot。
+func (d *DB) SetWorkControlGuarded(sessionID, epoch, intentID int64, stop bool, guard func(*sql.Tx) error) (int64, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if guard != nil {
+		if err := guard(tx); err != nil {
+			return 0, err
+		}
+	}
+	var slot int
+	var generation int64
+	err = tx.QueryRow(`SELECT worker_slot, generation FROM worker_assignments
+		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND state='running' AND expiry > now()
+		ORDER BY generation DESC LIMIT 1 FOR UPDATE`, sessionID, epoch, intentID).Scan(&slot, &generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, tx.Commit()
+	}
+	if err != nil {
+		return 0, err
+	}
+	var seq int64
+	if err := tx.QueryRow(`UPDATE worker_assignments
+		SET control_seq=control_seq+1, state=CASE WHEN $6 THEN 'stopping' ELSE state END
+		WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND worker_slot=$4 AND generation=$5 AND state IN ('running','stopping')
+		RETURNING control_seq`, sessionID, epoch, intentID, slot, generation, stop).Scan(&seq); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrStaleAssignment
+		}
+		return 0, err
+	}
+	return seq, tx.Commit()
+}
+
 // ConfirmSlotStop 确认 slot 已物理停止：stopping→stopped，并把意图 running→stopped。
 // 只有确认后 planner 才可重开意图换代重派（过期不等于已停止）。
 func (d *DB) ConfirmSlotStop(sessionID, epoch, intentID int64, slot int, generation int64) (bool, error) {
@@ -507,22 +544,70 @@ func (d *DB) CompleteWork(sessionID, epoch, intentID int64, slot int, generation
 // SteerNote 把 planner 的转向提示写成锚定意图的 fact（guest 经 work context 读取，
 // 在下一工具边界注入）。不改变意图状态。
 func (d *DB) SteerNote(sessionID, epoch, intentID int64, msg string) (int64, error) {
+	return d.SteerNoteAndControlGuarded(sessionID, epoch, intentID, msg, nil)
+}
+
+// SteerNoteAndControlGuarded 在单一事务中校验规划租约守卫（若提供）、定位活跃领取、
+// 写入锚定意图的 steer fact 并 bump control_seq。任一前置条件不满足时原子拒绝或幂等跳过。
+func (d *DB) SteerNoteAndControlGuarded(sessionID, epoch, intentID int64, msg string, guard func(*sql.Tx) error) (int64, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if guard != nil {
+		if err := guard(tx); err != nil {
+			return 0, err
+		}
+	}
+	if guard != nil {
+		var slot int
+		var generation int64
+		err = tx.QueryRow(`SELECT worker_slot, generation FROM worker_assignments
+			WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND state='running' AND expiry > now()
+			ORDER BY generation DESC LIMIT 1 FOR UPDATE`, sessionID, epoch, intentID).Scan(&slot, &generation)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, tx.Commit()
+		}
+		if err != nil {
+			return 0, err
+		}
+		var expID int64
+		if err := tx.QueryRow(`SELECT exploration_id FROM exploration_nodes WHERE id=$1 AND kind='intent'`, intentID).Scan(&expID); err != nil {
+			return 0, err
+		}
+		payload, _ := json.Marshal(map[string]any{"summary": msg, "steer": true})
+		var factID int64
+		if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+			VALUES ($1,'fact',$2,0,'confirmed','planner') RETURNING id`, expID, string(payload)).Scan(&factID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
+			VALUES ($1,$2,'yields',$3) ON CONFLICT DO NOTHING`, expID, intentID, factID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`UPDATE worker_assignments SET control_seq=control_seq+1
+			WHERE session_id=$1 AND epoch=$2 AND intent_id=$3 AND worker_slot=$4 AND generation=$5 AND state IN ('running','stopping')`,
+			sessionID, epoch, intentID, slot, generation); err != nil {
+			return 0, err
+		}
+		return factID, tx.Commit()
+	}
 	var expID int64
-	if err := d.QueryRow(`SELECT exploration_id FROM exploration_nodes WHERE id=$1 AND kind='intent'`, intentID).Scan(&expID); err != nil {
+	if err := tx.QueryRow(`SELECT exploration_id FROM exploration_nodes WHERE id=$1 AND kind='intent'`, intentID).Scan(&expID); err != nil {
 		return 0, err
 	}
 	payload, _ := json.Marshal(map[string]any{"summary": msg, "steer": true})
 	var factID int64
-	err := d.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
-		VALUES ($1,'fact',$2,0,'confirmed','planner') RETURNING id`, expID, string(payload)).Scan(&factID)
-	if err != nil {
+	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+		VALUES ($1,'fact',$2,0,'confirmed','planner') RETURNING id`, expID, string(payload)).Scan(&factID); err != nil {
 		return 0, err
 	}
-	if _, err := d.Exec(`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
+	if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
 		VALUES ($1,$2,'yields',$3) ON CONFLICT DO NOTHING`, expID, intentID, factID); err != nil {
 		return 0, err
 	}
-	return factID, nil
+	return factID, tx.Commit()
 }
 
 // ActiveAssignmentForIntent 返回本题该意图当前 running 且未过期的领取（远程 kill/steer

@@ -49,9 +49,11 @@ type llmActivityMetadata struct {
 }
 
 type taskLLMRuntime struct {
-	s        *Server
-	taskID   string
-	agentKey string
+	s             *Server
+	taskID        string
+	agentKey      string
+	collabRef     *collabRunRef // 协作 planner 私有句柄绑定的不可变运行身份（nil = 普通按 task 解析）
+	planningOwner string        // 非空时额外核对该会话当前规划租约仍由本 owner 持有
 }
 
 type taskLLMError struct {
@@ -136,11 +138,23 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
 	// 协作 planner/goals 优先用运行绑定的协作 profile（绕过 binding/pool/global），
-	// 解析失败 fail-closed 报错，不静默降级宿主。
-	if prov, cfg, ok, cerr := r.s.collabRoleProvider(r.taskID, r.agentKey); cerr != nil {
+	// 解析失败 fail-closed 报错，不静默降级宿主。若 runtime 已固定绑定 collabRef，
+	// 则直接按该不可变运行身份校验并解析，绝不读取同题后续新运行的 profile。
+	var (
+		cprov llm.Provider
+		ccfg  agent.Config
+		cok   bool
+		cerr  error
+	)
+	if r.collabRef != nil {
+		cprov, ccfg, cok, cerr = r.s.collabRoleProviderForRef(r.collabRef, r.planningOwner, r.agentKey)
+	} else {
+		cprov, ccfg, cok, cerr = r.s.collabRoleProvider(r.taskID, r.agentKey)
+	}
+	if cerr != nil {
 		return sel, cerr
-	} else if ok {
-		sel.provider, sel.retry = prov, cfg.Retry
+	} else if cok {
+		sel.provider, sel.retry = cprov, ccfg.Retry
 		return sel, nil
 	}
 	if prov, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
@@ -181,10 +195,20 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	if err != nil || pt == nil {
 		return agent.Config{}, false
 	}
-	if _, cfg, ok, cerr := r.s.collabRoleProvider(r.taskID, r.agentKey); cerr != nil {
+	var (
+		ccfg agent.Config
+		cok  bool
+		cerr error
+	)
+	if r.collabRef != nil {
+		_, ccfg, cok, cerr = r.s.collabRoleProviderForRef(r.collabRef, r.planningOwner, r.agentKey)
+	} else {
+		_, ccfg, cok, cerr = r.s.collabRoleProvider(r.taskID, r.agentKey)
+	}
+	if cerr != nil {
 		return agent.Config{}, false
-	} else if ok {
-		return cfg, true
+	} else if cok {
+		return ccfg, true
 	}
 	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg, true
@@ -494,6 +518,11 @@ func isRetryableStreamError(err error) bool {
 // CompactionWindow mirrors current()'s precedence so the context window always
 // matches the provider the role will actually stream on.
 func (r *taskLLMRuntime) CompactionWindow() int {
+	if r.collabRef != nil {
+		if _, cfg, ok, err := r.s.collabRoleProviderForRef(r.collabRef, r.planningOwner, r.agentKey); err == nil && ok {
+			return cfg.CompactionWindow()
+		}
+	}
 	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg.CompactionWindow()
 	}
@@ -564,6 +593,64 @@ func (s *Server) collabProviderForProfile(id int64) (llm.Provider, agent.Config,
 	return prov, cfg, true
 }
 
+// verifyBoundCollabRef 核对固定绑定的协作运行身份仍活跃（会话 open/awaiting_reply、代次匹配且
+// 会话租约未过期）；若指定了 planningOwner，还须仍持有未过期的规划租约。失配统一返回 ErrRunStopped。
+func (s *Server) verifyBoundCollabRef(ref *collabRunRef, owner string) error {
+	if s == nil || s.m == nil || s.m.pg == nil || ref == nil || ref.SessionID <= 0 || ref.Epoch <= 0 {
+		return db.ErrRunStopped
+	}
+	if owner != "" {
+		tx, err := s.m.pg.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := db.CheckPlanningLeaseTx(tx, ref.SessionID, owner, ref.Epoch); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	var valid bool
+	err := s.m.pg.QueryRow(`SELECT s.status IN ('open','awaiting_reply')
+			AND s.lease_epoch=$2
+			AND (s.lease_expires_at IS NULL OR s.lease_expires_at > now())
+			AND cr.strategy=$3
+		FROM collaborative_runs cr
+		JOIN agent_sessions s ON s.id=cr.session_id
+		WHERE cr.session_id=$1`, ref.SessionID, ref.Epoch, db.StrategyPlannerWorker).Scan(&valid)
+	if err != nil || !valid {
+		return db.ErrRunStopped
+	}
+	return nil
+}
+
+// collabRoleProviderForRef 按固定绑定的不可变协作身份解析 planner/goals 的协作 provider。
+// 运行已结束、代次变更或规划租约已失守时 fail-closed 返回 ErrRunStopped，绝不回退或串读新运行。
+func (s *Server) collabRoleProviderForRef(ref *collabRunRef, owner, agentKey string) (llm.Provider, agent.Config, bool, error) {
+	if agentKey != "planner" && agentKey != "goals" {
+		return nil, agent.Config{}, false, nil
+	}
+	if err := s.verifyBoundCollabRef(ref, owner); err != nil {
+		return nil, agent.Config{}, false, err
+	}
+	return s.resolveCollabProviderBySession(ref.SessionID)
+}
+
+func (s *Server) resolveCollabProviderBySession(sessionID int64) (llm.Provider, agent.Config, bool, error) {
+	run, err := s.m.pg.CollaborativeRunBySession(sessionID)
+	if err != nil {
+		return nil, agent.Config{}, false, err
+	}
+	if run.PlannerProfileID <= 0 {
+		return nil, agent.Config{}, false, db.ErrRunStopped
+	}
+	prov, cfg, ok := s.collabProviderForProfile(run.PlannerProfileID)
+	if !ok {
+		return nil, agent.Config{}, false, fmt.Errorf("collaborative planner profile #%d unavailable", run.PlannerProfileID)
+	}
+	return prov, cfg, true, nil
+}
+
 // collabRoleProvider 为协作运行的平台 planner/goals 角色解析 planner profile provider。
 // 三态区分（fail-closed，不静默降级宿主）：
 //   - 非 planner/goals 角色，或无活跃协作运行：ok=false, err=nil → 调用方走普通选择链；
@@ -585,18 +672,7 @@ func (s *Server) collabRoleProvider(taskID, agentKey string) (llm.Provider, agen
 	if ref == nil {
 		return nil, agent.Config{}, false, nil
 	}
-	run, err := s.m.pg.CollaborativeRunBySession(ref.SessionID)
-	if err != nil {
-		return nil, agent.Config{}, false, err
-	}
-	if run.PlannerProfileID <= 0 {
-		return nil, agent.Config{}, false, db.ErrRunStopped
-	}
-	prov, cfg, ok := s.collabProviderForProfile(run.PlannerProfileID)
-	if !ok {
-		return nil, agent.Config{}, false, fmt.Errorf("collaborative planner profile #%d unavailable", run.PlannerProfileID)
-	}
-	return prov, cfg, true, nil
+	return s.resolveCollabProviderBySession(ref.SessionID)
 }
 
 // globalProvider returns the process-wide provider (persisted active profile or
@@ -742,6 +818,41 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	}
 	s.taskAgents[t.ID] = bundle
 	return bundle
+}
+
+// collaborativePlannerFor 构造固定绑定不可变运行身份 ref 与规划租约 owner 的私有 Planner。
+// 不写入 s.taskAgents 共享缓存：每次协作运行独享自己的 taskLLMRuntime（只对本 session/epoch
+// 解析 profile 并记账）与 NewGuardedRemoteWorkControl（事务级校验本运行规划租约），退役中的
+// 旧 planner 恢复后绝不会串读或借用新运行的 profile、预算或控制能力。
+func (s *Server) collaborativePlannerFor(t *Task, ref *collabRunRef, owner string) *agent.Planner {
+	if s == nil || t == nil || ref == nil {
+		return nil
+	}
+	if _, _, ok, err := s.collabRoleProviderForRef(ref, owner, "planner"); err != nil || !ok {
+		return nil
+	}
+	boundRef := &collabRunRef{SessionID: ref.SessionID, Epoch: ref.Epoch}
+	plannerRuntime := &taskLLMRuntime{
+		s: s, taskID: t.ID, agentKey: "planner",
+		collabRef: boundRef, planningOwner: owner,
+	}
+	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
+	pl.SetFindingRecorder(s.evidenceStore())
+	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
+	pl.SetNonStreaming(plannerRuntime.nonStreaming)
+	pl.SetMaxTokens(plannerRuntime.maxTokens)
+	pl.SetNoaEnabled(s.m.NoaCompactionEnabled)
+	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	pl.SetWebSearch(s.webSearchFor("planner"))
+	pl.SetConstraintInject(s.constraintInjectPlanner)
+	pl.SetCompactor(nil) // 协作运行不启后台 cold compactor
+	pl.SetRestrictHostTools(true)
+	guard := db.PlanningGuardFor(boundRef.SessionID, owner, boundRef.Epoch)
+	rwc := NewGuardedRemoteWorkControl(s.m.pg, s.CollabService(), boundRef.SessionID, boundRef.Epoch, guard)
+	pl.SetKillWork(rwc.Kill)
+	pl.SetSteerWork(rwc.Steer)
+	return pl
 }
 
 func (s *Server) syncTaskLLMState(pt *db.Task) {

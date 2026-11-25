@@ -179,6 +179,11 @@ func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {
 			return err
 		}
+		if in.Guard != nil {
+			if err := in.Guard(tx); err != nil {
+				return err
+			}
+		}
 		prepared, err := s.prepare(ctx, refs)
 		if err != nil {
 			return err

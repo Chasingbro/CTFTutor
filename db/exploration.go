@@ -173,21 +173,100 @@ func (d *DB) TokenDailyAll(days int) ([]DailyTokenBucket, error) {
 type ExplorationStore struct {
 	db    *DB
 	expID int64
-	// planningGuard 是协作规划写入的事务级租约守卫（U7/KTD2）：每次写节点同事务
-	// 校验规划租约仍持有；nil=无守卫（普通模式）。
+	// planningGuard 是协作规划写入的事务级租约守卫（U7/KTD2）：每次写图同事务校验发起
+	// 该句柄的规划租约仍有效；nil=无守卫（普通模式共享句柄）。协作运行一律经
+	// WithPlanningGuard 派生绑定不可变身份的私有句柄，不在共享 Task.Store 上就地替换。
 	planningGuard func(tx *sql.Tx) error
-	// guardMu 使守卫替换与在途写入串行：写节点持 RLock，SetPlanningGuard 持 Lock
-	// 等待在途旧写入排空后才替换。封闭「旧 planner 已入工具 → 新 Run 替换 guard →
-	// 旧写入读新 guard 写图」交错（旧写入用旧 guard 完成或被其租约 fencing 拒绝）。
+	// guardMu 仅串行化旧式 SetPlanningGuard 可变替换；不可变派生句柄不修改此字段。
 	guardMu sync.RWMutex
 }
 
-// SetPlanningGuard 设置规划写入事务级守卫（协作 planner 用）。持写锁等待在途写入排空，
-// 确保护卫替换不与旧轮次写入并发。
+// SetPlanningGuard 设置当前句柄的规划写入事务级守卫。协作生产路径请改用
+// WithPlanningGuard 为每次运行派生不可变私有句柄，避免跨运行共享可变守卫。
 func (s *ExplorationStore) SetPlanningGuard(g func(tx *sql.Tx) error) {
 	s.guardMu.Lock()
 	defer s.guardMu.Unlock()
 	s.planningGuard = g
+}
+
+// WithPlanningGuard 返回共享同一底层 DB 与 exploration_id、但固定绑定不可变守卫 g
+// 的独立 ExplorationStore 句柄。旧运行持有的句柄永远校验其自身 (session, owner, epoch)
+// 租约，绝不会读到新运行替换后的守卫，也不会污染 Task.Store 普通路径。
+func (s *ExplorationStore) WithPlanningGuard(g func(tx *sql.Tx) error) *ExplorationStore {
+	if s == nil {
+		return nil
+	}
+	return &ExplorationStore{
+		db:            s.db,
+		expID:         s.expID,
+		planningGuard: g,
+	}
+}
+
+func (s *ExplorationStore) guardFn() func(tx *sql.Tx) error {
+	s.guardMu.RLock()
+	g := s.planningGuard
+	s.guardMu.RUnlock()
+	return g
+}
+
+// CheckPlanningGuard 在给定事务内执行本句柄绑定的规划守卫（无守卫则为 nil）。
+// 供跨表证据事务（如 finding 写入）在同一 DB 事务内复用同一不可变运行围栏。
+func (s *ExplorationStore) CheckPlanningGuard(tx *sql.Tx) error {
+	if s == nil {
+		return nil
+	}
+	if g := s.guardFn(); g != nil {
+		return g(tx)
+	}
+	return nil
+}
+
+// VerifyPlanningGuard 在独立短事务中校验本句柄绑定的规划守卫仍有效。
+func (s *ExplorationStore) VerifyPlanningGuard() error {
+	if s == nil {
+		return nil
+	}
+	g := s.guardFn()
+	if g == nil {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := g(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *ExplorationStore) withGuardedTx(fn func(tx *sql.Tx) error) error {
+	g := s.guardFn()
+	if g == nil {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := g(tx); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // CreateExploration creates a new exploration root and returns its id.
@@ -211,32 +290,23 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 
 // AddNode writes a typed reasoning node with optional anchors to asset ids.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
-	s.guardMu.RLock()
-	defer s.guardMu.RUnlock()
 	raw, _ := json.Marshal(payload)
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	if s.planningGuard != nil {
-		if err := s.planningGuard(tx); err != nil {
-			return 0, err
-		}
-	}
 	var id int64
-	if err := tx.QueryRow(`
+	err := s.withGuardedTx(func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-		s.expID, kind, string(raw), priority, state, origin).Scan(&id); err != nil {
-		return 0, err
-	}
-	for _, a := range anchors {
-		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
-			return 0, err
+			s.expID, kind, string(raw), priority, state, origin).Scan(&id); err != nil {
+			return err
 		}
-	}
-	return id, tx.Commit()
+		for _, a := range anchors {
+			if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return id, err
 }
 
 // AddIntent is a convenience: an open intent.
@@ -245,6 +315,68 @@ func (s *ExplorationStore) AddIntent(payload map[string]any, priority int, ancho
 		origin = "planner"
 	}
 	return s.AddNode("intent", payload, priority, "open", origin, anchors)
+}
+
+// AddIntentWithLineage 在单一受守卫事务内写入 open 意图节点、锚点与上游血缘边：
+// 有显式 parents 时连每个 parent →(derived_from)→ intent；无显式 parents 时若存在
+// origin fact 则连 origin →(derived_from)→ intent。协作模式下同一事务执行不可变规划
+// 租约守卫，杜绝节点创建与血缘连边之间的拆事务半落库。
+func (s *ExplorationStore) AddIntentWithLineage(payload map[string]any, priority int, anchors, parents []int64, origin string) (int64, error) {
+	if origin == "" {
+		origin = "planner"
+	}
+	raw, _ := json.Marshal(payload)
+	var id int64
+	err := s.withGuardedTx(func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`
+INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+			s.expID, "intent", string(raw), priority, "open", origin).Scan(&id); err != nil {
+			return err
+		}
+		for _, a := range anchors {
+			if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+				return err
+			}
+		}
+		if len(parents) > 0 {
+			for _, p := range parents {
+				if _, err := tx.Exec(`
+INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
+ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, p, RelDerivedFrom, id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		var originID int64
+		err := tx.QueryRow(`SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state='origin' ORDER BY id LIMIT 1`, s.expID).Scan(&originID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if originID > 0 {
+			if _, err := tx.Exec(`
+INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
+ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, originID, RelDerivedFrom, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return id, err
+}
+
+// ProveGoal 在单一受守卫事务内将证据连边 proves→goal 并把 goal 置 met。
+func (s *ExplorationStore) ProveGoal(goalID, evidenceID int64) error {
+	return s.withGuardedTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`
+INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
+ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, evidenceID, RelProves, goalID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE exploration_nodes SET state='met', blocked_reason=NULL, content_version=content_version+1 WHERE id=$1 AND exploration_id=$2`, goalID, s.expID)
+		return err
+	})
 }
 
 // AddGoal writes a goal node (state open).
@@ -274,23 +406,43 @@ func (s *ExplorationStore) Anchor(nodeID, assetID int64) error {
 	if nodeID <= 0 || assetID <= 0 {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, nodeID, assetID)
-	return err
+	if s.guardFn() == nil {
+		_, err := s.db.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, nodeID, assetID)
+		return err
+	}
+	return s.withGuardedTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, nodeID, assetID)
+		return err
+	})
 }
 
 // Link adds a typed exploration edge (idempotent).
 func (s *ExplorationStore) Link(from int64, rel string, to int64) error {
-	_, err := s.db.Exec(`
+	if s.guardFn() == nil {
+		_, err := s.db.Exec(`
 INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
 ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, from, rel, to)
-	return err
+		return err
+	}
+	return s.withGuardedTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
+ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, from, rel, to)
+		return err
+	})
 }
 
 // SetNodeState updates any node's state (never deletes). content_version bumps
 // so a folded member's state flip invalidates its digest's cached body (§5.3).
 func (s *ExplorationStore) SetNodeState(id int64, state string) error {
-	_, err := s.db.Exec(`UPDATE exploration_nodes SET state=$1, blocked_reason=NULL, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, state, id, s.expID)
-	return err
+	if s.guardFn() == nil {
+		_, err := s.db.Exec(`UPDATE exploration_nodes SET state=$1, blocked_reason=NULL, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, state, id, s.expID)
+		return err
+	}
+	return s.withGuardedTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE exploration_nodes SET state=$1, blocked_reason=NULL, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, state, id, s.expID)
+		return err
+	})
 }
 
 // UpdateGoalPayload rewrites a goal node's payload text (and optional vulnclass);

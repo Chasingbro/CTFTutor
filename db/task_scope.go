@@ -144,6 +144,11 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 // company: value = company name or id (must already exist). root_domain/subdomain:
 // value = a domain. ip/cidr: value = an IP or CIDR (bare IP → /32,/128).
 func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source string) (TaskScope, error) {
+	return s.AddAgentScopeGuarded(taskID, kind, value, reason, source, nil)
+}
+
+// AddAgentScopeGuarded 与 AddAgentScope 等价，但若提供 guard 则在同一事务内先校验守卫再写入范围。
+func (s *AssetStore) AddAgentScopeGuarded(taskID int64, kind, value, reason, source string, guard func(*sql.Tx) error) (TaskScope, error) {
 	if source == "" {
 		source = "agent"
 	}
@@ -213,6 +218,26 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 		ts.Value = parsed.Value
 	default:
 		return ts, fmt.Errorf("不支持的 kind: %s（company/root_domain/subdomain/ip/cidr/icp/keyword）", kind)
+	}
+	if guard != nil && s.tx == nil {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return ts, err
+		}
+		defer tx.Rollback()
+		if err := guard(tx); err != nil {
+			return ts, err
+		}
+		txStore := &AssetStore{db: s.db, tx: tx, company: s.company}
+		if err := txStore.upsertTaskScope(ts); err != nil {
+			return ts, err
+		}
+		return ts, tx.Commit()
+	}
+	if guard != nil && s.tx != nil {
+		if err := guard(s.tx); err != nil {
+			return ts, err
+		}
 	}
 	if err := s.upsertTaskScope(ts); err != nil {
 		return ts, err

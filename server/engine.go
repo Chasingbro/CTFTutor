@@ -171,7 +171,8 @@ type Engine struct {
 	budgetGraceValue time.Duration
 	// collabPrepare runs once before the planner-only entry starts (server hook:
 	// drop a cached host-mode agent bundle so this run rebuilds collaborative).
-	collabPrepare func(t *Task)
+	collabPrepare        func(t *Task)
+	collabPlannerResolve func(t *Task, ref *collabRunRef, owner string) *agent.Planner
 }
 
 type taskRuntime struct {
@@ -184,7 +185,8 @@ type taskRuntime struct {
 	collabEpoch   int64
 	// stopping 标记本 runtime 正在停止（cancel 已发、wg.Wait 进行中）。RunCollaborative
 	// 的 loaded 分支见此标志须等停止完成再重试，不得仅 Notify 返回成功（否则启动请求丢失）。
-	stopping bool
+	stopping    bool
+	collabScope *collaborativePlannerScope
 }
 
 type workExecution struct {
@@ -745,6 +747,7 @@ func (e *Engine) SetReadiness(fn func() bool) { e.readiness = fn }
 func (e *Engine) SetAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worker)) {
 	e.resolve = fn
 	e.resolveAuthoritative = false
+	e.collabPlannerResolve = nil
 }
 
 // SetAuthoritativeAgentResolver installs a resolver whose nil result must not
@@ -753,6 +756,7 @@ func (e *Engine) SetAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worke
 func (e *Engine) SetAuthoritativeAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worker)) {
 	e.resolve = fn
 	e.resolveAuthoritative = true
+	e.collabPlannerResolve = nil
 }
 
 // snapshotFor returns the planner/worker a task should run on, from the task-router
@@ -880,10 +884,13 @@ func (e *Engine) RunCollaborative(ctx context.Context, t *Task, ref *collabRunRe
 		if e.collabPrepare != nil {
 			e.collabPrepare(t)
 		}
-		e.startCollaborativePlanner(rt, t, ref)
+		scope := e.startCollaborativePlanner(rt, t, ref)
+		e.runtimeMu.Lock()
+		rt.collabScope = scope
+		e.runtimeMu.Unlock()
 		// coordinator 注册（可能 registerTaskRoutines）须在 collabMu 屏障内，否则 Stop
 		// 清除旧 runtime 后原 Run 才注册 coordinator 会凭空产生无协作身份的新 runtime。
-		e.startDeadlineCoordinator(ctx, t)
+		e.startDeadlineCoordinatorWithScope(ctx, t, scope)
 		e.collabMu.Unlock()
 		if has, _ := t.Store.HasActiveIntent(); !has {
 			t.Notify()
@@ -972,6 +979,14 @@ func resetPlannerTimer(timer *time.Timer, d time.Duration) {
 }
 
 func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
+	e.plannerLoopWithScope(ctx, t, nil)
+}
+
+func (e *Engine) plannerLoopWithScope(ctx context.Context, t *Task, collab *collaborativePlannerScope) {
+	store := t.Store
+	if collab != nil && collab.store != nil {
+		store = collab.store
+	}
 	interval := plannerHeartbeatInterval(t)
 	// 心跳定时器在 loop 入口臂 = 从任务 start 计时:即使是跳过首轮 planner 的 seed 任务
 	// (Run 里 frontier 非空不 kick 首轮)、这里一直阻塞,心跳也会在「任务 start + interval」
@@ -997,7 +1012,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if ctx.Err() != nil {
 			return
 		}
-		planner, _ := e.snapshotFor(t)
+		var planner *agent.Planner
+		if collab != nil && collab.resolve != nil {
+			planner = collab.resolve(t)
+		} else {
+			planner, _ = e.snapshotFor(t)
+		}
 		if planner == nil {
 			return // idle until LLM configured
 		}
@@ -1018,18 +1038,27 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if e.isSettling(t.ID) {
 			return
 		}
+		if err := store.VerifyPlanningGuard(); err != nil {
+			return
+		}
 		// goalless（人工直投）分支：任务已无 open 目标时 planner 不跑——跑了会重判
 		// met→cancelExec 杀掉用户经主 agent 直投的意图。是否结束改由 frontier 决定：
 		// 还有 open/running 意图 → 保持 running、静默等待；意图已全部跑干 → 落 done。
 		// 整段纯 Go、不触发任何 LLM 调用，也不打规划轮 marker。
-		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
+		if open, err := store.HasOpenGoal(); err == nil && !open {
+			if err := store.VerifyPlanningGuard(); err != nil {
+				return
+			}
 			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
-			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
+			if active, err := store.HasActiveIntent(); err == nil && !active {
 				// 从未启动过的 created 任务（典型：建题后还没派发就遇到后端重启、
 				// 启动自恢复把 plannerLoop 拉起来）此时没有 goal 是正常的——goal 由
 				// 派发时的 bootstrap 拆解创建。这里绝不能判 done，否则任务再也无法
 				// 派发（startTask 会以「任务已结束」409）。
 				if goallessFinalizeAllowed(t.lifecycleSnapshot()) {
+					if err := store.VerifyPlanningGuard(); err != nil {
+						return
+					}
 					// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
 					// pause/delete/超时收尾的状态转换。
 					if ok, why := e.ctfCompletionAllowed(t.ID); !ok {
@@ -1065,12 +1094,19 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		triggers := t.drainTriggers()
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
+		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, store, t.Goal, triggers, emit)
 		e.EndLLMCall(t.ID)
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s 规划出错: %v", t.ID, err)
 		case met:
+			if ectx.Err() != nil {
+				return
+			}
+			if err := store.VerifyPlanningGuard(); err != nil {
+				log.Printf("[planner] task %s 规划轮已失租，丢弃迟到目标达成判定: %v", t.ID, err)
+				return
+			}
 			if ok, why := e.ctfCompletionAllowed(t.ID); !ok {
 				log.Printf("[planner] task %s 判定达成但缺少验证证据: %s", t.ID, why)
 				e.emitActivity(t, db.Activity{Worker: "planner", Kind: "text", Summary: why})

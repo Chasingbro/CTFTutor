@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/db"
 )
 
@@ -95,27 +96,86 @@ func (e *Engine) collaborativeRun(t *Task) *collabRunRef {
 	return e.plannerWorkerRun(mustParseInt64(t.ID))
 }
 
-// startCollaborativePlanner 启动 planner-only 入口（KTD3，沿 runFinalPlannerRound 先例）：
-// 先由租约心跳取得本题唯一规划租约，再跑与普通模式相同的 plannerLoop。宿主 worker
-// 池数为 0——意图由隔离 guest 领取。
-func (e *Engine) startCollaborativePlanner(rt *taskRuntime, t *Task, ref *collabRunRef) {
-	// 规划写入事务级租约守卫（KTD2）：写意图/目标同事务校验规划租约仍持有，
-	// 不只在 Plan 前检查。租约失效（过期/被抢）即拒绝写入。
+// SetCollaborativePlannerResolver 注入按不可变协作运行身份解析私有 Planner 的钩子；
+// 未注入时（如手工注入 SetAuthoritativeAgentResolver 的单测）回退 snapshotFor(t)。
+func (e *Engine) SetCollaborativePlannerResolver(fn func(t *Task, ref *collabRunRef, owner string) *agent.Planner) {
+	e.collabPlannerResolve = fn
+}
+
+// plannerForCollaborativeRun 返回绑定该协作运行身份的 Planner。
+func (e *Engine) plannerForCollaborativeRun(t *Task, ref *collabRunRef, owner string) *agent.Planner {
+	if e.collabPlannerResolve != nil {
+		return e.collabPlannerResolve(t, ref, owner)
+	}
+	pl, _ := e.snapshotFor(t)
+	return pl
+}
+
+// collaborativePlannerScope 聚合单次协作运行派生的不可变规划句柄与解析器，供 plannerLoop
+// 与 deadlineCoordinator 终局轮使用，绝不就地修改共享 Task.Store。
+type collaborativePlannerScope struct {
+	store   *db.ExplorationStore
+	ref     *collabRunRef
+	owner   string
+	resolve func(*Task) *agent.Planner
+}
+
+func (e *Engine) newCollaborativePlannerScope(t *Task, ref *collabRunRef) *collaborativePlannerScope {
 	owner := e.planningOwner
-	sessionID, epoch := ref.SessionID, ref.Epoch
-	t.Store.SetPlanningGuard(func(tx *sql.Tx) error {
-		var held bool
-		err := tx.QueryRow(`SELECT planning_owner=$2 AND planning_epoch=$3 AND planning_expiry > now()
-			FROM collaborative_runs WHERE session_id=$1`, sessionID, owner, epoch).Scan(&held)
-		if err != nil || !held {
-			return db.ErrRunStopped
-		}
+	boundRef := &collabRunRef{SessionID: ref.SessionID, Epoch: ref.Epoch}
+	planStore := t.Store.WithPlanningGuard(db.PlanningGuardFor(boundRef.SessionID, owner, boundRef.Epoch))
+	var cachedPlanner *agent.Planner
+	return &collaborativePlannerScope{
+		store: planStore,
+		ref:   boundRef,
+		owner: owner,
+		resolve: func(task *Task) *agent.Planner {
+			if cachedPlanner != nil {
+				return cachedPlanner
+			}
+			cachedPlanner = e.plannerForCollaborativeRun(task, boundRef, owner)
+			return cachedPlanner
+		},
+	}
+}
+
+// resolveEffectiveCollabScope 解析终局收尾等共享入口应使用的协作规划作用域：
+//  1. 调用方已持有绑定 scope → 直接采用（不可变）；
+//  2. 当前活跃 runtime 挂载了 collabScope → 采用该 runtime 的不可变 scope；
+//  3. 库里存在活跃 planner_worker 运行（如建题时早于派题先拉起了 coordinator）→ 按该 ref
+//     构造受守卫 scope（若本进程未持有规划租约，VerifyPlanningGuard 会拒绝无租约裸跑）。
+func (e *Engine) resolveEffectiveCollabScope(t *Task, explicit *collaborativePlannerScope) *collaborativePlannerScope {
+	if explicit != nil {
+		return explicit
+	}
+	if e == nil || t == nil {
 		return nil
-	})
+	}
+	e.runtimeMu.Lock()
+	rt := e.runtimes[t.ID]
+	var rtScope *collaborativePlannerScope
+	if rt != nil && !rt.stopping && rt.collabScope != nil {
+		rtScope = rt.collabScope
+	}
+	e.runtimeMu.Unlock()
+	if rtScope != nil {
+		return rtScope
+	}
+	if ref := e.collaborativeRun(t); ref != nil {
+		return e.newCollaborativePlannerScope(t, ref)
+	}
+	return nil
+}
+
+// startCollaborativePlanner 启动 planner-only 入口（KTD3，沿 runFinalPlannerRound 先例）：
+// 先派生固定绑定本次 (sessionID, planningOwner, epoch) 的私有 ExplorationStore 句柄，
+// 由租约心跳取得本题唯一规划租约后再跑 plannerLoopWithScope。宿主 worker 池数为 0。
+func (e *Engine) startCollaborativePlanner(rt *taskRuntime, t *Task, ref *collabRunRef) *collaborativePlannerScope {
+	scope := e.newCollaborativePlannerScope(t, ref)
 	planCtx, cancelPlanning := context.WithCancel(rt.ctx)
 	leaseReady := make(chan struct{})
 	runTaskRoutine(rt, func(context.Context) {
-		e.planningLeaseLoop(rt.ctx, t.ID, ref, leaseReady, cancelPlanning)
+		e.planningLeaseLoop(rt.ctx, t.ID, scope.ref, leaseReady, cancelPlanning)
 	})
 	runTaskRoutine(rt, func(context.Context) {
 		select {
@@ -123,8 +183,9 @@ func (e *Engine) startCollaborativePlanner(rt *taskRuntime, t *Task, ref *collab
 			return
 		case <-leaseReady:
 		}
-		e.plannerLoop(planCtx, t)
+		e.plannerLoopWithScope(planCtx, t, scope)
 	})
+	return scope
 }
 
 // planningLeaseLoop 取租约 → 周期续租（KTD2）。取得前不启动规划轮；续租失败说明
@@ -207,6 +268,8 @@ func (s *Server) plannerWorkControl(t *Task) (kill func(int64) error, steer func
 	if ref == nil {
 		return nil, nil, false
 	}
+	// 生产协作 planner 经 collaborativePlannerFor 使用 NewGuardedRemoteWorkControl 强制
+	// 规划租约事务级守卫；此处保留按活跃 (session, epoch) 路由的基础远程控制供辅助入口与路由测试使用。
 	rwc := NewRemoteWorkControl(s.m.pg, s.CollabService(), ref.SessionID, ref.Epoch)
 	return rwc.Kill, rwc.Steer, true
 }

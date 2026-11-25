@@ -329,6 +329,10 @@ type RecordFindingInput struct {
 	TaskID, ExplorationID, IntentID                      int64
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	AssetIDs                                             []int64
+	// Guard, when non-nil, runs inside the same finding/evidence DB transaction
+	// before any exploration_nodes or findings rows are inserted (e.g. collaborative
+	// planner immutable planning-lease fencing).
+	Guard func(*sql.Tx) error
 }
 
 type RecordedFinding struct {
@@ -342,6 +346,11 @@ type RecordedFinding struct {
 func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, prepared []PreparedTrafficEvidence) (*RecordedFinding, error) {
 	if err := LockTaskEvidenceTx(tx, in.TaskID); err != nil {
 		return nil, err
+	}
+	if in.Guard != nil {
+		if err := in.Guard(tx); err != nil {
+			return nil, err
+		}
 	}
 	if in.TaskID > 0 {
 		var expID int64
@@ -410,6 +419,9 @@ VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, in.TaskID, out.NodeI
 // RecordFinding is the atomic legacy/no-recorder path used by tools and tests.
 func (s *ExplorationStore) RecordFinding(ctx context.Context, in RecordFindingInput) (out *RecordedFinding, err error) {
 	in.ExplorationID = s.expID
+	if in.Guard == nil {
+		in.Guard = s.CheckPlanningGuard
+	}
 	err = s.db.WithEvidenceTx(ctx, func(tx *sql.Tx) error { var e error; out, e = RecordFindingTx(ctx, tx, in, nil); return e })
 	return
 }

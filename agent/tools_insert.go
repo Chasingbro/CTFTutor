@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -388,7 +389,10 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 			"reason":  str("归属依据(证据/来源)，务必填写"),
 			"logo":    str("公司图标 URL(可选；仅新建公司时生效)"),
 		}, "company", "scope"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if ctx != nil && ctx.Err() != nil {
+				return actool.Errorf(ctx.Err().Error()), nil
+			}
 			if t.cs == nil {
 				return actool.Errorf("add_company_scope 未启用: CompanyStore 未初始化"), nil
 			}
@@ -404,12 +408,15 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 			if strings.TrimSpace(a.Company) == "" {
 				return actool.Errorf("company 不能为空"), nil
 			}
-			companyID, _, err := t.cs.UpsertCompany(a.Company, a.Logo)
+			lines := splitLines(a.Scope)
+			var guard func(*sql.Tx) error
+			if t.ts != nil {
+				guard = t.ts.CheckPlanningGuard
+			}
+			companyID, added, skipped, invalid, errMsgs, err := t.cs.UpsertCompanyAndAddScopeGuarded(a.Company, a.Logo, lines, a.Reason, guard)
 			if err != nil {
 				return actool.Errorf("创建/获取公司失败: " + err.Error()), nil
 			}
-			lines := splitLines(a.Scope)
-			added, skipped, invalid, errMsgs := t.cs.AddScope(companyID, lines, a.Reason)
 			out := map[string]any{
 				"company_id": companyID,
 				"added":      added,
@@ -442,7 +449,10 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			"value":   str("[单条] 公司名或id / 域名 / IP / CIDR / ICP / 关键词"),
 			"reason":  str("加入依据(用于审计)，务必填写"),
 		}),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if ctx != nil && ctx.Err() != nil {
+				return actool.Errorf(ctx.Err().Error()), nil
+			}
 			if t.as == nil {
 				return actool.Errorf("add_task_scope 未启用: AssetStore 未初始化"), nil
 			}
@@ -463,10 +473,14 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			if len(items) == 0 {
 				items = []scopeEntry{a.scopeEntry}
 			}
+			var guard func(*sql.Tx) error
+			if t.ts != nil {
+				guard = t.ts.CheckPlanningGuard
+			}
 			var added []map[string]any
 			errs := map[string]string{}
 			for i, e := range items {
-				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				ts, err := t.as.AddAgentScopeGuarded(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent", guard)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue

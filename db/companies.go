@@ -326,6 +326,73 @@ func (s *CompanyStore) AddScope(companyID int64, lines []string, reason string) 
 	return s.AddScopeInputs(companyID, inputs, reason)
 }
 
+// UpsertCompanyAndAddScopeGuarded 在单一事务内校验 guard（若非空）、创建/复用公司并写入
+// 企业范围规则与资产重归属。用于工具调用路径（如协作 planner 的 add_company_scope），
+// 确保失租的旧 planner 既不会新建公司也不会修改企业范围。
+func (s *CompanyStore) UpsertCompanyAndAddScopeGuarded(name, logo string, lines []string, reason string, guard func(*sql.Tx) error) (
+	companyID int64, added, skipped, invalid int, validationErrors []string, err error,
+) {
+	inputs := make([]ScopeInput, 0, len(lines))
+	for _, line := range lines {
+		inputs = append(inputs, ScopeInput{Value: line})
+	}
+	if err := ValidateCompanyScopeInputBounds(inputs); err != nil {
+		return 0, 0, 0, 0, nil, err
+	}
+	rules, invalid, validationErrors := parseScopeInputs(inputs)
+	if err := validateParsedScopeBounds(rules); err != nil {
+		return 0, 0, 0, invalid, validationErrors, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, 0, 0, invalid, validationErrors, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if guard != nil {
+		if err := guard(tx); err != nil {
+			return 0, 0, 0, invalid, validationErrors, err
+		}
+	}
+	if err := lockCompanyScopeMutation(tx); err != nil {
+		return 0, 0, 0, invalid, validationErrors, err
+	}
+	nkey := companyNKey(name)
+	var logoVal any
+	if logo != "" {
+		logoVal = logo
+	}
+	var created bool
+	if err := tx.QueryRow(`
+INSERT INTO companies(name, nkey, logo)
+VALUES ($1, $2, $3)
+ON CONFLICT (nkey) DO UPDATE SET
+    name = EXCLUDED.name,
+    logo = COALESCE(EXCLUDED.logo, companies.logo),
+    updated_at = now()
+RETURNING id, (xmax = 0)`, name, nkey, logoVal).Scan(&companyID, &created); err != nil {
+		return 0, 0, 0, invalid, validationErrors, err
+	}
+	_ = created
+	if len(rules) > 0 {
+		var needsAttribution bool
+		added, skipped, needsAttribution, err = insertScopeRulesTx(tx, companyID, rules, reason)
+		if err != nil {
+			return 0, 0, 0, invalid, validationErrors, err
+		}
+		if needsAttribution {
+			warning, err := recomputeAttributionTx(tx)
+			if err != nil {
+				return 0, 0, 0, invalid, validationErrors, fmt.Errorf("重新计算企业归属失败: %w", err)
+			}
+			logAttributionWarning(warning)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, 0, invalid, validationErrors, err
+	}
+	return companyID, added, skipped, invalid, validationErrors, nil
+}
+
 // AddScopeInputs inserts structured scope rules. Empty kinds use the automatic
 // CIDR/IP/ICP/domain/keyword classification used by AddScope.
 func (s *CompanyStore) AddScopeInputs(companyID int64, inputs []ScopeInput, reason string) (added, skipped, invalid int, errors []string) {

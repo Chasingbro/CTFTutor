@@ -274,6 +274,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// 规划租约 owner 绑本进程实例标识，重启后旧租约自然过期。
 	s.engine.SetPlannerWorkerRunLookup(s.plannerWorkerRun)
 	s.engine.SetPlanningOwner("planner-" + s.instanceID)
+	s.engine.SetCollaborativePlannerResolver(s.collaborativePlannerFor)
 	// 协作运行开跑前丢弃可能缓存自上一轮宿主运行的 agent bundle：那一套 planner 挂着
 	// 宿主 work control 与冷压缩器，本轮必须按协作语义重建。
 	s.engine.SetCollaborativeRunPrepare(func(t *Task) { s.dropTaskAgents(t.ID) })

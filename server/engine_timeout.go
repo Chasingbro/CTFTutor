@@ -129,6 +129,10 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Con
 // Called from Run() and from the restart reload path, so non-active timeout tasks
 // still get settled after their deadline even without live planner/worker loops.
 func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
+	e.startDeadlineCoordinatorWithScope(ctx, t, nil)
+}
+
+func (e *Engine) startDeadlineCoordinatorWithScope(ctx context.Context, t *Task, collab *collaborativePlannerScope) {
 	if t == nil || t.TimeoutSeconds <= 0 {
 		return
 	}
@@ -143,12 +147,12 @@ func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
 	}
 	rt := e.registerTaskRoutines(ctx, t.ID, 1)
 	e.deleteMu.RUnlock()
-	runTaskRoutine(rt, func(loopCtx context.Context) { e.deadlineCoordinator(loopCtx, t) })
+	runTaskRoutine(rt, func(loopCtx context.Context) { e.deadlineCoordinator(loopCtx, t, collab) })
 }
 
 // deadlineCoordinator waits until the task's absolute deadline, then runs the settle
 // sequence. Absolute wall-clock: it keeps counting through pauses.
-func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
+func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task, collab *collaborativePlannerScope) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -175,13 +179,13 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			}
 			continue
 		}
-		e.settleTask(ctx, t)
+		e.settleTask(ctx, t, collab)
 		return
 	}
 }
 
 // settleTask runs the ordered settle sequence once (§4 steps ①–⑥).
-func (e *Engine) settleTask(ctx context.Context, t *Task) {
+func (e *Engine) settleTask(ctx context.Context, t *Task, collab *collaborativePlannerScope) {
 	if !e.markSettling(t.ID) {
 		return
 	}
@@ -203,7 +207,7 @@ func (e *Engine) settleTask(ctx context.Context, t *Task) {
 	}
 
 	// ⑤ 终局一轮 planner(任务超时词,最后目标判定,不产新意图)。
-	met := e.runFinalPlannerRound(ctx, t)
+	met := e.runFinalPlannerRound(ctx, t, collab)
 	if !e.beginTaskOperation(t.ID) {
 		return
 	}
@@ -229,11 +233,26 @@ func (e *Engine) settleTask(ctx context.Context, t *Task) {
 // runFinalPlannerRound drives exactly ONE terminal planner round with the
 // task-timeout planner words (final goal judgment; no new intents). Waits for the
 // LLM to be ready (bounded by ctx) so a completable task isn't mis-judged timeout.
-func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task) (met bool) {
+func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, collab *collaborativePlannerScope) (met bool) {
 	if e.IsDeleting(t.ID) {
 		return false
 	}
-	planner, _ := e.snapshotFor(t)
+	collab = e.resolveEffectiveCollabScope(t, collab)
+	store := t.Store
+	if collab != nil && collab.store != nil {
+		store = collab.store
+	}
+	resolvePlanner := func() *agent.Planner {
+		if collab != nil && collab.resolve != nil {
+			return collab.resolve(t)
+		}
+		p, _ := e.snapshotFor(t)
+		return p
+	}
+	if err := store.VerifyPlanningGuard(); err != nil {
+		return false
+	}
+	planner := resolvePlanner()
 	for planner == nil {
 		if sleepCtx(ctx, deadlinePollInterval) {
 			return false
@@ -244,7 +263,10 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task) (met bool) {
 		if e.IsDeleting(t.ID) {
 			return false
 		}
-		planner, _ = e.snapshotFor(t)
+		if err := store.VerifyPlanningGuard(); err != nil {
+			return false
+		}
+		planner = resolvePlanner()
 	}
 	// 独立 ctx(不挂 execCancel,避免 pause/硬 cancel 打断这最后一轮),带 Final 注入任务超时词。
 	fctx := e.clockCtx(ctx, t, true)
@@ -257,11 +279,15 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task) (met bool) {
 		Summary: fmt.Sprintf("任务超时收尾·终局判定(第 %d 轮)", e.nextPlannerRound(t.ID))})
 	tTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	e.BeginLLMCall(t.ID)
-	met, reason, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.Goal, t.drainTriggers(), emit)
+	met, reason, err := planner.Plan(fctx, tTaskID, e.m.assets, store, t.Goal, t.drainTriggers(), emit)
 	e.EndLLMCall(t.ID)
 	if err != nil {
 		log.Printf("[deadline] task %s 终局规划出错: %v", t.ID, err)
 	} else if met {
+		if err := store.VerifyPlanningGuard(); err != nil {
+			log.Printf("[deadline] task %s 终局规划已失租，丢弃目标达成判定: %v", t.ID, err)
+			return false
+		}
 		log.Printf("[deadline] task %s 终局判定目标达成: %s", t.ID, reason)
 	}
 	return met
