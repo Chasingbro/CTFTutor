@@ -2,9 +2,15 @@
 
 import * as React from "react";
 
-import { FlaskConical, Plus, RefreshCw, ShieldCheck } from "lucide-react";
+import { FlaskConical, Plus, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  createPlatformSpecAdapter,
+  type PlatformSpecEditable,
+  platformSpecFormTarget,
+} from "@/components/assistant/adapters/platform-spec-adapter";
+import { useAssistant, useRegisterFormAdapter } from "@/components/assistant/assistant-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -212,10 +218,48 @@ function parseDraft(spec: Record<string, unknown>, summary: AdapterSummary): Dra
   return d;
 }
 
-export function AdapterSection() {
+/** 把 adapter 回填后的可编辑子集合并回完整 Draft；id/kind/base 等未涉及字段原样保留。 */
+function mergeEditable(prev: Draft, editable: PlatformSpecEditable): Draft {
+  return {
+    ...prev,
+    key: editable.key,
+    label: editable.label,
+    provenance: editable.provenance,
+    base_url: editable.base_url,
+    authMode: editable.authMode,
+    header: editable.header,
+    prefix: editable.prefix,
+    creds: editable.creds,
+    ops: editable.ops,
+    attachmentsMode: editable.attachmentsMode,
+    attachmentsEvidence: editable.attachmentsEvidence,
+  };
+}
+
+export interface BoundAccountLite {
+  id: number;
+  label: string;
+  platform: string;
+  adapter_id?: number;
+}
+
+// 模块级单调递增：跨卸载/重挂载仍全局唯一，确保 instanceId 不复用旧值。
+let nextAdapterInstanceSeq = 0;
+
+// SFA-P6-02：侧栏打开时弹窗保持非模态共存——指针/焦点「外部」事件落在
+// [data-assistant-sidebar] 内时不关弹窗、不把焦点抢回内容区（Escape 关闭不变）。
+function preventDismissFromSidebar(e: { detail?: { originalEvent?: Event | null }; preventDefault(): void }) {
+  const target = e.detail?.originalEvent?.target as Element | null;
+  if (target?.closest?.("[data-assistant-sidebar]")) e.preventDefault();
+}
+
+export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAccountLite[]; onSaved?: () => void }) {
   const [items, setItems] = React.useState<AdapterSummary[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [open, setOpen] = React.useState(false);
+  // 由模块级 nextAdapterInstanceSeq 喂入：每次打开弹窗取新值，instanceId 跨挂载不复用，
+  // 旧实例的晚到提案不会落到新开的表单上。
+  const [instanceSeq, setInstanceSeq] = React.useState(0);
   const [draft, setDraft] = React.useState<Draft>(emptyDraft);
   const [errors, setErrors] = React.useState<string[]>([]);
   const [notes, setNotes] = React.useState<string[]>([]);
@@ -223,8 +267,8 @@ export function AdapterSection() {
   const [report, setReport] = React.useState<ProbeReport | null>(null);
   const [probeCreds, setProbeCreds] = React.useState<Record<string, string>>({});
   const [probeBase, setProbeBase] = React.useState("");
-  const [suggestText, setSuggestText] = React.useState("");
-  const [suggestDocs, setSuggestDocs] = React.useState("");
+
+  const { openAssistant, focusTarget, open: assistantOpen } = useAssistant();
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -242,12 +286,46 @@ export function AdapterSection() {
     void load();
   }, [load]);
 
+  // 侧栏副驾：把当前弹窗的 spec 草稿注册为 platform_adapter_spec 表单实例（模态层 layer 1）。
+  // 回填只改本地 draft，保存/校验/体检仍由下方按钮显式发起，绝不自动触发。
+  const draftRef = React.useRef(draft);
+  draftRef.current = draft;
+  const revisionRef = React.useRef(0);
+  const instanceId = draft.id !== null ? `adapter-${draft.id}-${instanceSeq}` : `adapter-new-${instanceSeq}`;
+
+  const adapter = React.useMemo(
+    () =>
+      createPlatformSpecAdapter(
+        platformSpecFormTarget({
+          pageKey: "ctf-platform-adapters",
+          instanceId,
+          recordId: draft.id !== null ? String(draft.id) : undefined,
+          label: draft.id !== null ? `适配器配置 #${draft.id}` : "新建适配器",
+          route: "/ctf/platform",
+        }),
+        () => ({ editable: draftRef.current, revision: revisionRef.current, recordId: instanceId }),
+        (next) => {
+          revisionRef.current = next.revision;
+          setDraft((prev) => mergeEditable(prev, next.editable));
+        },
+      ),
+    [instanceId, draft.id],
+  );
+  useRegisterFormAdapter(open ? adapter : null, 1);
+
+  const openAssistantForThisForm = React.useCallback(() => {
+    focusTarget(instanceId);
+    openAssistant(instanceId);
+  }, [focusTarget, openAssistant, instanceId]);
+
   async function openAdapter(a: AdapterSummary) {
     setErrors([]);
     setNotes([]);
     setReport(null);
+    setProbeCreds({});
     try {
       const res = await http<{ adapter: AdapterSummary; spec: Record<string, unknown> }>(`/platform/adapters/${a.id}`);
+      setInstanceSeq(++nextAdapterInstanceSeq);
       setDraft(parseDraft(res.spec ?? {}, res.adapter ?? a));
       setProbeBase(String(res.spec?.base_url ?? ""));
       setOpen(true);
@@ -257,51 +335,14 @@ export function AdapterSection() {
   }
 
   function openBlank() {
+    setInstanceSeq(++nextAdapterInstanceSeq);
     setDraft(emptyDraft());
     setErrors([]);
     setNotes([]);
     setReport(null);
+    setProbeCreds({});
     setProbeBase("");
     setOpen(true);
-  }
-
-  async function suggest() {
-    if (!suggestText.trim()) {
-      toast.error("先用一句话说明要接哪个平台");
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await http<{ draft: Record<string, unknown>; notes: string[]; errors: string[] }>(
-        "/platform/adapters/suggest",
-        {
-          method: "POST",
-          body: JSON.stringify({ text: suggestText.trim(), docs: suggestDocs }),
-        },
-      );
-      const summary: AdapterSummary = {
-        ...({} as AdapterSummary),
-        id: 0,
-        key: String(res.draft.key ?? ""),
-        label: String(res.draft.label ?? ""),
-        kind: "custom",
-        provenance: "custom",
-        capabilities: [],
-        unsupported: [],
-        status: "unverified",
-      };
-      const parsed = parseDraft(res.draft, summary);
-      parsed.id = null;
-      parsed.kind = "custom";
-      setDraft(parsed);
-      setNotes(res.notes ?? []);
-      setErrors(res.errors ?? []);
-      toast.success("草稿已生成，请逐项核对后再保存");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "生成失败");
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function validate() {
@@ -322,7 +363,22 @@ export function AdapterSection() {
     }
   }
 
+  const boundAccounts = React.useMemo(() => {
+    if (!draft.id) return [];
+    return accounts.filter((a) => (a.adapter_id ? a.adapter_id === draft.id : a.platform === draft.key));
+  }, [accounts, draft.id, draft.key]);
+
   async function save() {
+    if (draft.id && boundAccounts.length > 0) {
+      const names = boundAccounts.map((a) => a.label).join("、");
+      if (
+        !window.confirm(
+          `此模板为共享模板，当前影响 ${boundAccounts.length} 个账号（${names}）。修改目标地址将被后端拒绝；确定保存配置更改吗？`,
+        )
+      ) {
+        return;
+      }
+    }
     setBusy(true);
     setErrors([]);
     try {
@@ -345,8 +401,11 @@ export function AdapterSection() {
         });
       }
       toast.success("已保存");
+      setProbeCreds({});
+      setReport(null);
       setOpen(false);
       await load();
+      onSaved?.();
     } catch (err) {
       setErrors([err instanceof Error ? err.message : "保存失败"]);
     } finally {
@@ -392,7 +451,7 @@ export function AdapterSection() {
     <Card className="flex flex-col gap-3 p-4" data-testid="adapter-section">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-medium">
-          <ShieldCheck className="size-4" /> 平台适配器
+          <ShieldCheck className="size-4" /> 平台接口与认证（共享模板）
           <Hint text="凭据永不回显" example="「逆向观察」预设接入前核对服务条款" />
         </div>
         <div className="flex items-center gap-2">
@@ -433,36 +492,58 @@ export function AdapterSection() {
         {!loading && items.length === 0 && <div className="text-muted-foreground text-xs">尚未加载到适配器</div>}
       </div>
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
+      {/* SFA-P6-02：侧栏打开时关闭 Radix 模态焦点陷阱（modal=false），否则
+          FocusScope 把键盘焦点锁在弹窗内，点侧栏输入框无法获得焦点、无法输入。 */}
+      <Dialog
+        open={open}
+        modal={!assistantOpen}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) {
+            setProbeCreds({});
+            setReport(null);
+          }
+        }}
+      >
+        <DialogContent
+          className="max-h-[85vh] max-w-3xl overflow-y-auto"
+          onPointerDownOutside={preventDismissFromSidebar}
+          onFocusOutside={preventDismissFromSidebar}
+          onInteractOutside={preventDismissFromSidebar}
+        >
           <DialogHeader>
-            <DialogTitle>{draft.id ? "适配器配置" : "新建适配器"}</DialogTitle>
+            <DialogTitle>{draft.id ? "适配器配置（共享模板）" : "新建适配器"}</DialogTitle>
             <DialogDescription>
               一份 spec 描述「这个平台怎么调」。每个启用的能力都必须给出文档原文摘录，否则保存会被拒。
             </DialogDescription>
           </DialogHeader>
 
-          {!draft.id && (
-            <div className="bg-muted/40 flex flex-col gap-2 rounded-md p-3">
-              <span className="text-xs font-medium">从文档生成草稿</span>
-              <Input
-                placeholder="一句话：接一下某大学自建的 CTFd"
-                value={suggestText}
-                onChange={(e) => setSuggestText(e.target.value)}
-              />
-              <Textarea
-                className="min-h-20"
-                placeholder="粘贴平台文档正文（≤32KB，只粘贴相关接口章节）"
-                value={suggestDocs}
-                onChange={(e) => setSuggestDocs(e.target.value)}
-              />
-              <div>
-                <Button size="sm" variant="outline" onClick={() => void suggest()} disabled={busy}>
-                  生成草稿
-                </Button>
-              </div>
+          {draft.id && boundAccounts.length > 0 ? (
+            <div
+              className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs"
+              data-testid="adapter-bound-accounts-notice"
+            >
+              <strong>共享模板范围：</strong>当前绑定了 {boundAccounts.length} 个账号（
+              {boundAccounts.map((a) => a.label).join("、")}
+              ）。为保护已保存凭据，后端禁止修改模板目标地址（base_url 或能力
+              URL）；如需切换地址，请新建模板或修改单个账号地址。
             </div>
-          )}
+          ) : null}
+
+          <div className="bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-md p-3">
+            <p className="text-muted-foreground text-xs">
+              用侧栏副驾整理平台文档：提案逐字段审核后只回填到本表单草稿，不会自动保存、校验或点击体检。
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              type="button"
+              onClick={openAssistantForThisForm}
+              data-testid="adapter-ai-fill"
+            >
+              <Sparkles className="size-4" /> 让 AI 帮填
+            </Button>
+          </div>
 
           <div className="grid gap-2 md:grid-cols-2">
             <label className="flex flex-col gap-1">

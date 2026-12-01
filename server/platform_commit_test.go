@@ -354,7 +354,7 @@ func TestDispatchPrecheckPlatformContainer(t *testing.T) {
 	if err := s.m.pg.SetTaskChallengeMeta(taskID, &card, &mode, nil); err != nil {
 		t.Fatal(err)
 	}
-	acctID, err := s.m.pg.CreatePlatformAccount("pc-"+serverUniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
+	acctID, err := s.m.pg.CreatePlatformAccount("pc-"+serverUniqueSuffix(), "agent", "v1:AAAA", "", "", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

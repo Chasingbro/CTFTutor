@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -21,6 +22,10 @@ import (
 	"github.com/Chasingbro/ctftutor/platform/gateway"
 	"github.com/Chasingbro/ctftutor/platform/tpl"
 )
+
+// ErrReadOnlyWriteMethod 表示只读能力在 spec 里声明了写方法。DryRun 不会替用户
+// 发出这类请求：账号测试只能证明「可读」，无法证明连接可用，必须报无法验证。
+var ErrReadOnlyWriteMethod = errors.New("只读能力声明了写方法，无法验证")
 
 // APIError 让适配器错误进入既有 gateway 的熔断与流水统计。
 type APIError struct {
@@ -539,7 +544,21 @@ func (c *Client) DryRun(ctx context.Context) (platform.ProbeReport, error) {
 	if target == "" {
 		return rep, nil // OK 保持 false：没有只读能力就无法体检
 	}
-	op, _ := c.op(target)
+	op, opErr := c.op(target)
+	if opErr != nil {
+		rep.Steps = append(rep.Steps, platform.ProbeStep{Capability: target, Err: opErr.Error()})
+		return rep, nil
+	}
+	m := strings.ToUpper(strings.TrimSpace(op.Method))
+	if m == "" {
+		m = "GET"
+	}
+	if m != http.MethodGet && m != http.MethodHead {
+		// 只读体检绝不发写请求：Method 声明错是 spec 的错，账号测试只能证明「可读」。
+		rep.Steps = append(rep.Steps, platform.ProbeStep{Capability: target, Method: op.Method, URL: op.URL,
+			Err: ErrReadOnlyWriteMethod.Error()})
+		return rep, nil
+	}
 	raw, status, err := c.doOpRaw(ctx, target, map[string]string{"page": "1", "limit": "1"})
 	step := platform.ProbeStep{Capability: target, Method: op.Method, URL: op.URL, HTTPStatus: status,
 		RawSnippet: platform.Snippet(raw, 2048, c.creds)}

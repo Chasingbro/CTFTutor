@@ -2,6 +2,15 @@
 
 import * as React from "react";
 
+import { Sparkles } from "lucide-react";
+
+import {
+  CHALLENGE_NEW_INSTANCE_ID,
+  challengeFormTarget,
+  createChallengeAdapter,
+} from "@/components/assistant/adapters/challenge-adapter";
+import { useAssistant, useRegisterFormAdapter } from "@/components/assistant/assistant-provider";
+import type { FormAdapter } from "@/components/assistant/form-contract";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,6 +54,12 @@ export interface ChallengeFormFieldsProps {
   errors?: Record<string, string>;
   /** 当前尚未解析成功的 probe 行下标，用于阻止把旧合法对象当成已提交内容。 */
   onProbeValidity?: (invalidRows: number[]) => void;
+  /** 表单实例标识：草稿 id；未保存草稿缺省为 "new"。 */
+  instanceId?: string;
+  /** 草稿版本号，作为 adapter revision 的基座。 */
+  revision?: number;
+  /** 表单聚焦请求来自侧栏「让 AI 帮填」时的回调（模态内表单用于浮层提升）。 */
+  onRequestAssistantFocus?: (instanceId: string) => void;
 }
 
 function FieldError({ message }: { message?: string }) {
@@ -55,6 +70,11 @@ function FieldError({ message }: { message?: string }) {
  * ChallengeFormFields 是建题向导第一步的受控字段集：只把改动作为 patch 抛给
  * 调用方，自身不持有表单权威状态（checkpoint 的 probe 原文除外：非法 JSON 必须
  * 能停留在输入框里，不能因为解析失败就把用户刚敲的字抹掉）。
+ *
+ * P2：组件内部维护受控快照并注册 FormAdapter（formKey="challenge_draft"），
+ * 让全局填表副驾可以读取快照并原子回填。adapter revision 以服务端草稿版本为
+ * 基座、回填只推进尾号，保证「用户未改任何字段时 revision 不漂移」；
+ * applyPatch 通过 onChange 抛 patch，由向导 reducer 落入同一状态流。
  */
 export function ChallengeFormFields({
   input,
@@ -64,9 +84,69 @@ export function ChallengeFormFields({
   rules = [],
   errors = {},
   onProbeValidity,
+  instanceId,
+  revision = 0,
+  onRequestAssistantFocus,
 }: ChallengeFormFieldsProps) {
   const [probeText, setProbeText] = React.useState<Record<number, string>>({});
   const [probeError, setProbeError] = React.useState<Record<number, string>>({});
+
+  const resolvedInstanceId = instanceId ?? CHALLENGE_NEW_INSTANCE_ID;
+  // 受控快照 ref：adapter 的读取与回填都经过它；props 更新时同步。
+  const snapshotRef = React.useRef({ input, revision, recordId: resolvedInstanceId });
+  snapshotRef.current = { input, revision, recordId: resolvedInstanceId };
+  // 回填次数：revision 尾号随本地回填推进，让 checkPatch 的冲突检测有快速信号。
+  const localAppliesRef = React.useRef(0);
+  const lastCommittedInputRef = React.useRef(input);
+  const { openAssistant, focusTarget } = useAssistant();
+
+  // props.input 变化可能来自用户输入（onChange 回流）或外部加载（draft load）。
+  // 用户输入回流时保持回填尾号；外部加载（整对象替换，含 source/origins 变化）时清零。
+  if (input !== lastCommittedInputRef.current) {
+    const externalLoad =
+      input.checkpoints !== lastCommittedInputRef.current.checkpoints ||
+      input.attachment_ids !== lastCommittedInputRef.current.attachment_ids ||
+      input.source !== lastCommittedInputRef.current.source;
+    if (externalLoad) localAppliesRef.current = 0;
+    lastCommittedInputRef.current = input;
+  }
+
+  const adapter = React.useMemo<FormAdapter>(() => {
+    return createChallengeAdapter(
+      challengeFormTarget({
+        pageKey: "challenge-create",
+        instanceId: resolvedInstanceId,
+        recordId: resolvedInstanceId === CHALLENGE_NEW_INSTANCE_ID ? undefined : resolvedInstanceId,
+        label: instanceId ? `题目表单（草稿 ${instanceId}）` : "新建题目表单",
+        route: instanceId ? `/ctf/challenges/new?draft=${encodeURIComponent(instanceId)}` : "/ctf/challenges/new",
+      }),
+      () => ({
+        input: snapshotRef.current.input,
+        // adapter revision = 服务端草稿版本 * 100 + 本地回填次数。
+        revision: snapshotRef.current.revision * 100 + localAppliesRef.current,
+        recordId: snapshotRef.current.recordId,
+      }),
+      (next) => {
+        // 原子回填：把六个可写叶子里的变化作为 patch 抛给向导 reducer；
+        // proposal 回填触发零业务写请求（保存仍由页面按钮显式发起）。
+        localAppliesRef.current += 1;
+        const prev = snapshotRef.current.input;
+        const patch: Partial<ChallengeDraftInput> = {};
+        for (const key of ["name", "description", "goal", "category", "difficulty", "connection_info"] as const) {
+          if (next.input[key] !== prev[key]) patch[key] = next.input[key];
+        }
+        if (Object.keys(patch).length > 0) onChange(patch);
+      },
+    );
+  }, [resolvedInstanceId, instanceId, onChange]);
+
+  useRegisterFormAdapter(adapter, 0);
+
+  const openAssistantForThisForm = React.useCallback(() => {
+    focusTarget(resolvedInstanceId);
+    openAssistant(resolvedInstanceId);
+    onRequestAssistantFocus?.(resolvedInstanceId);
+  }, [focusTarget, openAssistant, onRequestAssistantFocus, resolvedInstanceId]);
 
   const field = (key: string): ChallengeDraftFieldOrigin | undefined => origins[key];
   const rule = (key: string) => rules.find((r) => r.field === key);
@@ -112,6 +192,12 @@ export function ChallengeFormFields({
 
   return (
     <div className="grid gap-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-muted-foreground text-xs">粘贴题面/截图给侧栏助手，提案经你逐字段确认后只回填到本表单。</p>
+        <Button type="button" size="sm" variant="outline" onClick={openAssistantForThisForm}>
+          <Sparkles />让 AI 帮填
+        </Button>
+      </div>
       <div className="grid gap-1.5">
         <Label htmlFor="cc-name">
           题目名称

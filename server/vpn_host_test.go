@@ -222,7 +222,7 @@ func TestVPNHostTickNoAutoStartNorReconnect(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	pg := s.m.pg
 
-	acct, err := pg.CreatePlatformAccount("vpn-host-tick-"+serverUniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
+	acct, err := pg.CreatePlatformAccount("vpn-host-tick-"+serverUniqueSuffix(), "agent", "v1:AAAA", "", "", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

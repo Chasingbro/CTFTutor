@@ -1115,6 +1115,7 @@ func (s *Server) Handler() http.Handler {
 	// CTF 教学扩展路由（用户/角色/coach 指派/探针/评分/题库）。
 	s.registerCTFRoutes(mux)
 	s.registerChallengeDraftRoutes(mux)
+	s.registerSidebarAssistantRoutes(mux)
 	s.registerPlatformRoutes(mux)
 	s.registerAgentHubRoutes(mux)
 	s.registerAgentConnectorRoutes(mux)

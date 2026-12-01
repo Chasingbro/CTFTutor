@@ -108,7 +108,7 @@ HTTPServer(("10.99.0.1",8080),H).serve_forever()
 		idle: map[int64]time.Time{}, backoff: map[int64]*vpnRetry{}, idleThreshold: 2 * time.Second,
 	}
 
-	acctID, err := d.CreatePlatformAccount("vpn-lab-"+suffix, "agent", "v1:AAAA", "", 0, 0)
+	acctID, err := d.CreatePlatformAccount("vpn-lab-"+suffix, "agent", "v1:AAAA", "", "", 0, 0)
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}

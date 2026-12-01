@@ -24,7 +24,7 @@ func TestUpsertWritesAdapterKeyIntoPlatformColumn(t *testing.T) {
 	d := openTestDB(t)
 	t.Cleanup(func() { d.Close() })
 
-	acctID, err := d.CreatePlatformAccount("upsert-"+uniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
+	acctID, err := d.CreatePlatformAccount("upsert-"+uniqueSuffix(), "agent", "v1:AAAA", "", "", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

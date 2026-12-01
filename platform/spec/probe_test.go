@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Chasingbro/ctftutor/platform"
@@ -68,6 +69,33 @@ func TestDryRunSkipsUnsupportedCapability(t *testing.T) {
 	}
 	if rep.OK || len(rep.Steps) != 0 {
 		t.Fatalf("无只读能力时 OK 必须为 false 且不发请求: %+v", rep)
+	}
+}
+
+func TestDryRunRefusesWriteMethodWithoutSending(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"success":true,"data":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	s, _ := Parse([]byte(signedURLSpec(srv.URL)))
+	s.BaseURL = srv.URL
+	s.CapabilitiesOps["list_challenges"] = &Op{Method: "POST", URL: "{{base_url}}/api/v1/challenges"}
+	cli := New(s, map[string]string{"api_token": "tok"}, nil, 1, srv.Client())
+
+	rep, err := cli.DryRun(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("只读体检绝不发写请求，实际发出 %d 个 HTTP 请求", n)
+	}
+	if rep.OK {
+		t.Fatal("只读能力声明了写方法必须判不通")
+	}
+	if len(rep.Steps) != 1 || rep.Steps[0].Err != ErrReadOnlyWriteMethod.Error() {
+		t.Fatalf("step = %+v", rep.Steps)
 	}
 }
 

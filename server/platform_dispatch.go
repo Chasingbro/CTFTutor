@@ -58,6 +58,7 @@ func (s *Server) platformClientFor(accountID int64) (platform.PlatformClient, db
 	if err != nil {
 		return nil, a, err
 	}
-	cli, err := s.specClientForAdapter(ad, creds, "", a.ID)
+	// 账号级 base_url 覆盖（KTD1）：空串时 specClientForAdapter 沿用模板地址来源。
+	cli, err := s.specClientForAdapter(ad, creds, a.BaseURL, a.ID)
 	return cli, a, err
 }

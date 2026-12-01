@@ -23,7 +23,7 @@ func TestPlatformSubmissionPartialUniqueIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	acctID, err := d.CreatePlatformAccount("t-"+uniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
+	acctID, err := d.CreatePlatformAccount("t-"+uniqueSuffix(), "agent", "v1:AAAA", "", "", 0, 0)
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}

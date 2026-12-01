@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -105,6 +106,50 @@ func (s *Server) pgCreatePlatformAdapter(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"id": id})
 }
 
+// adapterTargetChange 比较新旧 spec 的出站目标：base_url、任一能力的 URL 或
+// 附件下载地址。新增或改址都算目标变更（凭据可能被发往新地址）；移除能力
+// 不新增发送目标，不算变更。能力名排序保证拒绝消息稳定。
+func adapterTargetChange(oldSpec, newSpec *spec.Spec) (what string, changed bool) {
+	if strings.TrimSpace(oldSpec.BaseURL) != strings.TrimSpace(newSpec.BaseURL) {
+		return "base_url", true
+	}
+	names := make([]string, 0, len(oldSpec.CapabilitiesOps)+len(newSpec.CapabilitiesOps))
+	for name := range oldSpec.CapabilitiesOps {
+		names = append(names, name)
+	}
+	for name := range newSpec.CapabilitiesOps {
+		if _, dup := oldSpec.CapabilitiesOps[name]; !dup {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		o := oldSpec.CapabilitiesOps[name]
+		n := newSpec.CapabilitiesOps[name]
+		var oOpURL, nOpURL string
+		if o != nil {
+			oOpURL = strings.TrimSpace(o.URL)
+		}
+		if n != nil {
+			nOpURL = strings.TrimSpace(n.URL)
+		}
+		if oOpURL != nOpURL {
+			return "能力 " + name + " 的目标地址", true
+		}
+	}
+	var oURL, nURL string
+	if oldSpec.Attachments != nil && oldSpec.Attachments.Op != nil {
+		oURL = strings.TrimSpace(oldSpec.Attachments.Op.URL)
+	}
+	if newSpec.Attachments != nil && newSpec.Attachments.Op != nil {
+		nURL = strings.TrimSpace(newSpec.Attachments.Op.URL)
+	}
+	if oURL != nURL {
+		return "附件下载地址", true
+	}
+	return "", false
+}
+
 func (s *Server) pgUpdatePlatformAdapter(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdapters(w) || !s.requireOwner(w, r) {
 		return
@@ -137,6 +182,28 @@ func (s *Server) pgUpdatePlatformAdapter(w http.ResponseWriter, r *http.Request)
 	if strings.TrimSpace(req.Label) == "" {
 		req.Label = ad.Label
 	}
+	n, err := s.m.pg.CountAccountsByAdapter(id)
+	if err != nil {
+		writeErr(w, 500, "检查账号引用失败: "+err.Error())
+		return
+	}
+	if n > 0 {
+		oldSpec, err := spec.Parse(ad.Spec)
+		if err != nil {
+			writeErr(w, 500, "现有适配器配置无法解析: "+err.Error())
+			return
+		}
+		newSpec, err := spec.Parse(req.Spec)
+		if err != nil {
+			writeErr(w, 422, "新配置解析失败: "+err.Error())
+			return
+		}
+		if what, changed := adapterTargetChange(oldSpec, newSpec); changed {
+			writeErr(w, 409, "该适配器仍有 "+strconv.Itoa(n)+" 个账号，不能修改"+what+
+				"（会改变已有凭据的发送目标）；如需迁移请新建模板并重新提供凭据")
+			return
+		}
+	}
 	if err := s.m.pg.UpdatePlatformAdapter(id, req.Label, req.Spec); err != nil {
 		writeErr(w, 422, err.Error())
 		return
@@ -147,6 +214,7 @@ func (s *Server) pgUpdatePlatformAdapter(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
+
 
 func (s *Server) pgDeletePlatformAdapter(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdapters(w) || !s.requireOwner(w, r) {
@@ -242,10 +310,16 @@ func (s *Server) pgPlatformAdapterProbe(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	creds := body.Credentials
+	baseURL := strings.TrimSpace(body.BaseURL)
 	if body.AccountID > 0 {
 		acct, err := s.m.pg.PlatformAccountByID(body.AccountID)
 		if err != nil {
 			writeErr(w, 404, "账号不存在")
+			return
+		}
+		// disabled 是明确的管理结果：带账号体检同样不得越过禁用出站。
+		if acct.Status == "disabled" {
+			writeErr(w, 409, "账号已禁用，不能体检")
 			return
 		}
 		if acct.AdapterID != 0 {
@@ -261,8 +335,11 @@ func (s *Server) pgPlatformAdapterProbe(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, 500, "凭据解密失败")
 			return
 		}
+		// 目标地址取账号保存的 base_url：同适配器下两个账号可指向不同实例，
+		// 凭据只能发往各自保存的地址（覆盖模板地址，而不是沿用 body/base_url）。
+		baseURL = strings.TrimSpace(acct.BaseURL)
 	}
-	cli, err := s.specClientForAdapter(ad, creds, body.BaseURL, body.AccountID)
+	cli, err := s.specClientForAdapter(ad, creds, baseURL, body.AccountID)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

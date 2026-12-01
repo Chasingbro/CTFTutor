@@ -347,6 +347,10 @@ func (sup *vpnSupervisor) Health(ctx context.Context, conn db.VPNConnection) str
 	return db.VPNStateRunning
 }
 
+// errVPNNotRunning 区分「绑定了 VPN 但出口没起来」与其余构造失败，
+// 账号探活据此给出 vpn_not_running 而不是笼统的 transport_error。
+var errVPNNotRunning = errors.New("VPN 连接不可用")
+
 // vpnClientForAccount 返回账号绑定的 VPN 出口 http.Client（注入平台客户端）。
 //   - 无连接 → (nil, nil)：保持存量直连行为，未绑定 VPN 的账号不受影响。
 //   - 有连接但未 running → 报错：绝不静默直连一个本应走 VPN 的目标（设计 §5 fail-closed）。
@@ -363,7 +367,7 @@ func (s *Server) vpnClientForAccount(accountID int64) (*http.Client, error) {
 		return nil, err
 	}
 	if conn.Status != db.VPNStateRunning {
-		return nil, fmt.Errorf("VPN 连接不可用（状态 %s）；请先启动连接或解除账号绑定", conn.Status)
+		return nil, fmt.Errorf("%w（状态 %s）；请先启动连接或解除账号绑定", errVPNNotRunning, conn.Status)
 	}
 	if conn.Kind == "host" {
 		return nil, nil // 宿主路由承载：直连即经用户自管客户端的隧道，无 SOCKS 出口

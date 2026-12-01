@@ -2,16 +2,23 @@
 
 import * as React from "react";
 
-import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { Loader2, Sparkles } from "lucide-react";
 
+import {
+  type CatalogCandidate,
+  type CatalogFilterSnapshot,
+  catalogFilterInstanceId,
+  catalogFilterTarget,
+  createCatalogFilterAdapter,
+} from "@/components/assistant/adapters/catalog-adapter";
+import { useAssistant, useRegisterFormAdapter } from "@/components/assistant/assistant-provider";
+import type { FormAdapter } from "@/components/assistant/form-contract";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
 import { http } from "@/lib/api";
 
 export interface PlatformPick {
@@ -45,15 +52,6 @@ interface PlatformChallenge {
   difficulty?: unknown;
 }
 
-interface SuggestItem {
-  remote_key: string;
-  title: string;
-  category?: string;
-  difficulty?: string;
-  points?: number;
-  reason?: string;
-}
-
 export interface ChallengePlatformSourceProps {
   accountId?: string;
   ground?: string;
@@ -69,11 +67,6 @@ function textOrUndefined(v: unknown): string | undefined {
 
 function rememberPick(map: Map<string, PlatformPick>, pick: PlatformPick) {
   map.set(pick.remoteKey, pick);
-}
-
-/** 账本 remote_key 的末段是平台侧题目 id，人工列表的勾选键也是它。 */
-function pickKeyOf(remoteKey: string): string {
-  return remoteKey.split(":").pop() ?? "";
 }
 
 /**
@@ -98,13 +91,12 @@ export function ChallengePlatformSource({
   const [total, setTotal] = React.useState(0);
   const [search, setSearch] = React.useState("");
   const [tab, setTab] = React.useState("manual");
-  const [aiText, setAiText] = React.useState("");
-  const [aiBusy, setAiBusy] = React.useState(false);
-  const [aiItems, setAiItems] = React.useState<SuggestItem[]>([]);
-  const [aiTruncated, setAiTruncated] = React.useState(false);
-  const [aiPicked, setAiPicked] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
+  // SFA-P4-02：当前 rangeKey 的拉取成功完成后才写入；每次请求开始与失败路径都会
+  // 显式清空，确保未重新成功加载前 loadedRangeKey !== rangeKey，期间不注册
+  // FormAdapter、不开放 AI 找题，避免新世代实例把上一代 challenges 当作候选。
+  const [loadedRangeKey, setLoadedRangeKey] = React.useState("");
 
   // 每次异步取数自增；回包时序号对不上就丢弃，避免旧账号/旧集合的慢响应覆盖新结果。
   const seqRef = React.useRef(0);
@@ -126,6 +118,7 @@ export function ChallengePlatformSource({
     seqRef.current += 1;
     const seq = seqRef.current;
     const acctID = accountId;
+    const rangeKey = `${acctID}|${ground}|${page}`;
     const firstRun = prevAccountRef.current === null;
     const accountChanged = prevAccountRef.current !== acctID;
     prevAccountRef.current = acctID;
@@ -141,10 +134,6 @@ export function ChallengePlatformSource({
       setPage(1);
       setSearch("");
       setTab("manual");
-      setAiText("");
-      setAiItems([]);
-      setAiTruncated(false);
-      setAiPicked("");
       setError("");
       callbacksRef.current.onSelectionChange([], []);
     }
@@ -152,12 +141,14 @@ export function ChallengePlatformSource({
     if (!acctID) {
       setNeedCollection(true);
       setBusy(false);
+      setLoadedRangeKey(rangeKey);
       return;
     }
 
     void (async () => {
       setBusy(true);
       setError("");
+      setLoadedRangeKey("");
       try {
         let list = accountsRef.current;
         if (list.length === 0) {
@@ -211,9 +202,12 @@ export function ChallengePlatformSource({
           setTotal(0);
           setTotalPage(0);
         }
+        // 走到这里说明全部 await 的 stale 检查已通过且无异常，本次 rangeKey 拉取成功完成。
+        setLoadedRangeKey(rangeKey);
       } catch (err) {
         if (!isStaleRequest(seq, seqRef.current)) {
           setError(err instanceof Error ? err.message : "拉取题目失败");
+          setLoadedRangeKey("");
         }
       } finally {
         if (!isStaleRequest(seq, seqRef.current)) setBusy(false);
@@ -239,68 +233,86 @@ export function ChallengePlatformSource({
     emitSelection(selectedKeys.filter((k) => k !== key));
   }
 
-  async function runAiSuggest() {
-    if (!accountId || (needCollection && !ground)) {
-      toast.error("先在上一步选择账号与范围");
-      return;
-    }
-    if (!aiText.trim()) {
-      toast.error("先一句话描述想找什么题");
-      return;
-    }
-    seqRef.current += 1;
-    const seq = seqRef.current;
-    setAiBusy(true);
-    setError("");
-    try {
-      const res = await http<{ items: SuggestItem[]; truncated: boolean }>("/platform/challenges/suggest", {
-        method: "POST",
-        body: JSON.stringify({ account_id: Number(accountId), ground, text: aiText.trim() }),
-      });
-      if (isStaleRequest(seq, seqRef.current)) return;
-      const items = res.items;
-      for (const it of items) {
-        const key = pickKeyOf(it.remote_key);
-        if (key) {
-          rememberPick(picksRef.current, {
-            remoteKey: key,
-            title: it.title,
-            category: it.category,
-            difficulty: it.difficulty,
-          });
-        }
-      }
-      setAiItems(items);
-      setAiTruncated(!!res.truncated);
-      setAiPicked("");
-      if (items.length === 0) {
-        toast.info("没有找到匹配的题，换个说法或用人工选定");
-      }
-    } catch (err) {
-      if (!isStaleRequest(seq, seqRef.current)) {
-        setError(err instanceof Error ? err.message : "AI 找题失败");
-      }
-    } finally {
-      if (!isStaleRequest(seq, seqRef.current)) setAiBusy(false);
-    }
-  }
-
-  function confirmAiPick() {
-    if (!aiPicked) {
-      toast.error("先选中一道题");
-      return;
-    }
-    const key = pickKeyOf(aiPicked);
-    if (key && !selectedKeys.includes(key)) emitSelection([...selectedKeys, key]);
-    setTab("manual");
-    toast.success("已加入勾选，确认后预览对齐");
-  }
-
+  // —— P4：平台找题 FormAdapter。只在账号与范围就绪且当前范围数据加载成功
+  // （rangeReady && !busy && loadedRangeKey === rangeKey，SFA-P4-02）时注册；
+  // 换代加载中或加载失败期间不注册，新世代实例绝不读取上一代 challenges 候选。
+  // 候选快照仅含当前页已主动加载的非秘密条目，建议候选必须是快照成员；
+  // 回填只改本地搜索词与勾选，不触发刷新 / 请求 / 导入 / 预览 / 建题。 ——
+  const { focusTarget, openAssistant } = useAssistant();
   const blocked = Boolean(disabled);
+  const rangeReady = Boolean(accountId) && (!needCollection || Boolean(ground));
+
+  // 候选加载世代（SFA-P4-02）：账号/集合/页码任一变化即开始新一轮加载，
+  // 渲染期同步递增世代并换新实例——instanceId 与新身份同一 commit 生效，
+  // 旧 adapter 注销时 endInstance 旧实例，慢响应期间旧候选/旧提案不可用。
+  const rangeKey = `${accountId}|${ground}|${page}`;
+  const [generation, setGeneration] = React.useState(0);
+  const [prevRangeKey, setPrevRangeKey] = React.useState(rangeKey);
+  if (prevRangeKey !== rangeKey) {
+    setPrevRangeKey(rangeKey);
+    setGeneration((g) => g + 1);
+  }
+  const instanceId = catalogFilterInstanceId({ accountId, ground, generation });
+  const candidates = React.useMemo<CatalogCandidate[]>(
+    () =>
+      challenges.map((c) => ({
+        id: c.id,
+        title: c.name,
+        category: textOrUndefined(c.category) ?? "",
+        difficulty: textOrUndefined(c.difficulty) ?? "",
+      })),
+    [challenges],
+  );
+  // revision：search / 勾选 / 已加载候选任一变化即推进，作为冲突检测的快速信号。
+  const revisionRef = React.useRef(0);
+  const revisionSigRef = React.useRef("");
+  const revisionSig = `${page}|${total}|${totalPage}|${search}|${selectedKeys.join(",")}|${candidates.length}`;
+  if (revisionSigRef.current !== revisionSig) {
+    revisionSigRef.current = revisionSig;
+    revisionRef.current += 1;
+  }
+  const snapshotRef = React.useRef<CatalogFilterSnapshot>({
+    search: "",
+    selectedKeys: [],
+    candidates: [],
+    total: 0,
+    page: 1,
+    totalPage: 0,
+    revision: 0,
+  });
+  snapshotRef.current = { search, selectedKeys, candidates, total, page, totalPage, revision: revisionRef.current };
+  const emitSelectionRef = React.useRef(emitSelection);
+  emitSelectionRef.current = emitSelection;
+
+  const adapterStable = rangeReady && !busy && loadedRangeKey === rangeKey;
+  const adapter = React.useMemo<FormAdapter | null>(() => {
+    if (!adapterStable) return null;
+    return createCatalogFilterAdapter(
+      catalogFilterTarget({
+        pageKey: "challenge-create",
+        instanceId,
+        label: "平台找题筛选",
+        route: "/ctf/challenges/new",
+      }),
+      () => snapshotRef.current,
+      (next) => {
+        if (next.search !== snapshotRef.current.search) setSearch(next.search);
+        if (next.selectedKeys !== snapshotRef.current.selectedKeys) {
+          emitSelectionRef.current(next.selectedKeys);
+        }
+      },
+    );
+  }, [adapterStable, instanceId]);
+
+  useRegisterFormAdapter(adapter, 0);
+
+  const openAssistantForThisFilter = React.useCallback(() => {
+    focusTarget(instanceId);
+    openAssistant(instanceId);
+  }, [focusTarget, openAssistant, instanceId]);
   const filteredChallenges = challenges.filter(
     (c) => !search.trim() || c.name.toLowerCase().includes(search.trim().toLowerCase()),
   );
-  const rangeReady = Boolean(accountId) && (!needCollection || Boolean(ground));
 
   return (
     <div className="flex flex-col gap-3">
@@ -413,53 +425,22 @@ export function ChallengePlatformSource({
             </div>
           </TabsContent>
           <TabsContent value="ai" className="flex flex-col gap-2">
-            <div className="flex gap-2">
-              <Textarea
-                rows={2}
-                placeholder="例如：来一道 web 简单的、带附件的题"
-                value={aiText}
-                disabled={disabled}
-                onChange={(e) => setAiText(e.target.value)}
-              />
-              <Button size="sm" disabled={blocked || aiBusy} onClick={() => void runAiSuggest()}>
-                {aiBusy ? <Loader2 className="size-4 animate-spin" /> : null} 找题
-              </Button>
-            </div>
-            {aiTruncated ? (
-              <p className="text-amber-600 dark:text-amber-400 text-xs">
-                题库超过 500 题已截断，建议把范围说得更具体。
-              </p>
-            ) : null}
-            {aiItems.length > 0 ? (
-              <div className="flex flex-col gap-1">
-                {aiItems.map((it) => (
-                  <label
-                    key={it.remote_key}
-                    className="flex cursor-pointer items-start gap-2 rounded border p-2 text-xs hover:bg-muted/50"
-                  >
-                    <input
-                      type="radio"
-                      name="ai-pick"
-                      checked={aiPicked === it.remote_key}
-                      disabled={disabled}
-                      onChange={() => setAiPicked(it.remote_key)}
-                    />
-                    <span className="min-w-0">
-                      <span className="font-medium">{it.title}</span>
-                      <span className="text-muted-foreground">
-                        {" "}
-                        · {it.category ?? "—"} · {it.difficulty ?? "—"}
-                        {it.points ? ` · ${it.points} 分` : ""}
-                      </span>
-                      {it.reason ? <span className="block text-muted-foreground">{it.reason}</span> : null}
-                    </span>
-                  </label>
-                ))}
-                <Button size="sm" variant="secondary" disabled={blocked || !aiPicked} onClick={confirmAiPick}>
-                  确认选中
-                </Button>
-              </div>
-            ) : null}
+            <p className="text-muted-foreground text-xs">
+              AI 只在当前已加载的 {challenges.length} 题中匹配（该范围共 {total} 题，当前第 {page}/
+              {Math.max(totalPage, 1)} 页）；不使用平台凭据，也不会自动刷新列表。
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="w-fit"
+              disabled={blocked || busy || loadedRangeKey !== rangeKey}
+              onClick={openAssistantForThisFilter}
+            >
+              <Sparkles />让 AI 帮填
+            </Button>
+            <p className="text-muted-foreground text-xs">
+              建议经你逐项确认后只改本地勾选与搜索词；候选勾选不会自动导入、预览或建题。
+            </p>
           </TabsContent>
         </Tabs>
       ) : null}

@@ -19,6 +19,7 @@ type PlatformAccount struct {
 	Platform      string    `json:"platform"`
 	AdapterID     int64     `json:"adapter_id"`
 	Label         string    `json:"label"`
+	BaseURL       string    `json:"base_url"`
 	IdentityKind  string    `json:"identity_kind"`
 	CredentialEnc string    `json:"-"`
 	CredentialRef string    `json:"-"`
@@ -65,21 +66,21 @@ type PlatformSubmission struct {
 	LastErrorCode     string `json:"last_error_code"`
 }
 
-func (d *DB) CreatePlatformAccount(label, kind, enc, ref string, adapterID, createdBy int64) (int64, error) {
+func (d *DB) CreatePlatformAccount(label, kind, enc, ref, baseURL string, adapterID, createdBy int64) (int64, error) {
 	var id int64
 	// platform 列由适配器反查得到（ctf2 兜底），保证与 adapter_id 一致。
-	err := d.QueryRow(`INSERT INTO platform_accounts(label, identity_kind, credential_enc, credential_ref, adapter_id, platform, created_by)
-		VALUES ($1,$2,$3,$4,NULLIF($5,0),
-		        COALESCE((SELECT key FROM platform_adapters WHERE id=NULLIF($5,0)), 'ctf2'),
-		        NULLIF($6,0)) RETURNING id`, label, kind, enc, ref, adapterID, createdBy).Scan(&id)
+	err := d.QueryRow(`INSERT INTO platform_accounts(label, identity_kind, credential_enc, credential_ref, base_url, adapter_id, platform, created_by)
+		VALUES ($1,$2,$3,$4,$5,NULLIF($6,0),
+		        COALESCE((SELECT key FROM platform_adapters WHERE id=NULLIF($6,0)), 'ctf2'),
+		        NULLIF($7,0)) RETURNING id`, label, kind, enc, ref, baseURL, adapterID, createdBy).Scan(&id)
 	return id, err
 }
 
 func (d *DB) PlatformAccountByID(id int64) (PlatformAccount, error) {
 	var a PlatformAccount
-	err := d.QueryRow(`SELECT id,platform,COALESCE(adapter_id,0),label,identity_kind,credential_enc,credential_ref,status,last_error_code,created_at
+	err := d.QueryRow(`SELECT id,platform,COALESCE(adapter_id,0),label,base_url,identity_kind,credential_enc,credential_ref,status,last_error_code,created_at
 		FROM platform_accounts WHERE id=$1`, id).
-		Scan(&a.ID, &a.Platform, &a.AdapterID, &a.Label, &a.IdentityKind, &a.CredentialEnc, &a.CredentialRef, &a.Status, &a.LastErrorCode, &a.CreatedAt)
+		Scan(&a.ID, &a.Platform, &a.AdapterID, &a.Label, &a.BaseURL, &a.IdentityKind, &a.CredentialEnc, &a.CredentialRef, &a.Status, &a.LastErrorCode, &a.CreatedAt)
 	return a, err
 }
 
@@ -90,16 +91,25 @@ func (d *DB) PlatformAccountCount() (int, error) {
 }
 
 type PlatformAccountRow struct {
-	ID            int64  `json:"id"`
-	Platform      string `json:"platform"`
-	Label         string `json:"label"`
-	IdentityKind  string `json:"identity_kind"`
-	Status        string `json:"status"`
-	LastErrorCode string `json:"last_error_code"`
+	ID               int64  `json:"id"`
+	Platform         string `json:"platform"`
+	AdapterID        int64  `json:"adapter_id"`
+	Label            string `json:"label"`
+	BaseURL          string `json:"base_url"`
+	IdentityKind     string `json:"identity_kind"`
+	Status           string `json:"status"`
+	LastErrorCode    string `json:"last_error_code"`
+	Configured       bool   `json:"configured"`
+	CredentialSource string `json:"credential_source"`
 }
 
+// ListPlatformAccounts 一次带出列表所需的派生字段，避免上层按行回表：
+// 已配置状态与凭据来源（ref/secret）在 SQL 里判定，永不 select 凭据正文。
 func (d *DB) ListPlatformAccounts() ([]PlatformAccountRow, error) {
-	rows, err := d.Query(`SELECT id,platform,label,identity_kind,status,last_error_code FROM platform_accounts ORDER BY id`)
+	rows, err := d.Query(`SELECT id,platform,COALESCE(adapter_id,0),label,base_url,identity_kind,status,last_error_code,
+		(credential_enc <> '' OR credential_ref <> '') AS configured,
+		CASE WHEN credential_ref <> '' THEN 'ref' ELSE 'secret' END AS credential_source
+		FROM platform_accounts ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +117,8 @@ func (d *DB) ListPlatformAccounts() ([]PlatformAccountRow, error) {
 	out := []PlatformAccountRow{}
 	for rows.Next() {
 		var r PlatformAccountRow
-		if err := rows.Scan(&r.ID, &r.Platform, &r.Label, &r.IdentityKind, &r.Status, &r.LastErrorCode); err != nil {
+		if err := rows.Scan(&r.ID, &r.Platform, &r.AdapterID, &r.Label, &r.BaseURL, &r.IdentityKind, &r.Status,
+			&r.LastErrorCode, &r.Configured, &r.CredentialSource); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -115,12 +126,18 @@ func (d *DB) ListPlatformAccounts() ([]PlatformAccountRow, error) {
 	return out, rows.Err()
 }
 
-func (d *DB) UpdatePlatformAccount(id int64, label, kind, enc, ref string) error {
-	_, err := d.Exec(`UPDATE platform_accounts SET label=$2, identity_kind=$3, credential_enc=$4, credential_ref=$5 WHERE id=$1`,
-		id, label, kind, enc, ref)
+// UpdatePlatformAccount 原子更新账号的非秘密字段与凭据来源；status/last_error_code
+// 与凭据变更必须在同一次写入完成，避免失败时留下「新凭据+旧状态」的半程态。
+// status 用 CASE 守卫：并发 disable 一旦落库，in-flight 编辑不得把它改回可用。
+func (d *DB) UpdatePlatformAccount(id int64, label, kind, baseURL, enc, ref, status, lastErrorCode string) error {
+	_, err := d.Exec(`UPDATE platform_accounts SET label=$2, identity_kind=$3, base_url=$4, credential_enc=$5, credential_ref=$6,
+		status=CASE WHEN status='disabled' THEN 'disabled' ELSE $7 END, last_error_code=$8 WHERE id=$1`,
+		id, label, kind, baseURL, enc, ref, status, lastErrorCode)
 	return err
 }
 
+// SetPlatformAccountCheck 写探活结果；`AND status <> 'disabled'` 保证 in-flight
+// 探活不能把并发 disable 的账号重新启用（0 行更新即静默放弃写回）。
 func (d *DB) SetPlatformAccountCheck(id int64, status string, scopes, tools []string, quota string, errCode string) error {
 	if scopes == nil {
 		scopes = []string{}
@@ -131,7 +148,8 @@ func (d *DB) SetPlatformAccountCheck(id int64, status string, scopes, tools []st
 	if quota == "" {
 		quota = "{}"
 	}
-	_, err := d.Exec(`UPDATE platform_accounts SET status=$2, scopes=$3, allowed_tools=$4, quota=$5, last_error_code=$6, last_check_at=now() WHERE id=$1`,
+	_, err := d.Exec(`UPDATE platform_accounts SET status=$2, scopes=$3, allowed_tools=$4, quota=$5, last_error_code=$6, last_check_at=now()
+		WHERE id=$1 AND status <> 'disabled'`,
 		id, status, scopes, tools, quota, errCode)
 	return err
 }

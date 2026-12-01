@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"testing"
@@ -13,6 +14,8 @@ import (
 // server test suite so cross-package DELETE cleanup races with db/agent
 // packages are avoided when running `go test ./...`.
 func TestMain(m *testing.M) {
+	// 启动恢复会清理遗留的一次性 Python 容器；单测不得调用真实 Docker。
+	sidebarStartupCleanup = func(context.Context) (int, error) { return 0, nil }
 	dsn, err := db.TestDSN()
 	if err != nil {
 		os.Exit(m.Run())

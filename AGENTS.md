@@ -90,6 +90,7 @@
 - 验收/补测前先确认目标与停止条件；一条目标一条可判定证据，同一能力不重复造证据。
 - 热状态始终≤4KB；不因历史待办重复申请重启/合并，不宣称未经验证的「全绿」；每轮只请用户处理当前最重要的一步。
 - 若两个任务仍需反复读四份以上进度文件判断同一状态，先收敛事实 owner，不追加索引、问卷或 Agent。
+- 真实测试授权：本地已有 NYUUctf 靶场（作真实线上靶场模拟），已授权使用 DeepSeek 模型进行真实测试，无成本上限，按实际开发测试需要使用。
 
 ## 已知约束
 
@@ -99,9 +100,5 @@
 
 ## 实现落点导航
 
-包职责速览与「能力 → 落点」完整对照表见 [docs/architecture.md](docs/architecture.md)，
-构建/导出/单二进制命令也在该文件；改动落地后同步刷新它。
-
-**验证命令**：`go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`。**测试必须指向独立库**
-（本机用容器内的 `artex_test`）——测试 Manager 会认领真实任务，跑在开发库上会接管用户正在跑的题；
-`CTF_PG_DSN` 不可达或库名不含 `test`/`e2e` 时整体 skip，细节与「假绿陷阱」见 architecture.md。
+包职责、落点对照与构建命令见 [docs/architecture.md](docs/architecture.md)（改动后同步刷新）。
+**验证**：`go test ./probe/ ./score/ ./coach/ ./report/ ./db/ ./server/`，须指独立库（本机 `artex_test`），防测试 Manager 接管开发库任务；`CTF_PG_DSN` 不可达或库名无 `test`/`e2e` 时全 skip（见 architecture.md）。

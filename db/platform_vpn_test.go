@@ -12,7 +12,7 @@ func TestVPNConnectionCRUD(t *testing.T) {
 	d := openTestDB(t)
 	defer d.Close()
 
-	acctID, err := d.CreatePlatformAccount("vpn-"+uniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
+	acctID, err := d.CreatePlatformAccount("vpn-"+uniqueSuffix(), "agent", "v1:AAAA", "", "", 0, 0)
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestVPNConnectionAccountUnique(t *testing.T) {
 	d := openTestDB(t)
 	defer d.Close()
 
-	acctID, err := d.CreatePlatformAccount("vpn-u-"+uniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
+	acctID, err := d.CreatePlatformAccount("vpn-u-"+uniqueSuffix(), "agent", "v1:AAAA", "", "", 0, 0)
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestRecomputeVPNRefcounts(t *testing.T) {
 	d := openTestDB(t)
 	defer d.Close()
 
-	acctID, err := d.CreatePlatformAccount("vpn-rc-"+uniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
+	acctID, err := d.CreatePlatformAccount("vpn-rc-"+uniqueSuffix(), "agent", "v1:AAAA", "", "", 0, 0)
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}

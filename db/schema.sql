@@ -1675,6 +1675,7 @@ CREATE TABLE IF NOT EXISTS platform_accounts (
     platform       TEXT NOT NULL DEFAULT 'ctf2' CHECK (platform <> ''),
     adapter_id     BIGINT REFERENCES platform_adapters(id),
     label          TEXT NOT NULL,
+    base_url       TEXT NOT NULL DEFAULT '',
     identity_kind  TEXT NOT NULL CHECK (identity_kind IN ('agent','pat','api_token','cookie','signed_key')),
     credential_enc TEXT NOT NULL DEFAULT '',
     credential_ref TEXT NOT NULL DEFAULT '',
@@ -1840,6 +1841,8 @@ END $$;
 -- 每个 DO 块都以「新值是否已存在」为幂等判据，重启重跑安全。
 -- =====================================================================
 ALTER TABLE platform_accounts ADD COLUMN IF NOT EXISTS adapter_id BIGINT REFERENCES platform_adapters(id);
+-- 账号级 base_url 覆盖（2026-11-23 平台账号精简 KTD1）：非秘密地址，空串表示沿用模板地址来源。
+ALTER TABLE platform_accounts ADD COLUMN IF NOT EXISTS base_url TEXT NOT NULL DEFAULT '';
 
 -- platform 的取值从 IN ('ctf2') 放宽为非空：CHECK 不能跨表引用 platform_adapters.key，
 -- key 的有效性由 adapter_id 外键 + 应用层校验保证（设计稿 §5.2）。
@@ -2613,3 +2616,126 @@ BEGIN
             CHECK (strategy IN ('planner_worker','direct_cli'));
     END IF;
 END $$;
+
+-- =====================================================================
+-- P. 全局侧边栏 AI 填表副驾（2026-11-26，P2）
+-- 设计/实施：docs/plans/2026-11-26-sidebar-form-assistant-design.md 与
+-- docs/plans/2026-11-26-sidebar-form-assistant-impl.md §2/§4。
+-- 只新增 sidebar_* 账本；不改变业务表。所有读写按 owner_id 绑定，
+-- 不存在与跨 owner 统一 sql.ErrNoRows（HTTP 404）。迁移必须可重复执行。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS sidebar_conversations (
+    id         TEXT PRIMARY KEY,
+    owner_id   BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title      TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sidebar_conversations_owner
+    ON sidebar_conversations(owner_id, updated_at DESC);
+
+-- run_id 不建外键：messages 与 runs 互相引用，插入顺序是先消息后 run。
+CREATE TABLE IF NOT EXISTS sidebar_messages (
+    id                BIGSERIAL PRIMARY KEY,
+    conversation_id   TEXT NOT NULL REFERENCES sidebar_conversations(id) ON DELETE CASCADE,
+    owner_id          BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_message_id TEXT NOT NULL DEFAULT '',
+    role              TEXT NOT NULL CHECK (role IN ('user','assistant')),
+    content           TEXT NOT NULL DEFAULT '',
+    image_ids         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    run_id            TEXT NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sidebar_messages_conversation
+    ON sidebar_messages(conversation_id, id);
+-- 同会话 clientMessageId 幂等；assistant 消息没有客户端 ID，用部分索引排除空串。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sidebar_messages_client
+    ON sidebar_messages(conversation_id, client_message_id)
+    WHERE client_message_id <> '';
+
+CREATE TABLE IF NOT EXISTS sidebar_runs (
+    id               TEXT PRIMARY KEY,
+    conversation_id  TEXT NOT NULL REFERENCES sidebar_conversations(id) ON DELETE CASCADE,
+    owner_id         BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message_id       BIGINT NOT NULL REFERENCES sidebar_messages(id) ON DELETE CASCADE,
+    status           TEXT NOT NULL DEFAULT 'queued'
+                       CHECK (status IN ('queued','running','completed','failed','cancelled')),
+    target           JSONB NOT NULL,
+    base_revision    TEXT NOT NULL DEFAULT '',
+    request          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result           JSONB NOT NULL DEFAULT '{}'::jsonb,
+    error            TEXT NOT NULL DEFAULT '',
+    cancel_requested BOOLEAN NOT NULL DEFAULT false,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at       TIMESTAMPTZ,
+    finished_at      TIMESTAMPTZ,
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- 同会话最多一个未终结 run；并发第二轮由部分唯一索引兜底，服务端先返回 409。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sidebar_runs_active
+    ON sidebar_runs(conversation_id)
+    WHERE status IN ('queued','running');
+CREATE INDEX IF NOT EXISTS idx_sidebar_runs_owner
+    ON sidebar_runs(owner_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sidebar_events (
+    id         BIGSERIAL PRIMARY KEY,
+    event_id   TEXT NOT NULL UNIQUE,
+    run_id     TEXT NOT NULL REFERENCES sidebar_runs(id) ON DELETE CASCADE,
+    seq        BIGINT NOT NULL CHECK (seq >= 1),
+    type       TEXT NOT NULL CHECK (type IN
+                 ('run_started','text','tool_started','tool_finished','proposal','error','run_finished')),
+    payload    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (run_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_sidebar_events_run ON sidebar_events(run_id, seq);
+
+-- 来源由后端工具登记（P2 尚无外部工具，P3 起写入）；字段只能引用本会话真实来源。
+CREATE TABLE IF NOT EXISTS sidebar_sources (
+    id              TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES sidebar_conversations(id) ON DELETE CASCADE,
+    owner_id        BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    run_id          TEXT REFERENCES sidebar_runs(id) ON DELETE SET NULL,
+    kind            TEXT NOT NULL CHECK (kind IN ('web','image','python','text')),
+    title           TEXT NOT NULL DEFAULT '',
+    url             TEXT NOT NULL DEFAULT '',
+    excerpt         TEXT NOT NULL DEFAULT '',
+    location        TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sidebar_sources_conversation
+    ON sidebar_sources(conversation_id, created_at);
+
+CREATE TABLE IF NOT EXISTS sidebar_proposals (
+    id              TEXT PRIMARY KEY,
+    run_id          TEXT NOT NULL REFERENCES sidebar_runs(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL REFERENCES sidebar_conversations(id) ON DELETE CASCADE,
+    owner_id        BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target          JSONB NOT NULL,
+    base_revision   TEXT NOT NULL DEFAULT '',
+    fields          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status          TEXT NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending','applied','stale','discarded')),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sidebar_proposals_run ON sidebar_proposals(run_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_sidebar_proposals_owner
+    ON sidebar_proposals(owner_id, created_at DESC);
+
+-- 图片句柄归属会话与 owner；二进制落在 dataDir/sidebar-assistant/<conversation>/，
+-- stored_path 只给服务端定位文件，永不出站。
+CREATE TABLE IF NOT EXISTS sidebar_images (
+    id              TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES sidebar_conversations(id) ON DELETE CASCADE,
+    owner_id        BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    mime            TEXT NOT NULL CHECK (mime IN ('image/png','image/jpeg')),
+    size_bytes      BIGINT NOT NULL CHECK (size_bytes > 0 AND size_bytes <= 8388608),
+    width           INTEGER NOT NULL DEFAULT 0 CHECK (width >= 0),
+    height          INTEGER NOT NULL DEFAULT 0 CHECK (height >= 0),
+    stored_path     TEXT NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sidebar_images_conversation
+    ON sidebar_images(conversation_id, created_at);

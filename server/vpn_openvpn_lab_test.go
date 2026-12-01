@@ -83,7 +83,7 @@ HTTPServer(("10.98.0.1",8080),H).serve_forever()
 		pg: d, secretsDir: filepath.ToSlash(t.TempDir()), image: image,
 		idle: map[int64]time.Time{}, backoff: map[int64]*vpnRetry{}, idleThreshold: vpnIdleThresholdDefault,
 	}
-	acctID, err := d.CreatePlatformAccount("vpn-ovpn-lab-"+suffix, "agent", "v1:AAAA", "", 0, 0)
+	acctID, err := d.CreatePlatformAccount("vpn-ovpn-lab-"+suffix, "agent", "v1:AAAA", "", "", 0, 0)
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}

@@ -5,6 +5,13 @@ import * as React from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  type ConnectionFormSnapshot,
+  connectionFormTarget,
+  createConnectionAdapter,
+} from "@/components/assistant/adapters/connection-adapter";
+import { useAssistant, useRegisterFormAdapter } from "@/components/assistant/assistant-provider";
+import type { FormAdapter } from "@/components/assistant/form-contract";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -35,20 +42,23 @@ function isCLIKind(kind: string): boolean {
   return kind === "claude-cli" || kind === "pi-cli" || kind === "custom-cli";
 }
 
+// SFA-P4-03：实例 ID 序列取模块级单调递增计数。组件内 useState 卸载重挂载后会
+// 从 0 重新计数并复用旧 instanceId，让上一轮会话的晚到提案进入新一轮弹窗；
+// 模块级计数在同一页面生命周期内绝不回退。
+let nextConnectionOpenSeq = 0;
+
+// SFA-P6-02：侧栏打开时弹窗保持非模态共存——指针/焦点「外部」事件落在
+// [data-assistant-sidebar] 内时不关弹窗、不把焦点抢回内容区（Escape 关闭不变）。
+function preventDismissFromSidebar(e: { detail?: { originalEvent?: Event | null }; preventDefault(): void }) {
+  const target = e.detail?.originalEvent?.target as Element | null;
+  if (target?.closest?.("[data-assistant-sidebar]")) e.preventDefault();
+}
+
 interface ConnectionFormDialogProps {
   open: boolean;
   editing: AgentConnection | null;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
-}
-
-interface SuggestDraft {
-  adapter_kind: string;
-  base_url: string;
-  model: string;
-  auth_style?: string;
-  template?: unknown;
-  notes?: string;
 }
 
 export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: ConnectionFormDialogProps) {
@@ -65,9 +75,6 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
   const [timeoutMs, setTimeoutMs] = React.useState("0");
   const [bypassPerms, setBypassPerms] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
-  const [suggestText, setSuggestText] = React.useState("");
-  const [suggesting, setSuggesting] = React.useState(false);
-  const [suggestNotes, setSuggestNotes] = React.useState("");
 
   // 打开时按编辑目标回填（凭据只写不读）。
   React.useEffect(() => {
@@ -92,36 +99,90 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
     }
     setToken("");
     setCredentialRef("");
-    setSuggestText("");
-    setSuggestNotes("");
     setTemplate("");
   }, [open, editing]);
 
   const cliMode = isCLIKind(kind);
 
-  const runSuggest = async () => {
-    if (!suggestText.trim()) {
-      toast.error("先一句话描述你要接入的平台");
-      return;
-    }
-    setSuggesting(true);
-    try {
-      const res = await http<{ draft: SuggestDraft }>("/agenthub/suggest", {
-        method: "POST",
-        body: JSON.stringify({ text: suggestText.trim() }),
-      });
-      setKind(res.draft.adapter_kind);
-      setBaseURL(res.draft.base_url);
-      setModel(res.draft.model);
-      if (res.draft.template) setTemplate(JSON.stringify(res.draft.template, null, 2));
-      setSuggestNotes(res.draft.notes ?? "");
-      toast.success("已回填草稿，请确认后保存；凭据仍需手动填写");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "生成草稿失败");
-    } finally {
-      setSuggesting(false);
-    }
+  // 每次打开都换新实例 ID（SFA-P4-03）：固定 ID 会让上一轮会话的晚到提案
+  // 借同一 instanceId 进入新一轮弹窗；序列取自模块级递增计数器，卸载重挂载后
+  // 也绝不从 0 重新开始复用。渲染期调整状态，使 instanceId 与 open 翻转在
+  // 同一 commit 生效。
+  const [openSeq, setOpenSeq] = React.useState(() => (open ? ++nextConnectionOpenSeq : 0));
+  const [prevOpen, setPrevOpen] = React.useState(open);
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    if (open) setOpenSeq(++nextConnectionOpenSeq);
+  }
+  const instanceId = `agenthub-conn-${editing ? editing.id : "new"}-${openSeq}`;
+
+  // —— P4：平台连接 FormAdapter（弹窗打开时以更高 layer 注册；关闭/取消/保存
+  // 显式 endInstance，注销路径再由 hook cleanup 兜底）。快照与回填只接触五个
+  // 非秘密输入；token / credential_ref / command / workdir / bypass_perms
+  // 不进上下文也不可回填。 ——
+  const revisionRef = React.useRef(1);
+  const revisionSigRef = React.useRef<string | null>(null);
+  const revisionSig = [label, kind, baseURL, model, template].join("\u0000");
+  if (revisionSigRef.current !== revisionSig) {
+    revisionSigRef.current = revisionSig;
+    revisionRef.current += 1;
+  }
+  const snapshotRef = React.useRef<ConnectionFormSnapshot>({
+    label: "",
+    adapterKind: "openai-chat",
+    baseUrl: "",
+    model: "",
+    templateText: "",
+    cliMode: false,
+    editing: false,
+    revision: 1,
+  });
+  snapshotRef.current = {
+    label,
+    adapterKind: kind,
+    baseUrl: baseURL,
+    model,
+    templateText: template,
+    cliMode,
+    editing: Boolean(editing),
+    revision: revisionRef.current,
   };
+
+  const { focusTarget, openAssistant, endInstance, open: assistantOpen } = useAssistant();
+
+  const handleOpenChange = React.useCallback(
+    (next: boolean) => {
+      if (!next) endInstance(instanceId);
+      onOpenChange(next);
+    },
+    [endInstance, instanceId, onOpenChange],
+  );
+
+  const adapter = React.useMemo<FormAdapter | null>(() => {
+    if (!open) return null;
+    return createConnectionAdapter(
+      connectionFormTarget({
+        instanceId,
+        recordId: editing ? String(editing.id) : undefined,
+        label: editing ? `连接表单（编辑 ${editing.label}）` : "添加平台连接表单",
+      }),
+      () => snapshotRef.current,
+      (next) => {
+        setLabel(next.label);
+        setKind(next.adapterKind);
+        setBaseURL(next.baseUrl);
+        setModel(next.model);
+        setTemplate(next.templateText);
+      },
+    );
+  }, [open, editing, instanceId]);
+
+  useRegisterFormAdapter(adapter, 10);
+
+  const openAssistantForThisForm = React.useCallback(() => {
+    focusTarget(instanceId);
+    openAssistant(instanceId);
+  }, [focusTarget, openAssistant, instanceId]);
 
   const save = async () => {
     if (!label.trim()) {
@@ -164,6 +225,8 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
         await http("/agenthub/connections", { method: "POST", body: JSON.stringify(body) });
         toast.success("已创建，建议点「测试」探活");
       }
+      // 保存成功即离开本实例：先终结再交还父层关闭，晚到提案不再入列。
+      endInstance(instanceId);
       onSaved();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "保存失败");
@@ -173,30 +236,32 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+    // SFA-P6-02：侧栏打开时关闭 Radix 模态焦点陷阱（modal=false），否则
+    // FocusScope 把键盘焦点锁在弹窗内，点侧栏输入框无法获得焦点、无法输入。
+    <Dialog open={open} modal={!assistantOpen} onOpenChange={handleOpenChange}>
+      <DialogContent
+        className="max-h-[85vh] overflow-y-auto sm:max-w-lg"
+        onPointerDownOutside={preventDismissFromSidebar}
+        onFocusOutside={preventDismissFromSidebar}
+        onInteractOutside={preventDismissFromSidebar}
+      >
         <DialogHeader>
           <DialogTitle>{editing ? "编辑连接" : "添加 Agent 平台连接"}</DialogTitle>
           <DialogDescription>凭据只在服务端加密存储；flag 正确性由本平台探针裁决。</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
-          {cliMode ? null : (
-            <div className="rounded-lg border border-dashed p-3">
-              <Label className="text-muted-foreground text-xs">一句话让 AI 帮我填（可选）</Label>
-              <div className="mt-1 flex gap-2">
-                <Input
-                  placeholder="例如：接入 DeepSeek 的 chat API"
-                  value={suggestText}
-                  onChange={(e) => setSuggestText(e.target.value)}
-                />
-                <Button size="sm" variant="secondary" disabled={suggesting} onClick={runSuggest}>
-                  {suggesting ? <Loader2 className="animate-spin" /> : <Sparkles />} 生成
-                </Button>
-              </div>
-              {suggestNotes ? <div className="mt-1 text-muted-foreground text-xs">{suggestNotes}</div> : null}
+          <div className="rounded-lg border border-dashed p-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-muted-foreground text-xs">
+                让 AI 帮填名称、适配器、base_url、模型与模板，审核后逐字段回填；token 等凭据与 CLI
+                命令永远不会出现在侧栏助手的上下文里。
+              </p>
+              <Button size="sm" variant="secondary" onClick={openAssistantForThisForm}>
+                <Sparkles />让 AI 帮填
+              </Button>
             </div>
-          )}
+          </div>
 
           <div className="grid gap-1.5">
             <Label>名称</Label>
@@ -301,7 +366,7 @@ export function ConnectionFormDialog({ open, editing, onOpenChange, onSaved }: C
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={() => handleOpenChange(false)}>
             取消
           </Button>
           <Button disabled={busy} onClick={save}>

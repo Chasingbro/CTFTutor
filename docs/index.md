@@ -35,6 +35,13 @@
 | [checkpoints/isolated-execution-backends.md](checkpoints/isolated-execution-backends.md) | 验收证据 | 隔离执行后端：容器正向+负向实机证据、VM 实机 blocked 原因、未证项与安全边界（分支未合并） |
 | [checkpoints/unified-planner-worker-acceptance.md](checkpoints/unified-planner-worker-acceptance.md) | 验收证据 | 统一解题 planner_worker：U1–U7 落点、确定性验收绿、GPT 隔离 4 critical 闭合、verify 15 PASS、真实容器/双 slot/双厂商批次 PASS |
 
+## 补充实施计划
+
+- [Worker 配额、多题准入与隔离边界](plans/2026-11-26-worker-capacity-isolation-plan.md)：三层配额、容量域预留、Docker 有界并发与共享 worker 边界；仅规划。
+
+- [全局侧边栏 AI 填表副驾设计](plans/2026-11-26-sidebar-form-assistant-design.md)：已确认的产品与权限边界；尚未实施。
+- [侧边栏实施计划与协作 prompt](plans/2026-11-26-sidebar-form-assistant-impl.md)：P0–P6，Gemini 派遣、DeepSeek/GLM 编码、GPT 审计与最终实机验证。
+
 ## playbooks/
 
 面向"我要做什么"的操作手册，入口见 [playbooks/README.md](playbooks/README.md)。

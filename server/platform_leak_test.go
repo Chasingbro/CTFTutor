@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,6 +58,42 @@ func TestAdapterAPIResponsesNeverContainCredentials(t *testing.T) {
 		raw := strings.TrimSpace(string(mustJSON(body)))
 		if strings.Contains(raw, marker) {
 			t.Fatalf("%s 泄漏凭据指向", path)
+		}
+	}
+}
+
+// TestPlatformAccountUpdateResponseNeverContainsCredentials 覆盖更新路径：
+// 请求里的 token 与库里的 ref/密文都不得出现在任一响应或列表中。
+func TestPlatformAccountUpdateResponseNeverContainsCredentials(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	_ = s.m.pg.SetSetting("platform.enabled", "1")
+	seedPlatformKey(t, s)
+	const marker = "LEAKTEST_UPDATE_TOKEN"
+	code, out := do("POST", "/api/platform/accounts", map[string]any{
+		"label": "leak-upd-" + serverUniqueSuffix(), "identity_kind": "agent", "token": marker,
+	})
+	if code != 200 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	id := int64(out["id"].(float64))
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM platform_accounts WHERE id=$1`, id) })
+
+	code, out = do("PUT", "/api/platform/accounts/"+strconv.FormatInt(id, 10), map[string]any{"token": marker + "_NEW"})
+	if code != 200 {
+		t.Fatalf("update: %d %v", code, out)
+	}
+	responses := []map[string]any{out}
+	code, list := do("GET", "/api/platform/accounts", nil)
+	if code != 200 {
+		t.Fatalf("list: %d %v", code, list)
+	}
+	responses = append(responses, list)
+	for _, body := range responses {
+		raw := strings.TrimSpace(string(mustJSON(body)))
+		for _, needle := range []string{marker, "credential_enc", "credential_ref", "v1:"} {
+			if strings.Contains(raw, needle) {
+				t.Fatalf("响应泄漏 %q: %s", needle, raw)
+			}
 		}
 	}
 }

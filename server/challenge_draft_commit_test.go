@@ -456,7 +456,7 @@ func TestChallengeDraftCommitRemoteTargetWritesNoScope(t *testing.T) {
 // seedPlatformTask 总是先建好本地任务，走不到「首次建题」分支。
 func seedCommittablePlatformChallenge(t *testing.T, s *Server) (string, int64) {
 	t.Helper()
-	acctID, err := s.m.pg.CreatePlatformAccount("draft-"+serverUniqueSuffix(), "agent", "v1:AAAA", "", 0, 0)
+	acctID, err := s.m.pg.CreatePlatformAccount("draft-"+serverUniqueSuffix(), "agent", "v1:AAAA", "", "", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

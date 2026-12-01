@@ -2,9 +2,14 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
 	"github.com/Chasingbro/ctftutor/platform/credential"
 	"github.com/Chasingbro/ctftutor/platform/gateway"
 	"github.com/Chasingbro/ctftutor/platform/spec"
@@ -88,6 +93,39 @@ func TestSpecClientForAdapterRejectsDisabled(t *testing.T) {
 	ad.Status = "ok"
 	if _, err := s.specClientForAdapter(ad, map[string]string{"api_token": "t"}, "https://ctf.example", 0); err != nil {
 		t.Fatalf("正常路径应成功: %v", err)
+	}
+}
+
+// TestSpecClientForAdapterUsesBaseURLOverride 证明构造参数里的账号级地址
+// 真的成为出站目标，而不是只回显到列表里。
+func TestSpecClientForAdapterUsesBaseURLOverride(t *testing.T) {
+	t.Setenv("CTF_PLATFORM_ALLOW_LOCAL_BASE", "1")
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"data":    []map[string]any{{"id": "1", "name": "override"}},
+		})
+	}))
+	defer srv.Close()
+
+	s := newPlatformTestServer(t)
+	raw, _ := spec.PresetFiles()
+	ad := db.PlatformAdapter{Key: "ctfd", Spec: raw["ctfd"], Status: "ok"}
+	cli, err := s.specClientForAdapter(ad, map[string]string{"api_token": "t"}, srv.URL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := cli.ListChallenges(context.Background(), "", platform.ChallengeQuery{Page: 1, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("override address not used: hits=%d", hits.Load())
+	}
+	if len(page.Items) != 1 || page.Items[0].Name != "override" {
+		t.Fatalf("unexpected page: %+v", page)
 	}
 }
 

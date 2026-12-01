@@ -2,79 +2,102 @@
 
 import * as React from "react";
 
-import { Check, Copy, Loader2, Plug, Plus, RefreshCw, ShieldOff } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronDown,
+  KeyRound,
+  Loader2,
+  MoreHorizontal,
+  Plug,
+  Plus,
+  RefreshCw,
+  Settings2,
+  ShieldOff,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { http } from "@/lib/api";
 
+import { AccountDialog, type PlatformAccount } from "./account-dialog";
 import { AdapterSection, type AdapterSummary } from "./adapter-workbench";
-import { type CredentialFieldDef, CredentialFields } from "./credential-fields";
-import { Hint } from "./hint";
+import { MCPGrantsSection } from "./mcp-grants-section";
 import { VPNSection } from "./vpn-section";
 
-interface MCPGrant {
-  id: number;
-  name: string;
-  owner_id: number;
-  scopes: string[];
-  prefix: string;
-  revoked: boolean;
-}
-
-const ALL_SCOPES = ["tasks:read", "challenges:read", "probes:read", "writeups:read"];
-
-interface PlatformAccount {
-  id: number;
-  label: string;
-  identity_kind: string;
-  status: string;
-  last_error_code?: string;
-}
-
-const STATUS_LABELS: Record<string, string> = {
-  unverified: "未验证",
-  ok: "可用",
-  error: "异常",
-  disabled: "已禁用",
+const IDENTITY_LABELS: Record<string, string> = {
+  agent: "Agent",
+  pat: "PAT",
+  api_token: "API Token",
+  cookie: "Cookie",
+  signed_key: "签名密钥",
 };
+
+const STATUS_META: Record<string, { label: string; className: string }> = {
+  ok: { label: "可用", className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400" },
+  unverified: { label: "未验证", className: "bg-muted text-muted-foreground" },
+  error: { label: "异常", className: "bg-red-500/15 text-red-700 dark:text-red-400" },
+  unverifiable: { label: "无法验证", className: "bg-amber-500/15 text-amber-700 dark:text-amber-400" },
+  disabled: { label: "已禁用", className: "bg-muted text-muted-foreground opacity-80" },
+};
+
+function statusBadgeFor(a: PlatformAccount): { label: string; className: string } {
+  if (a.status === "error" && a.last_error_code === "unverifiable") {
+    return STATUS_META.unverifiable;
+  }
+  return STATUS_META[a.status] ?? { label: a.status, className: "bg-muted text-muted-foreground" };
+}
+
+function isAuthErrorCode(code?: string): boolean {
+  if (!code) return false;
+  const c = code.toLowerCase();
+  return c === "http_401" || c === "unauthorized" || c === "token_expired" || c === "invalid_token";
+}
 
 export default function PlatformPage() {
   const [items, setItems] = React.useState<PlatformAccount[]>([]);
+  const [adapters, setAdapters] = React.useState<AdapterSummary[]>([]);
+  const [adaptersError, setAdaptersError] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
-  const [label, setLabel] = React.useState("");
-  const [kind, setKind] = React.useState("agent");
-  const [token, setToken] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  const [grants, setGrants] = React.useState<MCPGrant[]>([]);
-  const [grantName, setGrantName] = React.useState("");
-  const [grantScopes, setGrantScopes] = React.useState<string[]>(["tasks:read"]);
-  const [grantDays, setGrantDays] = React.useState(30);
-  const [newToken, setNewToken] = React.useState("");
-  const [adapters, setAdapters] = React.useState<AdapterSummary[]>([]);
-  const [adapterKey, setAdapterKey] = React.useState("ctf2");
-  const [credFields, setCredFields] = React.useState<CredentialFieldDef[]>([]);
-  const [credValues, setCredValues] = React.useState<Record<string, string>>({});
+  const [rowErrors, setRowErrors] = React.useState<Record<number, string>>({});
+  const [testingIds, setTestingIds] = React.useState<Record<number, boolean>>({});
+  const [mutatingIds, setMutatingIds] = React.useState<Record<number, boolean>>({});
+
+  // Dialog state
+  const [dialogOpen, setDialogOpen] = React.useState(false);
+  const [dialogMode, setDialogMode] = React.useState<"create" | "edit">("create");
+  const [editingAccount, setEditingAccount] = React.useState<PlatformAccount | null>(null);
+
+  // Advanced settings collapsed by default (R4)
+  const [advOpen, setAdvOpen] = React.useState(false);
 
   const load = React.useCallback(async () => {
     setLoading(true);
     setError("");
+    setAdaptersError("");
     try {
-      const [res, gres] = await Promise.all([
+      const [res, ares] = await Promise.all([
         http<{ items: PlatformAccount[] }>("/platform/accounts"),
-        http<{ items: MCPGrant[] }>("/mcp/grants").catch(() => ({ items: [] })),
+        http<{ items: AdapterSummary[] }>("/platform/adapters").catch((err) => {
+          setAdaptersError(err instanceof Error ? err.message : "读取平台适配器失败");
+          return { items: [] };
+        }),
       ]);
       setItems(res.items ?? []);
-      setGrants(gres.items ?? []);
-      const ares = await http<{ items: AdapterSummary[] }>("/platform/adapters").catch(() => ({ items: [] }));
       setAdapters(ares.items ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "读取失败");
+      setError(err instanceof Error ? err.message : "读取平台账号失败");
     } finally {
       setLoading(false);
     }
@@ -84,382 +107,346 @@ export default function PlatformPage() {
     void load();
   }, [load]);
 
-  // 选中适配器后按它的 spec 渲染凭据字段；ctf2 保持原有的单 token 表单。
-  React.useEffect(() => {
-    const ad = adapters.find((a) => a.key === adapterKey);
-    if (!ad) {
-      setCredFields([]);
-      return;
-    }
-    let alive = true;
-    void http<{ spec: { auth?: { credential_fields?: CredentialFieldDef[] } } }>(`/platform/adapters/${ad.id}`)
-      .then((res) => {
-        if (!alive) return;
-        setCredFields(res.spec?.auth?.credential_fields ?? []);
-      })
-      .catch(() => alive && setCredFields([]));
-    return () => {
-      alive = false;
-    };
-  }, [adapterKey, adapters]);
+  const adapterMap = React.useMemo(() => {
+    const m = new Map<string, AdapterSummary>();
+    for (const ad of adapters) m.set(ad.key, ad);
+    return m;
+  }, [adapters]);
 
-  async function createAccount() {
-    if (!label.trim()) {
-      toast.error("请填写标签");
-      return;
+  const groupedAccounts = React.useMemo(() => {
+    const groups = new Map<string, PlatformAccount[]>();
+    for (const acct of items) {
+      const key = acct.platform || "ctf2";
+      const list = groups.get(key) ?? [];
+      list.push(acct);
+      groups.set(key, list);
     }
-    if (adapterKey === "ctf2" && !token.trim()) {
-      toast.error("请填写 token");
-      return;
-    }
-    setBusy(true);
-    try {
-      if (adapterKey === "ctf2") {
-        await http("/platform/accounts", {
-          method: "POST",
-          body: JSON.stringify({ label: label.trim(), identity_kind: kind, token: token.trim() }),
-        });
-      } else {
-        const missing = credFields.filter((f) => f.secret && !credValues[f.name]?.trim());
-        if (missing.length > 0) {
-          toast.error(`缺少凭据：${missing.map((f) => f.label || f.name).join("、")}`);
-          return;
-        }
-        await http("/platform/accounts", {
-          method: "POST",
-          body: JSON.stringify({
-            label: label.trim(),
-            adapter_key: adapterKey,
-            identity_kind: "api_token",
-            credentials: credValues,
-          }),
-        });
-      }
-      setLabel("");
-      setToken("");
-      setCredValues({});
-      toast.success("账号已创建");
-      await load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "创建失败");
-    } finally {
-      setBusy(false);
-    }
+    return Array.from(groups.entries()).map(([key, accounts]) => {
+      const ad = adapterMap.get(key);
+      const displayName = key === "ctf2" ? "CTF2（内置）" : ad?.label || key;
+      const unknownAdapter = key !== "ctf2" && !ad && !adaptersError;
+      return { key, displayName, unknownAdapter, accounts };
+    });
+  }, [items, adapterMap, adaptersError]);
+
+  function openCreateDialog() {
+    setDialogMode("create");
+    setEditingAccount(null);
+    setDialogOpen(true);
   }
 
-  async function probeAccount(id: number) {
-    setBusy(true);
+  function openEditDialog(acct: PlatformAccount) {
+    setDialogMode("edit");
+    setEditingAccount(acct);
+    setDialogOpen(true);
+  }
+
+  async function probeAccount(acct: PlatformAccount) {
+    if (acct.status === "disabled") return;
+    setTestingIds((prev) => ({ ...prev, [acct.id]: true }));
+    setRowErrors((prev) => {
+      const next = { ...prev };
+      delete next[acct.id];
+      return next;
+    });
     try {
-      const res = await http<{ status: string; error_code?: string }>(`/platform/accounts/${id}/test`, {
-        method: "POST",
-      });
+      const res = await http<{
+        status: string;
+        error_code?: string;
+        unverifiable?: boolean;
+        summary?: string;
+      }>(`/platform/accounts/${acct.id}/test`, { method: "POST" });
+
       if (res.status === "ok") {
-        toast.success("探活通过");
+        toast.success(res.summary || `「${acct.label}」连接可用`);
+      } else if (res.unverifiable || res.error_code === "unverifiable") {
+        const msg = res.summary || "该平台暂无只读验证能力，无法验证";
+        toast.warning(msg);
+        setRowErrors((prev) => ({ ...prev, [acct.id]: msg }));
       } else {
-        const code = res.error_code || "unknown";
-        toast.error(
-          code === "TOKEN_EXPIRED" || code === "unauthorized"
-            ? `探活失败：${code}（token 无效或过期；请确认复制的是 Agent token，或改用 PAT）`
-            : `探活失败：${code}`,
-        );
+        const msg = res.summary || `连接失败：${res.error_code || "unknown"}`;
+        toast.error(msg);
+        setRowErrors((prev) => ({ ...prev, [acct.id]: msg }));
       }
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "探活失败");
+      const msg = err instanceof Error ? err.message : "测试请求失败";
+      toast.error(msg);
+      setRowErrors((prev) => ({ ...prev, [acct.id]: msg }));
     } finally {
-      setBusy(false);
+      setTestingIds((prev) => ({ ...prev, [acct.id]: false }));
     }
   }
 
-  async function _deleteAccount(id: number, label: string) {
-    if (!window.confirm(`删除账号「${label}」？账本非空时会被拒绝。`)) return;
-    setBusy(true);
+  async function disableAccount(acct: PlatformAccount) {
+    setMutatingIds((prev) => ({ ...prev, [acct.id]: true }));
     try {
-      await http(`/platform/accounts/${id}`, { method: "DELETE" });
-      toast.success("账号已删除");
-      await load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "删除失败");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function disableAccount(id: number) {
-    setBusy(true);
-    try {
-      await http(`/platform/accounts/${id}/disable`, { method: "POST" });
-      toast.success("账号已禁用");
+      await http(`/platform/accounts/${acct.id}/disable`, { method: "POST" });
+      toast.success(`账号「${acct.label}」已禁用`);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "禁用失败");
     } finally {
-      setBusy(false);
+      setMutatingIds((prev) => ({ ...prev, [acct.id]: false }));
     }
   }
 
+  async function deleteAccount(acct: PlatformAccount) {
+    if (!window.confirm(`确定删除账号「${acct.label}」？若仍有题目账本记录将被拒绝。`)) return;
+    setMutatingIds((prev) => ({ ...prev, [acct.id]: true }));
+    try {
+      await http(`/platform/accounts/${acct.id}`, { method: "DELETE" });
+      toast.success(`账号「${acct.label}」已删除`);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setMutatingIds((prev) => ({ ...prev, [acct.id]: false }));
+    }
+  }
+
+  const existingLabels = React.useMemo(() => items.map((a) => a.label), [items]);
+
   return (
     <div className="flex flex-col gap-6 p-6">
-      <header>
-        <h1 className="flex items-center gap-2 font-semibold text-2xl tracking-tight">
-          <Plug className="size-6 text-primary" /> 平台接入
-        </h1>
-        <p className="mt-1 text-muted-foreground text-sm">
-          统一管理外部 CTF 平台适配器、VPN 专用通道、平台凭据账号与入站 MCP 授权。
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="flex items-center gap-2 font-semibold text-2xl tracking-tight">
+            <Plug className="size-6 text-primary" /> 平台账号管理
+          </h1>
+          <p className="mt-1 text-muted-foreground text-sm">
+            按平台分组管理参赛账号与凭据；平台协议模板、VPN 与外部只读授权可在下方高级设置中配置。
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => void load()} disabled={loading}>
+            <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} /> 刷新
+          </Button>
+          <Button data-testid="add-account-btn" onClick={openCreateDialog}>
+            <Plus className="size-4" /> 添加账号
+          </Button>
+        </div>
       </header>
-      <AdapterSection />
-      <VPNSection />
 
-      <Card className="flex flex-col gap-3 p-4">
-        <div className="flex items-center gap-2 text-sm font-medium">
-          <Plug className="size-4" /> CTF2 平台账号
-          <Hint text="token 加密不回显" example="平台归属在 Agent 侧，本地只记操作人" />
-        </div>
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="flex flex-col gap-1">
-            <span className="text-muted-foreground text-xs">标签</span>
-            <Input className="w-40" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="main-agent" />
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-muted-foreground text-xs">身份类型</span>
-            <Select value={kind} onValueChange={setKind}>
-              <SelectTrigger className="w-32">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="agent">Agent</SelectItem>
-                <SelectItem value="pat">PAT</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-muted-foreground text-xs">适配器</span>
-            <Select value={adapterKey} onValueChange={setAdapterKey}>
-              <SelectTrigger className="w-44">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ctf2">CTF2（内置）</SelectItem>
-                {adapters
-                  .filter((a) => a.key !== "ctf2")
-                  .map((a) => (
-                    <SelectItem key={a.id} value={a.key}>
-                      {a.label}
-                    </SelectItem>
-                  ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {adapterKey === "ctf2" ? (
-            <div className="flex flex-col gap-1">
-              <span className="text-muted-foreground flex items-center gap-1 text-xs">
-                Token <Hint text="只写不读" example="CTF2 用 Agent token 或 PAT" />
-              </span>
-              <Input
-                className="w-64"
-                type="password"
-                autoComplete="new-password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder="只写不读"
-              />
-            </div>
-          ) : (
-            <CredentialFields fields={credFields} value={credValues} onChange={setCredValues} />
-          )}
-          <Button disabled={busy} onClick={createAccount}>
-            <Plus className="size-4" /> 添加
-          </Button>
-          <Button variant="outline" disabled={busy} onClick={() => void load()}>
-            <RefreshCw className="size-4" /> 刷新
-          </Button>
-        </div>
-      </Card>
+      {error ? (
+        <Alert variant="destructive" role="alert">
+          <AlertCircle className="size-4" />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
 
-      <Card className="p-4">
-        {error ? <p className="text-destructive text-sm">{error}</p> : null}
-        {loading ? (
+      {loading && items.length === 0 ? (
+        <Card className="p-6">
           <div className="text-muted-foreground flex items-center gap-2 text-sm">
-            <Loader2 className="size-4 animate-spin" /> 加载中…
+            <Loader2 className="size-4 animate-spin" /> 正在加载平台账号…
           </div>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>标签</TableHead>
-                <TableHead>身份</TableHead>
-                <TableHead>状态</TableHead>
-                <TableHead>最近错误</TableHead>
-                <TableHead className="text-right">操作</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.length === 0 ? (
-                <TableRow>
-                  <TableCell className="text-muted-foreground" colSpan={5}>
-                    还没有平台账号。
-                  </TableCell>
-                </TableRow>
-              ) : (
-                items.map((a) => (
-                  <TableRow key={a.id}>
-                    <TableCell>{a.label}</TableCell>
-                    <TableCell>{a.identity_kind}</TableCell>
-                    <TableCell>{STATUS_LABELS[a.status] ?? a.status}</TableCell>
-                    <TableCell className="text-muted-foreground">{a.last_error_code || "—"}</TableCell>
-                    <TableCell className="text-right">
-                      <Button size="sm" variant="outline" disabled={busy} onClick={() => void probeAccount(a.id)}>
-                        测试
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="ml-2"
-                        disabled={busy || a.status === "disabled"}
-                        onClick={() => void disableAccount(a.id)}
-                      >
-                        禁用
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        )}
-      </Card>
-
-      <Card className="flex flex-col gap-3 p-4">
-        <div className="flex items-center gap-2 text-sm font-medium">
-          <Plug className="size-4" /> 入站 MCP grant
-          <Hint text="外部 agent 只读调用" example="grant token 调 /api/platform/mcp" />
-        </div>
-        <div className="flex flex-wrap items-end gap-2">
+        </Card>
+      ) : items.length === 0 ? (
+        <Card className="flex flex-col items-center justify-center gap-3 p-10 text-center" data-testid="empty-accounts">
+          <KeyRound className="text-muted-foreground size-8" />
           <div className="flex flex-col gap-1">
-            <span className="text-muted-foreground text-xs">名称</span>
-            <Input className="w-40" value={grantName} onChange={(e) => setGrantName(e.target.value)} />
+            <h2 className="text-base font-medium">还没有接入任何平台账号</h2>
+            <p className="text-muted-foreground text-sm">
+              点击下方按钮选择 CTF 平台并填写凭据，即可开始拉题与连接验证。
+            </p>
           </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-muted-foreground flex items-center gap-1 text-xs">
-              scopes <Hint text="只读工具授权范围" example="tasks:read" />
-            </span>
-            <div className="flex gap-2">
-              {ALL_SCOPES.map((sc) => (
-                <label key={sc} className="flex items-center gap-1 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={grantScopes.includes(sc)}
-                    onChange={(e) =>
-                      setGrantScopes((prev) => (e.target.checked ? [...prev, sc] : prev.filter((x) => x !== sc)))
-                    }
-                  />
-                  {sc}
-                </label>
-              ))}
-            </div>
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-muted-foreground text-xs">有效天数（≤90）</span>
-            <Input
-              className="w-24"
-              type="number"
-              value={grantDays}
-              onChange={(e) => setGrantDays(Number(e.target.value))}
-            />
-          </div>
-          <Button
-            disabled={busy || !grantName.trim() || grantScopes.length === 0}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                const res = await http<{ token: string }>("/mcp/grants", {
-                  method: "POST",
-                  body: JSON.stringify({ name: grantName.trim(), scopes: grantScopes, days: grantDays }),
-                });
-                setNewToken(res.token);
-                setGrantName("");
-                await load();
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "创建失败");
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <Plus className="size-4" /> 创建 grant
+          <Button onClick={openCreateDialog} data-testid="empty-add-account-btn">
+            <Plus className="size-4" /> 添加第一个账号
           </Button>
-        </div>
-        {newToken ? (
-          <div className="flex items-center gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
-            <Check className="size-4 text-amber-600 dark:text-amber-400" />
-            <code className="font-mono">{newToken}</code>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                void navigator.clipboard.writeText(newToken);
-                toast.success("已复制");
-              }}
-            >
-              <Copy className="size-3.5" />
-            </Button>
-            <span className="text-muted-foreground inline-flex items-center gap-1">
-              仅显示一次 <Hint text="刷新后无法再查看" example="请立即复制保存" />
-            </span>
-          </div>
-        ) : null}
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>名称</TableHead>
-              <TableHead>前缀</TableHead>
-              <TableHead>scopes</TableHead>
-              <TableHead>状态</TableHead>
-              <TableHead className="text-right">操作</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {grants.length === 0 ? (
-              <TableRow>
-                <TableCell className="text-muted-foreground" colSpan={5}>
-                  还没有 grant。
-                </TableCell>
-              </TableRow>
-            ) : (
-              grants.map((g) => (
-                <TableRow key={g.id}>
-                  <TableCell>{g.name}</TableCell>
-                  <TableCell className="font-mono text-xs">{g.prefix}…</TableCell>
-                  <TableCell className="text-xs">{g.scopes.join(", ")}</TableCell>
-                  <TableCell>{g.revoked ? "已撤销" : "有效"}</TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy || g.revoked}
-                      onClick={async () => {
-                        setBusy(true);
-                        try {
-                          await http(`/mcp/grants/${g.id}/revoke`, { method: "POST" });
-                          toast.success("已撤销");
-                          await load();
-                        } catch (err) {
-                          toast.error(err instanceof Error ? err.message : "撤销失败");
-                        } finally {
-                          setBusy(false);
-                        }
-                      }}
+        </Card>
+      ) : (
+        <div className="flex flex-col gap-4" data-testid="platform-groups">
+          {groupedAccounts.map((group) => (
+            <Card key={group.key} className="flex flex-col gap-3 p-4" data-testid={`platform-group-${group.key}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold">{group.displayName}</h2>
+                  <Badge variant="secondary" className="text-xs">
+                    {group.accounts.length} 个账号
+                  </Badge>
+                  {group.unknownAdapter ? (
+                    <Badge variant="outline" className="text-xs text-amber-600 dark:text-amber-400">
+                      未找到对应适配器（仅保留账号展示）
+                    </Badge>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="flex flex-col divide-y">
+                {group.accounts.map((acct) => {
+                  const badge = statusBadgeFor(acct);
+                  const isTesting = Boolean(testingIds[acct.id]);
+                  const isMutating = Boolean(mutatingIds[acct.id]);
+                  const rowErr = rowErrors[acct.id];
+                  const authBroken = acct.status === "error" && isAuthErrorCode(acct.last_error_code);
+
+                  return (
+                    <div
+                      key={acct.id}
+                      data-testid={`account-row-${acct.id}`}
+                      className="flex flex-col gap-2 py-3 first:pt-1 last:pb-1 sm:flex-row sm:items-center sm:justify-between"
                     >
-                      <ShieldOff className="size-3.5" /> 撤销
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      </Card>
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-sm">{acct.label}</span>
+                          <Badge variant="outline" className="text-xs font-normal">
+                            {IDENTITY_LABELS[acct.identity_kind] ?? acct.identity_kind}
+                          </Badge>
+                          <Badge className={`border-0 text-xs ${badge.className}`}>{badge.label}</Badge>
+                          {acct.credential_source === "ref" ? (
+                            <span className="text-muted-foreground text-xs">外部引用</span>
+                          ) : null}
+                        </div>
+
+                        <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                          {acct.effective_base_url ? (
+                            <span className="truncate font-mono" title={acct.effective_base_url}>
+                              {acct.effective_base_url}
+                            </span>
+                          ) : null}
+                          {acct.last_error_code ? (
+                            <span className="text-destructive">错误码：{acct.last_error_code}</span>
+                          ) : null}
+                        </div>
+
+                        {rowErr ? (
+                          <p className="text-destructive text-xs" role="alert">
+                            {rowErr}
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <Button
+                          size="sm"
+                          variant={authBroken ? "default" : "outline"}
+                          data-testid={`manage-creds-${acct.id}`}
+                          disabled={isMutating}
+                          onClick={() => openEditDialog(acct)}
+                        >
+                          <KeyRound className="mr-1.5 size-3.5" />
+                          {authBroken ? "更新凭据" : "管理凭据"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid={`test-account-${acct.id}`}
+                          disabled={isTesting || isMutating || acct.status === "disabled"}
+                          onClick={() => void probeAccount(acct)}
+                        >
+                          {isTesting ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
+                          测试连接
+                        </Button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              aria-label={`账号 ${acct.label} 更多操作`}
+                              data-testid={`more-actions-${acct.id}`}
+                              disabled={isMutating}
+                            >
+                              <MoreHorizontal className="size-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              disabled={acct.status === "disabled" || isMutating}
+                              onClick={() => void disableAccount(acct)}
+                            >
+                              <ShieldOff className="mr-2 size-4" />
+                              {acct.status === "disabled" ? "已禁用" : "禁用账号"}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              className="text-destructive focus:text-destructive"
+                              disabled={isMutating}
+                              onClick={() => void deleteAccount(acct)}
+                            >
+                              <Trash2 className="mr-2 size-4" /> 删除账号
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      <AccountDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        mode={dialogMode}
+        account={editingAccount}
+        adapters={adapters}
+        adaptersError={adaptersError}
+        onRetryAdapters={() => void load()}
+        existingLabels={existingLabels}
+        onSaved={async (res) => {
+          if (res.tested && res.testStatus !== "ok") {
+            const msg =
+              res.testErrorCode === "unverifiable"
+                ? "该平台暂无只读验证能力，无法验证"
+                : `连接测试未通过：${res.testErrorCode || "error"}`;
+            setRowErrors((prev) => ({ ...prev, [res.id]: msg }));
+          } else {
+            setRowErrors((prev) => {
+              const next = { ...prev };
+              delete next[res.id];
+              return next;
+            });
+          }
+          await load();
+        }}
+      />
+
+      <Collapsible open={advOpen} onOpenChange={setAdvOpen} className="flex flex-col">
+        <CollapsibleTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="advanced-settings-trigger"
+            className="flex w-full items-center justify-between px-4 py-3 text-left"
+          >
+            <span className="flex items-center gap-2 text-sm font-medium">
+              <Settings2 className="size-4 text-muted-foreground" />
+              高级设置（平台接口与认证 · VPN 通道 · 入站 MCP 授权）
+            </span>
+            <ChevronDown
+              className={`size-4 text-muted-foreground transition-transform motion-reduce:transition-none ${advOpen ? "rotate-180" : ""}`}
+            />
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent
+          forceMount
+          className={advOpen ? "flex flex-col gap-4 pt-4" : "hidden"}
+          data-testid="advanced-settings-content"
+        >
+          <section className="flex flex-col gap-2" aria-labelledby="adv-heading-adapter">
+            <h2 id="adv-heading-adapter" className="text-muted-foreground px-1 text-xs font-semibold tracking-wide">
+              平台接口与认证
+            </h2>
+            <AdapterSection accounts={items} onSaved={() => void load()} />
+          </section>
+
+          <section className="flex flex-col gap-2" aria-labelledby="adv-heading-vpn">
+            <h2 id="adv-heading-vpn" className="text-muted-foreground px-1 text-xs font-semibold tracking-wide">
+              VPN 专用通道
+            </h2>
+            <VPNSection />
+          </section>
+
+          <section className="flex flex-col gap-2" aria-labelledby="adv-heading-mcp">
+            <h2 id="adv-heading-mcp" className="text-muted-foreground px-1 text-xs font-semibold tracking-wide">
+              入站 MCP 授权
+            </h2>
+            <MCPGrantsSection parentOpen={advOpen} />
+          </section>
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   );
 }
