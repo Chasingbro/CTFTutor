@@ -2739,3 +2739,26 @@ CREATE TABLE IF NOT EXISTS sidebar_images (
 );
 CREATE INDEX IF NOT EXISTS idx_sidebar_images_conversation
     ON sidebar_images(conversation_id, created_at);
+
+-- =====================================================================
+-- Q. Benchmark 技能沉淀提案（2026-12-01，M3）
+-- 设计/实施：docs/plans/2026-12-01-benchmark-harness-skill-retro-design.md
+-- 只新增提案账本；技能文件写入始终发生在宿主机脚本。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS skill_proposals (
+    id                    BIGSERIAL PRIMARY KEY,
+    owner_id              BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    batch_id              BIGINT NOT NULL REFERENCES evaluation_batches(id) ON DELETE CASCADE,
+    finding               JSONB NOT NULL DEFAULT '{}'::jsonb,
+    skill                 TEXT NOT NULL DEFAULT '',
+    patch                 TEXT NOT NULL DEFAULT '',
+    status                TEXT NOT NULL DEFAULT 'proposed'
+                          CHECK (status IN ('proposed','applied','verified','reverted','rejected')),
+    reject_reason         TEXT NOT NULL DEFAULT '',
+    verification_batch_id BIGINT REFERENCES evaluation_batches(id) ON DELETE SET NULL,
+    applied_at            TIMESTAMPTZ,
+    verified_at           TIMESTAMPTZ,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_skill_proposals_owner ON skill_proposals(owner_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_skill_proposals_batch ON skill_proposals(batch_id);
