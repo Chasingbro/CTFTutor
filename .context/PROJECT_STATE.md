@@ -6,6 +6,7 @@
 
 ## 活跃工作
 
+- Benchmark harness + 技能自动沉淀：设计已确认、实施计划已出（[设计](../docs/plans/2026-12-01-benchmark-harness-skill-retro-design.md) · [计划](../docs/plans/2026-12-01-benchmark-harness-skill-retro-impl.md)），待开工。
 - 侧栏帮填副驾：**done（2026-12-01 按当前版本收尾，已提交）**；P0–P6 全阶段过审，独立实机 35 passed / 0 failed / 1 blocked（独立库无 LLM 配置）+ 真实浏览器 4 链路通过（4 项非阻断 UI 打磨留后续）。[计划](../docs/plans/2026-11-26-sidebar-form-assistant-impl.md) · [P6证据](../docs/checkpoints/sidebar-form-assistant.md)
 - [009](../plans/README.md)：已合并。
 - 隔离执行：[证据](../docs/checkpoints/isolated-execution-backends.md)；U10/U11/U12 四格、U13 浏览器通过；IPv6 spoof `not_run` 已接受。

@@ -34,6 +34,8 @@
 | [checkpoints/windows-agent-connector.md](checkpoints/windows-agent-connector.md) | 验收证据 | Windows 连接器 U1–U8 证据骨架：已回填项、待回填的 V5/V6/V7、安全边界与未证项 |
 | [checkpoints/isolated-execution-backends.md](checkpoints/isolated-execution-backends.md) | 验收证据 | 隔离执行后端：容器正向+负向实机证据、VM 实机 blocked 原因、未证项与安全边界（分支未合并） |
 | [checkpoints/unified-planner-worker-acceptance.md](checkpoints/unified-planner-worker-acceptance.md) | 验收证据 | 统一解题 planner_worker：U1–U7 落点、确定性验收绿、GPT 隔离 4 critical 闭合、verify 15 PASS、真实容器/双 slot/双厂商批次 PASS |
+| [plans/2026-12-01-benchmark-harness-skill-retro-design.md](plans/2026-12-01-benchmark-harness-skill-retro-design.md) | 设计 | Benchmark harness（语料/跑批/指标/两组对比）+ 技能自动沉淀 M3（独立评审、门禁、自动应用与回滚）；设计稿，实施计划另出 |
+| [plans/2026-12-01-benchmark-harness-skill-retro-impl.md](plans/2026-12-01-benchmark-harness-skill-retro-impl.md) | 实施计划 | 上述设计的 P0–P6 任务拆分、冻结接口合同、文件职责与验收命令；未开工 |
 
 ## 补充实施计划
 
