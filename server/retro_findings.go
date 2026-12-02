@@ -35,29 +35,69 @@ type retroFinding struct {
 	RerunTaskIDs       []int64   `json:"rerun_task_ids"`
 }
 
+// retroFindingWire 是解码用的影子结构：confidence 用指针才能区分「没写」与
+// 「显式写 0」——0 是合法低置信度，缺字段说明模型没按契约输出，两者不能混为一谈。
+type retroFindingWire struct {
+	Pattern            string    `json:"pattern"`
+	Category           string    `json:"category"`
+	EvidenceAttemptIDs []int64   `json:"evidence_attempt_ids"`
+	CounterEvidence    string    `json:"counter_evidence"`
+	Edit               retroEdit `json:"edit"`
+	Confidence         *float64  `json:"confidence"`
+	RerunTaskIDs       []int64   `json:"rerun_task_ids"`
+}
+
+// finding 把影子结构转成冻结结构并校验：先查结构，再查 confidence 是否存在。
+func (w retroFindingWire) finding() (retroFinding, error) {
+	f := retroFinding{
+		Pattern:            w.Pattern,
+		Category:           w.Category,
+		EvidenceAttemptIDs: w.EvidenceAttemptIDs,
+		CounterEvidence:    w.CounterEvidence,
+		Edit:               w.Edit,
+		RerunTaskIDs:       w.RerunTaskIDs,
+	}
+	if w.Confidence != nil {
+		f.Confidence = *w.Confidence
+	}
+	if err := validateRetroFinding(f); err != nil {
+		return retroFinding{}, err
+	}
+	if w.Confidence == nil {
+		return retroFinding{}, errors.New("confidence missing")
+	}
+	return f, nil
+}
+
 // parseRetroFindings 只接受单个 JSON 数组：顶层是对象、数组后还有内容、零条
 // 发现都算整批失败。未知字段不报错——多出来的键不是承诺字段，按契约字段取值
 // 即可，没必要为此丢掉整批建议。
+//
+// 先截断到前 retroMaxFindings 条再校验：第 4 条之后本来就会被丢弃，不该因为它
+// 残缺而让前 3 条可用建议整批失败。
 func parseRetroFindings(raw string) ([]retroFinding, error) {
 	dec := json.NewDecoder(strings.NewReader(strings.TrimSpace(raw)))
-	var out []retroFinding
-	if err := dec.Decode(&out); err != nil {
+	var wire []retroFindingWire
+	if err := dec.Decode(&wire); err != nil {
 		return nil, fmt.Errorf("评审输出不是 JSON 数组: %w", err)
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, errors.New("评审输出在 JSON 数组之后还有多余内容")
 	}
-	if len(out) == 0 {
+	if len(wire) == 0 {
 		return nil, errors.New("评审输出没有任何发现")
 	}
-	for i, f := range out {
-		if err := validateRetroFinding(f); err != nil {
+	if len(wire) > retroMaxFindings {
+		wire = wire[:retroMaxFindings]
+	}
+	out := make([]retroFinding, 0, len(wire))
+	for i, w := range wire {
+		f, err := w.finding()
+		if err != nil {
 			return nil, fmt.Errorf("第 %d 条发现不合法: %w", i+1, err)
 		}
-	}
-	if len(out) > retroMaxFindings {
-		out = out[:retroMaxFindings]
+		out = append(out, f)
 	}
 	return out, nil
 }

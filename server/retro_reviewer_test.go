@@ -1,11 +1,18 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"iter"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // 独立性是硬门禁：配置缺失、解题 profile 不明、双方同一 profile 都必须拒绝；
@@ -102,6 +109,47 @@ func TestParseRetroFindings(t *testing.T) {
 			if want := fmt.Sprintf("p%d", i+1); f.Pattern != want {
 				t.Fatalf("第 %d 条 pattern=%q, want %q", i, f.Pattern, want)
 			}
+		}
+	})
+
+	// 第 4 条起本来就会被丢掉，它残缺不该让前 3 条可用建议整批失败。
+	t.Run("截断之后才校验", func(t *testing.T) {
+		raw := `[
+			{"pattern":"p1","category":"web","edit":{"skill":"ctf-web"},"confidence":0.5},
+			{"pattern":"p2","category":"web","edit":{"skill":"ctf-web"},"confidence":0.5},
+			{"pattern":"p3","category":"web","edit":{"skill":"ctf-web"},"confidence":0.5},
+			{"pattern":"","category":"","edit":{},"confidence":9}]`
+		got, err := parseRetroFindings(raw)
+		if err != nil {
+			t.Fatalf("第 4 条残缺不该拖垮整批: %v", err)
+		}
+		if len(got) != retroMaxFindings {
+			t.Fatalf("发现数=%d, want %d", len(got), retroMaxFindings)
+		}
+	})
+
+	t.Run("前 3 条内仍逐条校验", func(t *testing.T) {
+		raw := `[
+			{"pattern":"p1","category":"web","edit":{"skill":"ctf-web"},"confidence":0.5},
+			{"pattern":"","category":"web","edit":{"skill":"ctf-web"},"confidence":0.5},
+			{"pattern":"p3","category":"web","edit":{"skill":"ctf-web"},"confidence":0.5}]`
+		if _, err := parseRetroFindings(raw); err == nil {
+			t.Fatal("前 3 条内的不合法发现仍应整批失败")
+		}
+	})
+
+	// confidence 缺字段说明模型没按契约输出；显式 0 是合法的低置信度。
+	t.Run("confidence 缺失与显式 0", func(t *testing.T) {
+		_, err := parseRetroFindings(`[{"pattern":"p","category":"web","edit":{"skill":"s"}}]`)
+		if err == nil || !strings.Contains(err.Error(), "confidence missing") {
+			t.Fatalf("缺 confidence 必须整批报错, got %v", err)
+		}
+		got, err := parseRetroFindings(`[{"pattern":"p","category":"web","edit":{"skill":"s"},"confidence":0}]`)
+		if err != nil {
+			t.Fatalf("显式 confidence=0 应通过: %v", err)
+		}
+		if len(got) != 1 || got[0].Confidence != 0 {
+			t.Fatalf("confidence=0 解析错误: %+v", got)
 		}
 	})
 }
@@ -328,4 +376,205 @@ func newRetroReviewerTestServer(t *testing.T) *Server {
 	s := newRetroTestServer(t)
 	s.provByProfile = map[int64]*provEntry{}
 	return s
+}
+
+// retroFakeProvider 计数并留档每次调用，用来断言「只调一次」与请求参数。
+type retroFakeProvider struct {
+	mu    sync.Mutex
+	reqs  []llm.CompletionRequest
+	reply string
+	err   error
+}
+
+func (p *retroFakeProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(func(llm.StreamEvent, error) bool) {}
+}
+
+func (p *retroFakeProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.mu.Lock()
+	p.reqs = append(p.reqs, req)
+	p.mu.Unlock()
+	if p.err != nil {
+		return llm.Message{}, "", llm.Usage{}, p.err
+	}
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(p.reply)}}, "end_turn", llm.Usage{}, nil
+}
+
+func (p *retroFakeProvider) calls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.reqs)
+}
+
+func (p *retroFakeProvider) lastRequest() llm.CompletionRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reqs[len(p.reqs)-1]
+}
+
+// retroGateFixture 在共享测试库上建最小评审上下文：reviewer profile（provider 缓存里
+// 放计数假 provider）、一条指向解题 profile 的失败尝试、以及 reviewer_profile_id 配置。
+type retroGateFixture struct {
+	s     *Server
+	batch int64
+	prov  *retroFakeProvider
+}
+
+func newRetroGateFixture(t *testing.T, reviewerIsSolver bool) *retroGateFixture {
+	t.Helper()
+	s := newRetroReviewerTestServer(t)
+	pg := s.m.pg
+	suffix := fmt.Sprint(time.Now().UnixNano())
+
+	profile := func(tag string) int64 {
+		var id int64
+		if err := pg.QueryRow(`INSERT INTO llm_profiles(name,format,model,api_key,base_url)
+			VALUES($1,'openai','retro-model','test-key','http://127.0.0.1:1/v1') RETURNING id`,
+			"retro-gate-"+tag+"-"+suffix).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+		return id
+	}
+	reviewer := profile("reviewer")
+	solver := reviewer
+	if !reviewerIsSolver {
+		solver = profile("solver")
+	}
+
+	var expID, taskID int64
+	if err := pg.QueryRow(`INSERT INTO explorations(goal) VALUES ('retro gate') RETURNING id`).Scan(&expID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.QueryRow(`INSERT INTO tasks(name,description,goal,exploration_id,mode,llm_profile_id)
+		VALUES($1,'retro','retro',$2,'solve',$3) RETURNING id`,
+		"retro-gate-"+suffix, expID, solver).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pg.Exec(`DELETE FROM tasks WHERE id=$1`, taskID)
+		_, _ = pg.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	})
+
+	var connID int64
+	if err := pg.QueryRow(`INSERT INTO agent_connections(label,adapter_kind,command)
+		VALUES($1,'claude-cli','claude -p') RETURNING id`, "retro-gate-"+suffix).Scan(&connID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+
+	var batchID int64
+	if err := pg.QueryRow(`INSERT INTO evaluation_batches(title,status,connection_id,runtime_kind,
+			max_concurrency,max_attempts,attempt_timeout_seconds,strategy)
+		VALUES($1,'completed',$2,'cli',1,1,60,'planner_worker') RETURNING id`,
+		"retro-gate-"+suffix, connID).Scan(&batchID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pg.Exec(`DELETE FROM evaluation_attempts WHERE batch_id=$1`, batchID)
+		_, _ = pg.Exec(`DELETE FROM evaluation_items WHERE batch_id=$1`, batchID)
+		_, _ = pg.Exec(`DELETE FROM evaluation_batches WHERE id=$1`, batchID)
+	})
+	var itemID int64
+	if err := pg.QueryRow(`INSERT INTO evaluation_items(batch_id,ordinal,name)
+		VALUES($1,1,'retro gate item') RETURNING id`, batchID).Scan(&itemID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.Exec(`INSERT INTO evaluation_attempts(batch_id,item_id,attempt_no,task_id,status)
+		VALUES($1,$2,1,$3,'failed')`, batchID, itemID, taskID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pg.Exec(`INSERT INTO settings(key,value) VALUES($1,$2)
+		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, settingReviewerProfileID, fmt.Sprint(reviewer)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM settings WHERE key=$1`, settingReviewerProfileID) })
+
+	prov := &retroFakeProvider{reply: `[{"pattern":"先猜题型再看响应","category":"web",
+		"evidence_attempt_ids":[],"counter_evidence":"","edit":{"skill":"ctf-web","section":"侦察","patch":"先请求 /robots.txt"},
+		"confidence":0.5,"rerun_task_ids":[]}]`}
+	s.provByProfile = map[int64]*provEntry{reviewer: {prov: prov}}
+	return &retroGateFixture{s: s, batch: batchID, prov: prov}
+}
+
+// 独立性必须在 reviewRetroInput 内部生效：同 profile 时连一次模型调用都不能发生。
+func TestReviewRetroInputGatesIndependence(t *testing.T) {
+	f := newRetroGateFixture(t, true)
+	_, err := f.s.reviewRetroInput(context.Background(), f.batch, retroInput{})
+	if err == nil {
+		t.Fatal("reviewer 与解题 profile 相同时必须拒绝")
+	}
+	if !errors.Is(err, errReviewerNotIndependent) {
+		t.Fatalf("应返回 reviewer_not_independent, got %v", err)
+	}
+	if n := f.prov.calls(); n != 0 {
+		t.Fatalf("门禁失败不得调用模型: calls=%d", n)
+	}
+}
+
+// 单次调用合同：一个批次只发一次请求，参数上限固定，system prompt 声明证据不可信。
+func TestReviewRetroInputSingleCallContract(t *testing.T) {
+	f := newRetroGateFixture(t, false)
+	got, err := f.s.reviewRetroInput(context.Background(), f.batch, retroInput{})
+	if err != nil {
+		t.Fatalf("独立评审应成功: %v", err)
+	}
+	if len(got) != 1 || got[0].Edit.Skill != "ctf-web" {
+		t.Fatalf("解析结果不符: %+v", got)
+	}
+	if n := f.prov.calls(); n != 1 {
+		t.Fatalf("模型只能调用一次: calls=%d", n)
+	}
+	req := f.prov.lastRequest()
+	if retroMaxTokens != 3000 {
+		t.Fatalf("retroMaxTokens=%d, 合同固定 3000", retroMaxTokens)
+	}
+	if req.MaxTokens != 3000 {
+		t.Fatalf("MaxTokens=%d, want 3000", req.MaxTokens)
+	}
+	if req.Thinking != "disabled" {
+		t.Fatalf("Thinking=%q, want disabled", req.Thinking)
+	}
+	if !strings.Contains(strings.Join(req.System, "\n"), "不可信数据") {
+		t.Fatalf("system prompt 缺少不可信数据声明: %v", req.System)
+	}
+	if len(req.Messages) != 1 {
+		t.Fatalf("消息数=%d, want 1", len(req.Messages))
+	}
+}
+
+// 调用失败不重试：评审是整批失败信号，重试只会把一次错误变成多次。
+func TestReviewRetroInputProviderErrorNoRetry(t *testing.T) {
+	f := newRetroGateFixture(t, false)
+	f.prov.err = errors.New("provider down")
+	if _, err := f.s.reviewRetroInput(context.Background(), f.batch, retroInput{}); err == nil {
+		t.Fatal("provider 错误必须向上返回")
+	}
+	if n := f.prov.calls(); n != 1 {
+		t.Fatalf("失败后不得重试: calls=%d", n)
+	}
+}
+
+// 设置读取本身失败属于「reviewer 不可用」：返回稳定错误码，原始 DB 错误只进日志。
+func TestRetroReviewerSettingsError(t *testing.T) {
+	dsn, err := db.TestDSN()
+	if err != nil {
+		t.Skipf("test postgres not configured: %v", err)
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg.Close()
+	s := &Server{m: &Manager{pg: pg}}
+	_, err = s.retroReviewer()
+	if !errors.Is(err, errReviewerProfileUnavailable) {
+		t.Fatalf("设置读取失败应返回 reviewer_profile_unavailable, got %v", err)
+	}
+	for _, leak := range []string{"database is closed", "sql:"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("原始 DB 错误不得回显: %v", err)
+		}
+	}
 }
