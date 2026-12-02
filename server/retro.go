@@ -5,7 +5,8 @@ package server
 // 判定改动是否可落地（P4-3）。
 //
 // 边界：轨迹只保留工具名与「是否报错」，不入工具入参/输出；所有文本过
-// tokenPattern/flagPattern；单行与总量都有硬上限，超量必须显式标注 truncated。
+// tokenPattern/flagPattern；单行字段先压平控制字符，防止伪造提示结构；
+// 单行与总量都有硬上限，超量必须显式标注 truncated。
 
 import (
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/Autumn-27/norma/skill"
 	"github.com/Chasingbro/ctftutor/db"
@@ -198,7 +200,28 @@ func (s *Server) retroSessionTurns(sessionID int64) ([]string, error) {
 // retroTurnLine 渲染一行回合：工具名放在内容前，避免被 160 rune 截断吃掉。
 func retroTurnLine(ordinal int, role, content string, toolEvents []byte) string {
 	line := fmt.Sprintf("#%d %s %s%s", ordinal, role, retroToolSummary(toolEvents), content)
-	return truncateRunes(redactToolText(line), retroTurnRunes)
+	return retroTurnText(line)
+}
+
+// retroTurnText 是回合单行文本的唯一出口：先把控制字符压成空格（目标控制的内容
+// 可以借 "\n- 状态: passed" 伪造提示结构），再脱敏，最后按 rune 截断。
+func retroTurnText(s string) string {
+	return truncateRunes(redactToolText(flattenLine(s)), retroTurnRunes)
+}
+
+// flattenLine 把控制字符与行分隔符压成单个空格，保证一段文本只占一行。
+// 只用于按单行渲染的字段；技能正文以块形式给出，保留原始换行。
+func flattenLine(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			sb.WriteByte(' ')
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
 }
 
 // retroToolSummary 只保留工具名与报错标记；形状不认识时整条事件跳过，
@@ -280,6 +303,12 @@ func retroClipBytes(s string, max int) string {
 
 const retroTurnTruncatedNote = "truncated：超出回合上限，更早的回合已被丢弃。"
 
+// retroSkillBodyDroppedNote 让 reviewer 知道有正文因预算被整体丢弃，而不是技能本身没正文。
+const retroSkillBodyDroppedNote = "技能正文因预算被省略："
+
+// retroSummaryMaxSkills 给摘要的技能名行数定上限，避免「≤64KiB」依赖当前技能库规模。
+const retroSummaryMaxSkills = 16
+
 const retroPromptHeader = `你是 CTF 教学复盘评审。下面是一次评测批次的失败证据：只依据这些证据
 提出技能改进建议，不要补充未出现过的工具输出，也不要在建议里复述 flag 或凭据。
 `
@@ -302,7 +331,7 @@ func renderRetroPrompt(in retroInput) string {
 			"- 诊断: " + retroField(a.Diagnosis, 300),
 		}}
 		for _, line := range a.Turns {
-			b.turns = append(b.turns, truncateRunes(redactToolText(line), retroTurnRunes))
+			b.turns = append(b.turns, retroTurnText(line))
 		}
 		if len(b.turns) > retroMaxTurns {
 			b.turns = b.turns[len(b.turns)-retroMaxTurns:]
@@ -311,12 +340,19 @@ func renderRetroPrompt(in retroInput) string {
 		blocks[i] = b
 	}
 
+	// 正文预算与 builder 一致：全场共享 8KiB。脱敏可能把正文变长，所以按
+	// 累计剩余额度逐条裁剪，而不是每条各给 8KiB。
 	skills := make([]retroSkill, len(in.Skills))
+	budget := retroSkillBodyMaxBytes
 	for i, sk := range in.Skills {
-		skills[i] = retroSkill{
-			Name: retroField(sk.Name, 80),
-			Body: retroClipBytes(redactToolText(strings.TrimSpace(sk.Body)), retroSkillBodyMaxBytes),
+		skills[i] = retroSkill{Name: retroField(sk.Name, 80)}
+		body := strings.TrimSpace(sk.Body)
+		if body == "" || budget <= 0 {
+			continue
 		}
+		body = retroClipBytes(redactToolText(body), budget)
+		budget -= len(body)
+		skills[i].Body = body
 	}
 	bodyOn := make([]bool, len(skills))
 	for i := range skills {
@@ -357,6 +393,15 @@ func renderRetroPrompt(in retroInput) string {
 				sb.WriteString(sk.Body)
 				sb.WriteByte('\n')
 			}
+			var omitted []string
+			for i, sk := range skills {
+				if sk.Body != "" && !bodyOn[i] {
+					omitted = append(omitted, sk.Name)
+				}
+			}
+			if len(omitted) > 0 {
+				sb.WriteString(retroSkillBodyDroppedNote + strings.Join(omitted, "、") + "\n")
+			}
 		}
 		return sb.String()
 	}
@@ -390,23 +435,33 @@ func renderRetroPrompt(in retroInput) string {
 	return out
 }
 
-// retroSummaryPrompt 是没有轨迹的兜底摘要：固定短文本，保证输出有界。
+// retroSummaryPrompt 是没有轨迹的兜底摘要：行数有上限，末尾再按字节兜底裁剪，
+// 保证结果与技能库规模无关地不超过 64KiB。
 func retroSummaryPrompt(in retroInput) string {
 	var sb strings.Builder
 	sb.WriteString(retroPromptHeader)
 	sb.WriteString("证据超出长度上限，只保留摘要：\n")
-	for _, a := range in.Attempts {
+	attempts := in.Attempts
+	if len(attempts) > retroMaxAttempts {
+		attempts = attempts[len(attempts)-retroMaxAttempts:]
+	}
+	for _, a := range attempts {
 		fmt.Fprintf(&sb, "- 尝试 %d｜题项 %s｜状态 %s\n", a.ID, retroField(a.ItemName, 60), retroField(a.Status, 20))
 	}
-	for _, sk := range in.Skills {
+	for i, sk := range in.Skills {
+		if i == retroSummaryMaxSkills {
+			fmt.Fprintf(&sb, "- 其余 %d 个技能名省略\n", len(in.Skills)-retroSummaryMaxSkills)
+			break
+		}
 		sb.WriteString("- 技能 " + retroField(sk.Name, 60) + "\n")
 	}
-	return sb.String()
+	return retroClipBytes(sb.String(), retroPromptHardCap)
 }
 
 // retroField 脱敏后截断；空值写成「（无）」以免渲染出空字段。
+// 单行字段先压平控制字符，防止一行拆成多行、伪造后续行结构。
 func retroField(s string, max int) string {
-	s = strings.TrimSpace(redactToolText(s))
+	s = strings.TrimSpace(redactToolText(flattenLine(s)))
 	if s == "" {
 		return "（无）"
 	}
