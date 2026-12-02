@@ -917,9 +917,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/intel/facts", s.addIntelHumanFact)
 	mux.HandleFunc("PATCH /api/tasks/{id}/intel/nodes/{node_id}", s.patchIntelNode)
 	mux.HandleFunc("GET /api/tasks/{id}/intel/kb-matches", s.getIntelKBMatches)
+	mux.HandleFunc("GET /api/tasks/{id}/runs/status", s.getUnifiedRunStatus)
 	mux.HandleFunc("POST /api/active", s.setActive)
 
 	mux.HandleFunc("GET /api/llm", s.getLLM)
+	mux.HandleFunc("GET /api/system/self-check", s.systemSelfCheck)
 	mux.HandleFunc("POST /api/llm", s.ownerOnly(s.setLLM))
 	mux.HandleFunc("POST /api/llm/test", s.ownerOnly(s.testLLM))
 
@@ -1278,6 +1280,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	metrics, _ := s.m.PG().TaskListMetricsAll()
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
+	activeSessions, _ := s.m.PG().LatestTaskAgentSessions()
 	dtos := make([]TaskDTO, 0, len(list))
 	for _, t := range list {
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
@@ -1288,6 +1291,10 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 			dto.ChallengeConnection = card.ConnectionInfo
 			dto.ChallengeHintMode = card.HintMode
 			dto.ChallengeDispatchedAt = card.DispatchedAt
+			if sess, ok := activeSessions[tid]; ok {
+				sCopy := sess
+				dto.ActiveSession = &sCopy
+			}
 		}
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		metric := metrics[t.ExpID]

@@ -22,9 +22,20 @@ import (
 
 // ---------- 功能开关 ----------
 
-// agentHubEnabled 控制线上 agent 平台接入枢纽；默认关（设计稿 §8.7）。
+// agentHubEnabled 控制线上 agent 平台接入枢纽；默认开启，仅显式置 0/false 时关闭。
 func (s *Server) agentHubEnabled() bool {
-	return platformSwitch("CTF_AGENT_HUB_ENABLED", "agent_platforms.enabled", s.m.pg)
+	if v := strings.TrimSpace(strings.ToLower(os.Getenv("CTF_AGENT_HUB_ENABLED"))); v != "" {
+		return v != "0" && v != "false"
+	}
+	if s.m.pg == nil {
+		return true
+	}
+	v, ok, err := s.m.pg.GetSetting("agent_platforms.enabled")
+	if err != nil || !ok || strings.TrimSpace(v) == "" {
+		return true
+	}
+	lv := strings.TrimSpace(strings.ToLower(v))
+	return lv != "0" && lv != "false"
 }
 
 func (s *Server) requireAgentHub(w http.ResponseWriter) bool {
@@ -599,6 +610,9 @@ func (s *Server) registerAgentHubRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/agenthub/connections", s.ahCreateConnection)
 	mux.HandleFunc("PUT /api/agenthub/connections/{id}", s.ahUpdateConnection)
 	mux.HandleFunc("POST /api/agenthub/connections/{id}/test", s.ahTestConnection)
+	mux.HandleFunc("POST /api/agenthub/connections/{id}/self-check", s.ahConnectionSelfCheck)
+	mux.HandleFunc("GET /api/agenthub/connections/{id}/runtime-config", s.ahGetConnectionRuntimeConfig)
+	mux.HandleFunc("PUT /api/agenthub/connections/{id}/runtime-config", s.ahPutConnectionRuntimeConfig)
 	mux.HandleFunc("POST /api/agenthub/connections/{id}/disable", s.ahDisableConnection)
 	mux.HandleFunc("GET /api/agenthub/connections/{id}/sessions", s.ahListSessions)
 	mux.HandleFunc("POST /api/agenthub/sessions", s.ahCreateSession)

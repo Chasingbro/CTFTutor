@@ -2,9 +2,13 @@
 
 import * as React from "react";
 
-import { BadgeCheck, Laptop, Loader2, Pencil, PowerOff, Star } from "lucide-react";
+import { Activity, BadgeCheck, Laptop, Loader2, Pencil, PowerOff, SlidersHorizontal, Star } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  ConnectionRuntimeConfigDialog,
+  ConnectionSelfCheckDialog,
+} from "@/components/ctf/agent-hub/connection-diagnostics-dialog";
 import { ConnectorQuickAdd } from "@/components/ctf/agent-hub/connector-quick-add";
 import { executionBadge, isIsolatedConnection } from "@/components/ctf/agent-hub/connector-quick-add-state";
 import { Badge } from "@/components/ui/badge";
@@ -66,6 +70,8 @@ export function ConnectionCardGrid({ onChanged, onEdit }: ConnectionCardGridProp
   const [items, setItems] = React.useState<AgentConnection[] | null>(null);
   const [defaultId, setDefaultId] = React.useState<number | null>(null);
   const [busyId, setBusyId] = React.useState<number | null>(null);
+  const [checkTarget, setCheckTarget] = React.useState<{ id: number; label: string } | null>(null);
+  const [configTarget, setConfigTarget] = React.useState<{ id: number; label: string } | null>(null);
   const [quickAddOpen, setQuickAddOpen] = React.useState(false);
 
   const load = React.useCallback(async () => {
@@ -229,6 +235,26 @@ export function ConnectionCardGrid({ onChanged, onEdit }: ConnectionCardGridProp
                     <Button
                       size="icon-sm"
                       variant="ghost"
+                      aria-label={`深度自检 ${conn.label}`}
+                      title="深度自检（工具链 / 配置种子 / Skills）"
+                      disabled={conn.status === "disabled"}
+                      onClick={() => setCheckTarget({ id: conn.id, label: conn.label })}
+                    >
+                      <Activity />
+                    </Button>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`配置与 Skills ${conn.label}`}
+                      title="运行配置与 Skills 绑定"
+                      disabled={conn.status === "disabled"}
+                      onClick={() => setConfigTarget({ id: conn.id, label: conn.label })}
+                    >
+                      <SlidersHorizontal />
+                    </Button>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
                       aria-label={`编辑 ${conn.label}`}
                       title="编辑连接"
                       onClick={() => onEdit(conn)}
@@ -253,6 +279,22 @@ export function ConnectionCardGrid({ onChanged, onEdit }: ConnectionCardGridProp
         </div>
       )}
       {quickAdd}
+      <ConnectionSelfCheckDialog
+        connId={checkTarget?.id ?? null}
+        connLabel={checkTarget?.label ?? ""}
+        open={checkTarget !== null}
+        onOpenChange={(v) => {
+          if (!v) setCheckTarget(null);
+        }}
+      />
+      <ConnectionRuntimeConfigDialog
+        connId={configTarget?.id ?? null}
+        connLabel={configTarget?.label ?? ""}
+        open={configTarget !== null}
+        onOpenChange={(v) => {
+          if (!v) setConfigTarget(null);
+        }}
+      />
     </div>
   );
 }

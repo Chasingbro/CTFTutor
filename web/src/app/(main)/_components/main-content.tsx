@@ -2,8 +2,10 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 
-import { usePathname } from "next/navigation";
+import { ArrowLeft, ArrowRight } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
 
+import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { useCurrentUser } from "@/hooks/use-current-user";
@@ -33,6 +35,7 @@ function isFullBleed(pathname: string) {
 export function MainContent({ children }: { children: ReactNode }) {
   const currentUser = useCurrentUser();
   const pathname = usePathname();
+  const router = useRouter();
   const [version, setVersion] = useState("");
 
   useEffect(() => {
@@ -57,6 +60,30 @@ export function MainContent({ children }: { children: ReactNode }) {
         <div className="flex w-full items-center justify-between px-4 lg:px-6">
           <div className="flex items-center gap-1 lg:gap-2">
             <SidebarTrigger className="-ml-1" />
+            <div className="flex items-center gap-0.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-7"
+                title="返回上一个页面"
+                aria-label="返回上一个页面"
+                onClick={() => router.back()}
+              >
+                <ArrowLeft className="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-7"
+                title="前进到下一个页面"
+                aria-label="前进到下一个页面"
+                onClick={() => router.forward()}
+              >
+                <ArrowRight className="size-4" />
+              </Button>
+            </div>
             <Separator
               orientation="vertical"
               className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"

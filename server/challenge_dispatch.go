@@ -139,6 +139,13 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "任务已有进行中的 CLI 运行，不能同时启动内置引擎")
 		return
 	}
+	// 需真正启动内置引擎时，按任务解析 LLM 就绪态，避免静默进入 engine idle。
+	if mode == challengeModeSolve || req.StartEngine {
+		if ready, reason := s.taskLLMReady(taskID); !ready {
+			writeErr(w, http.StatusBadRequest, reason)
+			return
+		}
+	}
 	if dErr := s.ensureChallengeScope(task, card, req.TargetAuthorized); dErr != nil {
 		out := map[string]any{"error": dErr.message}
 		if dErr.host != "" {

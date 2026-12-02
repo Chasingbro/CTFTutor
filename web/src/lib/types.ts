@@ -45,6 +45,7 @@ export interface Task {
   challenge_connection?: string;
   challenge_hint_mode?: "teaching" | "hints-only" | "competition";
   challenge_dispatched_at?: string;
+  active_session?: TaskAgentSessionSummary;
   source_task_ids?: string[]; // directly related tasks inherited as read-only context
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
@@ -468,6 +469,118 @@ export interface SharedKBStep {
 export interface IntelKBMatchesResponse {
   nodes: SharedKBNode[];
   steps: SharedKBStep[];
+}
+
+export interface TaskAgentSessionSummary {
+  session_id: number;
+  connection_id: number;
+  connection_label: string;
+  adapter_kind: string;
+  status: string;
+  terminal_reason?: string;
+  turn_count: number;
+  updated_at: string;
+}
+
+export interface SelfCheckGuide {
+  title: string;
+  steps: string[];
+  command?: string;
+  doc_path?: string;
+}
+
+export interface SelfCheckItem {
+  id: string;
+  category: string;
+  name: string;
+  status: "ok" | "warn" | "error";
+  optional?: boolean;
+  summary: string;
+  detail?: string;
+  action_label?: string;
+  action_url?: string;
+  setup_guide?: SelfCheckGuide;
+}
+
+export interface SystemSelfCheckResponse {
+  checked_at: string;
+  overall: "ok" | "warn" | "error";
+  counts: { ok: number; warn: number; error: number; optional?: number };
+  items: SelfCheckItem[];
+}
+
+export interface AgentConnCheckItem {
+  id: string;
+  name: string;
+  status: "ok" | "warn" | "error";
+  summary: string;
+  detail?: string;
+}
+
+export interface AgentConnSelfCheckResponse {
+  connection_id: number;
+  label: string;
+  adapter_kind: string;
+  overall: "ok" | "warn" | "error";
+  checked_at: string;
+  items: AgentConnCheckItem[];
+}
+
+export interface AgentConnRuntimeConfigResponse {
+  connection_id: number;
+  seed_id: string;
+  enabled_skills: string[];
+  available_skills: string[];
+  max_skills: number;
+  available_seeds: { id: string; label: string; ready: boolean }[];
+}
+
+export interface UnifiedRunOccupant {
+  kind: "builtin_llm" | "direct_cli" | "planner_worker";
+  status: string;
+  session_id?: number;
+  connection_id?: number;
+  connection_label?: string;
+  adapter_kind?: string;
+  turn_count?: number;
+  in_flight_intents?: number;
+  updated_at?: string;
+}
+
+export interface UnifiedRunStatusResponse {
+  task_id: number;
+  mode: string;
+  current_occupant: UnifiedRunOccupant | null;
+  latest_terminal: {
+    session_id: number;
+    connection_label: string;
+    adapter_kind: string;
+    strategy: string;
+    status: string;
+    terminal_reason?: string;
+    turn_count: number;
+    updated_at: string;
+  } | null;
+  builtin: {
+    status: string;
+    paused: boolean;
+    queued: boolean;
+    started: boolean;
+    in_flight_intents: number;
+    llm_ready: boolean;
+    llm_reason: string;
+  };
+  executors_online: number;
+  allowed_actions: {
+    can_dispatch_builtin: boolean;
+    can_dispatch_cli: boolean;
+    can_dispatch_collab: boolean;
+    can_pause_builtin: boolean;
+    can_resume_builtin: boolean;
+    can_cancel_session: boolean;
+  };
+  agent_hub_on: boolean;
+  checked_at: string;
 }
 
 export interface TaskNode {

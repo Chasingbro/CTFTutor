@@ -21,9 +21,10 @@ function NewChallengeRoute() {
   const searchParams = useSearchParams();
   const draftId = searchParams.get("draft") ?? "";
 
-  // 建题与派发成功后都落到题目详情的执行页签；handler 在这里集中，避免两处路由字符串漂移。
-  const openExecution = (taskId: string) => {
-    router.push(`/ctf/challenges/detail?id=${encodeURIComponent(taskId)}&tab=execution`);
+  // 建题与派发成功后都落到题目详情的执行页签；带 sessionId 时直达刚派发的会话流。
+  const openExecution = (taskId: string, sessionId?: number) => {
+    const sess = typeof sessionId === "number" && sessionId > 0 ? `&session=${sessionId}` : "";
+    router.push(`/ctf/challenges/detail?id=${encodeURIComponent(taskId)}&tab=execution${sess}`);
   };
 
   return (
@@ -37,8 +38,8 @@ function NewChallengeRoute() {
       <ChallengeCreateWizard
         draftId={draftId || undefined}
         initialRevision={1}
-        onSaved={openExecution}
-        onDispatched={(taskId) => openExecution(taskId)}
+        onSaved={(taskId) => openExecution(taskId)}
+        onDispatched={(taskId, sessionId) => openExecution(taskId, sessionId)}
         onClose={() => router.push("/ctf/challenges")}
       />
     </div>

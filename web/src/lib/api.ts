@@ -11,6 +11,8 @@ import type {
   ActiveFindingRetest,
   Activity,
   Agent,
+  AgentConnRuntimeConfigResponse,
+  AgentConnSelfCheckResponse,
   AgentDetail,
   AgentTrigger,
   ArchiveBatchItem,
@@ -60,6 +62,8 @@ import type {
   CtfUserSummary,
   IntelGraphResponse,
   IntelKBMatchesResponse,
+  SystemSelfCheckResponse,
+  UnifiedRunStatusResponse,
   CtfWeakNode,
   DailyTokenBucket,
   DeleteTaskOptions,
@@ -1664,5 +1668,17 @@ export const api = {
   intelKBMatches: (taskId: string | number, q = "") =>
     get<IntelKBMatchesResponse>(
       `/tasks/${encodeURIComponent(String(taskId))}/intel/kb-matches${q ? `?q=${encodeURIComponent(q)}` : ""}`,
+    ),
+  systemSelfCheck: () => get<SystemSelfCheckResponse>("/system/self-check"),
+  taskRunStatus: (taskId: string | number) =>
+    get<UnifiedRunStatusResponse>(`/tasks/${encodeURIComponent(String(taskId))}/runs/status`),
+  agentConnSelfCheck: (connId: number | string) =>
+    post<AgentConnSelfCheckResponse>(`/agenthub/connections/${encodeURIComponent(String(connId))}/self-check`, {}),
+  getAgentConnRuntimeConfig: (connId: number | string) =>
+    get<AgentConnRuntimeConfigResponse>(`/agenthub/connections/${encodeURIComponent(String(connId))}/runtime-config`),
+  putAgentConnRuntimeConfig: (connId: number | string, body: { seed_id: string; enabled_skills: string[] }) =>
+    http<{ ok: boolean; seed_id: string; enabled_skills: string[] }>(
+      `/agenthub/connections/${encodeURIComponent(String(connId))}/runtime-config`,
+      { method: "PUT", body: JSON.stringify(body) },
     ),
 };

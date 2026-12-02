@@ -23,10 +23,18 @@ import {
   X,
 } from "lucide-react";
 
+import { AssetsTab } from "@/app/(main)/function/tasks/detail/_tabs/assets-tab";
+import { BroadcastTab } from "@/app/(main)/function/tasks/detail/_tabs/broadcast-tab";
+import { CoverageGraphTab } from "@/app/(main)/function/tasks/detail/_tabs/coverage-graph-tab";
+import { FindingsTab } from "@/app/(main)/function/tasks/detail/_tabs/findings-tab";
+import { GraphTab } from "@/app/(main)/function/tasks/detail/_tabs/graph-tab";
+import { InterceptTab } from "@/app/(main)/function/tasks/detail/_tabs/intercept-tab";
+import { OverviewTab } from "@/app/(main)/function/tasks/detail/_tabs/overview-tab";
+import { ReportTab } from "@/app/(main)/function/tasks/detail/_tabs/report-tab";
+import { RetestsTab } from "@/app/(main)/function/tasks/detail/_tabs/retests-tab";
 import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
 import { KnowledgeGraph } from "@/components/ctf/kb-graph";
 import { KnowledgeSteps } from "@/components/ctf/kb-steps";
-import { TaskExecutionPanel } from "@/components/ctf/task-execution-panel";
 import { SolveRunSection } from "@/components/ctf/solve-run-section";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -68,6 +76,19 @@ export default function CtfChallengeDetailPage() {
 // 静态导出（output: export）不支持动态路由，与 findings 详情页一致改用 ?id=。
 // key 让同一路由换 id 时整体重挂载：授权勾选、checkpoint 选择等一次性状态不会串题。
 const TAB_VALUES = new Set(["overview", "execution", "intel", "demo", "graph", "files", "settings"]);
+const EXEC_SUB_TABS = [
+  { value: "runs", label: "派发与实时会话" },
+  { value: "overview", label: "任务总览" },
+  { value: "graph", label: "探索链路" },
+  { value: "broadcast", label: "播报板" },
+  { value: "findings", label: "发现" },
+  { value: "retests", label: "复测" },
+  { value: "assets", label: "测试资产" },
+  { value: "coverage", label: "资产覆盖图" },
+  { value: "intercept", label: "拦截审批" },
+  { value: "report", label: "报告" },
+] as const;
+const EXEC_SUB_VALUES = new Set<string>(EXEC_SUB_TABS.map((t) => t.value));
 
 function CtfChallengeDetailRoute() {
   const searchParams = useSearchParams();
@@ -75,6 +96,7 @@ function CtfChallengeDetailRoute() {
   const tab = searchParams.get("tab") ?? "";
   const runParam = searchParams.get("session") ?? "";
   const nodeParam = searchParams.get("node") ?? "";
+  const subParam = searchParams.get("sub") ?? "";
   return (
     <CtfChallengeDetailContent
       key={taskId}
@@ -82,6 +104,7 @@ function CtfChallengeDetailRoute() {
       initialTab={TAB_VALUES.has(tab) ? tab : "overview"}
       initialSessionId={runParam}
       initialIntelNodeId={nodeParam || null}
+      initialExecSub={EXEC_SUB_VALUES.has(subParam) ? subParam : "runs"}
     />
   );
 }
@@ -91,11 +114,13 @@ function CtfChallengeDetailContent({
   initialTab,
   initialSessionId,
   initialIntelNodeId,
+  initialExecSub,
 }: {
   taskId: string;
   initialTab: string;
   initialSessionId: string;
   initialIntelNodeId: string | null;
+  initialExecSub: string;
 }) {
   const [agg, setAgg] = React.useState<CtfChallengeAggregate | null>(null);
   const [files, setFiles] = React.useState<CtfChallengeFile[]>([]);
@@ -112,6 +137,7 @@ function CtfChallengeDetailContent({
   const [flagInput, setFlagInput] = React.useState("");
   const [confirmL4, setConfirmL4] = React.useState(false);
   const [tab, setTab] = React.useState(initialTab);
+  const [execSub, setExecSub] = React.useState(initialExecSub);
   const [intelNodeId, setIntelNodeId] = React.useState<string | null>(initialIntelNodeId);
   const [packs, setPacks] = React.useState<CtfKBPack[]>([]);
   const [packId, setPackId] = React.useState("");
@@ -379,9 +405,6 @@ function CtfChallengeDetailContent({
             </span>
           </div>
         </div>
-        <Button variant="outline" asChild>
-          <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}>打开任务视图</Link>
-        </Button>
       </header>
 
       {error ? (
@@ -678,30 +701,67 @@ function CtfChallengeDetailContent({
         </TabsContent>
 
         <TabsContent value="execution" className="flex flex-col gap-4">
-          {/* 只在选中该 tab 时挂载：面板内的回合轮询不应在其他 tab 后台跑。 */}
+          {/* 第二行二级 Tab 栏：将原任务视图所有页面内嵌在「执行」下方，按需挂载不留残留 SSE。 */}
           {tab === "execution" ? (
             <>
-              <SolveRunSection
-                taskID={taskId}
-                taskStatus={task.status}
-                canManage={agg.can_manage && ctfMode}
-                onJumpToIntelNode={
-                  agg.mode === "solve"
-                    ? (nodeId) => {
-                        setIntelNodeId(nodeId ?? null);
-                        setTab("intel");
+              {agg.can_manage ? (
+                <div className="flex flex-wrap items-center gap-1 rounded-lg border bg-muted/30 p-1">
+                  {EXEC_SUB_TABS.map((sub) => (
+                    <Button
+                      key={sub.value}
+                      size="sm"
+                      variant={execSub === sub.value ? "default" : "ghost"}
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => {
+                        setExecSub(sub.value);
                         if (typeof window !== "undefined") {
                           const u = new URL(window.location.href);
-                          u.searchParams.set("tab", "intel");
-                          if (nodeId) u.searchParams.set("node", nodeId);
-                          else u.searchParams.delete("node");
+                          u.searchParams.set("tab", "execution");
+                          u.searchParams.set("sub", sub.value);
                           window.history.replaceState(null, "", u.toString());
                         }
-                      }
-                    : undefined
-                }
-              />
-              <TaskExecutionPanel taskId={taskId} initialSessionId={initialSessionId} />
+                      }}
+                    >
+                      {sub.label}
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
+
+              {!agg.can_manage || execSub === "runs" ? (
+                <SolveRunSection
+                  taskID={taskId}
+                  taskStatus={task.status}
+                  canManage={agg.can_manage && ctfMode}
+                  initialSessionId={initialSessionId}
+                  onJumpToIntelNode={
+                    agg.mode === "solve"
+                      ? (nodeId) => {
+                          setIntelNodeId(nodeId ?? null);
+                          setTab("intel");
+                          if (typeof window !== "undefined") {
+                            const u = new URL(window.location.href);
+                            u.searchParams.set("tab", "intel");
+                            if (nodeId) u.searchParams.set("node", nodeId);
+                            else u.searchParams.delete("node");
+                            window.history.replaceState(null, "", u.toString());
+                          }
+                        }
+                      : undefined
+                  }
+                />
+              ) : null}
+              {agg.can_manage && execSub === "overview" ? <OverviewTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "graph" ? <GraphTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "broadcast" ? <BroadcastTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "retests" ? <RetestsTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "assets" ? <AssetsTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "coverage" ? (
+                <CoverageGraphTab taskId={taskId} coverageEnabled={task.coverage_enabled} />
+              ) : null}
+              {agg.can_manage && execSub === "intercept" ? <InterceptTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "report" ? <ReportTab taskId={taskId} /> : null}
             </>
           ) : null}
         </TabsContent>

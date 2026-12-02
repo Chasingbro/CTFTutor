@@ -4,7 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { Bot, Flag, Loader2, RefreshCw, Rocket, Search, X } from "lucide-react";
+import { Activity, Bot, Flag, GitBranch, Loader2, Play, RefreshCw, Rocket, Search, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { DeleteTaskDialog } from "@/components/delete-task-dialog";
@@ -63,6 +63,8 @@ export default function CtfChallengesPage() {
   const [difficultyFilter, setDifficultyFilter] = React.useState(ALL);
   const [modeFilter, setModeFilter] = React.useState(ALL);
   const [statusFilter, setStatusFilter] = React.useState(ALL);
+  const [quickFilter, setQuickFilter] = React.useState<"all" | "active" | "undispatched" | "done" | "issue">("all");
+  const [includePentest, setIncludePentest] = React.useState(false);
 
   const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "created", "desc");
 
@@ -71,13 +73,13 @@ export default function CtfChallengesPage() {
     setError("");
     try {
       const res = await api.tasks();
-      setTasks(res.tasks.filter((t) => t.mode === "solve" || t.mode === "coach"));
+      setTasks(includePentest ? res.tasks : res.tasks.filter((t) => t.mode === "solve" || t.mode === "coach"));
     } catch (e) {
       setError(errorText(e));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [includePentest]);
 
   React.useEffect(() => {
     void load();
@@ -109,9 +111,40 @@ export default function CtfChallengesPage() {
     return [...seen].sort((left, right) => left.localeCompare(right));
   }, [tasks]);
 
+  const isTaskActive = React.useCallback((task: Task) => {
+    if (task.status === "running") return true;
+    const s = task.active_session?.status;
+    return s === "open" || s === "awaiting_reply";
+  }, []);
+
+  const quickCounts = React.useMemo(() => {
+    let active = 0;
+    let undispatched = 0;
+    let done = 0;
+    let issue = 0;
+    for (const t of tasks) {
+      if (isTaskActive(t)) active++;
+      if (!t.challenge_dispatched_at && !t.active_session) undispatched++;
+      if (t.status === "done" || t.active_session?.status === "done") done++;
+      if (t.status === "failed" || t.status === "timeout" || t.active_session?.status === "failed") issue++;
+    }
+    return { all: tasks.length, active, undispatched, done, issue };
+  }, [tasks, isTaskActive]);
+
   const filtered = React.useMemo(() => {
     const needle = query.trim().toLowerCase();
     return tasks.filter((task) => {
+      if (quickFilter === "active" && !isTaskActive(task)) return false;
+      if (quickFilter === "undispatched" && (task.challenge_dispatched_at || task.active_session)) return false;
+      if (quickFilter === "done" && task.status !== "done" && task.active_session?.status !== "done") return false;
+      if (
+        quickFilter === "issue" &&
+        task.status !== "failed" &&
+        task.status !== "timeout" &&
+        task.active_session?.status !== "failed"
+      ) {
+        return false;
+      }
       if (needle) {
         const haystack = [task.name, task.description, task.goal, task.challenge_connection]
           .filter(Boolean)
@@ -225,6 +258,46 @@ export default function CtfChallengesPage() {
           {error}
         </div>
       ) : null}
+
+      {/* 题库与任务融合状态快筛条 */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { key: "all", label: `全部 (${quickCounts.all})` },
+              { key: "active", label: `运行中 (${quickCounts.active})` },
+              { key: "undispatched", label: `待派发 (${quickCounts.undispatched})` },
+              { key: "done", label: `已完成 (${quickCounts.done})` },
+              { key: "issue", label: `异常 (${quickCounts.issue})` },
+            ] as const
+          ).map((pill) => (
+            <Button
+              key={pill.key}
+              size="sm"
+              variant={quickFilter === pill.key ? "default" : "outline"}
+              className="h-7 text-xs"
+              onClick={() => setQuickFilter(pill.key)}
+            >
+              {pill.label}
+            </Button>
+          ))}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant={includePentest ? "default" : "outline"}
+            className="h-7 text-xs"
+            onClick={() => setIncludePentest((v) => !v)}
+          >
+            {includePentest ? "已含渗透任务" : "含渗透任务"}
+          </Button>
+          <Button asChild size="sm" variant="outline" className="h-7 gap-1 text-xs">
+            <Link href="/system/self-check">
+              <Activity className="size-3.5" /> 服务自检
+            </Link>
+          </Button>
+        </div>
+      </div>
 
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:max-w-xs">
@@ -378,17 +451,24 @@ export default function CtfChallengesPage() {
                   onSort={toggleSort}
                   className="w-36"
                 />
-                <TableHead className="w-16 text-right">操作</TableHead>
+                <TableHead className="w-44 text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sorted.map((task) => (
+              {sorted.map((task) => {
+                const sess = task.active_session;
+                const sessActive = sess && (sess.status === "open" || sess.status === "awaiting_reply");
+                const detailHref = sessActive
+                  ? `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=execution&session=${sess.session_id}`
+                  : `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}`;
+                const execHref = sess
+                  ? `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=execution&session=${sess.session_id}`
+                  : `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=execution`;
+                const intelHref = `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=intel`;
+                return (
                 <TableRow key={task.id}>
                   <TableCell className="min-w-64">
-                    <Link
-                      className="font-medium hover:underline"
-                      href={`/ctf/challenges/detail?id=${encodeURIComponent(task.id)}`}
-                    >
+                    <Link className="font-medium hover:underline" href={detailHref}>
                       {taskLabel(task)}
                     </Link>
                     {task.challenge_connection ? (
@@ -412,21 +492,53 @@ export default function CtfChallengesPage() {
                     </span>
                   </TableCell>
                   <TableCell>
-                    <StatusBadge domain="task" value={task.status} dot />
+                    <div className="flex flex-col gap-1">
+                      {sessActive ? (
+                        <span className="inline-flex items-center gap-1.5 font-medium text-sky-600 text-xs dark:text-sky-400">
+                          <span className="size-2 animate-pulse rounded-full bg-sky-500" />
+                          {sess.connection_label || "Agent"} · {sess.status === "awaiting_reply" ? "待回复" : "运行中"}
+                          {sess.turn_count > 0 ? ` (${sess.turn_count} 轮)` : ""}
+                        </span>
+                      ) : (
+                        <StatusBadge domain="task" value={task.status} dot />
+                      )}
+                      {sess && !sessActive ? (
+                        <span className="text-[11px] text-muted-foreground">
+                          最近会话 #{sess.session_id} ({sess.status} · {sess.turn_count} 轮)
+                        </span>
+                      ) : null}
+                    </div>
                   </TableCell>
                   <TableCell>
                     {task.challenge_dispatched_at ? (
                       formatTime(task.challenge_dispatched_at)
+                    ) : sess ? (
+                      <span className="text-emerald-600 text-xs dark:text-emerald-400">已派给 Agent</span>
                     ) : (
-                      <span className="text-amber-600 dark:text-amber-400 text-xs">未派发</span>
+                      <span className="text-amber-600 text-xs dark:text-amber-400">未派发</span>
                     )}
                   </TableCell>
                   <TableCell>{formatTime(task.created_at)}</TableCell>
                   <TableCell className="text-right">
-                    <DeleteTaskDialog task={task} onDelete={deleteTask} />
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs">
+                        <Link href={execHref} title="查看执行流">
+                          <Play className="mr-1 size-3" /> 执行
+                        </Link>
+                      </Button>
+                      {task.mode === "solve" ? (
+                        <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs">
+                          <Link href={intelHref} title="查看情报链图谱">
+                            <GitBranch className="mr-1 size-3" /> 情报
+                          </Link>
+                        </Button>
+                      ) : null}
+                      <DeleteTaskDialog task={task} onDelete={deleteTask} />
+                    </div>
                   </TableCell>
                 </TableRow>
-              ))}
+                );
+              })}
             </TableBody>
           </Table>
         </div>
