@@ -719,8 +719,8 @@ func TestReviewRetroInputSingleCallContract(t *testing.T) {
 		t.Fatalf("模型只能调用一次: calls=%d", n)
 	}
 	req := f.prov.lastRequest()
-	if retroMaxTokens != 3000 {
-		t.Fatalf("retroMaxTokens=%d, 合同固定 3000", retroMaxTokens)
+	if retroMaxTokens != 8192 {
+		t.Fatalf("retroMaxTokens=%d, 实测 3000 会在 3 条 finding 时截断输出（unexpected EOF）", retroMaxTokens)
 	}
 	if req.MaxTokens != 3000 {
 		t.Fatalf("MaxTokens=%d, want 3000", req.MaxTokens)

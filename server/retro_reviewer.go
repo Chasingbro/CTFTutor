@@ -27,7 +27,7 @@ import (
 
 const (
 	retroReviewTimeout = 90 * time.Second
-	retroMaxTokens     = 3000
+	retroMaxTokens     = 8192
 
 	// settingReviewerProfileID 存 reviewer 的 llm_profiles.id（TEXT 形式）。
 	// settingAutoSkillApply 由 P4-4 暴露到 HTTP，这里只冻结键名。
@@ -172,17 +172,20 @@ func (s *Server) reviewRetroInput(ctx context.Context, batchID int64, in retroIn
 	prompt := renderRetroPrompt(in)
 	callCtx, cancel := context.WithTimeout(ctx, retroReviewTimeout)
 	defer cancel()
-	msg, _, _, err := rt.prov.Complete(callCtx, llm.CompletionRequest{
+	msg, stopReason, _, err := rt.prov.Complete(callCtx, llm.CompletionRequest{
 		System:    []string{retroReviewSystem},
 		Messages:  []llm.Message{llm.UserText(prompt)},
 		MaxTokens: retroMaxTokens,
 		Thinking:  "disabled",
 	})
 	if err != nil {
+		log.Printf("[retro] reviewer call failed: batch=%d stop=%q err=%v", batchID, stopReason, err)
 		return nil, fmt.Errorf("reviewer 调用失败: %w", err)
 	}
 	findings, err := parseRetroFindings(msg.Text())
 	if err != nil {
+		log.Printf("[retro] reviewer output unusable: batch=%d stop=%q bytes=%d err=%v",
+			batchID, stopReason, len(msg.Text()), err)
 		return nil, fmt.Errorf("reviewer 输出不可用: %w", err)
 	}
 	return findings, nil
