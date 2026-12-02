@@ -63,6 +63,24 @@ test('decideVerification 容忍缺字段（状态未知即不 keep）', () => {
   assert.match(r.reasons.join(), /completed/);
 });
 
+test('decideVerification 缺 errorOrBlocked 不当作 0', () => {
+  const missing = decideVerification({
+    base: { holdoutPassed: 2 },
+    verification: { status: 'completed', holdoutPassed: 2, newlyPassed: [3] },
+    holdoutTaskIds: [1, 2], failedTaskIds: [3],
+  });
+  assert.equal(missing.keep, false);
+  assert.match(missing.reasons.join(), /errorOrBlocked/);
+
+  const nonNumeric = decideVerification({
+    base: { holdoutPassed: 0 },
+    verification: { status: 'completed', errorOrBlocked: '0', holdoutPassed: 0, newlyPassed: [3] },
+    holdoutTaskIds: [1], failedTaskIds: [3],
+  });
+  assert.equal(nonNumeric.keep, false);
+  assert.match(nonNumeric.reasons.join(), /errorOrBlocked/);
+});
+
 // ---------- buildReport ----------
 
 test('buildReport 按 item_id 合并 detail 与 metrics，缺侧容错', () => {
@@ -270,7 +288,10 @@ const METRICS = {
 
 function batchDetail(status, extra = {}) {
   return {
-    batch: { id: 7, title: 'bench direct_cli', status, strategy: 'direct_cli', block_reason: '', ...extra },
+    batch: {
+      id: 7, title: 'bench direct_cli', status, strategy: 'direct_cli', block_reason: '',
+      batch_deadline_at: '2026-12-01T01:00:00Z', ...extra,
+    },
     summary: { total_items: 2, passed_items: 1, item_counts: { passed: 1, failed: 1 }, attempts: 2 },
     items: [
       { id: 11, ordinal: 0, source_task_id: 101, name: 'web-easy', status: 'passed' },
@@ -338,6 +359,8 @@ test('runBench 走完建批/启动/轮询/指标并落盘报告', async () => {
     assert.match(markdown, /flag_missing/);
     assert.match(markdown, /—/);
     assert.match(markdown, /holdout 1 题/);
+    assert.match(markdown, /批次截止: 2026-12-01T01:00:00Z/);
+    assert.ok(!markdown.includes('批次上限'));
   } finally {
     await stub.close();
     await fs.rm(dir, { recursive: true, force: true });
@@ -368,6 +391,72 @@ test('终态非 completed 仍写报告并退出 1', async () => {
     const report = JSON.parse(await fs.readFile(path.join(out, 'report.json'), 'utf8'));
     assert.equal(report.batch.block_reason, 'connection_unavailable');
     assert.equal(errors.join('\n').includes('7'), true);
+  } finally {
+    await stub.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('终态非 completed 且指标失败仍写报告并退出 1', async () => {
+  const dir = await tempDir();
+  const corpus = await writeCorpus(dir, [{ task_id: 101, holdout: false }, { task_id: 102, holdout: false }]);
+  const stub = await startStub((req) => {
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7/metrics') return [500, { error: 'metrics boom' }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7') {
+      return [200, batchDetail('blocked', { block_reason: 'connection_unavailable' })];
+    }
+    return stubRoutes(['blocked'])(req);
+  });
+  const out = path.join(dir, 'report');
+  try {
+    const opts = parseArgs([
+      'run', '--base-url', stub.baseUrl, '--username', 'alice', '--corpus', corpus,
+      '--connection-id', '3', '--attempt-timeout-seconds', '900', '--batch-seconds', '5400',
+      '--timeout-minutes', '1', '--out', out,
+    ]);
+    const errors = [];
+    const result = await runBench(opts, { password: 'pw', pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m) });
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.status, 'blocked');
+    assert.match(errors.join('\n'), /指标/);
+
+    const report = JSON.parse(await fs.readFile(path.join(out, 'report.json'), 'utf8'));
+    assert.equal(report.batch.status, 'blocked');
+    assert.equal(report.batch.block_reason, 'connection_unavailable');
+    assert.equal(report.metrics, null);
+    assert.deepEqual(report.items.map((i) => i.item_id), [11, 12]);
+
+    const markdown = await fs.readFile(path.join(out, 'report.md'), 'utf8');
+    assert.match(markdown, /- 状态: blocked/);
+    assert.match(markdown, /token（输入 \/ 输出）: —/);
+    assert.match(markdown, /指标不可用/);
+  } finally {
+    await stub.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('completed 但指标失败也退出 1（报告缺 metrics）', async () => {
+  const dir = await tempDir();
+  const corpus = await writeCorpus(dir, [{ task_id: 101, holdout: false }]);
+  const stub = await startStub((req) => {
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7/metrics') return [500, { error: 'metrics boom' }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7') return [200, batchDetail('completed')];
+    return stubRoutes(['completed'])(req);
+  });
+  const out = path.join(dir, 'report');
+  try {
+    const opts = parseArgs([
+      'run', '--base-url', stub.baseUrl, '--username', 'alice', '--corpus', corpus,
+      '--connection-id', '3', '--attempt-timeout-seconds', '900', '--batch-seconds', '5400',
+      '--timeout-minutes', '1', '--out', out,
+    ]);
+    const result = await runBench(opts, { password: 'pw', pollIntervalMs: 5, log: () => {}, error: () => {} });
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.status, 'completed');
+    const report = JSON.parse(await fs.readFile(path.join(out, 'report.json'), 'utf8'));
+    assert.equal(report.metrics, null);
+    assert.equal(report.batch.status, 'completed');
   } finally {
     await stub.close();
     await fs.rm(dir, { recursive: true, force: true });

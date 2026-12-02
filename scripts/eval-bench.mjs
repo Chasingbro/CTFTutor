@@ -204,9 +204,12 @@ export function decideVerification({ base, verification, holdoutTaskIds, failedT
   const reasons = [];
 
   if (v.status !== 'completed') reasons.push(`验证批次状态为 ${v.status ?? '未知'}，不是 completed`);
-  const errorOrBlocked = Number(v.errorOrBlocked ?? 0);
-  if (!Number.isFinite(errorOrBlocked) || errorOrBlocked > 0) {
-    reasons.push(`验证批次有 ${v.errorOrBlocked ?? 0} 次 error/blocked 尝试，须为 0`);
+  const errorOrBlocked = v.errorOrBlocked;
+  if (!Number.isFinite(errorOrBlocked)) {
+    // 缺失不能等同于 0：没有该计数就无法证明验证批次没出过 error/blocked。
+    reasons.push('verification.errorOrBlocked 缺失或非数字，无法确认 error/blocked 尝试为 0');
+  } else if (errorOrBlocked > 0) {
+    reasons.push(`验证批次有 ${errorOrBlocked} 次 error/blocked 尝试，须为 0`);
   }
   const baseHoldout = Number(b.holdoutPassed ?? 0);
   const verifyHoldout = Number(v.holdoutPassed ?? 0);
@@ -290,15 +293,22 @@ export function renderMarkdown(report, corpus) {
   if (batch.block_reason) lines.push(`- 阻塞原因: ${batch.block_reason}`);
   lines.push(`- 策略: ${batch.strategy || '—'}`);
   lines.push(`- 连接: ${batch.connection_id ?? '—'}`);
-  lines.push(`- 并发: ${batch.max_concurrency ?? '—'}；每题尝试: ${batch.max_attempts ?? '—'}；单题超时: ${batch.attempt_timeout_seconds ?? '—'}s；批次上限: ${batch.batch_seconds ?? '—'}s`);
+  lines.push(`- 并发: ${batch.max_concurrency ?? '—'}；每题尝试: ${batch.max_attempts ?? '—'}；单题超时: ${batch.attempt_timeout_seconds ?? '—'}s；批次截止: ${batch.batch_deadline_at ?? '—'}`);
   lines.push(`- 开始: ${batch.started_at ?? '—'}；结束: ${batch.ended_at ?? '—'}`);
-  lines.push(`- token 来源: ${tokenStatus === 'unavailable' ? '不可用（direct_cli 无账本）' : tokenStatus}`);
+  const tokenLabel = tokenStatus === 'unavailable'
+    ? (report.metrics ? '不可用（direct_cli 无账本）' : '不可用（metrics 缺失）')
+    : tokenStatus;
+  lines.push(`- token 来源: ${tokenLabel}`);
   if (corpus) lines.push(`- 语料: ${corpus.path}（${corpus.taskIds.length} 题，holdout ${corpus.holdoutTaskIds.length} 题）`);
   lines.push('');
 
   const byStatus = totals.items_by_status ?? {};
   lines.push('## 总计', '');
-  lines.push(`- 题数: ${totals.items ?? 0}，通过: ${totals.passed ?? 0}`);
+  if (!report.metrics) lines.push('- 指标不可用：上游 metrics 请求失败，耗时与 token 无法汇总，题数取自批次详情');
+  // metrics 缺失时退回 detail.summary，避免把「无指标」渲染成「0 题通过」。
+  const totalItems = totals.items ?? report.summary?.total_items ?? (report.items ?? []).length;
+  const totalPassed = totals.passed ?? report.summary?.passed_items ?? 0;
+  lines.push(`- 题数: ${totalItems}，通过: ${totalPassed}`);
   lines.push(`- 状态分布: ${Object.entries(byStatus).map(([k, v]) => `${k} ${v}`).join('，') || '—'}`);
   lines.push(`- 总耗时: ${fmtSeconds(totals.wall_ms)}`);
   lines.push(`- token（输入 / 输出）: ${fmtTokens(totals.input_tokens, totals.output_tokens, tokenStatus)}`);
@@ -335,7 +345,15 @@ export async function runBench(opts, { password, pollIntervalMs = POLL_INTERVAL_
     return { exitCode: 1, batchId, status: null, out: null };
   }
 
-  const metrics = await requestJson(`${opts.baseUrl}/api/ctf/evaluations/${batchId}/metrics`, { token });
+  // 指标取不到不能连累报告：终态与逐题明细在 detail 里已足够，降级写盘并标记失败。
+  let metrics = null;
+  let metricsFailed = false;
+  try {
+    metrics = await requestJson(`${opts.baseUrl}/api/ctf/evaluations/${batchId}/metrics`, { token });
+  } catch (metricsError) {
+    metricsFailed = true;
+    error(`批次 ${batchId} 指标获取失败（${metricsError.message}），报告降级为无指标版本`);
+  }
   const report = buildReport(detail, metrics);
   const outDir = path.resolve(opts.out);
   await fs.mkdir(outDir, { recursive: true });
@@ -347,11 +365,12 @@ export async function runBench(opts, { password, pollIntervalMs = POLL_INTERVAL_
   await fs.writeFile(path.join(outDir, 'report.md'), renderMarkdown(report, { ...corpus, path: opts.corpus }));
 
   const status = report.batch?.status ?? null;
-  const passed = report.metrics?.totals?.passed ?? 0;
-  const total = report.metrics?.totals?.items ?? report.items.length;
-  log(`批次 ${batchId} 终态 ${status}：通过 ${passed}/${total}，报告已写入 ${outDir}`);
+  const passed = report.metrics?.totals?.passed ?? report.summary?.passed_items ?? 0;
+  const total = report.metrics?.totals?.items ?? report.summary?.total_items ?? report.items.length;
+  log(`批次 ${batchId} 终态 ${status}：通过 ${passed}/${total}，报告已写入 ${outDir}${metricsFailed ? '（无指标）' : ''}`);
   if (status !== 'completed') error(`批次 ${batchId} 未以 completed 结束（${status ?? '未知'}），退出码 1`);
-  return { exitCode: status === 'completed' ? 0 : 1, batchId, status, out: outDir };
+  const exitCode = status === 'completed' && !metricsFailed ? 0 : 1;
+  return { exitCode, batchId, status, out: outDir };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
