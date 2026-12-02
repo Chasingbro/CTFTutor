@@ -363,24 +363,34 @@ async function setProposalState(baseUrl, token, id, body) {
 
 // 回滚已应用条目：先还原文件（逆序，同一技能多补丁时以最后一次还原为准），再改状态。
 // 回滚过程本身不再抛出：一条失败不能挡住其余条目的还原。
+// 还原失败的条目不改状态：DB 说「已还原」而磁盘仍是补丁，比留在 applied 更难发现。
 async function rollbackApplied(opts, token, entries, { reason, verificationBatchId = null, log, error }) {
+  const restoreFailed = new Set();
   for (const entry of [...entries].reverse()) {
     try {
       const restored = restoreSkill(opts.skillRoot, entry.skill, entry.backup, opts.backupsRoot);
       log(`已回滚 ${entry.skill}（sha ${restored.sha.slice(0, 12)}）`);
     } catch (err) {
+      restoreFailed.add(entry.proposal.id);
       error(`回滚 ${entry.skill} 失败：${err.message}`);
     }
   }
+  const reverted = [];
   for (const entry of entries) {
+    if (restoreFailed.has(entry.proposal.id)) {
+      error(`需人工处置：提案 #${entry.proposal.id}（${entry.skill}）文件还原失败，保持 applied 未标记 reverted；请手动恢复 SKILL.md 后决定状态`);
+      continue;
+    }
     try {
       const body = { status: 'reverted', reason };
       if (verificationBatchId) body.verification_batch_id = verificationBatchId;
       await setProposalState(opts.baseUrl, token, entry.proposal.id, body);
+      reverted.push(entry.proposal.id);
     } catch (err) {
       error(`提案 #${entry.proposal.id} 标记 reverted 失败：${err.message}`);
     }
   }
+  return { reverted, restoreFailed: [...restoreFailed] };
 }
 
 // 逐条 verified 中途失败时，服务端可能已经提交了前面几条。verified 是终态：
@@ -408,11 +418,11 @@ async function reconcileVerifyFailure(opts, token, batchId, entries, verificatio
     else manual.push({ id: entry.proposal.id, skill: entry.skill, status });
   }
 
-  await rollbackApplied(opts, token, pending, { reason: VERIFIED_PARTIAL_REASON, verificationBatchId, log, error });
+  const rolled = await rollbackApplied(opts, token, pending, { reason: VERIFIED_PARTIAL_REASON, verificationBatchId, log, error });
   for (const item of manual) {
     error(`需人工处置：提案 #${item.id}（${item.skill}）实时状态 ${item.status ?? '未知'}，技能文件保留本轮补丁未还原；请核对后人工决定 revert 或保留`);
   }
-  return { reverted: pending.map((entry) => entry.proposal.id), manual };
+  return { reverted: rolled.reverted, restoreFailed: rolled.restoreFailed, manual };
 }
 
 export async function runAutoRetro(opts, {
@@ -462,8 +472,11 @@ export async function runAutoRetro(opts, {
       log(`已应用提案 #${p.id} → ${p.skill}`);
     } catch (err) {
       error(`应用提案 #${p?.id ?? '—'} 失败：${err.message}；回滚已应用条目，退出 3`);
-      await rollbackApplied(opts, token, applied, { reason: APPLY_FAILED_REASON, log, error });
-      return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null };
+      const rolled = await rollbackApplied(opts, token, applied, { reason: APPLY_FAILED_REASON, log, error });
+      return {
+        exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null,
+        reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
+      };
     }
   }
 
@@ -471,8 +484,11 @@ export async function runAutoRetro(opts, {
   const taskIds = [...new Set([...failedTaskIds, ...(holdoutTaskIds ?? []).map(Number)])];
   if (taskIds.length === 0) {
     error('验证集为空（候选批次没有失败题，语料也没有 holdout）；回滚已应用条目，退出 3');
-    await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, log, error });
-    return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null };
+    const rolled = await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, log, error });
+    return {
+      exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null,
+      reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
+    };
   }
 
   let verificationBatchId = null;
@@ -488,8 +504,11 @@ export async function runAutoRetro(opts, {
     await requestJson(`${opts.baseUrl}/api/ctf/evaluations/${verificationBatchId}/start`, { method: 'POST', token, body: {} });
   } catch (err) {
     error(`验证批次创建或启动失败：${err.message}；回滚已应用条目，退出 3`);
-    await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, log, error });
-    return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId };
+    const rolled = await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, log, error });
+    return {
+      exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId,
+      reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
+    };
   }
 
   const verificationDetail = await waitTerminal(opts.baseUrl, token, verificationBatchId, {
@@ -497,8 +516,11 @@ export async function runAutoRetro(opts, {
   });
   if (!verificationDetail) {
     error(`等待验证批次 ${verificationBatchId} 超时；回滚已应用条目，退出 3`);
-    await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
-    return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId };
+    const rolled = await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
+    return {
+      exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId,
+      reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
+    };
   }
 
   let verificationMetrics = null;
@@ -506,8 +528,11 @@ export async function runAutoRetro(opts, {
     verificationMetrics = await requestJson(`${opts.baseUrl}/api/ctf/evaluations/${verificationBatchId}/metrics`, { token });
   } catch (err) {
     error(`验证批次 ${verificationBatchId} 指标获取失败：${err.message}；回滚已应用条目，退出 3`);
-    await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
-    return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId };
+    const rolled = await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
+    return {
+      exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId,
+      reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
+    };
   }
 
   const summary = summarizeVerification(metrics, {
@@ -546,11 +571,13 @@ export async function runAutoRetro(opts, {
   }
 
   const reason = verdict.reasons.join('；') || 'verification_failed';
-  await rollbackApplied(opts, token, applied, { reason, verificationBatchId, log, error });
-  error(`验证未通过，已回滚 ${applied.length} 条技能补丁，退出 3`);
+  const rolled = await rollbackApplied(opts, token, applied, { reason, verificationBatchId, log, error });
+  const manual = rolled.restoreFailed.length ? `，${rolled.restoreFailed.length} 条文件还原失败需人工处置` : '';
+  error(`验证未通过，已回滚 ${rolled.reverted.length}/${applied.length} 条技能补丁${manual}，退出 3`);
   return {
     exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected],
     verificationBatchId, keep: false, reasons: verdict.reasons,
+    reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
   };
 }
 

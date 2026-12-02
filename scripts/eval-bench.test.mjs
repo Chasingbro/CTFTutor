@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -1148,4 +1149,60 @@ test('auto-retro 验证批次非 completed 回滚并退出 3', async (t) => {
   assert.equal(bodies[1].status, 'reverted');
   assert.equal(bodies[1].verification_batch_id, 8);
   assert.match(bodies[1].reason, /canceled/);
+});
+
+// 还原失败必须 fail closed：文件没回到原样就不能把提案标成 reverted，否则 DB 说
+// 「已还原」而磁盘仍是补丁。这里让 502 的备份在标记 applied 后消失，还原必然失败。
+test('auto-retro 文件还原失败的条目保持 applied 并计入 restore_failed', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  await fs.mkdir(path.join(layout.skillRoot, 'ctf-pwn'), { recursive: true });
+  await fs.writeFile(path.join(layout.skillRoot, 'ctf-pwn', 'SKILL.md'), '# CTF Pwn\n');
+  const pwnFile = path.join(layout.skillRoot, 'ctf-pwn', 'SKILL.md');
+  const webBefore = sha256File(layout.file);
+  const pwnBefore = sha256File(pwnFile);
+
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [proposal(501, 'ctf-web', HQ_PATCH), proposal(502, 'ctf-pwn', PWN_PATCH)], rejected: [] }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations') return [200, { batch_id: 8 }];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/8/start') return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8') {
+      return [200, verificationDetail('completed', ['passed', 'error'])];
+    }
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8/metrics') return [200, verificationMetrics()];
+    if (req.url === '/api/ctf/skill-proposals/502/state') {
+      if (req.body?.status === 'applied') {
+        for (const stamp of fsSync.readdirSync(layout.backupsRoot)) {
+          fsSync.rmSync(path.join(layout.backupsRoot, stamp, 'ctf-pwn'), { recursive: true, force: true });
+        }
+      }
+      return [200, { ok: true }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') return [200, { ok: true }];
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const errors = [];
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout), {
+      token: 'tok', batchId: 7, detail: CAND_DETAIL, metrics: CAND_METRICS, holdoutTaskIds: [101],
+      pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m),
+    });
+    assert.equal(result.exitCode, 3);
+    const stateOf = (id) => stub.requests
+      .filter((r) => r.url === `/api/ctf/skill-proposals/${id}/state`).map((r) => r.body);
+    assert.deepEqual(stateOf(501).map((b) => b.status), ['applied', 'reverted']);
+    assert.deepEqual(stateOf(502).map((b) => b.status), ['applied']);
+    assert.deepEqual(result.reverted, [501]);
+    assert.deepEqual(result.restoreFailed, [502]);
+    // 501 的补丁已还原；502 的补丁还在磁盘上，因此 DB 停在 applied 才是真相。
+    assert.equal(sha256File(layout.file), webBefore);
+    assert.notEqual(sha256File(pwnFile), pwnBefore);
+    assert.match(await fs.readFile(pwnFile, 'utf8'), /先看 canary/);
+    assert.match(errors.join('\n'), /回滚 ctf-pwn 失败/);
+    assert.match(errors.join('\n'), /需人工处置：提案 #502（ctf-pwn）文件还原失败/);
+  } finally {
+    await stub.close();
+  }
 });
