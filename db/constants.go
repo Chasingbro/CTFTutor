@@ -7,8 +7,23 @@ const (
 	KindIntent  = "intent"  // an exploration direction (planner-generated)
 	KindFact    = "fact"    // a worker's exploration result/conclusion (incl. negative results), tied to its intent
 	KindFinding = "finding" // a confirmed vulnerability (report_finding), distinct from a fact
-	KindHint    = "hint"
-	KindDigest  = "digest" // a compressed fold of cold intents/facts (cold-digest-spec §1); lossless — members kept, restorable by id
+	KindHint     = "hint"
+	KindGuidance = "guidance" // solve 模式人类节点级精准批注，物理隔离于 coach hint 查询域
+	KindDigest   = "digest"   // a compressed fold of cold intents/facts (cold-digest-spec §1); lossless — members kept, restorable by id
+)
+
+// Guidance node states (kind='guidance').
+const (
+	StateGuidanceActive   = "active"
+	StateGuidanceAdopted  = "adopted"
+	StateGuidanceArchived = "archived"
+)
+
+// Fact confidence/validity states (kind='fact').
+const (
+	StateFactConfirmed  = "confirmed"
+	StateFactDismissed  = "dismissed"
+	StateFactHypothesis = "hypothesis"
 )
 
 // Digest node states (kind='digest'). A digest is 'active' while it renders in
@@ -37,4 +52,5 @@ const (
 	RelYields      = "yields"
 	RelProves      = "proves"
 	RelCovers      = "covers" // digest --covers--> member (cold-digest-spec §1); source of truth for "which digest folds node X"
+	RelGuides      = "guides" // guidance --guides--> target node (solve 模式人工批注锚定关系)
 )

@@ -383,10 +383,9 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		hsum = append(hsum, hint)
 	}
 	out["hints"] = hsum
-	// lineage from the exploration edges: an intent's parents (what it
-	// derived_from — possibly several facts combined) and its yields (the
-	// facts/findings it produced). factFrom maps a fact → the intent that
-	// produced it. This is the relationship layer the flat lists lacked.
+	// active_guidance: solve 模式人类挂载到具体节点上的精准批注（kind='guidance'），
+	// 与旧 hint 查询域物理隔离，单独置顶供 planner 优先响应并原子采纳。
+	guidesTargets := map[int64][]int64{}
 	edges, _ := t.ts.Edges(5000)
 	parentsOf := map[int64][]int64{}
 	yieldsOf := map[int64][]int64{}
@@ -398,6 +397,31 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		case db.RelYields: // intent --yields--> fact/finding
 			yieldsOf[e.From] = append(yieldsOf[e.From], e.To)
 			factFrom[e.To] = e.From
+		case db.RelGuides: // guidance --guides--> target node
+			guidesTargets[e.From] = append(guidesTargets[e.From], e.To)
+		}
+	}
+	if guidances, err := t.ts.ListByKind(db.KindGuidance, 50); err == nil && len(guidances) > 0 {
+		glist := make([]map[string]any, 0, len(guidances))
+		for _, g := range guidances {
+			if g.State != db.StateGuidanceActive {
+				continue
+			}
+			var gp map[string]any
+			_ = json.Unmarshal(g.Payload, &gp)
+			item := map[string]any{
+				"id":              g.ID,
+				"state":           g.State,
+				"text":            gp["text"],
+				"target_node_ids": guidesTargets[g.ID],
+			}
+			if pinned, _ := gp["pinned"].(bool); pinned {
+				item["pinned"] = true
+			}
+			glist = append(glist, item)
+		}
+		if len(glist) > 0 {
+			out["active_guidance"] = glist
 		}
 	}
 	// cold-digest §6: members folded into an active digest are shown via cold_digests
@@ -457,14 +481,30 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// 每条只留 {id, summary, from_intent?}：from_intent 是产生本漏洞的意图。
 	// evidence/assets/vulnclass/severity/state 等仍可用 list_findings / node_detail(id) 取。
 	const findingListCap = 10
+	const deadEndsCap = 15
 	findingList := make([]map[string]any, 0, findingListCap)
+	deadEnds := make([]map[string]any, 0, deadEndsCap)
+	pinnedFocus := make([]map[string]any, 0, 10)
 	for _, n := range vulnNodes {
-		if len(findingList) >= findingListCap {
-			break
-		}
 		var fp map[string]any
 		_ = json.Unmarshal(n.Payload, &fp)
-		m := map[string]any{"id": n.ID, "summary": fp["summary"]}
+		if n.State == db.StateFactDismissed {
+			if len(deadEnds) < deadEndsCap {
+				de := map[string]any{"id": n.ID, "kind": n.Kind, "state": n.State, "summary": fp["summary"]}
+				if r, _ := fp["dismiss_reason"].(string); r != "" {
+					de["dismiss_reason"] = r
+				}
+				deadEnds = append(deadEnds, de)
+			}
+			continue
+		}
+		if pinned, _ := fp["pinned"].(bool); pinned && len(pinnedFocus) < 10 {
+			pinnedFocus = append(pinnedFocus, map[string]any{"id": n.ID, "kind": n.Kind, "state": n.State, "summary": fp["summary"]})
+		}
+		if len(findingList) >= findingListCap {
+			continue
+		}
+		m := map[string]any{"id": n.ID, "state": n.State, "summary": fp["summary"]}
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // 本漏洞由哪个意图产生
 		}
@@ -472,32 +512,48 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	}
 	out["finding_list"] = findingList
 	// recent_facts：非折叠事实里最新的一窗（≤N，factNodes 按 id 降序即最新在前）。已折进
-	// digest 且仍冷的（hidden）走 cold_digests，不在此重复。每条 {id, summary, from_intent?,
-	// confidence?}；evidence 等详情用 node_detail(id)。更早的用 list_facts 翻。
+	// digest 且仍冷的（hidden）走 cold_digests，不在此重复。已证伪（dismissed）归入 dead_ends。
 	const recentFactsCap = 20
 	recentFacts := make([]map[string]any, 0, recentFactsCap)
 	for _, n := range factNodes {
+		var fp map[string]any
+		_ = json.Unmarshal(n.Payload, &fp)
+		if n.State == db.StateFactDismissed {
+			if len(deadEnds) < deadEndsCap {
+				de := map[string]any{"id": n.ID, "kind": n.Kind, "state": n.State, "summary": fp["summary"]}
+				if r, _ := fp["dismiss_reason"].(string); r != "" {
+					de["dismiss_reason"] = r
+				}
+				deadEnds = append(deadEnds, de)
+			}
+			continue
+		}
+		if pinned, _ := fp["pinned"].(bool); pinned && len(pinnedFocus) < 10 {
+			pinnedFocus = append(pinnedFocus, map[string]any{"id": n.ID, "kind": n.Kind, "state": n.State, "summary": fp["summary"]})
+		}
 		if len(recentFacts) >= recentFactsCap {
-			break
+			continue
 		}
 		if hidden(n.ID) {
 			continue // 已折进 digest 且仍冷 —— 见 cold_digests
 		}
 		m := compactNode(n)
+		m["state"] = n.State
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // 本事实由哪个意图产生
 		}
-		// confidence 带进概览：让规划者一眼看出哪条结论只是 inferred（尤其否定结论
-		// 别当铁案）；evidence 较长，留给 node_detail(id)。
-		var fp map[string]any
-		if json.Unmarshal(n.Payload, &fp) == nil {
-			if c, ok := fp["confidence"].(string); ok && c != "" {
-				m["confidence"] = c
-			}
+		if c, ok := fp["confidence"].(string); ok && c != "" {
+			m["confidence"] = c
 		}
 		recentFacts = append(recentFacts, m)
 	}
 	out["recent_facts"] = recentFacts
+	if len(deadEnds) > 0 {
+		out["dead_ends"] = deadEnds
+	}
+	if len(pinnedFocus) > 0 {
+		out["pinned_focus"] = pinnedFocus
+	}
 	// recent_done_intents：非折叠的已结束意图里最新的一窗（≤N，recentDone 已按 id 降序）。
 	// 更早的看 done_intents_total 计数 + node_detail(id)。
 	const recentDoneCap = 12

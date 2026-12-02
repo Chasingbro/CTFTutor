@@ -24,9 +24,10 @@ import (
 
 // cgNode is the minimal node view the cold-graph algorithms need.
 type cgNode struct {
-	ID    int64
-	Kind  string
-	State string
+	ID     int64
+	Kind   string
+	State  string
+	Pinned bool
 }
 
 // cgEdge is one exploration edge (From = parent/upstream, To = child/downstream).
@@ -48,22 +49,30 @@ func defaultColdParams() coldParams { return coldParams{R: 6, K: 2} }
 // derived view layer (kind=digest nodes, rel=covers edges) is filtered out at
 // construction so it can never distort causal reachability or grouping (§2/§3).
 type coldGraph struct {
-	nodes    map[int64]cgNode
-	children map[int64][]int64 // From → [To]   (downstream)
-	parents  map[int64][]int64 // To   → [From] (upstream)
+	nodes         map[int64]cgNode
+	children      map[int64][]int64 // From → [To]   (downstream)
+	parents       map[int64][]int64 // To   → [From] (upstream)
+	guidedTargets map[int64]bool    // nodes pointed to by an active guidance node
 }
 
 func newColdGraph(nodes []cgNode, edges []cgEdge) *coldGraph {
 	g := &coldGraph{
-		nodes:    make(map[int64]cgNode, len(nodes)),
-		children: map[int64][]int64{},
-		parents:  map[int64][]int64{},
+		nodes:         make(map[int64]cgNode, len(nodes)),
+		children:      map[int64][]int64{},
+		parents:       map[int64][]int64{},
+		guidedTargets: map[int64]bool{},
 	}
 	for _, n := range nodes {
 		g.nodes[n.ID] = n
 	}
 	for _, e := range edges {
 		if e.Rel == db.RelCovers { // derived view layer, not exploration causality (§2/§3)
+			continue
+		}
+		if e.Rel == db.RelGuides { // operator guidance anchor, not exploration causality; keeps target hot while active
+			if src, ok := g.nodes[e.From]; ok && src.Kind == db.KindGuidance && src.State == db.StateGuidanceActive {
+				g.guidedTargets[e.To] = true
+			}
 			continue
 		}
 		if _, ok := g.nodes[e.From]; !ok {
@@ -126,6 +135,10 @@ func (g *coldGraph) hotSet() map[int64]bool {
 			for _, c := range g.children[n.ID] {
 				hot[c] = true
 			}
+		}
+		// 人工置顶焦点、待核实假设、被活跃人工批注指向的节点保温不折叠，避免人工线索被冷图吞没。
+		if n.Pinned || (n.Kind == db.KindFact && n.State == db.StateFactHypothesis) || g.guidedTargets[n.ID] {
+			hot[n.ID] = true
 		}
 	}
 	return hot

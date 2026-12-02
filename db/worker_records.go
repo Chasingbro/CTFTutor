@@ -20,18 +20,46 @@ import (
 
 // RecordFactRequest 是事实回写输入。
 type RecordFactRequest struct {
+	SessionID     int64
+	Epoch         int64
+	IntentID      int64
+	WorkerSlot    int
+	Generation    int64
+	OperationID   string
+	Fact          map[string]any
+	ParentNodeIDs []int64 // 可选：同图父节点，自动建 derived_from 边串因果链
+	State         string  // 可选：confirmed（默认）或 hypothesis
+}
+
+// MarkDeadEndRequest 是 worker 主动证伪某个非人工/非探针节点的请求。
+type MarkDeadEndRequest struct {
 	SessionID   int64
 	Epoch       int64
 	IntentID    int64
 	WorkerSlot  int
 	Generation  int64
 	OperationID string
-	Fact        map[string]any
+	NodeID      int64
+	Reason      string
 }
 
-// RecordFact 幂等写入一个 fact 节点并挂到当前意图。返回 fact 节点 id。
-// 领取失效（代次/停止）拒绝；同 operation_id 同正文返回原结果，异正文冲突。
+// RecordFact 幂等写入一个 fact 节点并挂到当前意图（及可选父节点）。返回 fact 节点 id。
+// 领取失效（代次/停止）拒绝；同 operation_id 同完整参数返回原结果，异参数冲突。
 func (d *DB) RecordFact(req RecordFactRequest) (int64, error) {
+	state := strings.TrimSpace(req.State)
+	if state == "" {
+		state = StateFactConfirmed
+	}
+	if state != StateFactConfirmed && state != StateFactHypothesis {
+		return 0, fmt.Errorf("%w: state 仅支持 confirmed 或 hypothesis", ErrWorkerInputInvalid)
+	}
+	parents := dedupPositiveIDs(req.ParentNodeIDs)
+	for _, id := range req.ParentNodeIDs {
+		if id <= 0 {
+			return 0, fmt.Errorf("%w: parent_node_ids 必须为正整数", ErrWorkerInputInvalid)
+		}
+	}
+
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, err
@@ -46,7 +74,15 @@ func (d *DB) RecordFact(req RecordFactRequest) (int64, error) {
 	expID := fence.ExplorationID
 
 	body, _ := json.Marshal(req.Fact)
-	reqSHA := sha256.Sum256(append(body, []byte(req.OperationID)...))
+	body = jsonbClean(body)
+	// 幂等摘要覆盖所有影响写入结果的参数（Fact + State + ParentNodeIDs + OperationID）。
+	hashPayload, _ := json.Marshal(struct {
+		Fact          json.RawMessage `json:"fact"`
+		State         string          `json:"state"`
+		ParentNodeIDs []int64         `json:"parent_node_ids,omitempty"`
+		OperationID   string          `json:"operation_id"`
+	}{Fact: body, State: state, ParentNodeIDs: parents, OperationID: req.OperationID})
+	reqSHA := sha256.Sum256(hashPayload)
 	shaHex := hex.EncodeToString(reqSHA[:])
 	if req.OperationID != "" {
 		var prevSHA string
@@ -69,14 +105,24 @@ func (d *DB) RecordFact(req RecordFactRequest) (int64, error) {
 		}
 	}
 
+	if err := verifySameExplorationNodes(tx, expID, parents, true); err != nil {
+		return 0, fmt.Errorf("%w: %v", ErrWorkerInputInvalid, err)
+	}
+
 	var factID int64
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
-		VALUES ($1,'fact',$2,0,'confirmed','worker') RETURNING id`, expID, string(body)).Scan(&factID); err != nil {
+		VALUES ($1,'fact',$2,0,$3,'worker') RETURNING id`, expID, string(body), state).Scan(&factID); err != nil {
 		return 0, err
 	}
 	if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
 		VALUES ($1,$2,'yields',$3) ON CONFLICT DO NOTHING`, expID, req.IntentID, factID); err != nil {
 		return 0, err
+	}
+	for _, pid := range parents {
+		if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
+			VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, expID, pid, RelDerivedFrom, factID); err != nil {
+			return 0, err
+		}
 	}
 
 	if req.OperationID != "" {
@@ -87,6 +133,99 @@ func (d *DB) RecordFact(req RecordFactRequest) (int64, error) {
 		}
 	}
 	return factID, tx.Commit()
+}
+
+// MarkIntelDeadEnd 在事务内校验领取租约并把非人工/非探针的 fact/finding 标为 dismissed。
+func (d *DB) MarkIntelDeadEnd(req MarkDeadEndRequest) (bool, error) {
+	if req.NodeID <= 0 {
+		return false, fmt.Errorf("%w: node_id 无效", ErrWorkerInputInvalid)
+	}
+	reason := strings.TrimSpace(utf8Clean(req.Reason))
+	if reason == "" {
+		return false, fmt.Errorf("%w: reason 不能为空", ErrWorkerInputInvalid)
+	}
+	if len(reason) > 500 {
+		return false, fmt.Errorf("%w: reason 不能超过 500 字符", ErrWorkerInputInvalid)
+	}
+
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	fence, err := lockWorkerAssignment(context.Background(), tx, req.SessionID, req.Epoch, req.IntentID, req.WorkerSlot, req.Generation)
+	if err != nil {
+		return false, err
+	}
+	expID := fence.ExplorationID
+
+	hashPayload, _ := json.Marshal(struct {
+		NodeID      int64  `json:"node_id"`
+		Reason      string `json:"reason"`
+		OperationID string `json:"operation_id"`
+	}{NodeID: req.NodeID, Reason: reason, OperationID: req.OperationID})
+	reqSHA := sha256.Sum256(hashPayload)
+	shaHex := hex.EncodeToString(reqSHA[:])
+	if req.OperationID != "" {
+		var prevSHA string
+		var prevResult []byte
+		err := tx.QueryRow(`SELECT request_sha256, result FROM collab_operations
+			WHERE session_id=$1 AND epoch=$2 AND tool='mark_intel_dead_end' AND operation_id=$3`,
+			req.SessionID, req.Epoch, req.OperationID).Scan(&prevSHA, &prevResult)
+		if err == nil {
+			if prevSHA != shaHex {
+				return false, ErrOperationConflict
+			}
+			var ok bool
+			_ = json.Unmarshal(prevResult, &ok)
+			return ok, tx.Commit()
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+	}
+
+	var kind, state, rawPayload string
+	var origin sql.NullString
+	err = tx.QueryRow(`SELECT kind, state, origin, payload FROM exploration_nodes
+		WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, req.NodeID, expID).
+		Scan(&kind, &state, &origin, &rawPayload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("%w: 目标节点不属于当前任务图", ErrWorkerInputInvalid)
+	}
+	if err != nil {
+		return false, err
+	}
+	if origin.String == "human" || origin.String == "probe" {
+		return false, fmt.Errorf("%w: 禁止 AI 否定人工或探针节点", ErrIntelNodeImmutable)
+	}
+	if (kind != KindFact && kind != KindFinding) || state == StateOrigin {
+		return false, fmt.Errorf("%w: 仅允许证伪非根 fact 或 finding", ErrIntelNodeImmutable)
+	}
+
+	payload := map[string]any{}
+	if rawPayload != "" {
+		_ = json.Unmarshal([]byte(rawPayload), &payload)
+	}
+	payload["dismiss_reason"] = reason
+	newRaw, _ := json.Marshal(payload)
+	newRaw = jsonbClean(newRaw)
+
+	if _, err := tx.Exec(`UPDATE exploration_nodes
+		SET state='dismissed', payload=$1, content_version=content_version+1
+		WHERE id=$2 AND exploration_id=$3`, string(newRaw), req.NodeID, expID); err != nil {
+		return false, err
+	}
+
+	if req.OperationID != "" {
+		result, _ := json.Marshal(true)
+		if _, err := tx.Exec(`INSERT INTO collab_operations(session_id, epoch, tool, operation_id, request_sha256, result)
+			VALUES ($1,$2,'mark_intel_dead_end',$3,$4,$5)`, req.SessionID, req.Epoch, req.OperationID, shaHex, result); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
 }
 
 // ---------- 协作 finding/资产回写与查询投影 ----------
@@ -484,13 +623,16 @@ type WorkerAssetView struct {
 
 // WorkerFactView 是一条事实的投影（正文按 64 KiB 截断）。
 type WorkerFactView struct {
-	NodeID    int64     `json:"node_id"`
-	Summary   string    `json:"summary"`
-	Detail    string    `json:"detail,omitempty"`
-	Origin    string    `json:"origin,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	Truncated bool      `json:"truncated,omitempty"`
-	Untrusted bool      `json:"untrusted"`
+	NodeID        int64     `json:"node_id"`
+	State         string    `json:"state"`
+	Summary       string    `json:"summary"`
+	Detail        string    `json:"detail,omitempty"`
+	DismissReason string    `json:"dismiss_reason,omitempty"`
+	Pinned        bool      `json:"pinned,omitempty"`
+	Origin        string    `json:"origin,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	Truncated     bool      `json:"truncated,omitempty"`
+	Untrusted     bool      `json:"untrusted"`
 }
 
 // WorkerFindingView 是一条发现的摘要投影（证据正文不进上下文分页）。
@@ -537,8 +679,9 @@ type WorkerContextPage struct {
 	Intent       WorkerIntentView       `json:"intent"`
 	Generation   int64                  `json:"generation"`
 	GraphVersion int64                  `json:"graph_version"`
-	Constraints  []WorkerConstraintView `json:"constraints,omitempty"`
-	Assets       []WorkerAssetView      `json:"assets,omitempty"`
+	Constraints      []WorkerConstraintView `json:"constraints,omitempty"`
+	OperatorGuidance []IntelNodeBrief       `json:"operator_guidance,omitempty"`
+	Assets           []WorkerAssetView      `json:"assets,omitempty"`
 	Facts        []WorkerFactView       `json:"facts,omitempty"`
 	Findings     []WorkerFindingView    `json:"findings,omitempty"`
 	NextCursor   string                 `json:"next_cursor,omitempty"`
@@ -647,9 +790,24 @@ func (d *DB) WorkContextPage(ctx context.Context, sessionID, epoch, intentID int
 	for _, c := range constraints {
 		page.Constraints = append(page.Constraints, WorkerConstraintView{Kind: c.Kind, Text: c.Text})
 	}
+	// 注入锚定到当前 intent 及其直接父节点（以及全局未锚定）的活跃人工批注。
+	targetIDs := []int64{intentID}
+	if prows, perr := d.QueryContext(ctx, `SELECT src_id FROM exploration_edges
+		WHERE exploration_id=$1 AND dst_id=$2 AND rel IN ('derived_from','spawns')`, fence.ExplorationID, intentID); perr == nil {
+		for prows.Next() {
+			var pid int64
+			if prows.Scan(&pid) == nil && pid > 0 {
+				targetIDs = append(targetIDs, pid)
+			}
+		}
+		_ = prows.Close()
+	}
+	if gList, gerr := d.Exploration(fence.ExplorationID).ActiveGuidanceForNodes(targetIDs, true); gerr == nil && len(gList) > 0 {
+		page.OperatorGuidance = gList
+	}
 
-	// 预算先扣除固定段（题面/意图/约束）。
-	for _, fixed := range []any{page.Task, page.Intent, page.Constraints} {
+	// 预算先扣除固定段（题面/意图/约束/人工批注）。
+	for _, fixed := range []any{page.Task, page.Intent, page.Constraints, page.OperatorGuidance} {
 		raw, _ := json.Marshal(fixed)
 		budget -= len(raw)
 	}
@@ -775,7 +933,7 @@ func (d *DB) workerContextAssets(ctx context.Context, intentID, afterID int64, l
 }
 
 func (d *DB) workerContextFacts(ctx context.Context, expID, afterID int64, limit int) ([]WorkerFactView, error) {
-	rows, err := d.QueryContext(ctx, `SELECT id, payload, COALESCE(origin,''), created_at
+	rows, err := d.QueryContext(ctx, `SELECT id, state, payload, COALESCE(origin,''), created_at
 		FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND id > $2
 		ORDER BY id LIMIT $3`, expID, afterID, limit)
 	if err != nil {
@@ -786,7 +944,7 @@ func (d *DB) workerContextFacts(ctx context.Context, expID, afterID int64, limit
 	for rows.Next() {
 		var v WorkerFactView
 		var payload []byte
-		if err := rows.Scan(&v.NodeID, &payload, &v.Origin, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.NodeID, &v.State, &payload, &v.Origin, &v.CreatedAt); err != nil {
 			return nil, err
 		}
 		summary := payloadString(payload, "summary", "text")
@@ -794,6 +952,11 @@ func (d *DB) workerContextFacts(ctx context.Context, expID, afterID int64, limit
 			summary = string(payload)
 		}
 		detail := payloadString(payload, "detail")
+		v.DismissReason = payloadString(payload, "dismiss_reason")
+		var pm map[string]any
+		if json.Unmarshal(payload, &pm) == nil {
+			v.Pinned, _ = pm["pinned"].(bool)
+		}
 		var cut bool
 		v.Summary, cut = truncateWorkerText(summary, workerBodyLimitBytes)
 		v.Truncated = cut

@@ -160,6 +160,12 @@ func agentMCPToolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{})},
 		{"name": "get_attachment", "description": "按文件名读取题目附件内容（base64，仅限 brief 列出的附件）。",
 			"inputSchema": obj(map[string]any{"name": str}, "name")},
+		{"name": "intel_graph_summary", "description": "只读获取本题实时情报链摘要（含人类活跃批注、置顶焦点、有效主干与已证伪死路）；可选 focus_node_id 查看 2-hop 邻域。",
+			"inputSchema": obj(map[string]any{"focus_node_id": map[string]any{"type": "integer"}, "max_nodes": map[string]any{"type": "integer"}})},
+		{"name": "kb_search", "description": "只读检索已发布跨题知识库节点与通用步骤（严格脱敏白名单投影）。",
+			"inputSchema": obj(map[string]any{"category": str, "query": str, "limit": map[string]any{"type": "integer"}})},
+		{"name": "kb_node_neighbors", "description": "只读查询已发布知识库节点的 1-hop 邻接手法与前置依赖。",
+			"inputSchema": obj(map[string]any{"node_id": str}, "node_id")},
 	}
 }
 
@@ -281,13 +287,19 @@ func (s *Server) agentMCPCallTool(sess db.AgentSession, name string, args json.R
 		return s.agentReportProgress(sess, args)
 	case "extend_env":
 		return s.agentExtendEnv(sess)
+	case "intel_graph_summary":
+		return s.agentIntelSummary(sess, args)
+	case "kb_search":
+		return s.agentKBSearch(args)
+	case "kb_node_neighbors":
+		return s.agentKBNeighbors(args)
 	default:
 		return "未知工具: " + name, true
 	}
 }
 
 const agentGuidance = "flag 必须经 submit_flag 工具提交（由本地探针裁决）；" +
-	"出站目标只限 brief 与 list_scope 列出的地址；阶段进展可用 report_progress 上报。"
+	"出站目标只限 brief 与 list_scope 列出的地址；开题或接力时先调用 intel_graph_summary 读取本题情报链、人工批注与已证伪死路，卡壳时可用 kb_search / kb_node_neighbors 检索已发布知识库；阶段进展可用 report_progress 上报。"
 
 func (s *Server) agentBrief(sess db.AgentSession) (string, bool) {
 	if sess.TaskID == nil || *sess.TaskID <= 0 {
@@ -540,4 +552,58 @@ func (s *Server) agentExtendEnv(sess db.AgentSession) (string, bool) {
 		return "续期失败: " + platformErrCode(err), true
 	}
 	return jsonText(map[string]any{"expires_at": strings.TrimSpace(env.ExpiresAt), "status": env.Status}), false
+}
+
+func (s *Server) agentIntelSummary(sess db.AgentSession, args json.RawMessage) (string, bool) {
+	if sess.TaskID == nil || *sess.TaskID <= 0 {
+		return "本会话未绑定题目", true
+	}
+	task, err := s.m.pg.GetTask(*sess.TaskID)
+	if err != nil || task == nil {
+		return "任务不存在", true
+	}
+	if task.ExplorationID <= 0 {
+		return jsonText(map[string]any{"active_guidance": []any{}, "pinned_focus": []any{}, "active_facts": []any{}, "findings": []any{}, "dead_ends": []any{}, "truncated": false}), false
+	}
+	var in struct {
+		FocusNodeID int64 `json:"focus_node_id"`
+		MaxNodes    int   `json:"max_nodes"`
+	}
+	_ = json.Unmarshal(args, &in)
+	sum, err := s.m.pg.Exploration(task.ExplorationID).IntelGraphSummary(in.FocusNodeID, in.MaxNodes)
+	if err != nil {
+		return "读取情报图失败", true
+	}
+	return jsonText(sum), false
+}
+
+func (s *Server) agentKBSearch(args json.RawMessage) (string, bool) {
+	var in struct {
+		Category string `json:"category"`
+		Query    string `json:"query"`
+		Limit    int    `json:"limit"`
+	}
+	_ = json.Unmarshal(args, &in)
+	res, err := s.m.pg.SearchPublishedKB(in.Category, in.Query, in.Limit)
+	if err != nil {
+		return "检索知识库失败", true
+	}
+	return jsonText(res), false
+}
+
+func (s *Server) agentKBNeighbors(args json.RawMessage) (string, bool) {
+	var in struct {
+		NodeID string `json:"node_id"`
+	}
+	if err := json.Unmarshal(args, &in); err != nil || strings.TrimSpace(in.NodeID) == "" {
+		return "node_id 必填", true
+	}
+	res, err := s.m.pg.PublishedKBNeighbors(in.NodeID)
+	if err != nil {
+		return "查询知识库邻接失败", true
+	}
+	if res == nil {
+		return jsonText(map[string]any{"found": false}), false
+	}
+	return jsonText(res), false
 }

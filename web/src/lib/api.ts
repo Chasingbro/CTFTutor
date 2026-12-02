@@ -58,6 +58,8 @@ import type {
   CtfScoreResponse,
   CtfUserProgress,
   CtfUserSummary,
+  IntelGraphResponse,
+  IntelKBMatchesResponse,
   CtfWeakNode,
   DailyTokenBucket,
   DeleteTaskOptions,
@@ -1617,4 +1619,50 @@ export const api = {
     if (!r.ok) throw new Error(`读取图片失败(${r.status})`);
     return r.blob();
   },
+
+  // ---- AI 解题情报图谱与人类节点级精准干预（solve 模式） ----
+  intelGraph: (taskId: string | number) =>
+    get<IntelGraphResponse>(`/tasks/${encodeURIComponent(String(taskId))}/intel/graph`),
+  addIntelGuidance: (
+    taskId: string | number,
+    body: { text: string; target_node_ids?: number[]; pinned?: boolean; wake_planner?: boolean },
+  ) =>
+    post<{ node: TaskNode; edges: Edge[]; notify_requested: boolean }>(
+      `/tasks/${encodeURIComponent(String(taskId))}/intel/guidance`,
+      body,
+    ),
+  addIntelFact: (
+    taskId: string | number,
+    body: {
+      summary: string;
+      detail?: string;
+      parent_node_ids?: number[];
+      asset_ids?: number[];
+      pinned?: boolean;
+      wake_planner?: boolean;
+    },
+  ) =>
+    post<{ node: TaskNode; edges: Edge[]; notify_requested: boolean }>(
+      `/tasks/${encodeURIComponent(String(taskId))}/intel/facts`,
+      body,
+    ),
+  patchIntelNode: (
+    taskId: string | number,
+    nodeId: string | number,
+    body: {
+      expected_state?: string;
+      state?: string;
+      dismiss_reason?: string;
+      pinned?: boolean;
+      wake_planner?: boolean;
+    },
+  ) =>
+    http<{ node: TaskNode; notify_requested: boolean }>(
+      `/tasks/${encodeURIComponent(String(taskId))}/intel/nodes/${encodeURIComponent(String(nodeId))}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+    ),
+  intelKBMatches: (taskId: string | number, q = "") =>
+    get<IntelKBMatchesResponse>(
+      `/tasks/${encodeURIComponent(String(taskId))}/intel/kb-matches${q ? `?q=${encodeURIComponent(q)}` : ""}`,
+    ),
 };

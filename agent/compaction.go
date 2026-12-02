@@ -347,7 +347,13 @@ func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, err
 	cgNodes := make([]cgNode, 0, len(nodes))
 	byID := make(map[int64]*db.Node, len(nodes))
 	for _, n := range nodes {
-		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State})
+		var p struct {
+			Pinned bool `json:"pinned"`
+		}
+		if len(n.Payload) > 0 {
+			_ = json.Unmarshal(n.Payload, &p)
+		}
+		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State, Pinned: p.Pinned})
 		byID[n.ID] = n
 	}
 	cgEdges := make([]cgEdge, 0, len(edges))

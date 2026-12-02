@@ -183,19 +183,75 @@ func (s *Server) callWorkerTool(ctx context.Context, cap WorkerCapability, name 
 		return svc.GetFinding(ctx, cap, in.FindingID)
 	case "record_fact":
 		var in struct {
-			OperationID string         `json:"operation_id"`
-			IntentID    int64          `json:"intent_id"`
-			Generation  int64          `json:"generation"`
-			Fact        map[string]any `json:"fact"`
+			OperationID   string         `json:"operation_id"`
+			IntentID      int64          `json:"intent_id"`
+			Generation    int64          `json:"generation"`
+			Fact          map[string]any `json:"fact"`
+			ParentNodeIDs []int64        `json:"parent_node_ids"`
+			State         string         `json:"state"`
 		}
 		if err := json.Unmarshal(args, &in); err != nil {
 			return nil, db.ErrWorkerInputInvalid
 		}
-		id, err := svc.RecordFact(cap, in.IntentID, in.Generation, in.OperationID, in.Fact)
+		id, err := svc.RecordFactWithOptions(cap, in.IntentID, in.Generation, in.OperationID, in.Fact, in.ParentNodeIDs, in.State)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"fact_id": id}, nil
+	case "mark_intel_dead_end":
+		var in struct {
+			OperationID string `json:"operation_id"`
+			IntentID    int64  `json:"intent_id"`
+			Generation  int64  `json:"generation"`
+			NodeID      int64  `json:"node_id"`
+			Reason      string `json:"reason"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil {
+			return nil, db.ErrWorkerInputInvalid
+		}
+		ok, err := svc.MarkIntelDeadEnd(cap, in.IntentID, in.Generation, in.OperationID, in.NodeID, in.Reason)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"marked": ok}, nil
+	case "intel_graph_summary":
+		var in struct {
+			FocusNodeID int64 `json:"focus_node_id"`
+			MaxNodes    int   `json:"max_nodes"`
+		}
+		_ = json.Unmarshal(args, &in)
+		sess, err := s.m.pg.AgentSessionByID(cap.SessionID)
+		if err != nil || sess.TaskID == nil || *sess.TaskID <= 0 {
+			return nil, db.ErrStaleAssignment
+		}
+		task, err := s.m.pg.GetTask(*sess.TaskID)
+		if err != nil || task == nil || task.ExplorationID <= 0 {
+			return nil, db.ErrStaleAssignment
+		}
+		return s.m.pg.Exploration(task.ExplorationID).IntelGraphSummary(in.FocusNodeID, in.MaxNodes)
+	case "kb_search":
+		var in struct {
+			Category string `json:"category"`
+			Query    string `json:"query"`
+			Limit    int    `json:"limit"`
+		}
+		_ = json.Unmarshal(args, &in)
+		return s.m.pg.SearchPublishedKB(in.Category, in.Query, in.Limit)
+	case "kb_node_neighbors":
+		var in struct {
+			NodeID string `json:"node_id"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil || strings.TrimSpace(in.NodeID) == "" {
+			return nil, db.ErrWorkerInputInvalid
+		}
+		res, err := s.m.pg.PublishedKBNeighbors(in.NodeID)
+		if err != nil {
+			return nil, err
+		}
+		if res == nil {
+			return map[string]any{"found": false}, nil
+		}
+		return res, nil
 	case "record_assets":
 		var in struct {
 			OperationID string                `json:"operation_id"`

@@ -414,12 +414,61 @@ export interface Company {
 }
 
 // ---- Exploration graph (per task) ----
-export type ExploreKind = "task" | "begin" | "goal" | "intent" | "fact" | "finding" | "hint" | "digest";
+export type ExploreKind = "task" | "begin" | "goal" | "intent" | "fact" | "finding" | "hint" | "guidance" | "digest";
 export type GoalState = "open" | "met" | "abandoned";
 export type IntentState = "open" | "running" | "paused" | "done" | "blocked" | "exhausted" | "stopped";
 export type FindingState = "confirmed" | "dismissed";
 export type HintState = "active" | "consumed";
-export type ExploreRel = "spawns" | "derived_from" | "yields" | "proves" | "covers";
+export type GuidanceState = "active" | "adopted" | "archived";
+export type ExploreRel = "spawns" | "derived_from" | "yields" | "proves" | "covers" | "guides";
+
+export interface IntelGraphStats {
+  running_intents?: number;
+  active_facts?: number;
+  hypotheses?: number;
+  dead_ends?: number;
+  active_guidance?: number;
+  adopted_guidance?: number;
+  pinned?: number;
+  probe_facts?: number;
+  findings?: number;
+}
+
+export interface IntelGraphResponse {
+  task_id: number;
+  status: string;
+  can_write: boolean;
+  truncated: boolean;
+  nodes: TaskNode[];
+  edges: Edge[];
+  stats: IntelGraphStats;
+}
+
+export interface SharedKBMaterial {
+  kind?: string;
+  title?: string;
+  content?: string;
+  url?: string;
+}
+
+export interface SharedKBNode {
+  id: string;
+  name: string;
+  category: string;
+  material?: SharedKBMaterial[];
+}
+
+export interface SharedKBStep {
+  title: string;
+  observation?: string;
+  hypothesis?: string;
+  action?: string;
+}
+
+export interface IntelKBMatchesResponse {
+  nodes: SharedKBNode[];
+  steps: SharedKBStep[];
+}
 
 export interface TaskNode {
   id: string;

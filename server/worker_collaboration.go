@@ -71,10 +71,25 @@ func (c *CollabService) RecoverDeadEpoch(sessionID, epoch int64) (int64, error) 
 	return c.pg.RecoverDeadEpoch(sessionID, epoch)
 }
 
-// RecordFact 幂等回写事实并挂到当前意图（worker 能力推导身份）。
+// RecordFact 幂等回写事实并挂到当前意图（worker 能力推导身份，向后兼容旧签名）。
 func (c *CollabService) RecordFact(cap WorkerCapability, intentID, generation int64, operationID string, fact map[string]any) (int64, error) {
+	return c.RecordFactWithOptions(cap, intentID, generation, operationID, fact, nil, "")
+}
+
+// RecordFactWithOptions 幂等回写事实并支持可选父节点血缘边与状态（confirmed/hypothesis）。
+func (c *CollabService) RecordFactWithOptions(cap WorkerCapability, intentID, generation int64, operationID string, fact map[string]any, parentNodeIDs []int64, state string) (int64, error) {
 	return c.pg.RecordFact(db.RecordFactRequest{
 		SessionID: cap.SessionID, Epoch: cap.Epoch, IntentID: intentID,
-		WorkerSlot: cap.Slot, Generation: generation, OperationID: operationID, Fact: fact,
+		WorkerSlot: cap.Slot, Generation: generation, OperationID: operationID,
+		Fact: fact, ParentNodeIDs: parentNodeIDs, State: state,
+	})
+}
+
+// MarkIntelDeadEnd 幂等证伪一条非人工/非探针的 fact 或 finding。
+func (c *CollabService) MarkIntelDeadEnd(cap WorkerCapability, intentID, generation int64, operationID string, nodeID int64, reason string) (bool, error) {
+	return c.pg.MarkIntelDeadEnd(db.MarkDeadEndRequest{
+		SessionID: cap.SessionID, Epoch: cap.Epoch, IntentID: intentID,
+		WorkerSlot: cap.Slot, Generation: generation, OperationID: operationID,
+		NodeID: nodeID, Reason: reason,
 	})
 }

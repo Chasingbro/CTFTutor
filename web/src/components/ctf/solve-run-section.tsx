@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { IntelSummaryCard } from "@/components/ctf/intel-graph-workbench";
 import {
   type DispatchConnection,
   type DispatchProfile,
@@ -36,9 +37,10 @@ export interface SolveRunSectionProps {
   taskID: number | string;
   taskStatus: string;
   canManage: boolean;
+  onJumpToIntelNode?: (nodeId?: string) => void;
 }
 
-export function SolveRunSection({ taskID, taskStatus, canManage }: SolveRunSectionProps) {
+export function SolveRunSection({ taskID, taskStatus, canManage, onJumpToIntelNode }: SolveRunSectionProps) {
   const [connections, setConnections] = React.useState<DispatchConnection[]>([]);
   const [profiles, setProfiles] = React.useState<DispatchProfile[]>([]);
   const [runs, setRuns] = React.useState<SolveRunRow[]>([]);
@@ -68,6 +70,7 @@ export function SolveRunSection({ taskID, taskStatus, canManage }: SolveRunSecti
 
   return (
     <div className="flex flex-col gap-4">
+      {onJumpToIntelNode ? <IntelSummaryCard taskId={taskID} onJumpToIntelNode={onJumpToIntelNode} /> : null}
       <Card>
         <CardHeader>
           <CardTitle>统一派题</CardTitle>

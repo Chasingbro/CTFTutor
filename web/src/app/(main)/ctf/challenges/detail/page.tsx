@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 
+import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
 import { KnowledgeGraph } from "@/components/ctf/kb-graph";
 import { KnowledgeSteps } from "@/components/ctf/kb-steps";
 import { TaskExecutionPanel } from "@/components/ctf/task-execution-panel";
@@ -66,19 +67,21 @@ export default function CtfChallengeDetailPage() {
 
 // 静态导出（output: export）不支持动态路由，与 findings 详情页一致改用 ?id=。
 // key 让同一路由换 id 时整体重挂载：授权勾选、checkpoint 选择等一次性状态不会串题。
-const TAB_VALUES = new Set(["overview", "execution", "demo", "graph", "files", "settings"]);
+const TAB_VALUES = new Set(["overview", "execution", "intel", "demo", "graph", "files", "settings"]);
 
 function CtfChallengeDetailRoute() {
   const searchParams = useSearchParams();
   const taskId = searchParams.get("id") ?? "";
   const tab = searchParams.get("tab") ?? "";
   const runParam = searchParams.get("session") ?? "";
+  const nodeParam = searchParams.get("node") ?? "";
   return (
     <CtfChallengeDetailContent
       key={taskId}
       taskId={taskId}
       initialTab={TAB_VALUES.has(tab) ? tab : "overview"}
       initialSessionId={runParam}
+      initialIntelNodeId={nodeParam || null}
     />
   );
 }
@@ -87,10 +90,12 @@ function CtfChallengeDetailContent({
   taskId,
   initialTab,
   initialSessionId,
+  initialIntelNodeId,
 }: {
   taskId: string;
   initialTab: string;
   initialSessionId: string;
+  initialIntelNodeId: string | null;
 }) {
   const [agg, setAgg] = React.useState<CtfChallengeAggregate | null>(null);
   const [files, setFiles] = React.useState<CtfChallengeFile[]>([]);
@@ -107,6 +112,7 @@ function CtfChallengeDetailContent({
   const [flagInput, setFlagInput] = React.useState("");
   const [confirmL4, setConfirmL4] = React.useState(false);
   const [tab, setTab] = React.useState(initialTab);
+  const [intelNodeId, setIntelNodeId] = React.useState<string | null>(initialIntelNodeId);
   const [packs, setPacks] = React.useState<CtfKBPack[]>([]);
   const [packId, setPackId] = React.useState("");
   const [packDetail, setPackDetail] = React.useState<CtfKBPackDetail | null>(null);
@@ -403,6 +409,7 @@ function CtfChallengeDetailContent({
         <TabsList>
           <TabsTrigger value="overview">概览</TabsTrigger>
           <TabsTrigger value="execution">执行</TabsTrigger>
+          {agg.mode === "solve" ? <TabsTrigger value="intel">情报链</TabsTrigger> : null}
           <TabsTrigger value="demo">解题演示</TabsTrigger>
           <TabsTrigger value="graph">知识图</TabsTrigger>
           <TabsTrigger value="files">
@@ -674,11 +681,52 @@ function CtfChallengeDetailContent({
           {/* 只在选中该 tab 时挂载：面板内的回合轮询不应在其他 tab 后台跑。 */}
           {tab === "execution" ? (
             <>
-              <SolveRunSection taskID={taskId} taskStatus={task.status} canManage={agg.can_manage && ctfMode} />
+              <SolveRunSection
+                taskID={taskId}
+                taskStatus={task.status}
+                canManage={agg.can_manage && ctfMode}
+                onJumpToIntelNode={
+                  agg.mode === "solve"
+                    ? (nodeId) => {
+                        setIntelNodeId(nodeId ?? null);
+                        setTab("intel");
+                        if (typeof window !== "undefined") {
+                          const u = new URL(window.location.href);
+                          u.searchParams.set("tab", "intel");
+                          if (nodeId) u.searchParams.set("node", nodeId);
+                          else u.searchParams.delete("node");
+                          window.history.replaceState(null, "", u.toString());
+                        }
+                      }
+                    : undefined
+                }
+              />
               <TaskExecutionPanel taskId={taskId} initialSessionId={initialSessionId} />
             </>
           ) : null}
         </TabsContent>
+
+        {agg.mode === "solve" ? (
+          <TabsContent value="intel" className="flex flex-col gap-4">
+            {tab === "intel" ? (
+              <IntelGraphWorkbench
+                taskId={taskId}
+                focusNodeId={intelNodeId}
+                onSelectNodeChange={(nid) => {
+                  setIntelNodeId(nid);
+                  if (typeof window !== "undefined") {
+                    const u = new URL(window.location.href);
+                    u.searchParams.set("tab", "intel");
+                    if (nid) u.searchParams.set("node", nid);
+                    else u.searchParams.delete("node");
+                    window.history.replaceState(null, "", u.toString());
+                  }
+                }}
+                onJumpToExecution={() => setTab("execution")}
+              />
+            ) : null}
+          </TabsContent>
+        ) : null}
 
         <TabsContent value="demo" className="flex flex-col gap-4">
           <PackToolbar

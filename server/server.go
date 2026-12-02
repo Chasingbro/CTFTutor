@@ -912,6 +912,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/messages", s.sendWorkerMessage)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/rerun", s.rerunIntent)    // 重跑单条 blocked/exhausted/stopped 意图
 	mux.HandleFunc("POST /api/tasks/{id}/intents/rerun-blocked", s.rerunBlocked) // 批量重跑本任务全部 blocked 意图
+	mux.HandleFunc("GET /api/tasks/{id}/intel/graph", s.getIntelGraph)
+	mux.HandleFunc("POST /api/tasks/{id}/intel/guidance", s.addIntelGuidance)
+	mux.HandleFunc("POST /api/tasks/{id}/intel/facts", s.addIntelHumanFact)
+	mux.HandleFunc("PATCH /api/tasks/{id}/intel/nodes/{node_id}", s.patchIntelNode)
+	mux.HandleFunc("GET /api/tasks/{id}/intel/kb-matches", s.getIntelKBMatches)
 	mux.HandleFunc("POST /api/active", s.setActive)
 
 	mux.HandleFunc("GET /api/llm", s.getLLM)
