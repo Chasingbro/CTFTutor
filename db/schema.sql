@@ -2762,3 +2762,7 @@ CREATE TABLE IF NOT EXISTS skill_proposals (
 );
 CREATE INDEX IF NOT EXISTS idx_skill_proposals_owner ON skill_proposals(owner_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_skill_proposals_batch ON skill_proposals(batch_id);
+
+-- P1-4：建批即冻结协作 worker 上限；strategy/role_snapshot/budget 见上方 U1 段。
+ALTER TABLE evaluation_batches
+    ADD COLUMN IF NOT EXISTS worker_limit INT NOT NULL DEFAULT 0;

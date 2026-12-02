@@ -12,8 +12,152 @@ import (
 	"time"
 
 	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/executor"
 	"github.com/Chasingbro/ctftutor/probe"
 )
+
+// seedEvaluationIsolatedConn 落一条归属 owner 的隔离（container）连接与执行设备，
+// 供 planner_worker 建批的闸门检查；不启动执行器。
+func seedEvaluationIsolatedConn(t *testing.T, s *Server) int64 {
+	t.Helper()
+	var connectorID int64
+	if err := s.m.pg.QueryRow(`INSERT INTO agent_connectors(owner_id,label,status)
+		VALUES (1,$1,'active') RETURNING id`, "eval-connector-"+serverUniqueSuffix()).Scan(&connectorID); err != nil {
+		t.Fatalf("建执行设备失败: %v", err)
+	}
+	var connID int64
+	if err := s.m.pg.QueryRow(`INSERT INTO agent_connections(label,adapter_kind,base_url,command,status,
+			execution_location,connector_id,config_source,owner_id,authorization_status)
+		VALUES ($1,'claude-cli','','claude -p','unverified','container',$2,'client',1,'authorized') RETURNING id`,
+		"eval-iso-"+serverUniqueSuffix(), connectorID).Scan(&connID); err != nil {
+		t.Fatalf("建隔离连接失败: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID)
+		_, _ = s.m.pg.Exec(`DELETE FROM agent_connectors WHERE id=$1`, connectorID)
+	})
+	return connID
+}
+
+// 建批冻结协作参数（P1-4）：strategy 缺省回退 direct_cli；planner_worker 必须显式
+// 声明角色/worker 上限/预算，并复用 solveRunDispatch 的隔离连接闸门。
+func TestCreateEvaluationPlanner(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	enableConnectorHub(t, s)
+	templateID := seedEvaluationTemplate(t, s, "flag{create-planner}")
+	hostConnID := seedEvaluationConnection(t, s, "echo hi")
+	plannerID := seedSolveProfile(t, s, "openai", "planner-model", "sk-test-planner-secret")
+	workerID := seedSolveProfile(t, s, "anthropic", "worker-model", "sk-test-worker-secret")
+
+	baseBody := func() map[string]any {
+		return map[string]any{
+			"title": "create", "task_ids": []int64{templateID},
+			"max_concurrency": 1, "max_attempts": 1,
+			"attempt_timeout_seconds": 120, "batch_seconds": 600,
+		}
+	}
+	plannerBody := func(connID int64) map[string]any {
+		b := baseBody()
+		b["connection_id"] = connID
+		b["strategy"] = "planner_worker"
+		b["planner_profile_id"] = plannerID
+		b["worker_profile_id"] = workerID
+		b["worker_limit"] = 2
+		b["budget"] = map[string]any{"max_requests": 5, "max_tokens": 100000, "max_output_tokens": 512}
+		return b
+	}
+
+	t.Run("direct_cli 行为不变", func(t *testing.T) {
+		b := baseBody()
+		b["connection_id"] = hostConnID
+		code, out := do("POST", "/api/ctf/evaluations", b)
+		if code != 200 {
+			t.Fatalf("direct_cli 建批: %d %v", code, out)
+		}
+		batch := mustReloadBatch(t, s, reqBatchID(t, out))
+		if batch.Strategy != "direct_cli" || batch.WorkerLimit != 0 || batch.RuntimeKind != "claude" {
+			t.Fatalf("direct_cli 批次参数错误: %+v", batch)
+		}
+	})
+
+	t.Run("planner_worker 冻结角色与预算", func(t *testing.T) {
+		enableContainerProfile(s)
+		connID := seedEvaluationIsolatedConn(t, s)
+		code, out := do("POST", "/api/ctf/evaluations", plannerBody(connID))
+		if code != 200 {
+			t.Fatalf("planner_worker 建批: %d %v", code, out)
+		}
+		batch := mustReloadBatch(t, s, reqBatchID(t, out))
+		if batch.Strategy != "planner_worker" || batch.WorkerLimit != 2 ||
+			batch.RuntimeKind != executor.KindBuiltinWorker {
+			t.Fatalf("planner_worker 批次参数错误: %+v", batch)
+		}
+		var roles map[string]db.RoleProfileSnapshot
+		if err := json.Unmarshal(batch.RoleSnapshot, &roles); err != nil {
+			t.Fatalf("角色快照不可解析: %v (%s)", err, batch.RoleSnapshot)
+		}
+		if roles["planner"].ProfileID != plannerID || roles["planner"].Model != "planner-model" ||
+			roles["worker"].ProfileID != workerID || roles["worker"].Model != "worker-model" {
+			t.Fatalf("角色快照错误: %s", batch.RoleSnapshot)
+		}
+		if strings.Contains(string(batch.RoleSnapshot), "sk-test") {
+			t.Fatalf("角色快照不得带凭据: %s", batch.RoleSnapshot)
+		}
+		var budget db.RunBudget
+		if err := json.Unmarshal(batch.Budget, &budget); err != nil {
+			t.Fatalf("预算不可解析: %v (%s)", err, batch.Budget)
+		}
+		if budget.MaxRequests != 5 || budget.MaxOutputTokens != 512 {
+			t.Fatalf("预算未冻结: %+v", budget)
+		}
+	})
+
+	t.Run("planner_worker 负向", func(t *testing.T) {
+		enableContainerProfile(s)
+		connID := seedEvaluationIsolatedConn(t, s)
+		cases := []struct {
+			name   string
+			mutate func(map[string]any)
+			status int
+			code   string
+		}{
+			{"strategy 非法", func(b map[string]any) { b["strategy"] = "bogus" }, 400, "strategy_invalid"},
+			{"缺 profile", func(b map[string]any) { b["planner_profile_id"] = 0 }, 400, "profile_missing"},
+			{"profile 不存在", func(b map[string]any) { b["worker_profile_id"] = 999999 }, 400, "profile_unavailable"},
+			{"worker_limit 为 0", func(b map[string]any) { b["worker_limit"] = 0 }, 400, "worker_limit_invalid"},
+			{"worker_limit 超限", func(b map[string]any) { b["worker_limit"] = maxCollaborativeWorkerLimit + 1 }, 400, "worker_limit_invalid"},
+			{"budget 全 0", func(b map[string]any) { b["budget"] = map[string]any{} }, 400, "budget_missing"},
+			{"budget 为负", func(b map[string]any) { b["budget"] = map[string]any{"max_requests": -1} }, 400, "budget_invalid"},
+			{"非隔离连接", func(b map[string]any) { b["connection_id"] = hostConnID }, 400, "connection_not_isolated"},
+		}
+		for _, c := range cases {
+			body := plannerBody(connID)
+			c.mutate(body)
+			code, out := do("POST", "/api/ctf/evaluations", body)
+			if code != c.status || out["code"] != c.code {
+				t.Fatalf("%s: want %d/%s, got %d %v", c.name, c.status, c.code, code, out)
+			}
+		}
+
+		// 隔离后端未登记：与派题一致 fail-closed 503，不建批次。
+		prev := s.isolatedProfiles
+		s.isolatedProfiles = nil
+		defer func() { s.isolatedProfiles = prev }()
+		code, out := do("POST", "/api/ctf/evaluations", plannerBody(connID))
+		if code != 503 || out["code"] != "isolated_backend_unavailable" {
+			t.Fatalf("未登记后端应 503/isolated_backend_unavailable, got %d %v", code, out)
+		}
+	})
+}
+
+func reqBatchID(t *testing.T, out map[string]any) int64 {
+	t.Helper()
+	id, ok := out["batch_id"].(float64)
+	if !ok || id <= 0 {
+		t.Fatalf("响应缺少 batch_id: %v", out)
+	}
+	return int64(id)
+}
 
 // seedEvaluationTemplate 建一道可入批的本地题：solve + 自动验证 + flag checkpoint。
 func seedEvaluationTemplate(t *testing.T, s *Server, flag string) int64 {

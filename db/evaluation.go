@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -37,6 +38,9 @@ type EvaluationBatch struct {
 	EndedAt               *time.Time `json:"ended_at"`
 	CreatedAt             time.Time  `json:"created_at"`
 	Strategy              string     `json:"strategy"`
+	WorkerLimit           int        `json:"worker_limit"`
+	RoleSnapshot          []byte     `json:"-"`
+	Budget                []byte     `json:"-"`
 }
 
 type EvaluationItem struct {
@@ -98,6 +102,10 @@ type CreateEvaluationBatchReq struct {
 	AttemptTimeoutSeconds int
 	BatchSeconds          int
 	RequestID             string
+	Strategy              string
+	WorkerLimit           int
+	RoleSnapshot          json.RawMessage
+	Budget                json.RawMessage
 	Items                 []EvaluationItemSnapshot
 }
 
@@ -120,12 +128,27 @@ func (d *DB) CreateEvaluationBatch(req CreateEvaluationBatchReq) (int64, error) 
 		}
 	}
 	var batchID int64
+	strategy := strings.TrimSpace(req.Strategy)
+	if strategy == "" {
+		strategy = "direct_cli"
+	}
+	roleSnapshot := req.RoleSnapshot
+	if len(roleSnapshot) == 0 {
+		roleSnapshot = json.RawMessage(`{}`)
+	}
+	budget := req.Budget
+	if len(budget) == 0 {
+		budget = json.RawMessage(`{}`)
+	}
 	err = tx.QueryRow(`INSERT INTO evaluation_batches(owner_id,title,status,connection_id,runtime_kind,
-			max_concurrency,max_attempts,attempt_timeout_seconds,batch_deadline_at,request_id)
+			max_concurrency,max_attempts,attempt_timeout_seconds,batch_deadline_at,request_id,
+			strategy,worker_limit,role_snapshot,budget)
 		VALUES ($1,$2,'pending',$3,$4,$5,$6,$7,
-			CASE WHEN $8 > 0 THEN now()+make_interval(secs => $8) ELSE NULL END,$9) RETURNING id`,
+			CASE WHEN $8 > 0 THEN now()+make_interval(secs => $8) ELSE NULL END,$9,
+			$10,$11,$12,$13) RETURNING id`,
 		req.OwnerID, req.Title, req.ConnectionID, req.RuntimeKind, req.MaxConcurrency, req.MaxAttempts,
-		req.AttemptTimeoutSeconds, req.BatchSeconds, req.RequestID).Scan(&batchID)
+		req.AttemptTimeoutSeconds, req.BatchSeconds, req.RequestID,
+		strategy, req.WorkerLimit, roleSnapshot, budget).Scan(&batchID)
 	if err != nil {
 		return 0, err
 	}
@@ -296,10 +319,12 @@ func (d *DB) EvaluationBatchByID(id int64) (EvaluationBatch, error) {
 	var b EvaluationBatch
 	err := d.QueryRow(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
 		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
-		started_at,ended_at,created_at,strategy FROM evaluation_batches WHERE id=$1`, id).
+		started_at,ended_at,created_at,strategy,worker_limit,role_snapshot,budget
+		FROM evaluation_batches WHERE id=$1`, id).
 		Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind, &b.MaxConcurrency,
 			&b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt, &b.SchedulerOwner, &b.LeaseExpiresAt,
-			&b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt, &b.Strategy)
+			&b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt, &b.Strategy, &b.WorkerLimit,
+			&b.RoleSnapshot, &b.Budget)
 	return b, err
 }
 
@@ -310,7 +335,7 @@ func (d *DB) ListEvaluationBatches(ownerIDs []int64) ([]EvaluationBatch, error) 
 	}
 	rows, err := d.Query(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
 		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
-		started_at,ended_at,created_at,strategy FROM evaluation_batches
+		started_at,ended_at,created_at,strategy,worker_limit,role_snapshot,budget FROM evaluation_batches
 		WHERE owner_id = ANY($1) ORDER BY id DESC LIMIT 100`, ownerIDs)
 	if err != nil {
 		return nil, err
@@ -322,7 +347,7 @@ func (d *DB) ListEvaluationBatches(ownerIDs []int64) ([]EvaluationBatch, error) 
 		if err := rows.Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind,
 			&b.MaxConcurrency, &b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt,
 			&b.SchedulerOwner, &b.LeaseExpiresAt, &b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt,
-			&b.Strategy); err != nil {
+			&b.Strategy, &b.WorkerLimit, &b.RoleSnapshot, &b.Budget); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -453,7 +478,7 @@ func (d *DB) RunningAttemptsForBatch(batchID int64) ([]EvaluationAttempt, error)
 func (d *DB) ListOwnedRunningBatches(owner string) ([]EvaluationBatch, error) {
 	rows, err := d.Query(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
 		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
-		started_at,ended_at,created_at FROM evaluation_batches
+		started_at,ended_at,created_at,strategy,worker_limit,role_snapshot,budget FROM evaluation_batches
 		WHERE status='running' AND scheduler_owner=$1 ORDER BY id`, owner)
 	if err != nil {
 		return nil, err
@@ -464,7 +489,8 @@ func (d *DB) ListOwnedRunningBatches(owner string) ([]EvaluationBatch, error) {
 		var b EvaluationBatch
 		if err := rows.Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind,
 			&b.MaxConcurrency, &b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt,
-			&b.SchedulerOwner, &b.LeaseExpiresAt, &b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt); err != nil {
+			&b.SchedulerOwner, &b.LeaseExpiresAt, &b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt,
+			&b.Strategy, &b.WorkerLimit, &b.RoleSnapshot, &b.Budget); err != nil {
 			return nil, err
 		}
 		out = append(out, b)

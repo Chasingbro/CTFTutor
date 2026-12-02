@@ -44,14 +44,19 @@ func evalBarrierHook(stage string, batchID, attemptID int64) {
 }
 
 type evaluationCreateReq struct {
-	Title                 string  `json:"title"`
-	ConnectionID          int64   `json:"connection_id"`
-	TaskIDs               []int64 `json:"task_ids"`
-	MaxConcurrency        int     `json:"max_concurrency"`
-	MaxAttempts           int     `json:"max_attempts"`
-	AttemptTimeoutSeconds int     `json:"attempt_timeout_seconds"`
-	BatchSeconds          int     `json:"batch_seconds"`
-	RequestID             string  `json:"request_id"`
+	Title                 string       `json:"title"`
+	ConnectionID          int64        `json:"connection_id"`
+	TaskIDs               []int64      `json:"task_ids"`
+	MaxConcurrency        int          `json:"max_concurrency"`
+	MaxAttempts           int          `json:"max_attempts"`
+	AttemptTimeoutSeconds int          `json:"attempt_timeout_seconds"`
+	BatchSeconds          int          `json:"batch_seconds"`
+	RequestID             string       `json:"request_id"`
+	Strategy              string       `json:"strategy"`
+	PlannerProfileID      int64        `json:"planner_profile_id"`
+	WorkerProfileID       int64        `json:"worker_profile_id"`
+	WorkerLimit           int          `json:"worker_limit"`
+	Budget                db.RunBudget `json:"budget"`
 }
 
 // buildEvaluationSnapshot 把模板题冻结成不可变题项；不合格模板返回原因。
@@ -149,20 +154,125 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "batch_seconds 必须是 1–604800")
 		return
 	}
+	strategy := strings.TrimSpace(req.Strategy)
+	if strategy == "" {
+		strategy = executor.StrategyDirectCLI
+	}
+	if !executor.ValidStrategy(strategy) {
+		writeJSON(w, 400, map[string]any{
+			"error": "策略必须是 planner_worker 或 direct_cli", "code": "strategy_invalid",
+		})
+		return
+	}
+	var (
+		runtimeKind  string
+		workerLimit  int
+		roleSnapshot []byte
+		budgetJSON   []byte
+		planner      db.RoleProfileSnapshot
+		worker       db.RoleProfileSnapshot
+	)
+	if strategy == executor.StrategyPlannerWorker {
+		// 协作前置与 solveRunDispatch 同源：显式角色、worker 上限与预算缺一不可，
+		// 拒绝路径在建批次前返回，不留半冻结的批次行。
+		if req.WorkerLimit <= 0 || req.WorkerLimit > maxCollaborativeWorkerLimit {
+			writeJSON(w, 400, map[string]any{
+				"error": fmt.Sprintf("worker 数必须在 1..%d 之间", maxCollaborativeWorkerLimit),
+				"code":  "worker_limit_invalid",
+			})
+			return
+		}
+		if req.Budget.MaxRequests < 0 || req.Budget.MaxTokens < 0 || req.Budget.MaxOutputTokens < 0 {
+			writeJSON(w, 400, map[string]any{"error": "预算不能为负", "code": "budget_invalid"})
+			return
+		}
+		if req.Budget.MaxRequests <= 0 && req.Budget.MaxTokens <= 0 {
+			writeJSON(w, 400, map[string]any{
+				"error": "协作评测必须声明调用次数或 token 上限", "code": "budget_missing",
+			})
+			return
+		}
+		if req.PlannerProfileID <= 0 || req.WorkerProfileID <= 0 {
+			writeJSON(w, 400, map[string]any{
+				"error": "planner 与 worker 都必须显式选择模型 profile", "code": "profile_missing",
+			})
+			return
+		}
+		p, err := s.solveRoleSnapshot(req.PlannerProfileID)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": "planner profile 不可用", "code": "profile_unavailable"})
+			return
+		}
+		planner = p
+		wk, err := s.solveRoleSnapshot(req.WorkerProfileID)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": "worker profile 不可用", "code": "profile_unavailable"})
+			return
+		}
+		worker = wk
+		roleSnapshot, err = json.Marshal(map[string]db.RoleProfileSnapshot{"planner": planner, "worker": worker})
+		if err != nil {
+			writeErr(w, 500, "角色快照无法序列化")
+			return
+		}
+		budgetJSON, err = json.Marshal(req.Budget)
+		if err != nil {
+			writeErr(w, 400, "预算声明无法序列化")
+			return
+		}
+		workerLimit = req.WorkerLimit
+		runtimeKind = executor.KindBuiltinWorker
+	}
 	conn, err := s.m.pg.AgentConnectionByID(req.ConnectionID)
 	if err != nil || conn.Status == "disabled" {
 		writeErr(w, 400, "连接不可用")
 		return
 	}
-	// 固定评测拒绝 Windows 本机连接：无人值守批次不覆盖宿主执行风险（R14）。
-	if windowsConnectorConn(conn) {
-		writeErr(w, 400, "固定评测不支持 Windows 本机连接，请改用人工派题")
-		return
-	}
-	runtime := cli.RuntimeKindFor(conn.AdapterKind)
-	if !cli.EvaluableRuntime(runtime) {
-		writeErr(w, 400, "无人值守只接受已适配协议的客户端（claude-cli / pi-cli）")
-		return
+	v, _ := viewerFrom(r)
+	if strategy == executor.StrategyPlannerWorker {
+		// 隔离连接闸门与 solveRunDispatch 一致：越权/未授权/执行器失联/后端未登记
+		// 都在建批前拒绝，不让批次带着不可兑现的协作声明落库。
+		if !db.IsIsolatedExecutionLocation(conn.ExecutionLocation) {
+			writeJSON(w, 400, map[string]any{
+				"error": "协作评测要求隔离执行连接（container / linux_vm）", "code": "connection_not_isolated",
+			})
+			return
+		}
+		if status, code, msg := IsolatedDispatchGate(conn, v.ID); status != 0 {
+			writeJSON(w, status, map[string]any{"error": msg, "code": code})
+			return
+		}
+		if conn.ConnectorID == nil {
+			writeJSON(w, 409, map[string]any{
+				"error": "隔离执行连接未绑定执行器", "code": "connector_unbound",
+			})
+			return
+		}
+		dev, err := s.m.pg.AgentConnectorByID(*conn.ConnectorID)
+		if err != nil || dev == nil || dev.Status != "active" {
+			writeJSON(w, 400, map[string]any{
+				"error": "执行器已撤销或不存在，请重新配对", "code": "connector_revoked",
+			})
+			return
+		}
+		if _, ready := s.isolatedProfile(conn.ExecutionLocation); !ready {
+			writeJSON(w, 503, map[string]any{
+				"error": "该隔离后端未登记或未就绪，不能派发", "code": "isolated_backend_unavailable",
+				"execution_location": conn.ExecutionLocation,
+			})
+			return
+		}
+	} else {
+		// 固定评测拒绝 Windows 本机连接：无人值守批次不覆盖宿主执行风险（R14）。
+		if windowsConnectorConn(conn) {
+			writeErr(w, 400, "固定评测不支持 Windows 本机连接，请改用人工派题")
+			return
+		}
+		runtimeKind = cli.RuntimeKindFor(conn.AdapterKind)
+		if !cli.EvaluableRuntime(runtimeKind) {
+			writeErr(w, 400, "无人值守只接受已适配协议的客户端（claude-cli / pi-cli）")
+			return
+		}
 	}
 	snaps := make([]db.EvaluationItemSnapshot, 0, len(req.TaskIDs))
 	for _, id := range req.TaskIDs {
@@ -177,12 +287,12 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		}
 		snaps = append(snaps, snap)
 	}
-	v, _ := viewerFrom(r)
 	batchID, err := s.m.pg.CreateEvaluationBatch(db.CreateEvaluationBatchReq{
-		OwnerID: v.ID, Title: strings.TrimSpace(req.Title), ConnectionID: conn.ID, RuntimeKind: runtime,
+		OwnerID: v.ID, Title: strings.TrimSpace(req.Title), ConnectionID: conn.ID, RuntimeKind: runtimeKind,
 		MaxConcurrency: req.MaxConcurrency, MaxAttempts: req.MaxAttempts,
 		AttemptTimeoutSeconds: req.AttemptTimeoutSeconds, BatchSeconds: req.BatchSeconds,
-		RequestID: strings.TrimSpace(req.RequestID), Items: snaps,
+		RequestID: strings.TrimSpace(req.RequestID), Strategy: strategy, WorkerLimit: workerLimit,
+		RoleSnapshot: json.RawMessage(roleSnapshot), Budget: json.RawMessage(budgetJSON), Items: snaps,
 	})
 	if err != nil {
 		writeErr(w, 500, "创建批次失败: "+err.Error())

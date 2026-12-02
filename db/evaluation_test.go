@@ -1,6 +1,8 @@
 package db
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -222,6 +224,117 @@ func TestOldEpochTerminalWriteRejected(t *testing.T) {
 	}
 	if won, err := d.CloseAgentRun(sessID, "inst-a", 2, "done", "second_write"); err != nil || won {
 		t.Fatalf("终态只写一次: won=%v err=%v", won, err)
+	}
+}
+
+// 建批即冻结策略与协作参数：planner_worker 的 worker 上限/角色快照/预算随批次落库，
+// 详情、列表与本实例在途列表三处读取口径一致；direct_cli 走库默认值。
+func TestCreateEvaluationBatchStrategy(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+	owner, err := d.CreateUser(User{Username: "eval-strategy-" + uniqueSuffix(), DisplayName: "eval", Role: RoleOwner})
+	if err != nil {
+		t.Fatalf("建 owner 失败: %v", err)
+	}
+	defer func() { _, _ = d.Exec(`DELETE FROM users WHERE id=$1`, owner.ID) }()
+	connID := seedLeaseConnection(t, d)
+	defer func() { _, _ = d.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) }()
+
+	roleSnapshot := json.RawMessage(`{"planner":{"profile_id":11},"worker":{"profile_id":12}}`)
+	budget := json.RawMessage(`{"max_requests":5,"max_tokens":100000,"max_output_tokens":512}`)
+	batchID, err := d.CreateEvaluationBatch(CreateEvaluationBatchReq{
+		OwnerID: owner.ID, Title: "planner", ConnectionID: connID, RuntimeKind: "builtin_worker",
+		MaxConcurrency: 1, MaxAttempts: 1, AttemptTimeoutSeconds: 120, BatchSeconds: 600,
+		Strategy: "planner_worker", WorkerLimit: 2, RoleSnapshot: roleSnapshot, Budget: budget,
+	})
+	if err != nil {
+		t.Fatalf("建 planner_worker 批次失败: %v", err)
+	}
+	defer dropEvalBatch(t, d, batchID)
+	ownerIDs := []int64{owner.ID}
+
+	got, err := d.EvaluationBatchByID(batchID)
+	if err != nil {
+		t.Fatalf("读批次失败: %v", err)
+	}
+	assertPlannerBatchFrozen(t, "EvaluationBatchByID", got)
+
+	list, err := d.ListEvaluationBatches(ownerIDs)
+	if err != nil {
+		t.Fatalf("列批次失败: %v", err)
+	}
+	var listed *EvaluationBatch
+	for i := range list {
+		if list[i].ID == batchID {
+			listed = &list[i]
+		}
+	}
+	if listed == nil {
+		t.Fatalf("ListEvaluationBatches 未返回批次 %d", batchID)
+	}
+	assertPlannerBatchFrozen(t, "ListEvaluationBatches", *listed)
+
+	if ok, err := d.ClaimEvaluationBatch(batchID, "inst-strategy", DefaultEvaluationLeaseTTL); err != nil || !ok {
+		t.Fatalf("claim 批次失败: ok=%v err=%v", ok, err)
+	}
+	owned, err := d.ListOwnedRunningBatches("inst-strategy")
+	if err != nil {
+		t.Fatalf("读在途批次失败: %v", err)
+	}
+	var running *EvaluationBatch
+	for i := range owned {
+		if owned[i].ID == batchID {
+			running = &owned[i]
+		}
+	}
+	if running == nil {
+		t.Fatalf("ListOwnedRunningBatches 未返回批次 %d", batchID)
+	}
+	assertPlannerBatchFrozen(t, "ListOwnedRunningBatches", *running)
+	if running.Status != "running" {
+		t.Fatalf("在途批次状态 = %q", running.Status)
+	}
+
+	defID, err := d.CreateEvaluationBatch(CreateEvaluationBatchReq{
+		OwnerID: owner.ID, Title: "default", ConnectionID: connID, RuntimeKind: "claude",
+		MaxConcurrency: 1, MaxAttempts: 1, AttemptTimeoutSeconds: 120, BatchSeconds: 600,
+	})
+	if err != nil {
+		t.Fatalf("建 direct_cli 批次失败: %v", err)
+	}
+	defer dropEvalBatch(t, d, defID)
+	def, err := d.EvaluationBatchByID(defID)
+	if err != nil {
+		t.Fatalf("读默认批次失败: %v", err)
+	}
+	if def.Strategy != "direct_cli" || def.WorkerLimit != 0 {
+		t.Fatalf("direct_cli 默认值错误: strategy=%q worker_limit=%d", def.Strategy, def.WorkerLimit)
+	}
+	if string(bytes.TrimSpace(def.RoleSnapshot)) != "{}" || string(bytes.TrimSpace(def.Budget)) != "{}" {
+		t.Fatalf("direct_cli 快照/预算应为空对象: role=%s budget=%s", def.RoleSnapshot, def.Budget)
+	}
+}
+
+func assertPlannerBatchFrozen(t *testing.T, source string, b EvaluationBatch) {
+	t.Helper()
+	if b.Strategy != "planner_worker" || b.WorkerLimit != 2 || b.RuntimeKind != "builtin_worker" {
+		t.Fatalf("%s: 策略/上限/运行类型错误: %+v", source, b)
+	}
+	var roles map[string]struct {
+		ProfileID int64 `json:"profile_id"`
+	}
+	if err := json.Unmarshal(b.RoleSnapshot, &roles); err != nil {
+		t.Fatalf("%s: 角色快照不可解析: %v (%s)", source, err, b.RoleSnapshot)
+	}
+	if roles["planner"].ProfileID != 11 || roles["worker"].ProfileID != 12 {
+		t.Fatalf("%s: 角色快照错误: %s", source, b.RoleSnapshot)
+	}
+	var budget RunBudget
+	if err := json.Unmarshal(b.Budget, &budget); err != nil {
+		t.Fatalf("%s: 预算不可解析: %v (%s)", source, err, b.Budget)
+	}
+	if budget.MaxRequests != 5 || budget.MaxTokens != 100000 || budget.MaxOutputTokens != 512 {
+		t.Fatalf("%s: 预算错误: %+v", source, budget)
 	}
 }
 
