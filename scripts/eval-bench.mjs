@@ -22,6 +22,8 @@ const MAX_ATTEMPTS = 1;
 // auto-retro 回滚时落库的原因：区分「宿主应用失败」与「验证环节失败」。
 const APPLY_FAILED_REASON = 'host_apply_failed';
 const VERIFY_SETUP_FAILED_REASON = 'verification_setup_failed';
+// keep 阶段中途失败：只有仍是 applied 的条目能回滚，已 verified 的必须留给人工。
+const VERIFIED_PARTIAL_REASON = 'verified_partial_failure';
 // 失败题集口径与 retro 门禁一致（server: evaluation_retro.buildRetroGateWorld）：
 // blocked 是环境阻塞，不算「这题解不出」，不进失败集。
 const FAILED_ITEM_STATUS = new Set(['failed', 'timeout', 'error']);
@@ -326,7 +328,8 @@ function isSkillSegment(skill) {
     && !/[\\/:]/.test(skill) && !skill.includes('\0');
 }
 
-// 宿主复核：技能目录、SKILL.md、补丁形状；任一条不过就整条不应用。
+// 宿主复核：状态、技能目录、SKILL.md、补丁形状；任一条不过就整条不应用。
+// 只接受 proposed：同一批次重跑 retro 会拿回已验证的旧提案，再追加一次就是重复写文件。
 function reviewProposals(proposals, skillRoot) {
   const accepted = [];
   const rejected = [];
@@ -336,6 +339,7 @@ function reviewProposals(proposals, skillRoot) {
     let reason = null;
     const dir = isSkillSegment(skill) ? path.join(skillRoot, skill) : null;
     if (!Number.isInteger(id) || id <= 0) reason = '提案缺少有效 id';
+    else if (p?.status !== 'proposed') reason = `提案状态为 ${p?.status ?? '未知'}，只处理 proposed`;
     else if (!skill) reason = '提案缺少技能名';
     else if (!dir) reason = `技能名必须是单段目录名: ${skill}`;
     else if (!existsSync(dir) || !statSync(dir).isDirectory()) reason = `技能目录不存在: ${skill}`;
@@ -374,6 +378,38 @@ async function rollbackApplied(opts, token, entries, { reason, verificationBatch
       error(`提案 #${entry.proposal.id} 标记 reverted 失败：${err.message}`);
     }
   }
+}
+
+// 逐条 verified 中途失败时，服务端可能已经提交了前面几条。verified 是终态：
+// 此时还原文件再 POST reverted 只会拿到 409，留下「文件已还原、DB 仍 verified」的死状态。
+// 因此先重取实时状态再分流：仍是 applied 的回滚，已 verified 的留给人工处置。
+async function reconcileVerifyFailure(opts, token, batchId, entries, verificationBatchId, { log, error }) {
+  let live = null;
+  try {
+    const list = await requestJson(`${opts.baseUrl}/api/ctf/skill-proposals?batch_id=${batchId}`, { token });
+    live = new Map();
+    for (const item of list?.items ?? []) {
+      const id = Number(item?.id);
+      if (Number.isInteger(id) && id > 0) live.set(id, String(item?.status ?? ''));
+    }
+  } catch (err) {
+    // 状态不可知时不碰文件：文件与 DB 保持一致，比「看起来回滚了」更重要。
+    error(`重取提案实时状态失败：${err.message}；无法区分 applied 与 verified，不还原任何技能文件`);
+  }
+
+  const pending = [];
+  const manual = [];
+  for (const entry of entries) {
+    const status = live ? (live.get(entry.proposal.id) ?? null) : null;
+    if (status === 'applied') pending.push(entry);
+    else manual.push({ id: entry.proposal.id, skill: entry.skill, status });
+  }
+
+  await rollbackApplied(opts, token, pending, { reason: VERIFIED_PARTIAL_REASON, verificationBatchId, log, error });
+  for (const item of manual) {
+    error(`需人工处置：提案 #${item.id}（${item.skill}）实时状态 ${item.status ?? '未知'}，技能文件保留本轮补丁未还原；请核对后人工决定 revert 或保留`);
+  }
+  return { reverted: pending.map((entry) => entry.proposal.id), manual };
 }
 
 export async function runAutoRetro(opts, {
@@ -488,12 +524,17 @@ export async function runAutoRetro(opts, {
         });
       }
     } catch (err) {
-      error(`标记 verified 失败：${err.message}；回滚全部已应用条目，退出 3`);
-      await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
-      return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId };
+      error(`标记 verified 失败：${err.message}；按服务端实时状态分流处置，退出 3`);
+      const reconciled = await reconcileVerifyFailure(opts, token, batchId, applied, verificationBatchId, { log, error });
+      return {
+        exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected],
+        verificationBatchId, keep: false, reasons: verdict.reasons,
+        reverted: reconciled.reverted, manual: reconciled.manual,
+      };
     }
     for (const entry of applied) log(`提案 #${entry.proposal.id} → verified（验证批次 ${verificationBatchId}）`);
-    log('技能补丁已保留；复核请运行 git diff -- skills/（脚本不执行 git，也不提交）');
+    const skillRootHint = opts.skillRoot.split(path.sep).join('/');
+    log(`技能补丁已保留；复核请运行 git diff -- ${skillRootHint}（脚本不执行 git，也不提交）`);
     return {
       exitCode: 0, proposals, applied: applied.map((entry) => entry.skill),
       rejected: [...serverRejected, ...review.rejected], verificationBatchId, keep: true, reasons: [],

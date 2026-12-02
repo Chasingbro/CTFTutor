@@ -836,7 +836,7 @@ test('auto-retro keep 路径：applied → verified（带 verification_batch_id�
     assert.equal(stamps.length, 1);
     assert.doesNotMatch(stamps[0], /:/);
     assert.equal(await fs.readFile(path.join(layout.backupsRoot, stamps[0], 'ctf-web', 'SKILL.md'), 'utf8'), originalBytes);
-    assert.match(logs.join('\n'), /git diff -- skills\//);
+    assert.ok(logs.join('\n').includes(`git diff -- ${layout.skillRoot.split(path.sep).join('/')}`));
     assert.notEqual(sha256File(layout.file), originalSha);
   } finally {
     await stub.close();
@@ -972,4 +972,180 @@ test('--auto-retro 在候选批次非 completed 时退出 1 且不触发 retro',
     await stub.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+// ---------- keep 阶段部分失败与回滚分支补测（P5-2 review fix） ----------
+
+const PWN_PATCH = '## 栈溢出\n- 先看 canary\n';
+
+test('auto-retro keep 阶段中途失败：已 verified 的保留文件，仍 applied 的回滚，退出 3', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  await fs.mkdir(path.join(layout.skillRoot, 'ctf-pwn'), { recursive: true });
+  await fs.writeFile(path.join(layout.skillRoot, 'ctf-pwn', 'SKILL.md'), '# CTF Pwn\n');
+  const pwnFile = path.join(layout.skillRoot, 'ctf-pwn', 'SKILL.md');
+  const webBefore = sha256File(layout.file);
+  const pwnBefore = sha256File(pwnFile);
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [proposal(501, 'ctf-web', HQ_PATCH), proposal(502, 'ctf-pwn', PWN_PATCH)], rejected: [] }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations') return [200, { batch_id: 8 }];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/8/start') return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8') return [200, verificationDetail()];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8/metrics') return [200, verificationMetrics()];
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') return [200, { ok: true }];
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/502/state') {
+      // 第二条的 verified 提交失败；服务端此时已把第一条记为 verified。
+      if (req.body?.status === 'verified') return [503, { error: '写库超时' }];
+      return [200, { ok: true }];
+    }
+    if (req.method === 'GET' && req.url === '/api/ctf/skill-proposals?batch_id=7') {
+      return [200, { items: [{ id: 501, status: 'verified' }, { id: 502, status: 'applied' }] }];
+    }
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const errors = [];
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout), {
+      token: 'tok', batchId: 7, detail: CAND_DETAIL, metrics: CAND_METRICS, holdoutTaskIds: [101],
+      pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m),
+    });
+    assert.equal(result.exitCode, 3);
+    // 502 那条 verified 被 stub 拒绝，但它仍是脚本真实发出过的请求。
+    const stateOf = (id) => stub.requests
+      .filter((r) => r.url === `/api/ctf/skill-proposals/${id}/state`).map((r) => r.body);
+    assert.deepEqual(stateOf(501), [
+      { status: 'applied' },
+      { status: 'verified', verification_batch_id: 8 },
+    ]);
+    assert.deepEqual(stateOf(502), [
+      { status: 'applied' },
+      { status: 'verified', verification_batch_id: 8 },
+      { status: 'reverted', reason: 'verified_partial_failure', verification_batch_id: 8 },
+    ]);
+    // 已 verified 的 ctf-web 保持补丁：文件与 DB 一致，才可能人工挽救。
+    assert.notEqual(sha256File(layout.file), webBefore);
+    assert.match(await fs.readFile(layout.file, 'utf8'), /上传目录先确认可执行/);
+    // 仍是 applied 的 ctf-pwn 还原到本轮开始前的字节。
+    assert.equal(sha256File(pwnFile), pwnBefore);
+    assert.deepEqual(result.manual, [{ id: 501, skill: 'ctf-web', status: 'verified' }]);
+    assert.match(errors.join('\n'), /需人工处置：提案 #501（ctf-web）/);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('auto-retro 只处理 proposed：重跑拿到 verified 提案时零追加、退出 2', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  const before = sha256File(layout.file);
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [{ ...proposal(501, 'ctf-web', HQ_PATCH), status: 'verified' }], rejected: [] }];
+    }
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const errors = [];
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout), {
+      token: 'tok', batchId: 7, detail: CAND_DETAIL, metrics: CAND_METRICS, holdoutTaskIds: [101],
+      pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m),
+    });
+    assert.equal(result.exitCode, 2);
+    assert.equal(sha256File(layout.file), before);
+    assert.equal(stateBodies(stub).length, 0);
+    assert.equal(stub.requests.filter((r) => r.url === '/api/ctf/evaluations').length, 0);
+    await assert.rejects(fs.access(layout.backupsRoot), /ENOENT/);
+    assert.match(errors.join('\n'), /提案状态为 verified/);
+  } finally {
+    await stub.close();
+  }
+});
+
+// 回滚分支补测的公共 stub：retro 通过、应用成功、验证批次 8 的响应可逐项替换（替换值为 [status, payload]）。
+function retroRoutes({
+  verifyDetail: verifyDetailReply = () => [200, verificationDetail()],
+  verifyMetrics: verifyMetricsReply = () => [200, verificationMetrics()],
+} = {}) {
+  return (req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [proposal(501, 'ctf-web', HQ_PATCH)], rejected: [] }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations') return [200, { batch_id: 8 }];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/8/start') return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8') return verifyDetailReply();
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8/metrics') return verifyMetricsReply();
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') return [200, { ok: true }];
+    return [404, { error: 'not found' }];
+  };
+}
+
+async function runRollbackCase(t, routes, { extra = [], detail = CAND_DETAIL, metrics = CAND_METRICS, holdout = [101] } = {}) {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  const before = sha256File(layout.file);
+  const stub = await startStub(routes);
+  const errors = [];
+  try {
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout, extra), {
+      token: 'tok', batchId: 7, detail, metrics, holdoutTaskIds: holdout,
+      pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m),
+    });
+    return { result, errors, stub, layout, before };
+  } finally {
+    await stub.close();
+  }
+}
+
+test('auto-retro 验证集为空时回滚已应用条目并退出 3', async (t) => {
+  const { result, stub, layout, before } = await runRollbackCase(t, retroRoutes(), {
+    detail: null,
+    metrics: metricsWith([{ item_id: 1, source_task_id: 101, status: 'passed' }]),
+    holdout: [],
+  });
+  assert.equal(result.exitCode, 3);
+  assert.equal(sha256File(layout.file), before);
+  const bodies = stateBodies(stub);
+  assert.deepEqual(bodies[0], { status: 'applied' });
+  assert.equal(bodies[1].status, 'reverted');
+  assert.match(bodies[1].reason, /verification_setup_failed/);
+  assert.equal(bodies[1].verification_batch_id, undefined);
+  assert.equal(stub.requests.filter((r) => r.url === '/api/ctf/evaluations').length, 0);
+});
+
+test('auto-retro 验证批次轮询超时回滚并退出 3', async (t) => {
+  const { result, stub, layout, before } = await runRollbackCase(t, retroRoutes({
+    verifyDetail: () => [200, verificationDetail('running')],
+  }), { extra: ['--timeout-minutes', '0.01'] });
+  assert.equal(result.exitCode, 3);
+  assert.equal(sha256File(layout.file), before);
+  const bodies = stateBodies(stub);
+  assert.equal(bodies[1].status, 'reverted');
+  assert.equal(bodies[1].verification_batch_id, 8);
+  assert.match(bodies[1].reason, /verification_setup_failed/);
+});
+
+test('auto-retro 验证批次指标获取失败回滚并退出 3', async (t) => {
+  const { result, stub, layout, before } = await runRollbackCase(t, retroRoutes({
+    verifyMetrics: () => [500, { error: 'metrics boom' }],
+  }));
+  assert.equal(result.exitCode, 3);
+  assert.equal(sha256File(layout.file), before);
+  const bodies = stateBodies(stub);
+  assert.equal(bodies[1].status, 'reverted');
+  assert.equal(bodies[1].verification_batch_id, 8);
+  assert.match(bodies[1].reason, /verification_setup_failed/);
+});
+
+test('auto-retro 验证批次非 completed 回滚并退出 3', async (t) => {
+  const { result, stub, layout, before } = await runRollbackCase(t, retroRoutes({
+    verifyDetail: () => [200, verificationDetail('canceled')],
+  }));
+  assert.equal(result.exitCode, 3);
+  assert.equal(sha256File(layout.file), before);
+  const bodies = stateBodies(stub);
+  assert.equal(bodies[1].status, 'reverted');
+  assert.equal(bodies[1].verification_batch_id, 8);
+  assert.match(bodies[1].reason, /canceled/);
 });
