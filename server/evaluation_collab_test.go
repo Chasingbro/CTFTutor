@@ -208,7 +208,8 @@ func assertPlannerAttemptFailed(t *testing.T, s *Server, batchID, connID int64, 
 }
 
 // attachPlannerAttemptForTest 走真实协作派发的前半段（准入 → 公共启动段 → 挂接），
-// 不激活 planner：取消与结算路径用这个夹具验证。
+// 不激活 planner：只用于单独验证取消后的账本收敛（执行器停止分支）。生产派发尾部
+// 由 TestEvaluationPlannerRealDispatchCancelUsesExecutorStop 直接驱动 startEvaluationAttempt 覆盖。
 func attachPlannerAttemptForTest(t *testing.T, s *Server, batchID int64) (attemptID, taskID, sessID, envID int64) {
 	t.Helper()
 	batch := mustReloadBatch(t, s, batchID)
@@ -401,5 +402,224 @@ func TestEvaluationDirectCLIPathUnchanged(t *testing.T) {
 	final, err := s.m.pg.EvaluationAttemptByID(attempts[0].ID)
 	if err != nil || final.Status != "canceled" {
 		t.Fatalf("尝试应 canceled，got %s err=%v", final.Status, err)
+	}
+}
+
+// 挂接失败（尝试仍 running，但关联任务行已不可用）必须完整回滚：环境 blocked、
+// 会话 failed、尝试 error/attach_failed，且零行挂接（task_id/session_id 未写入）。
+func TestEvaluationPlannerAttachFailureRollsBack(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	enableContainerProfile(s)
+	templateID := seedEvaluationTemplate(t, s, "flag{planner-attach}")
+	connID := seedEvaluationIsolatedConn(t, s)
+	batchID := seedPlannerEvaluationBatch(t, s, templateID, connID, plannerRoleSnapshot(t))
+	mustClaimBatch(t, s, batchID)
+
+	var deletedTask int64
+	evalAttemptBarrier = func(stage string, bid, aid int64) {
+		if stage != evalBarrierBeforeAttach {
+			return
+		}
+		_ = s.m.pg.SetEvaluationBatchStatus(bid, "canceled", "user_canceled")
+		// 尝试此时尚未挂接，只能按「最新建出的任务」定位本尝试的任务行；删掉它
+		// 让挂接 UPDATE 撞外键报错，而尝试仍是 running，等价于「挂接失败且尝试
+		// 未被先行结算」。
+		var taskID int64
+		if err := s.m.pg.QueryRow(`SELECT id FROM tasks ORDER BY id DESC LIMIT 1`).Scan(&taskID); err != nil {
+			t.Errorf("定位尝试任务失败: %v", err)
+			return
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM tasks WHERE id=$1`, taskID); err != nil {
+			t.Errorf("删除尝试任务失败: %v", err)
+			return
+		}
+		deletedTask = taskID
+	}
+	t.Cleanup(func() { evalAttemptBarrier = nil })
+
+	started, err := s.startEvaluationAttempt(mustReloadBatch(t, s, batchID))
+	if err != nil || !started {
+		t.Fatalf("挂接失败仍应走完派发结算: started=%v err=%v", started, err)
+	}
+	if deletedTask == 0 {
+		t.Fatal("屏障未触发挂接失败夹具")
+	}
+	attempts, err := s.m.pg.ListBatchAttempts(batchID)
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("attempts=%v err=%v", attempts, err)
+	}
+	final, err := s.m.pg.EvaluationAttemptByID(attempts[0].ID)
+	if err != nil || final.Status != "error" || final.Reason != "attach_failed" {
+		t.Fatalf("尝试应 error/attach_failed，got %s/%s err=%v", final.Status, final.Reason, err)
+	}
+	if final.TaskID != nil || final.SessionID != nil {
+		t.Fatalf("挂接零行不得写入任务/会话: task=%v session=%v", final.TaskID, final.SessionID)
+	}
+	var sessID int64
+	if err := s.m.pg.QueryRow(`SELECT id FROM agent_sessions WHERE connection_id=$1
+		ORDER BY id DESC LIMIT 1`, connID).Scan(&sessID); err != nil {
+		t.Fatalf("会话行: %v", err)
+	}
+	sess, err := s.m.pg.AgentSessionByID(sessID)
+	if err != nil || sess.Status != "failed" || sess.TerminalReason != "attach_failed" {
+		t.Fatalf("会话应 failed/attach_failed，got %+v err=%v", sess, err)
+	}
+	if !isExecutorRunSession(sess) {
+		t.Fatal("planner 派发必须是执行器运行")
+	}
+	var envState string
+	if err := s.m.pg.QueryRow(`SELECT state FROM execution_environments
+		WHERE session_id=$1 AND epoch=1`, sessID).Scan(&envState); err != nil {
+		t.Fatalf("环境行: %v", err)
+	}
+	if envState != "blocked" {
+		t.Fatalf("挂接失败后环境应收敛到 blocked，got %s", envState)
+	}
+	var startStatus string
+	if err := s.m.pg.QueryRow(`SELECT status FROM executor_run_starts
+		WHERE session_id=$1 AND epoch=1`, sessID).Scan(&startStatus); err != nil {
+		t.Fatalf("启动授权: %v", err)
+	}
+	if startStatus != "authorized" {
+		t.Fatalf("会话已关闭时授权应保持未领取（永不开始），got %s", startStatus)
+	}
+	if s.cliSup().Running(sessID) {
+		t.Fatal("协作派发不应出现宿主 CLI 进程")
+	}
+	items, _ := s.m.pg.ListBatchItems(batchID)
+	if items[0].Status != "error" {
+		t.Fatalf("题项终态应为 error，got %s", items[0].Status)
+	}
+	if batch := mustReloadBatch(t, s, batchID); batch.Status != "canceled" {
+		t.Fatalf("屏障取消的批次应保持 canceled，got %s", batch.Status)
+	}
+}
+
+// 准入被拒（预算为空）在建题之后、环境预留之前收敛：批次 blocked、
+// 尝试 error/admission_blocked，零会话、零环境、零启动授权。
+func TestEvaluationPlannerAdmissionBlocked(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	enableContainerProfile(s)
+	templateID := seedEvaluationTemplate(t, s, "flag{admission-blocked}")
+	connID := seedEvaluationIsolatedConn(t, s)
+	batchID := seedPlannerEvaluationBatch(t, s, templateID, connID, plannerRoleSnapshot(t))
+	mustClaimBatch(t, s, batchID)
+	// 连接、隔离后端与角色快照都合法，只清空预算：前置校验放行，准入必须拦截。
+	if _, err := s.m.pg.Exec(`UPDATE evaluation_batches SET budget='{}'::jsonb WHERE id=$1`, batchID); err != nil {
+		t.Fatal(err)
+	}
+
+	started, err := s.startEvaluationAttempt(mustReloadBatch(t, s, batchID))
+	if err != nil || started {
+		t.Fatalf("准入被拒不应派发: started=%v err=%v", started, err)
+	}
+	assertPlannerAttemptFailed(t, s, batchID, connID, "admission_blocked")
+}
+
+// 真实 startEvaluationAttempt 派发 planner 批次，在 spawn 边界取消：取消必须走
+// 执行器停止分支（授权 stopped/batch_canceled），不是 CLI 停止分支。
+func TestEvaluationPlannerRealDispatchCancelUsesExecutorStop(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	enableContainerProfile(s)
+	templateID := seedEvaluationTemplate(t, s, "flag{planner-real-cancel}")
+	connID := seedEvaluationIsolatedConn(t, s)
+	batchID := seedPlannerEvaluationBatch(t, s, templateID, connID, plannerRoleSnapshot(t))
+	mustClaimBatch(t, s, batchID)
+
+	evalAttemptBarrier = func(stage string, bid, aid int64) {
+		if stage != evalBarrierBeforeSpawn {
+			return
+		}
+		_ = s.m.pg.SetEvaluationBatchStatus(bid, "canceled", "user_canceled")
+		s.cancelRunningAttempts(bid)
+	}
+	t.Cleanup(func() { evalAttemptBarrier = nil })
+
+	started, err := s.startEvaluationAttempt(mustReloadBatch(t, s, batchID))
+	if err != nil || !started {
+		t.Fatalf("取消前应已派发: started=%v err=%v", started, err)
+	}
+	attempts, err := s.m.pg.ListBatchAttempts(batchID)
+	if err != nil || len(attempts) != 1 || attempts[0].SessionID == nil {
+		t.Fatalf("attempts=%v err=%v", attempts, err)
+	}
+	sessID := *attempts[0].SessionID
+	sess, err := s.m.pg.AgentSessionByID(sessID)
+	if err != nil || sess.Status != "canceled" {
+		t.Fatalf("会话应 canceled，got %+v err=%v", sess, err)
+	}
+	if !isExecutorRunSession(sess) {
+		t.Fatal("planner 派发必须是执行器运行，而不是 CLI 运行")
+	}
+	final, err := s.m.pg.EvaluationAttemptByID(attempts[0].ID)
+	if err != nil || final.Status != "canceled" || final.Reason != "batch_canceled" {
+		t.Fatalf("尝试应 canceled/batch_canceled（取消先行写入），got %s/%s err=%v", final.Status, final.Reason, err)
+	}
+	var startStatus, stopReason string
+	if err := s.m.pg.QueryRow(`SELECT status, COALESCE(stop_reason,'') FROM executor_run_starts
+		WHERE session_id=$1 AND epoch=1`, sessID).Scan(&startStatus, &stopReason); err != nil {
+		t.Fatalf("启动授权: %v", err)
+	}
+	if startStatus != "stopped" || stopReason != "batch_canceled" {
+		t.Fatalf("取消必须走执行器停止分支（stopped/batch_canceled），got %s/%q", startStatus, stopReason)
+	}
+	if s.cliSup().Running(sessID) {
+		t.Fatal("执行器运行不应出现宿主 CLI 进程")
+	}
+	var envState string
+	if err := s.m.pg.QueryRow(`SELECT state FROM execution_environments
+		WHERE session_id=$1 AND epoch=1`, sessID).Scan(&envState); err != nil {
+		t.Fatalf("环境行: %v", err)
+	}
+	if envState != "blocked" {
+		t.Fatalf("取消后环境应收敛到 blocked，got %s", envState)
+	}
+}
+
+// 准入之后连接被停用：派发前的第三处复核必须拒绝，尝试 error/connection_changed，
+// 环境收敛到 blocked，且不激活 planner。
+func TestEvaluationPlannerConnectionChangedBeforeActivation(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	enableContainerProfile(s)
+	templateID := seedEvaluationTemplate(t, s, "flag{connection-changed}")
+	connID := seedEvaluationIsolatedConn(t, s)
+	batchID := seedPlannerEvaluationBatch(t, s, templateID, connID, plannerRoleSnapshot(t))
+	mustClaimBatch(t, s, batchID)
+
+	evalAttemptBarrier = func(stage string, bid, aid int64) {
+		if stage != evalBarrierBeforeSpawn {
+			return
+		}
+		_, _ = s.m.pg.Exec(`UPDATE agent_connections SET status='disabled' WHERE id=$1`, connID)
+	}
+	t.Cleanup(func() { evalAttemptBarrier = nil })
+
+	started, err := s.startEvaluationAttempt(mustReloadBatch(t, s, batchID))
+	if err != nil || !started {
+		t.Fatalf("派发应走到派发前复核: started=%v err=%v", started, err)
+	}
+	attempts, err := s.m.pg.ListBatchAttempts(batchID)
+	if err != nil || len(attempts) != 1 || attempts[0].SessionID == nil {
+		t.Fatalf("attempts=%v err=%v", attempts, err)
+	}
+	final, err := s.m.pg.EvaluationAttemptByID(attempts[0].ID)
+	if err != nil || final.Status != "error" || final.Reason != "connection_changed" {
+		t.Fatalf("尝试应 error/connection_changed，got %s/%s err=%v", final.Status, final.Reason, err)
+	}
+	sessID := *final.SessionID
+	sess, err := s.m.pg.AgentSessionByID(sessID)
+	if err != nil || sess.Status != "failed" || sess.TerminalReason != "connection_changed" {
+		t.Fatalf("会话应 failed/connection_changed，got %+v err=%v", sess, err)
+	}
+	var envState string
+	if err := s.m.pg.QueryRow(`SELECT state FROM execution_environments
+		WHERE session_id=$1 AND epoch=1`, sessID).Scan(&envState); err != nil {
+		t.Fatalf("环境行: %v", err)
+	}
+	if envState != "blocked" {
+		t.Fatalf("拒绝派发后环境应收敛到 blocked，got %s", envState)
+	}
+	if s.cliSup().Running(sessID) {
+		t.Fatal("拒绝的尝试不得留下宿主 CLI 进程")
 	}
 }

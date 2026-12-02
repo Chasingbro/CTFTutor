@@ -20,14 +20,15 @@ import (
 // 派发前的配置问题（连接不再隔离、执行器撤销、后端未登记、快照缺失）一律把批次
 // 置 blocked 并以 error/<reason> 结算尝试：这类条件不会因为重试同一批次而恢复。
 
-// evaluationStrategySupported 是派发的第一道闸：只有显式支持的策略能进入 claim。
-// 空值等同 direct_cli（存量批次在该列上留空）。
+// evaluationStrategySupported 是派发的第一道闸：只有 direct_cli 与 planner_worker
+// 能进入 claim。schema 的列默认值保证已落库批次非空，空值不在放行之列。
 func evaluationStrategySupported(strategy string) bool {
-	if strings.TrimSpace(strategy) == "" {
-		return true
-	}
 	return strategy == executor.StrategyDirectCLI || strategy == executor.StrategyPlannerWorker
 }
+
+// errEvaluationConnectionChanged 是 planner 派发前的第三处拒绝（与 direct 路径的
+// Windows 拒绝同位置）：准入之后连接被停用、改成非隔离位置或 Windows 本机执行。
+var errEvaluationConnectionChanged = errors.New("固定评测派发前连接已失效")
 
 // evaluationRoleSnapshot 是批次冻结的 planner/worker 角色（只含配置摘要，无 key）。
 type evaluationRoleSnapshot struct {
@@ -148,6 +149,7 @@ func (s *Server) startEvaluationPlannerAttempt(batch db.EvaluationBatch, conn db
 		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", reason)
 		return true, nil
 	}
+	evalBarrierHook(evalBarrierBeforeAttach, batch.ID, attempt.ID)
 	if err := s.m.pg.AttachAttemptTask(attempt.ID, taskID, sessID); err != nil {
 		// 零行说明尝试已被结算（取消/超时）：会话关闭后授权不可领取，环境回 blocked。
 		log.Printf("[evaluation] 尝试 %d 挂接协作任务/会话失败: %v", attempt.ID, err)
@@ -156,22 +158,45 @@ func (s *Server) startEvaluationPlannerAttempt(batch db.EvaluationBatch, conn db
 		return true, nil
 	}
 	evalBarrierHook(evalBarrierBeforeSpawn, batch.ID, attempt.ID)
-	if err := s.evaluationAttemptRunnable(batch.ID, attempt.ID); err != nil {
-		s.blockExecutionEnvironment(launched.EnvID, userID, owner, 1)
-		if errors.Is(err, db.ErrBatchNotRunnable) || errors.Is(err, db.ErrAttemptNotRunning) {
-			s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "canceled", "canceled", "canceled_before_spawn")
-			return true, nil
-		}
-		log.Printf("[evaluation] 尝试 %d 协作启动前检查失败: %v", attempt.ID, err)
-		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "precheck_failed")
-		return true, nil
-	}
 	card := db.ChallengeCard{
 		Category: snap.Category, Difficulty: snap.Difficulty,
 		ConnectionInfo: snap.ConnectionInfo, VerifyMode: snap.VerifyMode,
 	}
-	if err := s.activateCollaborativePlanner(taskID, card); err != nil {
-		log.Printf("[evaluation] 尝试 %d planner 激活失败: %v", attempt.ID, err)
+
+	// 二次检查与激活在同一把批次锁里（与 direct 路径同构）：取消提交在锁之前则这里
+	// 看到终态、不再激活；取消提交在锁之后则它要等激活完成，再由执行器停止路径收敛。
+	unlock := s.evalSpawnLocks.lock(batch.ID)
+	checkErr := s.evaluationAttemptRunnable(batch.ID, attempt.ID)
+	if checkErr == nil {
+		// 第三处拒绝：准入之后连接若被停用、改成非隔离位置或 Windows 本机，也不得激活。
+		if cur, cerr := s.m.pg.AgentConnectionByID(conn.ID); cerr != nil {
+			checkErr = cerr
+		} else if cur.Status == "disabled" || !db.IsIsolatedExecutionLocation(cur.ExecutionLocation) || windowsConnectorConn(cur) {
+			checkErr = errEvaluationConnectionChanged
+		}
+	}
+	var activateErr error
+	if checkErr == nil {
+		activateErr = s.activateCollaborativePlanner(taskID, card)
+	}
+	unlock()
+	if checkErr != nil {
+		s.blockExecutionEnvironment(launched.EnvID, userID, owner, 1)
+		if errors.Is(checkErr, db.ErrBatchNotRunnable) || errors.Is(checkErr, db.ErrAttemptNotRunning) {
+			s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "canceled", "canceled", "canceled_before_spawn")
+			return true, nil
+		}
+		if errors.Is(checkErr, errEvaluationConnectionChanged) {
+			log.Printf("[evaluation] 尝试 %d 派发前连接已失效", attempt.ID)
+			s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "connection_changed")
+			return true, nil
+		}
+		log.Printf("[evaluation] 尝试 %d 协作启动前检查失败: %v", attempt.ID, checkErr)
+		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "precheck_failed")
+		return true, nil
+	}
+	if activateErr != nil {
+		log.Printf("[evaluation] 尝试 %d planner 激活失败: %v", attempt.ID, activateErr)
 		s.blockExecutionEnvironment(launched.EnvID, userID, owner, 1)
 		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "planner_activation_failed")
 		return true, nil
