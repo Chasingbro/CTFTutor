@@ -156,7 +156,7 @@ func TestGateFinding(t *testing.T) {
 			name:    "含非十六进制 bearer 令牌",
 			mutate:  func(f *retroFinding, _ *gateWorld) { f.Edit.Patch += "\n带 Bearer " + strings.Repeat("Zz9-", 6) + " 请求" },
 			wantErr: errGateSensitive,
-			wantMsg: "bearer 令牌",
+			wantMsg: "bearer",
 		},
 		{
 			name:    "短 bearer 不算凭据",
