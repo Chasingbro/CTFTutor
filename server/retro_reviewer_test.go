@@ -722,8 +722,8 @@ func TestReviewRetroInputSingleCallContract(t *testing.T) {
 	if retroMaxTokens != 8192 {
 		t.Fatalf("retroMaxTokens=%d, 实测 3000 会在 3 条 finding 时截断输出（unexpected EOF）", retroMaxTokens)
 	}
-	if req.MaxTokens != 3000 {
-		t.Fatalf("MaxTokens=%d, want 3000", req.MaxTokens)
+	if req.MaxTokens != 8192 {
+		t.Fatalf("MaxTokens=%d, want 8192", req.MaxTokens)
 	}
 	if req.Thinking != "disabled" {
 		t.Fatalf("Thinking=%q, want disabled", req.Thinking)
