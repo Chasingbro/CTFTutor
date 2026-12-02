@@ -1,12 +1,12 @@
 // 技能补丁宿主侧应用（benchmark harness P5-1）：sha256 → 备份 → 追加 → 恢复。
 // 只允许追加：不改 frontmatter、不新建技能目录；服务端不写 skills/，写盘仅发生在宿主机工作区。
-// 备份根为 <skillRoot>/data/skill-backups/<stamp>/<skill>/SKILL.md，stamp 由调用方给 UTC 时间戳。
+// 备份根与技能根解耦：默认 <cwd>/data/skill-backups/<stamp>/<skill>/SKILL.md（已被 /.gitignore 覆盖），
+// 调用方也可显式传入备份根；否则 `--skill-root ./skills` 会把备份写进受版本控制的 skills/ 目录树。
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
 const SKILL_FILE = 'SKILL.md';
-const BACKUP_ROOT = path.join('data', 'skill-backups');
 const MAX_PATCH_LINES = 20;
 const MAX_PATCH_BYTES = 2000;
 
@@ -32,6 +32,12 @@ function assertSegment(value, label) {
   if (value.includes(':') || value.includes('\0')) {
     throw new Error(`${label} 含非法字符: ${value}`);
   }
+}
+
+// Windows 上 path.relative 不区分盘符大小写，比字符串前缀比较更稳。
+function isInside(root, target) {
+  const rel = path.relative(root, target);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 function skillFile(skillRoot, skill) {
@@ -65,16 +71,22 @@ function ensureTrailingNewline(buffer) {
   return Buffer.concat([buffer, Buffer.from('\n')]);
 }
 
+// 补丁里的 CR 与 CRLF 统一成 LF：孤立的 \r 不换行，能把 `---` 行藏在别的行里绕过形状检查。
+function normalizePatch(patch) {
+  return typeof patch === 'string' ? patch.replace(/\r\n?/g, '\n') : patch;
+}
+
 // 行数按「排除末尾换行产生的空段、其余空行照算」统计，比只数非空行更严。
 export function verifyPatchShape(patch) {
   if (typeof patch !== 'string' || patch.trim() === '') {
     return { ok: false, reason: '补丁为空' };
   }
-  const bytes = Buffer.byteLength(patch, 'utf8');
+  const text = normalizePatch(patch);
+  const bytes = Buffer.byteLength(text, 'utf8');
   if (bytes > MAX_PATCH_BYTES) {
     return { ok: false, reason: `补丁 ${bytes} 字节超过 ${MAX_PATCH_BYTES} 字节上限` };
   }
-  const lines = patch.replace(/\r\n/g, '\n').split('\n');
+  const lines = text.split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
   if (lines.length > MAX_PATCH_LINES) {
     return { ok: false, reason: `补丁 ${lines.length} 行超过 ${MAX_PATCH_LINES} 行上限` };
@@ -85,20 +97,22 @@ export function verifyPatchShape(patch) {
   return { ok: true };
 }
 
-export function backupSkill(skillRoot, skill, stamp) {
+export function backupSkill(skillRoot, skill, stamp, backupsRoot = path.resolve('data', 'skill-backups')) {
   const file = skillFile(skillRoot, skill);
   assertSegment(stamp, 'stamp');
-  const dir = path.resolve(skillRoot, BACKUP_ROOT, stamp, skill);
+  // 先读源文件并算定 sha 再建目录：读取失败时不留下空的 <stamp>/<skill> 目录。
+  const data = fs.readFileSync(file);
+  const sourceSha = sha256(data);
+
+  const dir = path.resolve(backupsRoot, stamp, skill);
   if (fs.existsSync(dir)) {
     throw new Error(`备份目录已存在，拒绝覆盖: ${dir}`);
   }
   fs.mkdirSync(dir, { recursive: true });
 
-  const data = fs.readFileSync(file);
   const backupPath = path.join(dir, SKILL_FILE);
   writeAtomic(backupPath, data, fs.statSync(file).mode & 0o777);
-  const copied = sha256File(backupPath);
-  if (copied !== sha256(data)) {
+  if (sha256File(backupPath) !== sourceSha) {
     throw new Error(`备份 sha 校验失败: ${backupPath}`);
   }
   return backupPath;
@@ -110,33 +124,35 @@ export function applyAppend(skillRoot, skill, patch) {
   const file = skillFile(skillRoot, skill);
 
   const before = fs.readFileSync(file);
-  const next = Buffer.concat([ensureTrailingNewline(before), ensureTrailingNewline(Buffer.from(patch, 'utf8'))]);
+  const addition = Buffer.from(normalizePatch(patch), 'utf8');
+  const next = Buffer.concat([ensureTrailingNewline(before), ensureTrailingNewline(addition)]);
   writeAtomic(file, next, fs.statSync(file).mode & 0o777);
   return { path: file, beforeSha: sha256(before), afterSha: sha256File(file) };
 }
 
 // 第三参数接受 stamp 名，也接受 backupSkill 的返回值（绝对路径），两者都要求落在备份根内。
-function backupFile(skillRoot, skill, stamp) {
-  const backupRoot = path.resolve(skillRoot, BACKUP_ROOT);
-  const looksLikePath = typeof stamp === 'string'
-    && (stamp.includes('/') || stamp.includes('\\') || path.isAbsolute(stamp) || stamp.endsWith(SKILL_FILE));
+// 相对路径按当前工作目录解析，因为备份根与技能根已无父子关系。
+function backupFile(skill, stampOrPath, backupsRoot) {
+  const backupRoot = path.resolve(backupsRoot);
+  const looksLikePath = typeof stampOrPath === 'string'
+    && (stampOrPath.includes('/') || stampOrPath.includes('\\') || path.isAbsolute(stampOrPath) || stampOrPath.endsWith(SKILL_FILE));
   if (!looksLikePath) {
-    assertSegment(stamp, 'stamp');
-    return path.join(backupRoot, stamp, skill, SKILL_FILE);
+    assertSegment(stampOrPath, 'stamp');
+    return path.join(backupRoot, stampOrPath, skill, SKILL_FILE);
   }
-  const resolved = path.isAbsolute(stamp) ? path.resolve(stamp) : path.resolve(skillRoot, stamp);
-  if (!resolved.startsWith(backupRoot + path.sep)) {
-    throw new Error(`stamp 非法：备份路径越出备份根 ${stamp}`);
+  const resolved = path.resolve(stampOrPath);
+  if (!isInside(backupRoot, resolved)) {
+    throw new Error(`stamp 非法：备份路径越出备份根 ${stampOrPath}`);
   }
   if (path.basename(resolved) !== SKILL_FILE || path.basename(path.dirname(resolved)) !== skill) {
-    throw new Error(`stamp 非法：备份路径与技能不匹配 ${stamp}`);
+    throw new Error(`stamp 非法：备份路径与技能不匹配 ${stampOrPath}`);
   }
   return resolved;
 }
 
-export function restoreSkill(skillRoot, skill, stamp) {
+export function restoreSkill(skillRoot, skill, stampOrPath, backupsRoot = path.resolve('data', 'skill-backups')) {
   const file = skillFile(skillRoot, skill);
-  const backupPath = backupFile(skillRoot, skill, stamp);
+  const backupPath = backupFile(skill, stampOrPath, backupsRoot);
   if (!fs.existsSync(backupPath) || !fs.statSync(backupPath).isFile()) {
     throw new Error(`备份不存在或不是文件: ${backupPath}`);
   }
