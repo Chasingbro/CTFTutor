@@ -301,8 +301,9 @@ func TestSkillProposalAPIStateTransitions(t *testing.T) {
 	if code, out := state(revID, map[string]any{"status": "reverted", "reason": "holdout 回归", "verification_batch_id": verifyBatch}); code != 200 {
 		t.Fatalf("applied→reverted = %d %v", code, out)
 	}
-	// verification_batch_id 只属于 verified，reverted 顺手带上也不能落库。
-	if p := reload(revID); p.Status != "reverted" || p.RejectReason != "holdout 回归" || p.VerificationBatchID != nil {
+	// 回滚同样要留验证证据：reverted 携带的 verification_batch_id 必须落库。
+	if p := reload(revID); p.Status != "reverted" || p.RejectReason != "holdout 回归" ||
+		p.VerificationBatchID == nil || *p.VerificationBatchID != verifyBatch {
 		t.Fatalf("reverted 落库不完整: %+v", p)
 	}
 
