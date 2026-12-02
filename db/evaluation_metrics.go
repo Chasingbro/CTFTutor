@@ -9,34 +9,34 @@ package db
 
 // EvaluationMetrics 是一个批次的汇总指标。
 type EvaluationMetrics struct {
-	BatchID     int64
-	Strategy    string
-	TokenStatus string // "ledger" | "unavailable"
-	Items       []EvaluationItemMetrics
-	Totals      EvaluationMetricsTotals
+	BatchID     int64                   `json:"batch_id"`
+	Strategy    string                  `json:"strategy"`
+	TokenStatus string                  `json:"token_status"` // "ledger" | "unavailable"
+	Items       []EvaluationItemMetrics `json:"items"`
+	Totals      EvaluationMetricsTotals `json:"totals"`
 }
 
 // EvaluationItemMetrics 是单个题项的指标；InputTokens/OutputTokens 为 nil 表示无账本。
 type EvaluationItemMetrics struct {
-	ItemID         int64
-	SourceTaskID   *int64
-	Name           string
-	Status         string
-	Attempts       int
-	WallMS         int64
-	InputTokens    *int64 // direct_cli 为 nil
-	OutputTokens   *int64
-	FailureReasons map[string]int
+	ItemID         int64          `json:"item_id"`
+	SourceTaskID   *int64         `json:"source_task_id"`
+	Name           string         `json:"name"`
+	Status         string         `json:"status"`
+	Attempts       int            `json:"attempts"`
+	WallMS         int64          `json:"wall_ms"`
+	InputTokens    *int64         `json:"input_tokens"` // direct_cli 为 nil
+	OutputTokens   *int64         `json:"output_tokens"`
+	FailureReasons map[string]int `json:"failure_reasons"`
 }
 
 // EvaluationMetricsTotals 是批次级汇总。
 type EvaluationMetricsTotals struct {
-	Items         int
-	Passed        int
-	WallMS        int64
-	InputTokens   *int64
-	OutputTokens  *int64
-	ItemsByStatus map[string]int
+	Items         int            `json:"items"`
+	Passed        int            `json:"passed"`
+	WallMS        int64          `json:"wall_ms"`
+	InputTokens   *int64         `json:"input_tokens"`
+	OutputTokens  *int64         `json:"output_tokens"`
+	ItemsByStatus map[string]int `json:"items_by_status"`
 }
 
 // tokenPair 是账本汇总值；nil 指针语义由调用方按 TokenStatus 决定。

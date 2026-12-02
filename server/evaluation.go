@@ -705,6 +705,9 @@ func (s *Server) registerEvaluationRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ctf/evaluations/{id}/start", s.startEvaluation)
 	mux.HandleFunc("POST /api/ctf/evaluations/{id}/cancel", s.cancelEvaluation)
 	mux.HandleFunc("POST /api/ctf/evaluations/{id}/continue", s.continueEvaluation)
+	mux.HandleFunc("POST /api/ctf/evaluations/preflight", s.preflightEvaluation)
+	mux.HandleFunc("GET /api/ctf/evaluations/{id}/metrics", s.evaluationMetrics)
+	mux.HandleFunc("GET /api/ctf/evaluations/compare", s.compareEvaluations)
 }
 
 // POST /api/ctf/evaluations/{id}/start — 用户显式启动：取得调度租约后才派发。
