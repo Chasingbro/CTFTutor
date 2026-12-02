@@ -17,6 +17,9 @@ const DEFAULT_STRATEGY = 'direct_cli';
 const DEFAULT_MAX_CONCURRENCY = 2;
 const POLL_INTERVAL_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 60_000;
+// 服务端 retro 内部最多等 reviewer 90s 再留 30s 余量；默认 60s 会在评审返回前
+// 直接 abort，把「评审慢」误报成请求失败。
+const RETRO_REQUEST_TIMEOUT_MS = 180_000;
 // 固定评测每题只试一次：多次尝试会把「偶发通过」混进解题率。
 const MAX_ATTEMPTS = 1;
 // auto-retro 回滚时落库的原因：区分「宿主应用失败」与「验证环节失败」。
@@ -420,6 +423,7 @@ export async function runAutoRetro(opts, {
   try {
     retro = await requestJson(`${opts.baseUrl}/api/ctf/evaluations/${batchId}/retro`, {
       method: 'POST', token, body: { holdout_task_ids: (holdoutTaskIds ?? []).slice() },
+      timeoutMs: RETRO_REQUEST_TIMEOUT_MS,
     });
   } catch (err) {
     error(`retro 请求失败：${err.message}；未改动技能文件，退出 1`);
@@ -550,7 +554,7 @@ export async function runAutoRetro(opts, {
   };
 }
 
-async function requestJson(url, { method = 'GET', body, token } = {}) {
+async function requestJson(url, { method = 'GET', body, token, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -560,7 +564,7 @@ async function requestJson(url, { method = 'GET', body, token } = {}) {
     res = await fetch(url, {
       method, headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
     throw new Error(`请求 ${endpoint} 失败: ${error.cause?.code ?? error.cause?.message ?? error.message}`);
