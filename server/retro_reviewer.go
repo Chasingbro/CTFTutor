@@ -155,7 +155,9 @@ func (s *Server) retroReviewer() (retroReviewerRuntime, error) {
 // reviewRetroInput 把 P4-1 组装的证据渲染成 prompt，先过独立门禁再调用一次模型。
 // 门禁与调用在同一函数内完成：调用方无法「忘记」比对 profile 就把评审发出去。
 // 门禁失败、调用失败或输出不可解析都返回错误，调用方据此整批失败、不落提案。
-func (s *Server) reviewRetroInput(ctx context.Context, batchID int64, in retroInput) ([]retroFinding, error) {
+// taskIDHint 是「数字 id ↔ 题名」的显式映射：模型常把题名当 rerun id 输出，
+// 用提示给足数字 id，解析仍保持严格。
+func (s *Server) reviewRetroInput(ctx context.Context, batchID int64, in retroInput, taskIDHint string) ([]retroFinding, error) {
 	rt, err := s.retroReviewer()
 	if err != nil {
 		return nil, err
@@ -170,6 +172,9 @@ func (s *Server) reviewRetroInput(ctx context.Context, batchID int64, in retroIn
 		return nil, fmt.Errorf("%w: %v", errReviewerNotIndependent, err)
 	}
 	prompt := renderRetroPrompt(in)
+	if strings.TrimSpace(taskIDHint) != "" {
+		prompt += "\n\n" + taskIDHint
+	}
 	callCtx, cancel := context.WithTimeout(ctx, retroReviewTimeout)
 	defer cancel()
 	msg, stopReason, _, err := rt.prov.Complete(callCtx, llm.CompletionRequest{

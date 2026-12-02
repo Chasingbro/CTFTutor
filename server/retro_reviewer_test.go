@@ -693,7 +693,7 @@ func newRetroGateFixture(t *testing.T, reviewerIsSolver bool) *retroGateFixture 
 // 独立性必须在 reviewRetroInput 内部生效：同 profile 时连一次模型调用都不能发生。
 func TestReviewRetroInputGatesIndependence(t *testing.T) {
 	f := newRetroGateFixture(t, true)
-	_, err := f.s.reviewRetroInput(context.Background(), f.batch, retroInput{})
+	_, err := f.s.reviewRetroInput(context.Background(), f.batch, retroInput{}, "")
 	if err == nil {
 		t.Fatal("reviewer 与解题 profile 相同时必须拒绝")
 	}
@@ -708,7 +708,7 @@ func TestReviewRetroInputGatesIndependence(t *testing.T) {
 // 单次调用合同：一个批次只发一次请求，参数上限固定，system prompt 声明证据不可信。
 func TestReviewRetroInputSingleCallContract(t *testing.T) {
 	f := newRetroGateFixture(t, false)
-	got, err := f.s.reviewRetroInput(context.Background(), f.batch, retroInput{})
+	got, err := f.s.reviewRetroInput(context.Background(), f.batch, retroInput{}, "")
 	if err != nil {
 		t.Fatalf("独立评审应成功: %v", err)
 	}
@@ -740,7 +740,7 @@ func TestReviewRetroInputSingleCallContract(t *testing.T) {
 func TestReviewRetroInputProviderErrorNoRetry(t *testing.T) {
 	f := newRetroGateFixture(t, false)
 	f.prov.err = errors.New("provider down")
-	if _, err := f.s.reviewRetroInput(context.Background(), f.batch, retroInput{}); err == nil {
+	if _, err := f.s.reviewRetroInput(context.Background(), f.batch, retroInput{}, ""); err == nil {
 		t.Fatal("provider 错误必须向上返回")
 	}
 	if n := f.prov.calls(); n != 1 {

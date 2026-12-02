@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -277,7 +278,7 @@ func (s *Server) retroEvaluation(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), retroReviewTimeout+30*time.Second)
 	defer cancel()
-	findings, err := s.reviewRetroInput(ctx, batch.ID, in)
+	findings, err := s.reviewRetroInput(ctx, batch.ID, in, retroTaskIDHint(s.m.pg, batch.ID, world.FailedNonHoldoutTaskIDs))
 	if err != nil {
 		log.Printf("[retro] review batch %d failed: %v", batch.ID, err)
 		writeErr(w, 502, retroReviewFailureMessage(err))
@@ -325,4 +326,28 @@ func (s *Server) retroEvaluation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"proposals": proposals, "rejected": rejected})
+}
+
+// retroTaskIDHint 给 reviewer 一份「数字 id = 题名」清单：模型倾向把题名写进
+// rerun_task_ids；解析保持严格，靠提示数字 id 消歧。
+func retroTaskIDHint(pg *db.DB, batchID int64, ids map[int64]bool) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	items, err := pg.ListBatchItems(batchID)
+	if err != nil {
+		return ""
+	}
+	lines := make([]string, 0, len(ids))
+	for _, it := range items {
+		if it.SourceTaskID == nil || !ids[*it.SourceTaskID] {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- %d = %s", *it.SourceTaskID, it.Name))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	sort.Strings(lines)
+	return "可重跑题目（rerun_task_ids 必须使用数字 id，不能用题名）：\n" + strings.Join(lines, "\n")
 }
