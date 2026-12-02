@@ -38,9 +38,9 @@ var (
 // ipv4Any 粗匹配 IPv4 字面量；是否回环由 gateNonLoopbackIPv4 逐段判定。
 var ipv4Any = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 
-// gateCredentialPatterns 是 tokenPattern 之外的凭据形态：模型常把真实密钥当作
+// credentialPatterns 是 tokenPattern 之外的凭据形态：模型常把真实密钥当作
 // 「示例」抄进补丁，而 tokenPattern 只认 32 位以上十六进制的 bearer。
-var gateCredentialPatterns = []struct {
+var credentialPatterns = []struct {
 	name string
 	re   *regexp.Regexp
 }{
@@ -166,7 +166,7 @@ func gateSensitive(field, text string) error {
 	if flagPattern.MatchString(text) {
 		return fmt.Errorf("%w: %s 含 flag 明文", errGateSensitive, field)
 	}
-	for _, p := range gateCredentialPatterns {
+	for _, p := range credentialPatterns {
 		if p.re.MatchString(text) {
 			return fmt.Errorf("%w: %s 含 %s", errGateSensitive, field, p.name)
 		}

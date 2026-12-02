@@ -423,13 +423,17 @@ func redactToolEvents(events []agenthub.ToolEvent) []agenthub.ToolEvent {
 }
 
 var (
-	tokenPattern = regexp.MustCompile(`(?i)(bearer\s+)[0-9a-f]{32,}`)
+	tokenPattern = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/-]{16,}`)
 	flagPattern  = regexp.MustCompile(`(?i)flag\{[^}\s]{1,200}\}`)
 )
 
-// redactToolText 对任意工具文本做凭据/flag 兜底打码。
+// redactToolText 对任意工具文本做凭据/flag 兜底打码。credentialPatterns 与门禁
+// 共用同一份形态表：门禁拒绝的密钥类别，落库/日志也必须同样打码。
 func redactToolText(s string) string {
 	s = tokenPattern.ReplaceAllString(s, "${1}"+redactedToolInput)
+	for _, p := range credentialPatterns {
+		s = p.re.ReplaceAllString(s, redactedToolInput)
+	}
 	return flagPattern.ReplaceAllString(s, "flag{"+strings.Trim(redactedToolInput, "[]")+"}")
 }
 

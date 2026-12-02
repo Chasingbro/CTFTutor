@@ -959,6 +959,18 @@ func TestRedactToolText(t *testing.T) {
 	if !strings.Contains(got, "Bearer") || !strings.Contains(got, "flag{") {
 		t.Fatalf("脱敏过度: %s", got)
 	}
+	// 门禁新增的密钥类别同样要在落库/日志前打码。
+	for _, secret := range []string{
+		"sk-abcdefghijklmnopqrstuvwx",
+		"ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+		"AKIAIOSFODNN7EXAMPLE",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123",
+		"Bearer plainlookingtokens16chars",
+	} {
+		if red := redactToolText("x " + secret + " y"); strings.Contains(red, secret) {
+			t.Fatalf("凭据未脱敏: %q -> %q", secret, red)
+		}
+	}
 	events := redactToolEvents([]agenthub.ToolEvent{{Name: "PowerShell", Input: in, Output: "out"}})
 	if events[0].Output != "" || strings.Contains(events[0].Input, "secret-x") {
 		t.Fatalf("事件脱敏不符: %+v", events[0])
