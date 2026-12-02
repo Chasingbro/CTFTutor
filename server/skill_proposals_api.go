@@ -83,18 +83,29 @@ func (s *Server) setSkillProposalState(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "status 需为 applied/verified/reverted/rejected")
 		return
 	}
-	reason := strings.TrimSpace(req.Reason)
-	if status == "verified" && req.VerificationBatchID <= 0 {
-		writeErr(w, 400, "verified 需要携带 verification_batch_id")
-		return
-	}
-	if status == "reverted" && reason == "" {
-		writeErr(w, 400, "reverted 需要填写原因")
-		return
-	}
+	// 只有 verified 用 verification_batch_id、只有 reverted/rejected 用 reason：
+	// 其余状态带上的值会写进别人的语义列（applied 的提案出现 reject_reason），一律丢弃。
 	var vb *int64
-	if req.VerificationBatchID > 0 {
+	var reason string
+	switch status {
+	case "verified":
+		if req.VerificationBatchID <= 0 {
+			writeErr(w, 400, "verified 需要携带 verification_batch_id")
+			return
+		}
+		// 外键只保证批次存在；验证证据必须是自己的批次，否则可以拿他人批次冒充验证。
+		batch, err := s.m.pg.EvaluationBatchByID(req.VerificationBatchID)
+		if err != nil || (batch.OwnerID != nil && *batch.OwnerID != v.ID) {
+			writeErr(w, 404, "验证批次不存在")
+			return
+		}
 		vb = &req.VerificationBatchID
+	case "reverted", "rejected":
+		reason = strings.TrimSpace(req.Reason)
+		if status == "reverted" && reason == "" {
+			writeErr(w, 400, "reverted 需要填写原因")
+			return
+		}
 	}
 	changed, err := s.m.pg.SetSkillProposalState(id, status, reason, vb)
 	if err != nil {

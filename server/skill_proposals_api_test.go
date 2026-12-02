@@ -207,9 +207,10 @@ func TestSkillProposalAPIStateTransitions(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	enableConnectorHub(t, s)
 	a, aTok := spOwner(t, s, "sp-state-a")
-	_, bTok := spOwner(t, s, "sp-state-b")
+	b, bTok := spOwner(t, s, "sp-state-b")
 	aBatch := spBatch(t, s, a.ID)
 	verifyBatch := spBatch(t, s, a.ID)
+	bBatch := spBatch(t, s, b.ID)
 
 	state := func(id int64, body map[string]any) (int, map[string]any) {
 		return spCall(t, s, aTok, "POST", "/api/ctf/skill-proposals/"+itoa64(id)+"/state", body)
@@ -249,11 +250,15 @@ func TestSkillProposalAPIStateTransitions(t *testing.T) {
 		t.Fatalf("proposed→verified = %d %v, want 409", code, out)
 	}
 
-	if code, out := state(id, map[string]any{"status": "applied"}); code != 200 {
+	if code, out := state(id, map[string]any{"status": "applied", "reason": "顺手写的原因"}); code != 200 {
 		t.Fatalf("proposed→applied = %d %v", code, out)
 	}
 	if p := reload(id); p.Status != "applied" || p.AppliedAt == nil {
 		t.Fatalf("applied 落库不完整: %+v", p)
+	}
+	// reason 只在 reverted/rejected 落 reject_reason，applied 不能顺手带上。
+	if p := reload(id); p.RejectReason != "" {
+		t.Fatalf("applied 写了 reject_reason: %q", p.RejectReason)
 	}
 
 	// verified 必须有验证批次证据（P1-1 评审裁定）。
@@ -262,6 +267,16 @@ func TestSkillProposalAPIStateTransitions(t *testing.T) {
 	}
 	if st := reload(id).Status; st != "applied" {
 		t.Fatalf("缺证据的 verified 改了状态: %s", st)
+	}
+	// 外键只保证批次存在：别人的批次不能当自己的验证证据，且不泄漏批次存在性。
+	if code, out := state(id, map[string]any{"status": "verified", "verification_batch_id": bBatch}); code != 404 {
+		t.Fatalf("verified 跨 owner 批次 = %d %v, want 404", code, out)
+	}
+	if code, out := state(id, map[string]any{"status": "verified", "verification_batch_id": bBatch + 1_000_000}); code != 404 {
+		t.Fatalf("verified 不存在批次 = %d %v, want 404", code, out)
+	}
+	if p := reload(id); p.Status != "applied" || p.VerificationBatchID != nil {
+		t.Fatalf("被拒的 verified 改了状态: %+v", p)
 	}
 	if code, out := state(id, map[string]any{"status": "verified", "verification_batch_id": verifyBatch}); code != 200 {
 		t.Fatalf("applied→verified = %d %v", code, out)
@@ -283,16 +298,20 @@ func TestSkillProposalAPIStateTransitions(t *testing.T) {
 	if st := reload(revID).Status; st != "applied" {
 		t.Fatalf("缺 reason 的 reverted 改了状态: %s", st)
 	}
-	if code, out := state(revID, map[string]any{"status": "reverted", "reason": "holdout 回归"}); code != 200 {
+	if code, out := state(revID, map[string]any{"status": "reverted", "reason": "holdout 回归", "verification_batch_id": verifyBatch}); code != 200 {
 		t.Fatalf("applied→reverted = %d %v", code, out)
 	}
-	if p := reload(revID); p.Status != "reverted" || p.RejectReason != "holdout 回归" {
+	// verification_batch_id 只属于 verified，reverted 顺手带上也不能落库。
+	if p := reload(revID); p.Status != "reverted" || p.RejectReason != "holdout 回归" || p.VerificationBatchID != nil {
 		t.Fatalf("reverted 落库不完整: %+v", p)
 	}
 
-	// rejected 走同一白名单，proposed→rejected 是合法迁移。
+	// rejected 走同一白名单，proposed→rejected 是合法迁移，原因落 reject_reason。
 	rejID := spProposal(t, s, a.ID, aBatch)
 	if code, out := state(rejID, map[string]any{"status": "rejected", "reason": "证据不足"}); code != 200 {
 		t.Fatalf("proposed→rejected = %d %v", code, out)
+	}
+	if p := reload(rejID); p.Status != "rejected" || p.RejectReason != "证据不足" {
+		t.Fatalf("rejected 落库不完整: %+v", p)
 	}
 }
