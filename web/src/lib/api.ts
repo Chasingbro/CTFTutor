@@ -271,6 +271,89 @@ function interceptPageQuery(page: number, size: number, filter: InterceptApprova
   return query.toString();
 }
 
+// ---- 固定评测指标与批次对比（benchmark harness §1.2）----
+// token 字段为 null 表示该批次（direct_cli）没有账本，不能当成 0 读。
+export interface EvaluationItemMetrics {
+  item_id: number;
+  source_task_id: number | null;
+  name: string;
+  status: string;
+  attempts: number;
+  wall_ms: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  failure_reasons: Record<string, number>;
+}
+
+export interface EvaluationMetrics {
+  batch_id: number;
+  strategy: string;
+  token_status: "ledger" | "unavailable";
+  items: EvaluationItemMetrics[];
+  totals: {
+    items: number;
+    passed: number;
+    wall_ms: number;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    items_by_status: Record<string, number>;
+  };
+}
+
+// 对比的单侧题项快照：缺失侧只序列化 {"missing":true}，其余字段不存在。
+export type EvaluationCompareSide =
+  | { missing: true }
+  | {
+      missing: false;
+      item_id: number;
+      status: string;
+      attempts: number;
+      wall_ms: number;
+      input_tokens: number | null;
+      output_tokens: number | null;
+      failure_reasons: Record<string, number> | null;
+    };
+
+export interface EvaluationCompareBatch {
+  batch_id: number;
+  strategy: string;
+  token_status: "ledger" | "unavailable";
+  items: number;
+  passed: number;
+  wall_ms: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+}
+
+export interface EvaluationCompareRow {
+  key: string;
+  source_task_id: number | null;
+  name: string;
+  base: EvaluationCompareSide;
+  cand: EvaluationCompareSide;
+  // delta = cand − base；delta.passed 只表示「base 未解出、cand 解出」（转绿）。
+  // 缺一侧或 token 任一侧无账本时对应 delta 为 null。
+  delta: {
+    passed: boolean;
+    wall_ms: number | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+  };
+}
+
+export interface EvaluationCompareResult {
+  base: EvaluationCompareBatch;
+  cand: EvaluationCompareBatch;
+  rows: EvaluationCompareRow[];
+  totals: {
+    items: number;
+    passed: number;
+    wall_ms: number;
+    input_tokens: number | null;
+    output_tokens: number | null;
+  };
+}
+
 export const api = {
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
@@ -1617,4 +1700,10 @@ export const api = {
     if (!r.ok) throw new Error(`读取图片失败(${r.status})`);
     return r.blob();
   },
+  // ---- 固定评测指标与批次对比 ----
+  // 指标只读；跨 owner 与不存在统一 404。
+  evaluationMetrics: (id: number) => get<EvaluationMetrics>(`/ctf/evaluations/${id}/metrics`),
+  // 两组批次逐题对账；base 与 cand 必须是不同批次（后端不拦同批次，前端不提供该选项）。
+  evaluationCompare: (base: number, cand: number) =>
+    get<EvaluationCompareResult>(`/ctf/evaluations/compare?base=${base}&cand=${cand}`),
 };

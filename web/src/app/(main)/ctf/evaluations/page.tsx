@@ -6,6 +6,8 @@ import { Loader2, Play, RefreshCw, Square } from "lucide-react";
 import { toast } from "sonner";
 
 import { isWindowsConnection } from "@/components/ctf/agent-hub/connector-quick-add-state";
+import { EvaluationCompare } from "@/components/ctf/evaluation-compare";
+import { EvaluationMetricsCard } from "@/components/ctf/evaluation-metrics";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -377,6 +379,10 @@ export default function EvaluationsPage() {
           </CardContent>
         </Card>
       ) : null}
+
+      {detail ? <EvaluationMetricsCard batchId={detail.batch.id} /> : null}
+
+      <EvaluationCompare batches={batches.map((b) => ({ id: b.id, title: b.title }))} />
     </div>
   );
 }
