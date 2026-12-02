@@ -601,6 +601,13 @@ func (s *Server) reconcileAttempt(attempt db.EvaluationAttempt) {
 // 失败）→ 二次检查 → spawn。进程出现之前尝试已经指向本任务/会话，任何一步失败
 // 都按取消/错误完整结算，不留无法定位的活跃运行。
 func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) {
+	// 派发第一道闸：不在白名单的策略绝不进入 claim，更不会走到宿主 CLI 或
+	// 执行器启动路径。建批接口已拒绝非法策略，这里防的是库内被改写的批次。
+	if !evaluationStrategySupported(batch.Strategy) {
+		log.Printf("[evaluation] 批次 %d 策略 %q 不受支持，已阻断", batch.ID, batch.Strategy)
+		s.blockBatch(batch.ID, "strategy_unsupported")
+		return false, nil
+	}
 	attempt, item, err := s.m.pg.ClaimEvaluationAttempt(batch.ID)
 	if err != nil {
 		if errors.Is(err, db.ErrBatchNotRunnable) {
@@ -630,6 +637,10 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 	if err != nil {
 		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "task_create_failed")
 		return true, nil
+	}
+	// 协作批次在此分流：planner_worker 走隔离执行器 + 平台 planner，绝不 spawn 宿主 CLI。
+	if batch.Strategy == executor.StrategyPlannerWorker {
+		return s.startEvaluationPlannerAttempt(batch, conn, attempt, item, snap, taskID)
 	}
 	res, err := s.AdmitSolveRun(AdmitSolveRunRequest{
 		ConnID: conn.ID, TaskID: taskID, Kind: "cli", RuntimeKind: batch.RuntimeKind,
