@@ -626,6 +626,9 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 			return cerr
 		}
 		cleanup = clean
+		// 与 pi 一致：stderr 单独落文件，避免并进 stdout 被 stream-json 解析吞掉，
+		// 启动失败时终态只剩一句「进程异常退出」而无从排障。
+		stderrPath = filepath.Join(workdir, "client-stderr.log")
 		if !hasArg(argv, "--mcp-config") {
 			argv = append(argv, "--mcp-config", cfgPath)
 		}

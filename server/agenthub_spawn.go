@@ -266,6 +266,11 @@ func (sup *cliSupervisor) Running(sessID int64) bool {
 // 不落库、不写日志。
 func writeAgentMCPConfig(baseURL, dataDir string, sessID int64, token string) (string, func(), error) {
 	dir := filepath.Join(dataDir, "agent-mcp")
+	// CLI 以本次运行的工作目录为 cwd 启动；相对 data 目录会让 --mcp-config 在
+	// 子进程里按另一基准解析而找不到文件（实测 claude 直接以配置错误退出）。
+	if abs, aerr := filepath.Abs(dir); aerr == nil {
+		dir = abs
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, err
 	}
