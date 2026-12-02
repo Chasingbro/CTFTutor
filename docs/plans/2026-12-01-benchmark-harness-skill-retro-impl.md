@@ -872,4 +872,14 @@ test('验证批次 error 一律回滚', () => {
 
 ## 10. 执行记录
 
-（实施开始后按日期追加：Task、证据命令、结果、偏离与原因。未实施前保持空白。）
+2026-12-02（feat/benchmark-harness-skill-retro，本地未 push）：
+- P1-1 `723d97d`；P1-2 `f65ac09`；P1-3 `8e0dd1d`；P2-1 `2763130`；P2-2 `92f3789`；P3-1 `d2dbb76`；P4-1 `9785697`；P4-2 `212b1b4`；P4-3 `a970ed2`；P4-4a `17e6027`；P4-4b `917e3a5`；P5-1 `19c4148`；P5-2 `d7608d1`（均含评审修复轮）。
+- 执行期裁定：①新增 P1-4/P1-5，评测批次接线 planner_worker（建批冻结 strategy/role_snapshot/budget/worker_limit；派发抽公共启动段）；②P4-4 拆 P4-4a/4b；③holdout/任务身份统一用 `evaluation_items.source_task_id`，attempt 的临时 task_id 不作语料身份；④compare 实际 wire 为 `{base,cand,rows,totals}`（§1.1 原稿的 items 两层形状作废，以服务端为准）。
+- 未决：P6-1 真实独立栈验收（新库/独立 profile/10–20 题语料/真实模型）未执行，需用户授权起栈与批次；P6-2 文档已更新，全量回归见提交说明。
+
+2026-12-02 P6-1 实机验收（独立栈 19787 / DB `ctftutor_eval` / claude-cli + Magpie solver+reviewer）：
+- 语料 10 题（id 1–10，holdout 9/10）preflight 全 ok；单题 1/1 PASS；全量批次 8/10（失败为诱饵哈希与一次超时）。
+- 实机发现并修复：`8e4f12f` MCP 配置相对路径 + claude stderr 不可见；`f874bf0` retro 请求 60s 超时；`c163622` reviewer 编号/置信度字符串；`cea3b60` 输出上限 3000→8192 并记录 stop_reason；`a6df5e8` prompt 附「数字 id=题名」映射；`6ae8172` reverted 保留 verification_batch_id。
+- retro 实机：reviewer（qwen3.8-max）产出 3 条提案，全部过门禁落库；M3 编排应用（备份 `data/skill-backups/20261202T125909Z`）→ 验证批次 9（失败 2+holdout 2）→ 判定未通过 → 自动回滚，skills sha 恢复，提案 state=reverted。
+- 用户验收待；验收栈仍运行（停止方式见 `data/eval-acceptance/state.json` 与 start-eval.cmd）。
+
