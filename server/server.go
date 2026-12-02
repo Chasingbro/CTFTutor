@@ -1127,6 +1127,8 @@ func (s *Server) Handler() http.Handler {
 	// Windows 快速添加/授权/发现：owner-only，挂在 requireAuth 内层，不与设备端豁免混用。
 	s.registerAgentConnectorQuicksetupRoutes(mux)
 	s.registerEvaluationRoutes(mux)
+	// benchmark 复盘提案的只读列表与状态迁移（retro 编排见 P4-4b）。
+	s.registerSkillProposalRoutes(mux)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the
@@ -3789,6 +3791,10 @@ func (s *Server) settingsPayload() map[string]any {
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
 		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
 		"notify_digest_interval_min": notifyDigestIntervalMin(s.m.pg),
+		// benchmark 复盘（P4）：reviewer 用的独立 profile 与「自动应用技能补丁」开关。
+		// reviewer_profile_id 缺失回 0，UI 据此显示「未配置」。
+		"reviewer_profile_id": reviewerProfileIDSetting(s.m.pg),
+		"auto_skill_apply":    s.m.pg.GetBool(settingAutoSkillApply, false),
 	}
 }
 
@@ -3810,6 +3816,20 @@ func notifyDigestIntervalMin(pg *db.DB) int {
 		return notifyDefaultDigestMinutes
 	}
 	return n
+}
+
+// reviewerProfileIDSetting 读 benchmark 复盘的 reviewer profile id：缺失、读错误或
+// 不可解析一律回 0（UI 用 0 表示「未配置」）。
+func reviewerProfileIDSetting(pg *db.DB) int64 {
+	raw, ok, err := pg.GetSetting(settingReviewerProfileID)
+	if err != nil || !ok {
+		return 0
+	}
+	id, perr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if perr != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 // pgDetectPython re-runs interpreter detection, stores + returns it.
@@ -3861,6 +3881,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NotifyEnabled    *bool   `json:"notify_enabled"`
 		NotifyBaseURL    *string `json:"notify_public_base_url"`
 		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
+		// benchmark 复盘的 reviewer profile 与自动应用开关。两者都在 retro 执行时
+		// 现读，改完即时对之后触发的复盘生效，不需要重建 agent。
+		ReviewerProfileID *int64 `json:"reviewer_profile_id"`
+		AutoSkillApply    *bool  `json:"auto_skill_apply"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -3912,6 +3936,20 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.m.pg.SetSetting(settingNotifyDigestMinutes, strconv.Itoa(*req.NotifyDigestMins)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	// 复盘设置：reviewer_profile_id 存整数文本（retroReviewer 按文本解析）；
+	// auto_skill_apply 只作用于之后触发的复盘，因此不进 changed → 不重建 agent。
+	if req.ReviewerProfileID != nil {
+		if err := s.m.pg.SetSetting(settingReviewerProfileID, strconv.FormatInt(*req.ReviewerProfileID, 10)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.AutoSkillApply != nil {
+		if err := s.m.pg.SetBool(settingAutoSkillApply, *req.AutoSkillApply); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
