@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -35,16 +36,67 @@ type retroFinding struct {
 	RerunTaskIDs       []int64   `json:"rerun_task_ids"`
 }
 
+// flexInts 容忍模型把编号写成数字字符串（"7"）：成员校验在下游门禁照旧，
+// 这里只放宽 JSON 形态，避免一条类型噪声让整批复盘失败。
+type flexInts []int64
+
+func (f *flexInts) UnmarshalJSON(b []byte) error {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	out := make(flexInts, 0, len(raw))
+	for _, r := range raw {
+		var n int64
+		if err := json.Unmarshal(r, &n); err == nil {
+			out = append(out, n)
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(r, &s); err != nil {
+			return fmt.Errorf("编号不是整数或数字字符串: %s", string(r))
+		}
+		v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return fmt.Errorf("编号字符串不是整数: %q", s)
+		}
+		out = append(out, v)
+	}
+	*f = out
+	return nil
+}
+
+// flexFloat 同样容忍 "0.6" 这种字符串置信度。
+type flexFloat float64
+
+func (f *flexFloat) UnmarshalJSON(b []byte) error {
+	var n float64
+	if err := json.Unmarshal(b, &n); err == nil {
+		*f = flexFloat(n)
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return errors.New("confidence 不是数字或数字字符串")
+	}
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil {
+		return fmt.Errorf("confidence 字符串不是数字: %q", s)
+	}
+	*f = flexFloat(v)
+	return nil
+}
+
 // retroFindingWire 是解码用的影子结构：confidence 用指针才能区分「没写」与
 // 「显式写 0」——0 是合法低置信度，缺字段说明模型没按契约输出，两者不能混为一谈。
 type retroFindingWire struct {
-	Pattern            string    `json:"pattern"`
-	Category           string    `json:"category"`
-	EvidenceAttemptIDs []int64   `json:"evidence_attempt_ids"`
-	CounterEvidence    string    `json:"counter_evidence"`
-	Edit               retroEdit `json:"edit"`
-	Confidence         *float64  `json:"confidence"`
-	RerunTaskIDs       []int64   `json:"rerun_task_ids"`
+	Pattern            string     `json:"pattern"`
+	Category           string     `json:"category"`
+	EvidenceAttemptIDs flexInts   `json:"evidence_attempt_ids"`
+	CounterEvidence    string     `json:"counter_evidence"`
+	Edit               retroEdit  `json:"edit"`
+	Confidence         *flexFloat `json:"confidence"`
+	RerunTaskIDs       flexInts   `json:"rerun_task_ids"`
 }
 
 // finding 把影子结构转成冻结结构并校验：先查结构，再查 confidence 是否存在。
@@ -52,13 +104,13 @@ func (w retroFindingWire) finding() (retroFinding, error) {
 	f := retroFinding{
 		Pattern:            w.Pattern,
 		Category:           w.Category,
-		EvidenceAttemptIDs: w.EvidenceAttemptIDs,
+		EvidenceAttemptIDs: []int64(w.EvidenceAttemptIDs),
 		CounterEvidence:    w.CounterEvidence,
 		Edit:               w.Edit,
-		RerunTaskIDs:       w.RerunTaskIDs,
+		RerunTaskIDs:       []int64(w.RerunTaskIDs),
 	}
 	if w.Confidence != nil {
-		f.Confidence = *w.Confidence
+		f.Confidence = float64(*w.Confidence)
 	}
 	if err := validateRetroFinding(f); err != nil {
 		return retroFinding{}, err

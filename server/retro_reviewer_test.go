@@ -770,3 +770,23 @@ func TestRetroReviewerSettingsError(t *testing.T) {
 		}
 	}
 }
+
+// 模型常把编号/置信度写成字符串；形态容错不能放宽成员校验。
+func TestParseRetroFindingsStringIDs(t *testing.T) {
+	raw := `[{"pattern":"上传题先确认解析漏洞","category":"web",
+		"evidence_attempt_ids":["41","42"],"counter_evidence":"",
+		"edit":{"skill":"ctf-web","section":"常见坑","patch":"- 先确认上传目录可执行。"},
+		"confidence":"0.6","rerun_task_ids":["7"]}]`
+	got, err := parseRetroFindings(raw)
+	if err != nil {
+		t.Fatalf("数字字符串应被接受: %v", err)
+	}
+	if len(got) != 1 || got[0].EvidenceAttemptIDs[0] != 41 || got[0].RerunTaskIDs[0] != 7 || got[0].Confidence != 0.6 {
+		t.Fatalf("解析结果错误: %+v", got)
+	}
+	bad := `[{"pattern":"p","category":"web","evidence_attempt_ids":["abc"],
+		"edit":{"skill":"ctf-web","patch":"- x"},"confidence":0.5,"rerun_task_ids":[7]}]`
+	if _, err := parseRetroFindings(bad); err == nil {
+		t.Fatal("非数字字符串编号必须报错")
+	}
+}
