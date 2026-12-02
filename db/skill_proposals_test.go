@@ -128,3 +128,39 @@ func TestCreateSkillProposals(t *testing.T) {
 		t.Fatalf("失败事务留下了部分行: 数=%d, err=%v", len(after), err)
 	}
 }
+
+// 批量落库支持 rejected 变体：status 与 reject_reason 原样写入，空 status 仍是 proposed。
+// 复盘入口靠这一路径把「门禁拒绝」留痕，重试才不必再调一次模型。
+func TestCreateSkillProposalsRejected(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+	var ownerID int64
+	if err := d.QueryRow(`INSERT INTO users(username) VALUES ('sp-rej-'||$1) RETURNING id`,
+		uniqueSuffix()).Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	batchID := seedEvalBatch(t, d, "completed", 1, 1)
+	defer dropEvalBatch(t, d, batchID)
+
+	const reason = "gate_sensitive_content: patch 含 flag 明文"
+	items := []SkillProposalReq{
+		{Finding: json.RawMessage(`{"pattern":"通过门禁的一条"}`), Skill: "ctf-web", Patch: "- a"},
+		{Finding: json.RawMessage(`{"pattern":"被门禁拒绝的一条"}`), Skill: "ctf-nope", Patch: "- b",
+			Status: SkillProposalRejected, RejectReason: reason},
+	}
+	ids, err := d.CreateSkillProposals(ownerID, batchID, items)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("CreateSkillProposals = %v, %v", ids, err)
+	}
+	kept, err := d.SkillProposalByID(ids[0])
+	if err != nil || kept == nil || kept.Status != SkillProposalProposed || kept.RejectReason != "" {
+		t.Fatalf("空 status 应落 proposed 且无原因: %+v, %v", kept, err)
+	}
+	dropped, err := d.SkillProposalByID(ids[1])
+	if err != nil || dropped == nil || dropped.Status != SkillProposalRejected || dropped.RejectReason != reason {
+		t.Fatalf("rejected 行字段不符: %+v, %v", dropped, err)
+	}
+	if dropped.Skill != "ctf-nope" || dropped.Patch != "- b" {
+		t.Fatalf("rejected 行丢了技能或补丁: %+v", dropped)
+	}
+}

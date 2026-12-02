@@ -42,7 +42,8 @@ const (
 // errRetroSkillCatalogEmpty 是配置故障的稳定码：没有技能库时任何补丁都无处可落。
 var errRetroSkillCatalogEmpty = errors.New("skill_catalog_empty")
 
-// retroRejected 是被门禁拒绝的建议：只回原因，不落库。
+// retroRejected 是被门禁拒绝的建议：回原因，同时落一条 status=rejected 的行留痕——
+// 整批全被拒时重试据此回放结论，不必再付一次模型调用。
 type retroRejected struct {
 	Pattern string `json:"pattern"`
 	Reason  string `json:"reason"`
@@ -240,6 +241,12 @@ func (s *Server) retroEvaluation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "自动技能应用未开启")
 		return
 	}
+	// 幂等只在插入前查一次，两个并发 POST 会各自评审一遍再各插一套提案。
+	// 锁覆盖「查既有提案 → 评审 → 落库」整段；评审要调模型（分钟级），
+	// 因此不能与 evalSpawnLocks 共用一个键空间，否则取消会被评审拖住。
+	// 边界：进程内锁，多实例部署下跨进程仍会双评审。
+	unlock := s.retroLocks.lock(batch.ID)
+	defer unlock()
 	existing, err := s.m.pg.ListSkillProposals(v.ID, &batch.ID)
 	if err != nil {
 		log.Printf("[retro] list proposals for batch %d failed: %v", batch.ID, err)
@@ -247,7 +254,8 @@ func (s *Server) retroEvaluation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(existing) > 0 {
-		writeJSON(w, 200, map[string]any{"proposals": existing, "rejected": []retroRejected{}})
+		proposals, rejected := splitRetroProposals(existing)
+		writeJSON(w, 200, map[string]any{"proposals": proposals, "rejected": rejected})
 		return
 	}
 
@@ -285,47 +293,68 @@ func (s *Server) retroEvaluation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rejected := make([]retroRejected, 0, len(findings))
-	accepted := make([]db.SkillProposalReq, 0, len(findings))
+	// 被门禁拒绝的建议也落库：只回响应的话，整批全被拒时重试会把同一次评审再买一遍。
+	// 拒绝行 status=rejected、reject_reason 存原因；幂等分支据此原样回放 rejected。
+	rows := make([]db.SkillProposalReq, 0, len(findings))
 	for _, f := range findings {
 		f = redactRetroFinding(f)
+		item := db.SkillProposalReq{
+			Skill: strings.TrimSpace(f.Edit.Skill),
+			Patch: f.Edit.Patch,
+		}
+		reason := ""
 		if gerr := gateFinding(f, world); gerr != nil {
-			rejected = append(rejected, retroRejected{
-				Pattern: retroField(f.Pattern, gatePatternMaxRunes),
-				Reason:  gerr.Error(),
-			})
-			continue
+			reason = gerr.Error()
 		}
 		raw, err := json.Marshal(f)
 		if err != nil {
-			rejected = append(rejected, retroRejected{
-				Pattern: retroField(f.Pattern, gatePatternMaxRunes),
-				Reason:  "finding 序列化失败",
-			})
-			continue
+			reason = "finding 序列化失败"
+			raw = json.RawMessage(`{}`)
 		}
-		accepted = append(accepted, db.SkillProposalReq{
-			Finding: raw,
-			Skill:   strings.TrimSpace(f.Edit.Skill),
-			Patch:   f.Edit.Patch,
-		})
+		item.Finding = raw
+		if reason != "" {
+			item.Status = db.SkillProposalRejected
+			item.RejectReason = reason
+		}
+		rows = append(rows, item)
 	}
-	// 一次事务落全部通过门禁的建议：部分落库会让幂等分支只看到残缺集合，
+	// 通过与拒绝在同一事务里落库：部分落库会让幂等分支只看到残缺集合，
 	// 缺席的 finding 就再也不会被重放。失败即 500，库里仍为零条。
-	if _, err := s.m.pg.CreateSkillProposals(v.ID, batch.ID, accepted); err != nil {
+	if _, err := s.m.pg.CreateSkillProposals(v.ID, batch.ID, rows); err != nil {
 		log.Printf("[retro] create proposals for batch %d failed: %v", batch.ID, err)
 		writeErr(w, 500, "保存技能提案失败")
 		return
 	}
 
 	// 落库只回自增 id，重读一次拿完整 DTO（含 created_at），避免在这里复刻扫描逻辑。
-	proposals, err := s.m.pg.ListSkillProposals(v.ID, &batch.ID)
+	stored, err := s.m.pg.ListSkillProposals(v.ID, &batch.ID)
 	if err != nil {
 		log.Printf("[retro] reload proposals for batch %d failed: %v", batch.ID, err)
 		writeErr(w, 500, "读取提案失败")
 		return
 	}
+	proposals, rejected := splitRetroProposals(stored)
 	writeJSON(w, 200, map[string]any{"proposals": proposals, "rejected": rejected})
+}
+
+// splitRetroProposals 把库里的行拆成两路：status=rejected 的只回 pattern+reason，
+// 其余按提案原样返回。幂等分支靠它回放上次的拒绝原因——重试不必再调一次模型。
+func splitRetroProposals(stored []db.SkillProposal) ([]db.SkillProposal, []retroRejected) {
+	proposals := make([]db.SkillProposal, 0, len(stored))
+	rejected := make([]retroRejected, 0)
+	for _, p := range stored {
+		if p.Status != db.SkillProposalRejected {
+			proposals = append(proposals, p)
+			continue
+		}
+		var f retroFinding
+		_ = json.Unmarshal(p.Finding, &f)
+		rejected = append(rejected, retroRejected{
+			Pattern: retroField(f.Pattern, gatePatternMaxRunes),
+			Reason:  p.RejectReason,
+		})
+	}
+	return proposals, rejected
 }
 
 // retroTaskIDHint 给 reviewer 一份「数字 id = 题名」清单：模型倾向把题名写进

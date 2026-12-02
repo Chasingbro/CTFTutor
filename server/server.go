@@ -92,6 +92,11 @@ type Server struct {
 	// 新进程，已拉起的必须进入取消清单（KTD6）。
 	evalSpawnLocks keyedMutex
 
+	// retroLocks 按批次串行化复盘：幂等只在插入前查一次既有提案，并发两次 POST
+	// 会各评审一遍再各插一套。锁覆盖「查既有 → 评审 → 落库」全段。
+	// 边界：这是进程内锁，多实例部署下跨进程仍会双评审（当前形态是单实例）。
+	retroLocks keyedMutex
+
 	// instanceID 标识本次服务进程；运行租约以它为 owner，重启后旧租约不再续，
 	// 过期即被清扫为 interrupted（不会自动复活执行）。
 	instanceID string

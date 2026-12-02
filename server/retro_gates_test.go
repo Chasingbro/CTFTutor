@@ -29,6 +29,9 @@ func gateBaselineWorld() gateWorld {
 	}
 }
 
+// fakeJWT 三段都满足 eyJ 开头、每段 10 字以上的 JWT 形状，用来证明这一类被单独认出来。
+var fakeJWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjdGYifQ." + strings.Repeat("a1B2c3D4e5", 5)
+
 // TestGateFinding 覆盖基线放行与每条规则的一例拒绝：错误必须非 nil，
 // 且消息里能看出是哪一类拒绝（P4-4 直接把 reason 回给调用方）。
 func TestGateFinding(t *testing.T) {
@@ -122,6 +125,43 @@ func TestGateFinding(t *testing.T) {
 			mutate:  func(f *retroFinding, _ *gateWorld) { f.CounterEvidence = "Bearer " + strings.Repeat("a1b2c3d4", 4) },
 			wantErr: errGateSensitive,
 			wantMsg: "token",
+		},
+		{
+			name: "含 JWT",
+			mutate: func(f *retroFinding, _ *gateWorld) {
+				f.Edit.Patch += "\n复现时带 " + fakeJWT
+			},
+			wantErr: errGateSensitive,
+			wantMsg: "JWT",
+		},
+		{
+			name:    "含 sk- 密钥",
+			mutate:  func(f *retroFinding, _ *gateWorld) { f.Edit.Patch += "\n用 sk-" + strings.Repeat("a1B2c3D4", 3) + " 调接口" },
+			wantErr: errGateSensitive,
+			wantMsg: "sk- 密钥",
+		},
+		{
+			name:    "含 GitHub token",
+			mutate:  func(f *retroFinding, _ *gateWorld) { f.Edit.Section = "## 用 ghp_" + strings.Repeat("a1B2c3D4e5", 2) + " 拉仓库" },
+			wantErr: errGateSensitive,
+			wantMsg: "GitHub token",
+		},
+		{
+			name:    "含 AWS access key",
+			mutate:  func(f *retroFinding, _ *gateWorld) { f.CounterEvidence = "AKIA" + strings.Repeat("A1B2C3D4", 2) + " 仍可读" },
+			wantErr: errGateSensitive,
+			wantMsg: "AWS access key",
+		},
+		{
+			name:    "含非十六进制 bearer 令牌",
+			mutate:  func(f *retroFinding, _ *gateWorld) { f.Edit.Patch += "\n带 Bearer " + strings.Repeat("Zz9-", 6) + " 请求" },
+			wantErr: errGateSensitive,
+			wantMsg: "bearer 令牌",
+		},
+		{
+			name:    "短 bearer 不算凭据",
+			mutate:  func(f *retroFinding, _ *gateWorld) { f.Edit.Patch += "\n先看 Bearer abc 的位置" },
+			wantErr: nil,
 		},
 		{
 			name:    "含内网地址",

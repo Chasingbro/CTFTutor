@@ -31,6 +31,13 @@ var skillProposalTransitions = map[string]map[string]bool{
 	"applied":  {"verified": true, "reverted": true},
 }
 
+// 提案状态字面量：与 schema 的 CHECK 约束一致。rejected 由复盘入口直接写入
+// （门禁拒绝的建议也要留痕），不是从 proposed 迁过去。
+const (
+	SkillProposalProposed = "proposed"
+	SkillProposalRejected = "rejected"
+)
+
 const skillProposalCols = `id,owner_id,batch_id,finding,skill,patch,status,reject_reason,
 	verification_batch_id,applied_at,verified_at,created_at`
 
@@ -49,15 +56,19 @@ func (d *DB) CreateSkillProposal(ownerID, batchID int64, finding json.RawMessage
 	return id, err
 }
 
-// SkillProposalReq 是批量落库的一条提案输入。
+// SkillProposalReq 是批量落库的一条提案输入。Status 为空时落 'proposed'；
+// 复盘入口把被门禁拒绝的 finding 以 Status='rejected' + RejectReason 一并写入，
+// 这样整批全被拒时重试能读到上次结论，而不是再付一次模型调用。
 type SkillProposalReq struct {
-	Finding json.RawMessage
-	Skill   string
-	Patch   string
+	Finding      json.RawMessage
+	Skill        string
+	Patch        string
+	Status       string
+	RejectReason string
 }
 
-// CreateSkillProposals 在一个事务里落多条 proposed 提案：全部成功或一条都不落。
-// 复盘入口依赖这个原子性——部分落库会让幂等分支只看到残缺集合，
+// CreateSkillProposals 在一个事务里落多条提案（proposed 或 rejected）：全部成功或
+// 一条都不落。复盘入口依赖这个原子性——部分落库会让幂等分支只看到残缺集合，
 // 缺席的 finding 就再也不会被重放。返回的 id 与 items 顺序一一对应；
 // items 为空时不建事务，返回空切片。
 func (d *DB) CreateSkillProposals(ownerID, batchID int64, items []SkillProposalReq) ([]int64, error) {
@@ -71,10 +82,14 @@ func (d *DB) CreateSkillProposals(ownerID, batchID int64, items []SkillProposalR
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, it := range items {
+		status := it.Status
+		if status == "" {
+			status = SkillProposalProposed
+		}
 		var id int64
-		if err := tx.QueryRow(`INSERT INTO skill_proposals(owner_id,batch_id,finding,skill,patch)
-			VALUES (NULLIF($1,0),$2,$3,$4,$5) RETURNING id`,
-			ownerID, batchID, it.Finding, it.Skill, it.Patch).Scan(&id); err != nil {
+		if err := tx.QueryRow(`INSERT INTO skill_proposals(owner_id,batch_id,finding,skill,patch,status,reject_reason)
+			VALUES (NULLIF($1,0),$2,$3,$4,$5,$6,$7) RETURNING id`,
+			ownerID, batchID, it.Finding, it.Skill, it.Patch, status, it.RejectReason).Scan(&id); err != nil {
 			return nil, err
 		}
 		ids = append(ids, id)

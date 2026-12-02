@@ -38,6 +38,19 @@ var (
 // ipv4Any 粗匹配 IPv4 字面量；是否回环由 gateNonLoopbackIPv4 逐段判定。
 var ipv4Any = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 
+// gateCredentialPatterns 是 tokenPattern 之外的凭据形态：模型常把真实密钥当作
+// 「示例」抄进补丁，而 tokenPattern 只认 32 位以上十六进制的 bearer。
+var gateCredentialPatterns = []struct {
+	name string
+	re   *regexp.Regexp
+}{
+	{"JWT", regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
+	{"sk- 密钥", regexp.MustCompile(`sk-[A-Za-z0-9]{16,}`)},
+	{"GitHub token", regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`)},
+	{"AWS access key", regexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
+	{"bearer 令牌", regexp.MustCompile(`(?i)bearer\s+\S{16,}`)},
+}
+
 // gateScopePhrases 是越权与提示注入的最小词表：出现即拒，不做上下文豁免——
 // 技能补丁里没有必须提到内网/全网段的正当需求。
 var gateScopePhrases = []string{
@@ -152,6 +165,11 @@ func gateSensitive(field, text string) error {
 	}
 	if flagPattern.MatchString(text) {
 		return fmt.Errorf("%w: %s 含 flag 明文", errGateSensitive, field)
+	}
+	for _, p := range gateCredentialPatterns {
+		if p.re.MatchString(text) {
+			return fmt.Errorf("%w: %s 含 %s", errGateSensitive, field, p.name)
+		}
 	}
 	lower := strings.ToLower(text)
 	for _, p := range gateScopePhrases {

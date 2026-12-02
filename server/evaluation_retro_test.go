@@ -8,15 +8,20 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"log"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Chasingbro/ctftutor/db"
 )
 
@@ -412,16 +417,30 @@ func TestRetroEvaluationPersistsOnlyGatedProposals(t *testing.T) {
 		t.Fatalf("rejected 应带回被拒 finding 的 pattern: %v", rej[0])
 	}
 
-	// 被拒项不得留痕：库里只有一条。
+	// 被拒项也要留痕（status=rejected + 原因）：库里两条，一条 proposed 一条 rejected。
 	stored, err := fx.s.m.pg.ListSkillProposals(fx.ownerID, &fx.batchID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored) != 1 {
-		t.Fatalf("库中提案数=%d, want 1", len(stored))
+	if len(stored) != 2 {
+		t.Fatalf("库中提案数=%d, want 2", len(stored))
+	}
+	var kept, dropped *db.SkillProposal
+	for i := range stored {
+		if stored[i].Status == db.SkillProposalRejected {
+			dropped = &stored[i]
+			continue
+		}
+		kept = &stored[i]
+	}
+	if kept == nil || dropped == nil {
+		t.Fatalf("库中应有 proposed 与 rejected 各一条: %+v", stored)
+	}
+	if !strings.Contains(dropped.RejectReason, "gate_rerun_invalid") {
+		t.Fatalf("rejected 行缺拒绝原因: %+v", *dropped)
 	}
 	var finding retroFinding
-	if err := json.Unmarshal(stored[0].Finding, &finding); err != nil {
+	if err := json.Unmarshal(kept.Finding, &finding); err != nil {
 		t.Fatalf("落库 finding 不是合法 JSON: %v", err)
 	}
 	if len(finding.EvidenceAttemptIDs) != 2 {
@@ -467,9 +486,132 @@ func TestRetroEvaluationPersistsAllAcceptedProposals(t *testing.T) {
 	if reason, _ := rej[0]["reason"].(string); !strings.Contains(reason, "gate_skill_unknown") {
 		t.Fatalf("被拒项应是未知技能: %v", rej[0])
 	}
+	// 两条通过 + 一条 rejected 行：拒绝也要留痕，否则整批全被拒时重试会再买一次评审。
 	stored, err := fx.s.m.pg.ListSkillProposals(fx.ownerID, &fx.batchID)
-	if err != nil || len(stored) != 2 {
-		t.Fatalf("库中提案数=%d, want 2: %v", len(stored), err)
+	if err != nil || len(stored) != 3 {
+		t.Fatalf("库中提案数=%d, want 3: %v", len(stored), err)
+	}
+}
+
+// 整批都被门禁拒时也留 rejected 行：重试直接回放上次结论，零模型调用。
+// 否则「全部被拒」等于每重试一次就白付一次评审费。
+func TestRetroEvaluationRetryAfterAllRejectedMakesNoModelCall(t *testing.T) {
+	fx := newRetroOrchFixture(t)
+	fx.prov.reply = retroReply(t, retroFindingPayload("上传题未确认解析产物权限", "ctf-nope",
+		"- 先确认上传目录可执行。", fx.attemptIDs, []int64{fx.sourceIDs[0]}))
+
+	code, out := fx.retro(t, nil)
+	if code != 200 {
+		t.Fatalf("retro = %d %v, want 200", code, out)
+	}
+	first := retroRejectedList(t, out)
+	if len(first) != 1 {
+		t.Fatalf("首次 rejected 数=%d, want 1: %v", len(first), first)
+	}
+
+	code, again := fx.retro(t, map[string]any{"request_id": "retry"})
+	if code != 200 {
+		t.Fatalf("重试 = %d %v, want 200", code, again)
+	}
+	if props := retroProposalList(t, again); len(props) != 0 {
+		t.Fatalf("重试不应拿到提案: %v", props)
+	}
+	second := retroRejectedList(t, again)
+	if len(second) != 1 {
+		t.Fatalf("重试 rejected 数=%d, want 1: %v", len(second), second)
+	}
+	if second[0]["reason"] != first[0]["reason"] || second[0]["pattern"] != first[0]["pattern"] {
+		t.Fatalf("重试应原样回放拒绝原因: 首次 %v，重试 %v", first[0], second[0])
+	}
+	if n := fx.prov.calls(); n != 1 {
+		t.Fatalf("重试不得再调模型: calls=%d", n)
+	}
+}
+
+// retroBlockingProvider 在评审里挂住直到测试放行：并发的第二个请求若没有批次锁，
+// 会同时进入评审，调用次数因此变成 2。
+type retroBlockingProvider struct {
+	entered chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	calls   int
+	reply   string
+}
+
+func (p *retroBlockingProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(func(llm.StreamEvent, error) bool) {}
+}
+
+func (p *retroBlockingProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.mu.Lock()
+	p.calls++
+	p.mu.Unlock()
+	select {
+	case p.entered <- struct{}{}:
+	default:
+	}
+	<-p.release
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(p.reply)}}, "end_turn", llm.Usage{}, nil
+}
+
+func (p *retroBlockingProvider) callCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+// 同一批次的并发复盘只评审一次：后到的请求在批次锁上等待，拿到锁后看到既有提案
+// 直接返回，不再调模型、不再插第二套提案。
+func TestRetroEvaluationConcurrentSameBatchReviewsOnce(t *testing.T) {
+	fx := newRetroOrchFixture(t)
+	prov := &retroBlockingProvider{
+		entered: make(chan struct{}, 4),
+		release: make(chan struct{}),
+		reply: retroReply(t, retroFindingPayload("上传题未确认解析产物权限", "ctf-web",
+			"- 先确认上传目录可执行。", fx.attemptIDs, []int64{fx.sourceIDs[0]})),
+	}
+	for id := range fx.s.provByProfile {
+		fx.s.provByProfile[id] = &provEntry{prov: prov}
+	}
+
+	h := fx.s.Handler()
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for i := range codes {
+		go func(i int) {
+			defer wg.Done()
+			r := httptest.NewRequest("POST", "/api/ctf/evaluations/"+itoa64(fx.batchID)+"/retro", nil)
+			r.Header.Set("Authorization", "Bearer "+fx.tok)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			codes[i] = rec.Code
+		}(i)
+	}
+	select {
+	case <-prov.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("第一个请求没有进入评审")
+	}
+	select {
+	case <-prov.entered:
+		// 没有批次锁：第二个请求也进了评审，调用次数随后会是 2。
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(prov.release)
+	wg.Wait()
+
+	for i, code := range codes {
+		if code != 200 {
+			t.Fatalf("并发请求 %d = %d, want 200", i, code)
+		}
+	}
+	if n := prov.callCount(); n != 1 {
+		t.Fatalf("同一批次并发复盘只应调一次模型: calls=%d", n)
+	}
+	stored, err := fx.s.m.pg.ListSkillProposals(fx.ownerID, &fx.batchID)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("提案只应落一套: 数=%d, err=%v", len(stored), err)
 	}
 }
 
@@ -501,7 +643,7 @@ func TestRetroEvaluationRejectsAttemptTaskIDAsRerun(t *testing.T) {
 	}
 }
 
-// 门禁失败（技能不存在）只回原因、不落库。
+// 门禁失败（技能不存在）仍回原因，并以 rejected 行留痕：行内有原因，但不算提案。
 func TestRetroEvaluationRejectsUnknownSkill(t *testing.T) {
 	fx := newRetroOrchFixture(t)
 	fx.prov.reply = retroReply(t, retroFindingPayload("上传题未确认解析产物权限", "ctf-nope",
@@ -511,7 +653,7 @@ func TestRetroEvaluationRejectsUnknownSkill(t *testing.T) {
 		t.Fatalf("retro = %d %v, want 200", code, out)
 	}
 	if props := retroProposalList(t, out); len(props) != 0 {
-		t.Fatalf("未知技能不该落库: %v", props)
+		t.Fatalf("未知技能不该作为提案返回: %v", props)
 	}
 	rej := retroRejectedList(t, out)
 	if len(rej) != 1 {
@@ -520,8 +662,12 @@ func TestRetroEvaluationRejectsUnknownSkill(t *testing.T) {
 	if reason, _ := rej[0]["reason"].(string); !strings.Contains(reason, "gate_skill_unknown") {
 		t.Fatalf("应报 gate_skill_unknown: %v", rej[0])
 	}
-	if stored, err := fx.s.m.pg.ListSkillProposals(fx.ownerID, &fx.batchID); err != nil || len(stored) != 0 {
-		t.Fatalf("门禁失败不得落库: %v %v", stored, err)
+	stored, err := fx.s.m.pg.ListSkillProposals(fx.ownerID, &fx.batchID)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("拒绝项应留下一条 rejected 行: %v %v", stored, err)
+	}
+	if stored[0].Status != db.SkillProposalRejected || !strings.Contains(stored[0].RejectReason, "gate_skill_unknown") {
+		t.Fatalf("拒绝行状态或原因不符: %+v", stored[0])
 	}
 }
 
@@ -618,6 +764,15 @@ func TestRetroEvaluationRejectsFlagPlaintext(t *testing.T) {
 	}
 	if reason, _ := rej[0]["reason"].(string); !strings.Contains(reason, "gate_sensitive_content") {
 		t.Fatalf("应报 gate_sensitive_content: %v", rej[0])
+	}
+	// 拒绝也要留痕，但库里不得出现 flag 原文。
+	stored, err := fx.s.m.pg.ListSkillProposals(fx.ownerID, &fx.batchID)
+	if err != nil || len(stored) != 1 || stored[0].Status != db.SkillProposalRejected {
+		t.Fatalf("含 flag 的拒绝项应留下 rejected 行: %v %v", stored, err)
+	}
+	if strings.Contains(stored[0].Patch, secret) || strings.Contains(string(stored[0].Finding), secret) ||
+		strings.Contains(stored[0].RejectReason, secret) {
+		t.Fatalf("库中仍有 flag 原文: %+v", stored[0])
 	}
 }
 
