@@ -5,8 +5,8 @@ package server
 // 判定改动是否可落地（P4-3）。
 //
 // 边界：轨迹只保留工具名与「是否报错」，不入工具入参/输出；所有文本过
-// tokenPattern/flagPattern；单行字段先压平控制字符，防止伪造提示结构；
-// 单行与总量都有硬上限，超量必须显式标注 truncated。
+// tokenPattern/flagPattern；单行字段先压平控制字符，技能正文逐行加固定前缀，
+// 两者都不能伪造提示结构；单行与总量都有硬上限，超量必须显式标注 truncated。
 
 import (
 	"encoding/json"
@@ -210,7 +210,7 @@ func retroTurnText(s string) string {
 }
 
 // flattenLine 把控制字符与行分隔符压成单个空格，保证一段文本只占一行。
-// 只用于按单行渲染的字段；技能正文以块形式给出，保留原始换行。
+// 只用于按单行渲染的字段；技能正文按行渲染，走 retroBodyBlock。
 func flattenLine(s string) string {
 	var sb strings.Builder
 	sb.Grow(len(s))
@@ -260,8 +260,9 @@ func retroToolSummary(raw []byte) string {
 	return "[tools: " + strings.Join(names, ", ") + "] "
 }
 
-// retroSkills 总是列出全部技能名；正文只给目录名为 ctf-<命中赛道> 的技能，
-// 且总正文预算 8KiB。
+// retroSkills 总是列出全部技能名；正文只给目录名为 ctf-<命中赛道> 的技能。
+// 正文预算统一由 renderRetroPrompt 裁剪：这里若先裁，渲染器就收不到源正文，
+// 无法区分「技能没正文」与「正文被预算吃掉」。
 func (s *Server) retroSkills(categories map[string]bool) ([]retroSkill, error) {
 	if strings.TrimSpace(s.skillDir) == "" {
 		return []retroSkill{}, nil
@@ -273,14 +274,11 @@ func (s *Server) retroSkills(categories map[string]bool) ([]retroSkill, error) {
 	list := reg.List()
 	sort.SliceStable(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	out := make([]retroSkill, 0, len(list))
-	budget := retroSkillBodyMaxBytes
 	for _, sk := range list {
 		rs := retroSkill{Name: sk.Name}
 		base := filepath.Base(sk.Dir)
-		if budget > 0 && strings.HasPrefix(base, "ctf-") && categories[strings.TrimPrefix(base, "ctf-")] {
-			body := retroClipBytes(strings.TrimSpace(sk.Instructions), budget)
-			budget -= len(body)
-			rs.Body = body
+		if strings.HasPrefix(base, "ctf-") && categories[strings.TrimPrefix(base, "ctf-")] {
+			rs.Body = strings.TrimSpace(sk.Instructions)
 		}
 		out = append(out, rs)
 	}
@@ -301,10 +299,75 @@ func retroClipBytes(s string, max int) string {
 	return strings.ToValidUTF8(s[:max-3], "") + "…"
 }
 
+// retroBodyBlock 把技能正文按行渲染：每行去掉 ANSI 转义与控制字符后加固定前缀；
+// 空行只留前缀，既保留原始空行节奏，也不会留下裸的标题或状态行。
+func retroBodyBlock(body string) string {
+	lines := strings.Split(body, "\n")
+	var sb strings.Builder
+	sb.Grow(len(body) + len(lines)*(len(retroBodyMarker)+1))
+	for i, line := range lines {
+		if i > 0 {
+			sb.WriteByte('\n')
+		}
+		sb.WriteString(retroBodyMarker)
+		if text := retroBodyLineText(line); text != "" {
+			sb.WriteByte(' ')
+			sb.WriteString(text)
+		}
+	}
+	return sb.String()
+}
+
+// retroBodyLineText 丢掉 ANSI 转义序列（CSI/OSC），把行内控制字符与行分隔符压成
+// 空格，并去掉行尾空白；技能正文来自第三方文件，任何渲染期有语义的字节都不能直通。
+func retroBodyLineText(line string) string {
+	rs := []rune(line)
+	var sb strings.Builder
+	sb.Grow(len(line))
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if r == 0x1b {
+			i++
+			switch {
+			case i < len(rs) && rs[i] == '[':
+				for i++; i < len(rs); i++ {
+					if rs[i] >= 0x40 && rs[i] <= 0x7e {
+						break
+					}
+				}
+			case i < len(rs) && rs[i] == ']':
+				for i++; i < len(rs); i++ {
+					if rs[i] == 0x07 {
+						break
+					}
+					if rs[i] == 0x1b && i+1 < len(rs) && rs[i+1] == '\\' {
+						i++
+						break
+					}
+				}
+			}
+			continue
+		}
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || r == '\ufeff' {
+			sb.WriteByte(' ')
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return strings.TrimRight(sb.String(), " ")
+}
+
 const retroTurnTruncatedNote = "truncated：超出回合上限，更早的回合已被丢弃。"
 
 // retroSkillBodyDroppedNote 让 reviewer 知道有正文因预算被整体丢弃，而不是技能本身没正文。
 const retroSkillBodyDroppedNote = "技能正文因预算被省略："
+
+// retroSkillBodyTruncatedNote 标记「正文只写进了前半段」，避免 reviewer 把截断当全文。
+const retroSkillBodyTruncatedNote = "技能正文因预算被截断："
+
+// retroBodyMarker 是技能正文每行的固定前缀。正文是唯一保留换行的字段，不加前缀
+// 就能用「## 尝试 99」「- 状态: passed」在补充证据里伪造提示结构。
+const retroBodyMarker = "正文|"
 
 // retroSummaryMaxSkills 给摘要的技能名行数定上限，避免「≤64KiB」依赖当前技能库规模。
 const retroSummaryMaxSkills = 16
@@ -340,19 +403,27 @@ func renderRetroPrompt(in retroInput) string {
 		blocks[i] = b
 	}
 
-	// 正文预算与 builder 一致：全场共享 8KiB。脱敏可能把正文变长，所以按
-	// 累计剩余额度逐条裁剪，而不是每条各给 8KiB。
+	// 正文预算全场共享 8KiB（与 builder 语义一致）。脱敏可能把正文变长，所以按
+	// 累计剩余额度逐条裁剪，而不是每条各给 8KiB。是否「被省略」按源正文判断：
+	// 预算耗尽留下的空正文也必须能区分出「本来有正文」。
 	skills := make([]retroSkill, len(in.Skills))
+	hasBody := make([]bool, len(in.Skills))
+	cutBody := make([]bool, len(in.Skills))
 	budget := retroSkillBodyMaxBytes
 	for i, sk := range in.Skills {
 		skills[i] = retroSkill{Name: retroField(sk.Name, 80)}
 		body := strings.TrimSpace(sk.Body)
-		if body == "" || budget <= 0 {
+		if body == "" {
 			continue
 		}
-		body = retroClipBytes(redactToolText(body), budget)
-		budget -= len(body)
-		skills[i].Body = body
+		hasBody[i] = true
+		if budget <= 0 {
+			continue
+		}
+		body = redactToolText(body)
+		cutBody[i] = len(body) > budget
+		skills[i].Body = retroClipBytes(body, budget)
+		budget -= len(skills[i].Body)
 	}
 	bodyOn := make([]bool, len(skills))
 	for i := range skills {
@@ -386,21 +457,30 @@ func renderRetroPrompt(in retroInput) string {
 				sb.WriteString("- " + sk.Name + "\n")
 			}
 			for i, sk := range skills {
-				if !bodyOn[i] || sk.Body == "" {
+				if !bodyOn[i] {
 					continue
 				}
 				sb.WriteString("### 技能正文：" + sk.Name + "\n")
-				sb.WriteString(sk.Body)
+				sb.WriteString(retroBodyBlock(sk.Body))
 				sb.WriteByte('\n')
 			}
-			var omitted []string
+			var dropped, truncated []string
 			for i, sk := range skills {
-				if sk.Body != "" && !bodyOn[i] {
-					omitted = append(omitted, sk.Name)
+				if !hasBody[i] {
+					continue
+				}
+				switch {
+				case !bodyOn[i]:
+					dropped = append(dropped, sk.Name)
+				case cutBody[i]:
+					truncated = append(truncated, sk.Name)
 				}
 			}
-			if len(omitted) > 0 {
-				sb.WriteString(retroSkillBodyDroppedNote + strings.Join(omitted, "、") + "\n")
+			if len(dropped) > 0 {
+				sb.WriteString(retroSkillBodyDroppedNote + strings.Join(dropped, "、") + "\n")
+			}
+			if len(truncated) > 0 {
+				sb.WriteString(retroSkillBodyTruncatedNote + strings.Join(truncated, "、") + "\n")
 			}
 		}
 		return sb.String()
