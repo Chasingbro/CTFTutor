@@ -4,7 +4,11 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { parseArgs, buildCreateBody, buildReport, decideVerification, readCorpus, runBench } from './eval-bench.mjs';
+import {
+  parseArgs, buildCreateBody, buildReport, decideVerification, readCorpus, runBench,
+  collectFailedSourceTaskIds, summarizeVerification, stampUtc, runAutoRetro,
+} from './eval-bench.mjs';
+import { sha256File } from './skill-apply.mjs';
 
 // ---------- decideVerification（P5-2 直接复用） ----------
 
@@ -161,6 +165,10 @@ test('parseArgs 解析 run 参数并应用默认值', () => {
     requestId: null,
     timeoutMinutes: 90,
     out: 'data/eval/reports/1',
+    autoRetro: false,
+    dryRun: false,
+    skillRoot: path.resolve('skills'),
+    backupsRoot: path.resolve('data', 'skill-backups'),
   });
   assert.equal(parseArgs([...BASE_ARGS, '--password-env', 'OTHER_PW']).passwordEnv, 'OTHER_PW');
   assert.equal(parseArgs([...BASE_ARGS, '--max-concurrency', '3']).maxConcurrency, 3);
@@ -502,6 +510,464 @@ test('建批 HTTP 失败按运行错误退出（不落报告）', async () => {
     ]);
     await assert.rejects(runBench(opts, { password: 'pw', pollIntervalMs: 5, log: () => {} }), /400.*不能入批/);
     await assert.rejects(fs.readFile(path.join(out, 'report.json')), /ENOENT/);
+  } finally {
+    await stub.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- auto-retro 纯函数（P5-2） ----------
+
+const HQ_PATCH = '\n## 常见坑\n- 上传目录先确认可执行。\n';
+
+function metricsWith(items) {
+  return { batch_id: 7, strategy: 'direct_cli', token_status: 'unavailable', items, totals: {} };
+}
+
+function proposal(id, skill, patch) {
+  return {
+    id, batch_id: 7, finding: { pattern: `pattern-${id}` }, skill, patch,
+    status: 'proposed', reject_reason: '', verification_batch_id: null,
+    applied_at: null, verified_at: null, created_at: '2026-12-02T00:00:00Z',
+  };
+}
+
+test('stampUtc 输出单段 UTC 戳（无冒号）', () => {
+  assert.equal(stampUtc(new Date(Date.UTC(2026, 11, 2, 8, 0, 0))), '20261202T080000Z');
+  assert.equal(stampUtc(new Date(0)), '19700101T000000Z');
+  assert.doesNotMatch(stampUtc(new Date()), /:/);
+});
+
+test('collectFailedSourceTaskIds 只认 source_task_id，排除 holdout 与 blocked', () => {
+  const metrics = metricsWith([
+    { item_id: 1, source_task_id: 101, status: 'passed' },
+    { item_id: 2, source_task_id: 102, status: 'failed' },
+    { item_id: 3, source_task_id: 103, status: 'timeout' },
+    { item_id: 4, source_task_id: 104, status: 'error' },
+    { item_id: 5, source_task_id: 105, status: 'blocked' },
+    { item_id: 6, source_task_id: 106, status: 'failed' },
+    { item_id: 7, source_task_id: null, status: 'error' },
+    { item_id: 8, source_task_id: 102, status: 'failed' },
+  ]);
+  assert.deepEqual(collectFailedSourceTaskIds(null, metrics, [106]), [102, 103, 104]);
+});
+
+test('collectFailedSourceTaskIds 用 metrics 覆盖 detail，缺 metrics 时退回 detail', () => {
+  const detail = {
+    items: [
+      { id: 1, source_task_id: 201, status: 'failed' },
+      { id: 2, source_task_id: 202, status: 'passed' },
+    ],
+  };
+  const metrics = metricsWith([{ item_id: 2, source_task_id: 202, status: 'failed' }]);
+  assert.deepEqual(collectFailedSourceTaskIds(detail, metrics, []), [201, 202]);
+  assert.deepEqual(collectFailedSourceTaskIds(detail, null, []), [201]);
+  assert.deepEqual(collectFailedSourceTaskIds(null, null, []), []);
+});
+
+test('summarizeVerification 按 source_task_id 对齐两侧', () => {
+  const base = metricsWith([
+    { item_id: 1, source_task_id: 101, status: 'passed' },
+    { item_id: 2, source_task_id: 102, status: 'failed' },
+  ]);
+  const verification = {
+    ...metricsWith([
+      { item_id: 3, source_task_id: 101, status: 'passed' },
+      { item_id: 4, source_task_id: 102, status: 'passed' },
+      { item_id: 5, source_task_id: 103, status: 'failed' },
+    ]),
+    status: 'completed',
+    attempts: [{ id: 1, status: 'passed' }, { id: 2, status: 'failed' }],
+  };
+  const summary = summarizeVerification(base, verification, [101], [102, 103]);
+  assert.deepEqual(summary.base, { holdoutPassed: 1, failedNonHoldout: [102, 103] });
+  assert.deepEqual(summary.verification, {
+    status: 'completed', errorOrBlocked: 0, holdoutPassed: 1, newlyPassed: [102],
+  });
+  assert.equal(decideVerification({ ...summary, holdoutTaskIds: [101], failedTaskIds: [102, 103] }).keep, true);
+});
+
+test('summarizeVerification 统计 error 尝试与 blocked 题项', () => {
+  const verification = {
+    ...metricsWith([
+      { item_id: 3, source_task_id: 101, status: 'passed' },
+      { item_id: 4, source_task_id: 102, status: 'blocked' },
+    ]),
+    status: 'completed',
+    attempts: [{ status: 'passed' }, { status: 'error' }],
+  };
+  const summary = summarizeVerification(metricsWith([]), verification, [101], [102]);
+  assert.equal(summary.verification.errorOrBlocked, 2);
+});
+
+test('summarizeVerification 缺 attempts 明细时给 null，不冒充 0', () => {
+  const verification = {
+    ...metricsWith([{ item_id: 3, source_task_id: 101, status: 'passed' }]),
+    status: 'completed',
+  };
+  const base = metricsWith([{ item_id: 1, source_task_id: 101, status: 'passed' }]);
+  const summary = summarizeVerification(base, verification, [101], [102]);
+  assert.equal(summary.verification.errorOrBlocked, null);
+  const verdict = decideVerification({ base: summary.base, verification: summary.verification, holdoutTaskIds: [101], failedTaskIds: [102] });
+  assert.equal(verdict.keep, false);
+  assert.match(verdict.reasons.join(), /errorOrBlocked/);
+});
+
+test('parseArgs 解析 --auto-retro / --dry-run / 技能与备份根', () => {
+  assert.throws(() => parseArgs([...BASE_ARGS, '--dry-run']), /--auto-retro/);
+
+  const opts = parseArgs([
+    ...BASE_ARGS, '--auto-retro', '--dry-run', '--skill-root', 'tmp/skills', '--backups-root', 'tmp/backups',
+  ]);
+  assert.equal(opts.autoRetro, true);
+  assert.equal(opts.dryRun, true);
+  assert.equal(opts.skillRoot, path.resolve('tmp/skills'));
+  assert.equal(opts.backupsRoot, path.resolve('tmp/backups'));
+  assert.equal(parseArgs([...BASE_ARGS, '--auto-retro']).dryRun, false);
+});
+
+// ---------- auto-retro 编排（P5-2，stub server + 临时技能目录） ----------
+
+const CAND_DETAIL = {
+  batch: { id: 7, title: 'bench direct_cli', status: 'completed', strategy: 'direct_cli', block_reason: '' },
+  summary: { total_items: 2, passed_items: 1 },
+  items: [
+    { id: 11, ordinal: 0, source_task_id: 101, name: 'holdout-a', status: 'passed' },
+    { id: 12, ordinal: 1, source_task_id: 102, name: 'web-b', status: 'failed' },
+  ],
+  attempts: [{ id: 1, status: 'passed' }, { id: 2, status: 'failed' }],
+};
+
+const CAND_METRICS = metricsWith([
+  { item_id: 11, source_task_id: 101, name: 'holdout-a', status: 'passed' },
+  { item_id: 12, source_task_id: 102, name: 'web-b', status: 'failed' },
+]);
+
+// 验证批次 8：holdout 不回归（101 仍通过），失败题 102 转绿。
+function verificationDetail(status = 'completed', attemptStatuses = ['passed', 'passed']) {
+  return {
+    batch: { id: 8, title: 'verify', status, strategy: 'direct_cli', block_reason: '' },
+    summary: { total_items: 2, passed_items: 2 },
+    items: [
+      { id: 21, ordinal: 0, source_task_id: 102, name: 'web-b', status: 'passed' },
+      { id: 22, ordinal: 1, source_task_id: 101, name: 'holdout-a', status: 'passed' },
+    ],
+    attempts: attemptStatuses.map((s, i) => ({ id: 30 + i, status: s })),
+  };
+}
+
+function verificationMetrics() {
+  return {
+    ...metricsWith([
+      { item_id: 21, source_task_id: 102, name: 'web-b', status: 'passed' },
+      { item_id: 22, source_task_id: 101, name: 'holdout-a', status: 'passed' },
+    ]),
+    batch_id: 8,
+  };
+}
+
+async function skillLayout(body = '# CTF Web\n') {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'auto-retro-'));
+  const skillRoot = path.join(base, 'skills');
+  const backupsRoot = path.join(base, 'backups');
+  await fs.mkdir(path.join(skillRoot, 'ctf-web'), { recursive: true });
+  await fs.writeFile(path.join(skillRoot, 'ctf-web', 'SKILL.md'), body);
+  return { base, skillRoot, backupsRoot, file: path.join(skillRoot, 'ctf-web', 'SKILL.md') };
+}
+
+function retroOpts(baseUrl, layout, extra = []) {
+  return parseArgs([
+    'run', '--base-url', baseUrl, '--username', 'alice', '--corpus', 'corpus.json',
+    '--connection-id', '3', '--attempt-timeout-seconds', '900', '--batch-seconds', '5400',
+    '--timeout-minutes', '1', '--out', path.join(layout.base, 'report'),
+    '--auto-retro', '--skill-root', layout.skillRoot, '--backups-root', layout.backupsRoot,
+    ...extra,
+  ]);
+}
+
+function stateBodies(stub) {
+  return stub.requests.filter((r) => r.url.startsWith('/api/ctf/skill-proposals/')).map((r) => r.body);
+}
+
+test('auto-retro dry-run 打印提案与拒收，不写文件、不改状态', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  const before = sha256File(layout.file);
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, {
+        proposals: [proposal(501, 'ctf-web', HQ_PATCH), proposal(502, 'ctf-pwn', '## 栈\n- 先看 canary\n')],
+        rejected: [{ pattern: '内网横向', reason: '技能不在白名单' }],
+      }];
+    }
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const logs = [];
+    const errors = [];
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout, ['--dry-run']), {
+      token: 'tok', batchId: 7, detail: CAND_DETAIL, metrics: CAND_METRICS, holdoutTaskIds: [101],
+      pollIntervalMs: 5, log: (m) => logs.push(m), error: (m) => errors.push(m),
+    });
+    assert.equal(result.exitCode, 0);
+    assert.match(logs.join('\n'), /#501 ctf-web/);
+    assert.match(errors.join('\n'), /内网横向/);
+    assert.equal(sha256File(layout.file), before);
+    assert.equal(stateBodies(stub).length, 0);
+    await assert.rejects(fs.access(layout.backupsRoot), /ENOENT/);
+    // dry-run 不得建验证批次
+    assert.equal(stub.requests.filter((r) => r.url === '/api/ctf/evaluations').length, 0);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('auto-retro 全被宿主复核拒收时退出 2 且零应用', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  const before = sha256File(layout.file);
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, {
+        proposals: [
+          proposal(501, 'ctf-web', '## 坑\n---\n- 改 frontmatter\n'),
+          proposal(502, 'ctf-missing', HQ_PATCH),
+        ],
+        rejected: [],
+      }];
+    }
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const errors = [];
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout), {
+      token: 'tok', batchId: 7, detail: CAND_DETAIL, metrics: CAND_METRICS, holdoutTaskIds: [101],
+      pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m),
+    });
+    assert.equal(result.exitCode, 2);
+    assert.match(errors.join('\n'), /---/);
+    assert.match(errors.join('\n'), /ctf-missing/);
+    assert.equal(sha256File(layout.file), before);
+    assert.equal(stateBodies(stub).length, 0);
+    await assert.rejects(fs.access(layout.backupsRoot), /ENOENT/);
+    // 没有通过复核的提案就不再建验证批次
+    assert.equal(stub.requests.filter((r) => r.url === '/api/ctf/evaluations').length, 0);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('auto-retro retro 请求失败退出 1 且零改动', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  const before = sha256File(layout.file);
+  const stub = await startStub(() => [502, { error: '复盘评审失败' }]);
+  try {
+    const errors = [];
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout), {
+      token: 'tok', batchId: 7, detail: CAND_DETAIL, metrics: CAND_METRICS, holdoutTaskIds: [101],
+      pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m),
+    });
+    assert.equal(result.exitCode, 1);
+    assert.match(errors.join('\n'), /复盘评审失败/);
+    assert.equal(sha256File(layout.file), before);
+    assert.equal(stateBodies(stub).length, 0);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('auto-retro keep 路径：applied → verified（带 verification_batch_id）并保留补丁', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  const dir = await tempDir();
+  const corpus = await writeCorpus(dir, [{ task_id: 101, holdout: true }, { task_id: 102, holdout: false }]);
+  const originalBytes = '# CTF Web\n';
+  const originalSha = sha256File(layout.file);
+  let creates = 0;
+  let polls = 0;
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/auth/login') return [200, { token: 'tok' }];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations') {
+      creates++;
+      return [200, { batch_id: creates === 1 ? 7 : 8, status: 'pending' }];
+    }
+    if (req.method === 'POST' && (req.url.endsWith('/7/start') || req.url.endsWith('/8/start'))) return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7/metrics') return [200, CAND_METRICS];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7') return [200, CAND_DETAIL];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [proposal(501, 'ctf-web', HQ_PATCH)], rejected: [] }];
+    }
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8/metrics') return [200, verificationMetrics()];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8') {
+      const status = polls === 0 ? 'running' : 'completed';
+      polls++;
+      return [200, verificationDetail(status)];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') return [200, { ok: true }];
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const logs = [];
+    const opts = parseArgs([
+      'run', '--base-url', stub.baseUrl, '--username', 'alice', '--corpus', corpus,
+      '--connection-id', '3', '--attempt-timeout-seconds', '900', '--batch-seconds', '5400',
+      '--timeout-minutes', '1', '--out', path.join(layout.base, 'report'),
+      '--auto-retro', '--skill-root', layout.skillRoot, '--backups-root', layout.backupsRoot,
+    ]);
+    const result = await runBench(opts, {
+      password: 'pw', pollIntervalMs: 5, log: (m) => logs.push(m), error: () => {},
+    });
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(stateBodies(stub), [
+      { status: 'applied' },
+      { status: 'verified', verification_batch_id: 8 },
+    ]);
+
+    const creates2 = stub.requests.filter((r) => r.method === 'POST' && r.url === '/api/ctf/evaluations');
+    assert.equal(creates2.length, 2);
+    assert.deepEqual(creates2[1].body.task_ids, [102, 101]);
+    assert.equal(creates2[1].body.max_attempts, 1);
+    assert.equal(creates2[1].body.strategy, 'direct_cli');
+    assert.notEqual(creates2[1].body.request_id, creates2[0].body.request_id);
+
+    assert.match(await fs.readFile(layout.file, 'utf8'), /上传目录先确认可执行/);
+    const stamps = await fs.readdir(layout.backupsRoot);
+    assert.equal(stamps.length, 1);
+    assert.doesNotMatch(stamps[0], /:/);
+    assert.equal(await fs.readFile(path.join(layout.backupsRoot, stamps[0], 'ctf-web', 'SKILL.md'), 'utf8'), originalBytes);
+    assert.match(logs.join('\n'), /git diff -- skills\//);
+    assert.notEqual(sha256File(layout.file), originalSha);
+  } finally {
+    await stub.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('auto-retro 验证批次有 error 尝试时回滚到原 sha 并退出 3', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  const before = sha256File(layout.file);
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [proposal(501, 'ctf-web', HQ_PATCH)], rejected: [] }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations') return [200, { batch_id: 8 }];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/8/start') return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8') {
+      return [200, verificationDetail('completed', ['passed', 'error'])];
+    }
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8/metrics') return [200, verificationMetrics()];
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') return [200, { ok: true }];
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const errors = [];
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout), {
+      token: 'tok', batchId: 7, detail: CAND_DETAIL, metrics: CAND_METRICS, holdoutTaskIds: [101],
+      pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m),
+    });
+    assert.equal(result.exitCode, 3);
+    const bodies = stateBodies(stub);
+    assert.deepEqual(bodies[0], { status: 'applied' });
+    assert.equal(bodies[1].status, 'reverted');
+    assert.equal(bodies[1].verification_batch_id, 8);
+    assert.match(bodies[1].reason, /error\/blocked/);
+    assert.equal(sha256File(layout.file), before);
+    assert.match(errors.join('\n'), /回滚/);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('auto-retro 验证批次创建失败时回滚已应用条目并退出 3', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  const before = sha256File(layout.file);
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [proposal(501, 'ctf-web', HQ_PATCH)], rejected: [] }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations') return [400, { error: '题目 101 快照不可用' }];
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') return [200, { ok: true }];
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const errors = [];
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout), {
+      token: 'tok', batchId: 7, detail: CAND_DETAIL, metrics: CAND_METRICS, holdoutTaskIds: [101],
+      pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m),
+    });
+    assert.equal(result.exitCode, 3);
+    const bodies = stateBodies(stub);
+    assert.deepEqual(bodies[0], { status: 'applied' });
+    assert.equal(bodies[1].status, 'reverted');
+    assert.equal(bodies[1].verification_batch_id, undefined);
+    assert.match(bodies[1].reason, /verification_setup_failed/);
+    assert.equal(sha256File(layout.file), before);
+    assert.match(errors.join('\n'), /快照不可用/);
+    assert.equal(stub.requests.filter((r) => r.url === '/api/ctf/evaluations/8/start').length, 0);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('auto-retro 应用后标记 applied 失败时回滚文件并退出 3', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  const before = sha256File(layout.file);
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [proposal(501, 'ctf-web', HQ_PATCH)], rejected: [] }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') {
+      return [409, { error: '不允许的状态迁移' }];
+    }
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const errors = [];
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout), {
+      token: 'tok', batchId: 7, detail: CAND_DETAIL, metrics: CAND_METRICS, holdoutTaskIds: [101],
+      pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m),
+    });
+    assert.equal(result.exitCode, 3);
+    assert.match(errors.join('\n'), /host_apply_failed|回滚/);
+    assert.equal(sha256File(layout.file), before);
+    assert.equal(stub.requests.filter((r) => r.url === '/api/ctf/evaluations').length, 0);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('--auto-retro 在候选批次非 completed 时退出 1 且不触发 retro', async (t) => {
+  const layout = await skillLayout();
+  const dir = await tempDir();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  const corpus = await writeCorpus(dir, [{ task_id: 101, holdout: true }]);
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/auth/login') return [200, { token: 'tok' }];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations') return [200, { batch_id: 7 }];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/start') return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7') {
+      return [200, { ...CAND_DETAIL, batch: { ...CAND_DETAIL.batch, status: 'blocked', block_reason: 'connection_unavailable' } }];
+    }
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7/metrics') return [200, CAND_METRICS];
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const errors = [];
+    const opts = parseArgs([
+      'run', '--base-url', stub.baseUrl, '--username', 'alice', '--corpus', corpus,
+      '--connection-id', '3', '--attempt-timeout-seconds', '900', '--batch-seconds', '5400',
+      '--timeout-minutes', '1', '--out', path.join(layout.base, 'report'),
+      '--auto-retro', '--skill-root', layout.skillRoot, '--backups-root', layout.backupsRoot,
+    ]);
+    const result = await runBench(opts, { password: 'pw', pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m) });
+    assert.equal(result.exitCode, 1);
+    assert.equal(stub.requests.filter((r) => r.url === '/api/ctf/evaluations/7/retro').length, 0);
+    assert.equal(stateBodies(stub).length, 0);
+    assert.match(errors.join('\n'), /--auto-retro/);
   } finally {
     await stub.close();
     await fs.rm(dir, { recursive: true, force: true });

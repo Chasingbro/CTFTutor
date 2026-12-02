@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 // 固定题集跑批与报告（benchmark harness P2-2）：登录 → 读语料 → 建批 → 启动 →
 // 轮询至终态 → 取指标 → 落盘 report.json/report.md。
-// decideVerification 是 P5-2 复用的纯函数；本脚本只跑批与出报告，不改技能文件。
+// `--auto-retro`（P5-2）在候选批次 completed 后接上复盘闭环：retro → 宿主复核 →
+// 备份/追加 → 验证批次 → 判定 → verified/reverted；脚本不执行 git。
+// decideVerification 是 P5-2 复用的纯函数。
 import fs from 'node:fs/promises';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { applyAppend, backupSkill, restoreSkill, verifyPatchShape } from './skill-apply.mjs';
 
 const STRATEGIES = ['direct_cli', 'planner_worker'];
 const TERMINAL_STATUS = new Set(['completed', 'canceled', 'interrupted', 'blocked']);
@@ -15,6 +19,12 @@ const POLL_INTERVAL_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 // 固定评测每题只试一次：多次尝试会把「偶发通过」混进解题率。
 const MAX_ATTEMPTS = 1;
+// auto-retro 回滚时落库的原因：区分「宿主应用失败」与「验证环节失败」。
+const APPLY_FAILED_REASON = 'host_apply_failed';
+const VERIFY_SETUP_FAILED_REASON = 'verification_setup_failed';
+// 失败题集口径与 retro 门禁一致（server: evaluation_retro.buildRetroGateWorld）：
+// blocked 是环境阻塞，不算「这题解不出」，不进失败集。
+const FAILED_ITEM_STATUS = new Set(['failed', 'timeout', 'error']);
 
 const FLAGS = new Map([
   ['--base-url', 'baseUrl'],
@@ -33,6 +43,14 @@ const FLAGS = new Map([
   ['--request-id', 'requestId'],
   ['--timeout-minutes', 'timeoutMinutes'],
   ['--out', 'out'],
+  ['--skill-root', 'skillRoot'],
+  ['--backups-root', 'backupsRoot'],
+]);
+
+// 布尔开关不取值：误写成 `--auto-retro true` 会留下 `true` 被当作未知参数。
+const SWITCHES = new Map([
+  ['--auto-retro', 'autoRetro'],
+  ['--dry-run', 'dryRun'],
 ]);
 
 function intFlag(raw, flag, { min = 1, max = Infinity } = {}) {
@@ -49,6 +67,11 @@ export function parseArgs(argv) {
   const raw = { passwordEnv: DEFAULT_PASSWORD_ENV, strategy: DEFAULT_STRATEGY, maxConcurrency: String(DEFAULT_MAX_CONCURRENCY) };
   for (let i = 1; i < argv.length; i++) {
     const flag = argv[i];
+    const switchKey = SWITCHES.get(flag);
+    if (switchKey) {
+      raw[switchKey] = true;
+      continue;
+    }
     const key = FLAGS.get(flag);
     if (!key) throw new Error(`未知参数: ${flag}`);
     const value = argv[++i];
@@ -91,6 +114,7 @@ export function parseArgs(argv) {
   if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0) {
     throw new Error(`--timeout-minutes 须为正数: ${raw.timeoutMinutes}`);
   }
+  if (raw.dryRun && !raw.autoRetro) throw new Error('--dry-run 只与 --auto-retro 搭配使用');
   return {
     baseUrl: parsed.origin + parsed.pathname.replace(/\/+$/, ''),
     username: raw.username,
@@ -105,6 +129,11 @@ export function parseArgs(argv) {
     requestId: raw.requestId ?? null,
     timeoutMinutes,
     out: raw.out,
+    autoRetro: raw.autoRetro === true,
+    dryRun: raw.dryRun === true,
+    // 备份根与技能根分开：备份落在受版本控制的 skills/ 里就成了仓库噪音。
+    skillRoot: path.resolve(raw.skillRoot ?? 'skills'),
+    backupsRoot: path.resolve(raw.backupsRoot ?? path.join('data', 'skill-backups')),
   };
 }
 
@@ -222,6 +251,262 @@ export function decideVerification({ base, verification, holdoutTaskIds, failedT
   if (!holdout.length) reasons.push('无法构造验证集：holdoutTaskIds 为空');
 
   return { keep: reasons.length === 0, reasons };
+}
+
+// ---------- auto-retro（P5-2） ----------
+
+// stampUtc 生成备份目录名：yyyyMMddTHHmmssZ。单段、无冒号，Windows 与 posix 都能直接建目录。
+export function stampUtc(date = new Date()) {
+  const iso = new Date(date).toISOString();
+  return `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}T${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}Z`;
+}
+
+// 题项身份只认 source_task_id：attempt 每次新建临时任务，task_id 不能当语料身份。
+function statusBySourceTaskId(metrics) {
+  const status = new Map();
+  for (const item of metrics?.items ?? []) {
+    const id = Number(item?.source_task_id);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    status.set(id, String(item?.status ?? ''));
+  }
+  return status;
+}
+
+// 失败题集：候选批次的明细与指标都算来源，指标覆盖明细（指标是尝试结算后的状态）。
+export function collectFailedSourceTaskIds(detail, metrics, holdoutTaskIds) {
+  const holdout = new Set((holdoutTaskIds ?? []).map(Number));
+  const status = new Map();
+  for (const item of detail?.items ?? []) {
+    const id = Number(item?.source_task_id);
+    if (Number.isInteger(id) && id > 0) status.set(id, String(item?.status ?? ''));
+  }
+  for (const [id, value] of statusBySourceTaskId(metrics)) status.set(id, value);
+  const failed = [];
+  for (const [id, value] of status) {
+    if (holdout.has(id) || !FAILED_ITEM_STATUS.has(value) || failed.includes(id)) continue;
+    failed.push(id);
+  }
+  return failed;
+}
+
+// 保留/回滚判据的输入。验证批次的 status 与 attempts 明细不在 metrics DTO 里，
+// 由调用方从批次详情合并进来；attempts 缺失时 errorOrBlocked 给 null 而不是 0。
+export function summarizeVerification(baseMetrics, verificationMetrics, holdoutTaskIds, failedTaskIds) {
+  const holdout = (holdoutTaskIds ?? []).map(Number);
+  const failed = [...new Set((failedTaskIds ?? []).map(Number))];
+  const baseStatus = statusBySourceTaskId(baseMetrics);
+  const verifyStatus = statusBySourceTaskId(verificationMetrics);
+
+  const attempts = Array.isArray(verificationMetrics?.attempts) ? verificationMetrics.attempts : null;
+  const errorAttempts = attempts === null ? 0 : attempts.filter((a) => String(a?.status ?? '') === 'error').length;
+  const blockedItems = (verificationMetrics?.items ?? []).filter((i) => String(i?.status ?? '') === 'blocked').length;
+
+  return {
+    base: {
+      holdoutPassed: holdout.filter((id) => baseStatus.get(id) === 'passed').length,
+      failedNonHoldout: failed.filter((id) => !holdout.includes(id)),
+    },
+    verification: {
+      status: verificationMetrics?.status ?? null,
+      errorOrBlocked: attempts === null ? null : errorAttempts + blockedItems,
+      holdoutPassed: holdout.filter((id) => verifyStatus.get(id) === 'passed').length,
+      newlyPassed: failed.filter((id) => verifyStatus.get(id) === 'passed'),
+    },
+  };
+}
+
+function firstLine(text) {
+  const line = String(text ?? '').split('\n').map((l) => l.trim()).find((l) => l !== '');
+  return line ?? '—';
+}
+
+// 技能名必须是单段目录名：拼接路径前就要拦住分隔符与相对片段。
+function isSkillSegment(skill) {
+  return typeof skill === 'string' && skill !== '' && skill !== '.' && skill !== '..'
+    && !/[\\/:]/.test(skill) && !skill.includes('\0');
+}
+
+// 宿主复核：技能目录、SKILL.md、补丁形状；任一条不过就整条不应用。
+function reviewProposals(proposals, skillRoot) {
+  const accepted = [];
+  const rejected = [];
+  for (const p of proposals ?? []) {
+    const id = Number(p?.id);
+    const skill = typeof p?.skill === 'string' ? p.skill.trim() : '';
+    let reason = null;
+    const dir = isSkillSegment(skill) ? path.join(skillRoot, skill) : null;
+    if (!Number.isInteger(id) || id <= 0) reason = '提案缺少有效 id';
+    else if (!skill) reason = '提案缺少技能名';
+    else if (!dir) reason = `技能名必须是单段目录名: ${skill}`;
+    else if (!existsSync(dir) || !statSync(dir).isDirectory()) reason = `技能目录不存在: ${skill}`;
+    else if (!existsSync(path.join(dir, 'SKILL.md'))) reason = `技能缺少 SKILL.md: ${skill}`;
+    else {
+      const verdict = verifyPatchShape(p?.patch);
+      if (!verdict.ok) reason = verdict.reason;
+    }
+    if (reason) rejected.push({ id: Number.isInteger(id) ? id : null, skill, reason });
+    else accepted.push({ id, skill, patch: p.patch });
+  }
+  return { accepted, rejected };
+}
+
+async function setProposalState(baseUrl, token, id, body) {
+  return requestJson(`${baseUrl}/api/ctf/skill-proposals/${id}/state`, { method: 'POST', token, body });
+}
+
+// 回滚已应用条目：先还原文件（逆序，同一技能多补丁时以最后一次还原为准），再改状态。
+// 回滚过程本身不再抛出：一条失败不能挡住其余条目的还原。
+async function rollbackApplied(opts, token, entries, { reason, verificationBatchId = null, log, error }) {
+  for (const entry of [...entries].reverse()) {
+    try {
+      const restored = restoreSkill(opts.skillRoot, entry.skill, entry.backup, opts.backupsRoot);
+      log(`已回滚 ${entry.skill}（sha ${restored.sha.slice(0, 12)}）`);
+    } catch (err) {
+      error(`回滚 ${entry.skill} 失败：${err.message}`);
+    }
+  }
+  for (const entry of entries) {
+    try {
+      const body = { status: 'reverted', reason };
+      if (verificationBatchId) body.verification_batch_id = verificationBatchId;
+      await setProposalState(opts.baseUrl, token, entry.proposal.id, body);
+    } catch (err) {
+      error(`提案 #${entry.proposal.id} 标记 reverted 失败：${err.message}`);
+    }
+  }
+}
+
+export async function runAutoRetro(opts, {
+  token, batchId, detail, metrics, holdoutTaskIds,
+  pollIntervalMs = POLL_INTERVAL_MS, log = console.log, error = console.error, now = () => new Date(),
+} = {}) {
+  let retro;
+  try {
+    retro = await requestJson(`${opts.baseUrl}/api/ctf/evaluations/${batchId}/retro`, {
+      method: 'POST', token, body: { holdout_task_ids: (holdoutTaskIds ?? []).slice() },
+    });
+  } catch (err) {
+    error(`retro 请求失败：${err.message}；未改动技能文件，退出 1`);
+    return { exitCode: 1, proposals: [], applied: [], verificationBatchId: null };
+  }
+  const proposals = Array.isArray(retro?.proposals) ? retro.proposals : [];
+  const serverRejected = Array.isArray(retro?.rejected) ? retro.rejected : [];
+  for (const r of serverRejected) error(`[服务端拒收] ${r?.pattern ?? '—'}：${r?.reason ?? '未给原因'}`);
+  log(`retro 返回 ${proposals.length} 条提案，服务端拒收 ${serverRejected.length} 条`);
+  for (const p of proposals) log(`[提案] #${p?.id ?? '—'} ${p?.skill ?? '—'}：${firstLine(p?.patch)}`);
+
+  if (opts.dryRun) {
+    log('dry-run：不写技能文件、不改提案状态');
+    return { exitCode: 0, proposals, applied: [], rejected: serverRejected, verificationBatchId: null };
+  }
+
+  const review = reviewProposals(proposals, opts.skillRoot);
+  for (const r of review.rejected) error(`[宿主复核拒收] #${r.id ?? '—'} ${r.skill || '—'}：${r.reason}`);
+  if (review.accepted.length === 0) {
+    error(`${proposals.length} 条提案全部未通过宿主复核，未改动技能文件，退出 2`);
+    return { exitCode: 2, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null };
+  }
+
+  const stamp = stampUtc(now());
+  const applied = [];
+  const backups = new Map();
+  for (const p of review.accepted) {
+    try {
+      // 同一技能的多条补丁共用本轮第一份备份：回滚目标始终是「本轮开始前」的字节。
+      if (!backups.has(p.skill)) backups.set(p.skill, backupSkill(opts.skillRoot, p.skill, stamp, opts.backupsRoot));
+      // 先登记再落盘：追加或改状态失败都要能按备份还原这一条。
+      const entry = { proposal: p, skill: p.skill, backup: backups.get(p.skill) };
+      applied.push(entry);
+      applyAppend(opts.skillRoot, p.skill, p.patch);
+      await setProposalState(opts.baseUrl, token, p.id, { status: 'applied' });
+      log(`已应用提案 #${p.id} → ${p.skill}`);
+    } catch (err) {
+      error(`应用提案 #${p?.id ?? '—'} 失败：${err.message}；回滚已应用条目，退出 3`);
+      await rollbackApplied(opts, token, applied, { reason: APPLY_FAILED_REASON, log, error });
+      return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null };
+    }
+  }
+
+  const failedTaskIds = collectFailedSourceTaskIds(detail, metrics, holdoutTaskIds);
+  const taskIds = [...new Set([...failedTaskIds, ...(holdoutTaskIds ?? []).map(Number)])];
+  if (taskIds.length === 0) {
+    error('验证集为空（候选批次没有失败题，语料也没有 holdout）；回滚已应用条目，退出 3');
+    await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, log, error });
+    return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null };
+  }
+
+  let verificationBatchId = null;
+  try {
+    const timestamp = Date.now();
+    const body = buildCreateBody(opts, taskIds, timestamp);
+    // request_id 是建批幂等键：沿用候选批次的键会直接命中候选批次，拿不到新批次。
+    body.request_id = opts.requestId ? `${opts.requestId}-verify` : `bench-verify-${timestamp}`;
+    const created = await requestJson(`${opts.baseUrl}/api/ctf/evaluations`, { method: 'POST', token, body });
+    verificationBatchId = Number(created?.batch_id);
+    if (!Number.isInteger(verificationBatchId) || verificationBatchId <= 0) throw new Error('建批响应缺少 batch_id');
+    log(`验证批次 ${verificationBatchId} 已创建：${taskIds.length} 题（失败 ${failedTaskIds.length} + holdout ${(holdoutTaskIds ?? []).length}）`);
+    await requestJson(`${opts.baseUrl}/api/ctf/evaluations/${verificationBatchId}/start`, { method: 'POST', token, body: {} });
+  } catch (err) {
+    error(`验证批次创建或启动失败：${err.message}；回滚已应用条目，退出 3`);
+    await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, log, error });
+    return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId };
+  }
+
+  const verificationDetail = await waitTerminal(opts.baseUrl, token, verificationBatchId, {
+    timeoutMinutes: opts.timeoutMinutes, pollIntervalMs, log,
+  });
+  if (!verificationDetail) {
+    error(`等待验证批次 ${verificationBatchId} 超时；回滚已应用条目，退出 3`);
+    await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
+    return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId };
+  }
+
+  let verificationMetrics = null;
+  try {
+    verificationMetrics = await requestJson(`${opts.baseUrl}/api/ctf/evaluations/${verificationBatchId}/metrics`, { token });
+  } catch (err) {
+    error(`验证批次 ${verificationBatchId} 指标获取失败：${err.message}；回滚已应用条目，退出 3`);
+    await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
+    return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId };
+  }
+
+  const summary = summarizeVerification(metrics, {
+    ...verificationMetrics,
+    status: verificationDetail?.batch?.status ?? null,
+    attempts: Array.isArray(verificationDetail?.attempts) ? verificationDetail.attempts : null,
+  }, holdoutTaskIds, failedTaskIds);
+  const verdict = decideVerification({
+    base: summary.base, verification: summary.verification, holdoutTaskIds, failedTaskIds,
+  });
+  log(`验证判定：${verdict.keep ? 'keep' : 'revert'}${verdict.reasons.length ? `（${verdict.reasons.join('；')}）` : ''}`);
+
+  if (verdict.keep) {
+    try {
+      for (const entry of applied) {
+        await setProposalState(opts.baseUrl, token, entry.proposal.id, {
+          status: 'verified', verification_batch_id: verificationBatchId,
+        });
+      }
+    } catch (err) {
+      error(`标记 verified 失败：${err.message}；回滚全部已应用条目，退出 3`);
+      await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
+      return { exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId };
+    }
+    for (const entry of applied) log(`提案 #${entry.proposal.id} → verified（验证批次 ${verificationBatchId}）`);
+    log('技能补丁已保留；复核请运行 git diff -- skills/（脚本不执行 git，也不提交）');
+    return {
+      exitCode: 0, proposals, applied: applied.map((entry) => entry.skill),
+      rejected: [...serverRejected, ...review.rejected], verificationBatchId, keep: true, reasons: [],
+    };
+  }
+
+  const reason = verdict.reasons.join('；') || 'verification_failed';
+  await rollbackApplied(opts, token, applied, { reason, verificationBatchId, log, error });
+  error(`验证未通过，已回滚 ${applied.length} 条技能补丁，退出 3`);
+  return {
+    exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected],
+    verificationBatchId, keep: false, reasons: verdict.reasons,
+  };
 }
 
 async function requestJson(url, { method = 'GET', body, token } = {}) {
@@ -370,7 +655,18 @@ export async function runBench(opts, { password, pollIntervalMs = POLL_INTERVAL_
   log(`批次 ${batchId} 终态 ${status}：通过 ${passed}/${total}，报告已写入 ${outDir}${metricsFailed ? '（无指标）' : ''}`);
   if (status !== 'completed') error(`批次 ${batchId} 未以 completed 结束（${status ?? '未知'}），退出码 1`);
   const exitCode = status === 'completed' && !metricsFailed ? 0 : 1;
-  return { exitCode, batchId, status, out: outDir };
+  if (!opts.autoRetro) return { exitCode, batchId, status, out: outDir };
+
+  // 复盘只在候选批次 completed 且有指标时开启：没有指标就无法构造验证集，也无从判定。
+  if (exitCode !== 0) {
+    error(`--auto-retro 需要候选批次 completed 且指标可用（当前 ${status ?? '未知'}${metricsFailed ? '、指标缺失' : ''}），不触发 retro，退出码 1`);
+    return { exitCode: 1, batchId, status, out: outDir };
+  }
+  const retro = await runAutoRetro(opts, {
+    token, batchId, detail, metrics,
+    holdoutTaskIds: corpus.holdoutTaskIds, pollIntervalMs, log, error,
+  });
+  return { exitCode: retro.exitCode, batchId, status, out: outDir, retro };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
