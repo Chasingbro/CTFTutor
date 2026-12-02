@@ -36,6 +36,7 @@ type EvaluationBatch struct {
 	StartedAt             *time.Time `json:"started_at"`
 	EndedAt               *time.Time `json:"ended_at"`
 	CreatedAt             time.Time  `json:"created_at"`
+	Strategy              string     `json:"strategy"`
 }
 
 type EvaluationItem struct {
@@ -295,10 +296,10 @@ func (d *DB) EvaluationBatchByID(id int64) (EvaluationBatch, error) {
 	var b EvaluationBatch
 	err := d.QueryRow(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
 		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
-		started_at,ended_at,created_at FROM evaluation_batches WHERE id=$1`, id).
+		started_at,ended_at,created_at,strategy FROM evaluation_batches WHERE id=$1`, id).
 		Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind, &b.MaxConcurrency,
 			&b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt, &b.SchedulerOwner, &b.LeaseExpiresAt,
-			&b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt)
+			&b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt, &b.Strategy)
 	return b, err
 }
 
@@ -309,7 +310,7 @@ func (d *DB) ListEvaluationBatches(ownerIDs []int64) ([]EvaluationBatch, error) 
 	}
 	rows, err := d.Query(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
 		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
-		started_at,ended_at,created_at FROM evaluation_batches
+		started_at,ended_at,created_at,strategy FROM evaluation_batches
 		WHERE owner_id = ANY($1) ORDER BY id DESC LIMIT 100`, ownerIDs)
 	if err != nil {
 		return nil, err
@@ -320,7 +321,8 @@ func (d *DB) ListEvaluationBatches(ownerIDs []int64) ([]EvaluationBatch, error) 
 		var b EvaluationBatch
 		if err := rows.Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind,
 			&b.MaxConcurrency, &b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt,
-			&b.SchedulerOwner, &b.LeaseExpiresAt, &b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt); err != nil {
+			&b.SchedulerOwner, &b.LeaseExpiresAt, &b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt,
+			&b.Strategy); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
