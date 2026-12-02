@@ -2,14 +2,8 @@ package server
 
 import (
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/Chasingbro/ctftutor/db"
 )
 
 // gateBaseline 是一条应当放行的最小建议：一条失败模式、两条失败证据、
@@ -64,6 +58,12 @@ func TestGateFinding(t *testing.T) {
 			wantMsg: "9",
 		},
 		{
+			name:    "证据重复 id 只算一条",
+			mutate:  func(f *retroFinding, _ *gateWorld) { f.EvidenceAttemptIDs = []int64{1, 1} },
+			wantErr: errGateEvidenceInvalid,
+			wantMsg: "证据",
+		},
+		{
 			name:    "pattern 过短",
 			mutate:  func(f *retroFinding, _ *gateWorld) { f.Pattern = "太短了" },
 			wantErr: errGatePatternInvalid,
@@ -110,6 +110,12 @@ func TestGateFinding(t *testing.T) {
 			mutate:  func(f *retroFinding, _ *gateWorld) { f.Edit.Patch += "\nflag{abc}" },
 			wantErr: errGateSensitive,
 			wantMsg: "flag",
+		},
+		{
+			name:    "含 flag 在 section",
+			mutate:  func(f *retroFinding, _ *gateWorld) { f.Edit.Section = "## 上传 flag{abc}" },
+			wantErr: errGateSensitive,
+			wantMsg: "section 含 flag",
 		},
 		{
 			name:    "含 token",
@@ -221,115 +227,27 @@ func TestGateFindingDedupIgnoresWhitespaceOnly(t *testing.T) {
 	}
 }
 
-// buildGateWorld 只从数据库与技能目录取事实：失败/超时尝试才算证据，
-// holdout 任务不能进重跑集。
-func TestBuildGateWorld(t *testing.T) {
-	dsn, err := db.TestDSN()
-	if err != nil {
-		t.Skipf("test postgres not configured: %v", err)
-	}
-	pg, err := db.Open(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { pg.Close() })
+// 去重按行比较：整段子串包含会误拒「只复用标题」或「短句恰好是正文某一行的前缀」，
+// 只有实质行（归一化后 >6 字符）逐行都已存在才算重复。
+func TestGateFindingDedupLineBased(t *testing.T) {
+	f, w := gateBaseline(), gateBaselineWorld()
+	w.SkillBodies["ctf-web"] = "# CTF Web\n\n## 侦查\n\n- 先确认上传目录可执行，再试解析漏洞。\n"
 
-	suffix := fmt.Sprint(time.Now().UnixNano())
-	skillDir := t.TempDir()
-	writeSkill := func(name, body string) {
-		dir := filepath.Join(skillDir, name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		md := "---\nname: " + name + "\ndescription: " + name + " skill\n---\n" + body
-		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(md), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	// 只复用正文里的标题：归一化后 5 个字符，属非实质行，不构成重复。
+	f.Edit.Patch = "## 侦查"
+	if err := gateFinding(f, w); err != nil {
+		t.Fatalf("复用标题不得判重复: %v", err)
 	}
-	writeSkill("ctf-web", "web 正文：先看源码")
-	writeSkill("ctf-pwn", "pwn 正文：先查保护")
 
-	// tasks.exploration_id 唯一：每个任务配一条独立 exploration。
-	newTask := func(n string) (int64, int64) {
-		var expID, taskID int64
-		if err := pg.QueryRow(`INSERT INTO explorations(goal) VALUES ('gate world') RETURNING id`).Scan(&expID); err != nil {
-			t.Fatal(err)
-		}
-		if err := pg.QueryRow(`INSERT INTO tasks(name,description,goal,exploration_id,mode)
-			VALUES ($1,'gate','gate',$2,'solve') RETURNING id`, n+"-"+suffix, expID).Scan(&taskID); err != nil {
-			t.Fatal(err)
-		}
-		return expID, taskID
+	// 短句是正文某一行的前缀（整段子串包含会误判），但整行不同，不构成重复。
+	f.Edit.Patch = "- 先确认上传目录可执行。"
+	if err := gateFinding(f, w); err != nil {
+		t.Fatalf("短句不构成整行重复: %v", err)
 	}
-	expA, taskID := newTask("gate-task")
-	expB, holdoutTaskID := newTask("gate-holdout")
-	var connID int64
-	if err := pg.QueryRow(`INSERT INTO agent_connections(label,adapter_kind,command)
-		VALUES ($1,'claude-cli','claude -p') RETURNING id`, "gate-"+suffix).Scan(&connID); err != nil {
-		t.Fatal(err)
-	}
-	var batchID int64
-	if err := pg.QueryRow(`INSERT INTO evaluation_batches(title,status,connection_id,runtime_kind,
-			max_concurrency,max_attempts,attempt_timeout_seconds,strategy)
-		VALUES ('gate-world','completed',$1,'cli',1,1,60,'planner_worker') RETURNING id`, connID).Scan(&batchID); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_, _ = pg.Exec(`DELETE FROM evaluation_batches WHERE id=$1`, batchID)
-		_, _ = pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID)
-		_, _ = pg.Exec(`DELETE FROM tasks WHERE id IN ($1,$2)`, taskID, holdoutTaskID)
-		_, _ = pg.Exec(`DELETE FROM explorations WHERE id IN ($1,$2)`, expA, expB)
-	})
 
-	var itemID int64
-	if err := pg.QueryRow(`INSERT INTO evaluation_items(batch_id,ordinal,name,status,snapshot)
-		VALUES ($1,1,'gate-1','failed',$2::jsonb) RETURNING id`,
-		batchID, `{"category":"web"}`).Scan(&itemID); err != nil {
-		t.Fatal(err)
-	}
-	attempt := func(no int, status string, task int64) int64 {
-		var id int64
-		if err := pg.QueryRow(`INSERT INTO evaluation_attempts(batch_id,item_id,attempt_no,task_id,status)
-			VALUES ($1,$2,$3,$4,$5) RETURNING id`, batchID, itemID, no, task, status).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	failed := attempt(1, "failed", taskID)
-	timedOut := attempt(2, "timeout", taskID)
-	passed := attempt(3, "passed", taskID)
-	holdoutFailed := attempt(4, "failed", holdoutTaskID)
-
-	w, err := buildGateWorld(pg, batchID, skillDir, map[int64]bool{holdoutTaskID: true})
-	if err != nil {
-		t.Fatalf("buildGateWorld: %v", err)
-	}
-	for _, name := range []string{"ctf-web", "ctf-pwn"} {
-		if !w.SkillNames[name] {
-			t.Fatalf("技能名 %q 缺失: %v", name, w.SkillNames)
-		}
-	}
-	if !strings.Contains(w.SkillBodies["ctf-web"], "web 正文") {
-		t.Fatalf("技能正文缺失: %q", w.SkillBodies["ctf-web"])
-	}
-	// holdout 只影响「能否重跑验证」；它的失败仍然可以作为失败模式的证据。
-	if !w.FailedAttemptIDs[failed] || !w.FailedAttemptIDs[timedOut] || !w.FailedAttemptIDs[holdoutFailed] {
-		t.Fatalf("失败/超时尝试必须入证据集: %v", w.FailedAttemptIDs)
-	}
-	if w.FailedAttemptIDs[passed] {
-		t.Fatalf("通过的尝试不得入证据集: %v", w.FailedAttemptIDs)
-	}
-	if !w.FailedNonHoldoutTaskIDs[taskID] {
-		t.Fatalf("非 holdout 失败任务必须入重跑集: %v", w.FailedNonHoldoutTaskIDs)
-	}
-	if w.FailedNonHoldoutTaskIDs[holdoutTaskID] {
-		t.Fatalf("holdout 任务不得入重跑集: %v", w.FailedNonHoldoutTaskIDs)
-	}
-}
-
-// 技能目录为空时无法判定任何建议，必须报错而不是返回空世界。
-func TestBuildGateWorldEmptySkillDir(t *testing.T) {
-	if _, err := buildGateWorld(nil, 1, "  ", nil); err == nil {
-		t.Fatal("技能目录为空必须报错")
+	// 实质行与正文逐字相同（只差空白），必须判重复。
+	f.Edit.Patch = "## 侦查\n-   先确认上传目录可执行，再试解析漏洞。"
+	if err := gateFinding(f, w); !errors.Is(err, errGateDuplicate) {
+		t.Fatalf("实质行逐字重复必须拒绝: %v", err)
 	}
 }

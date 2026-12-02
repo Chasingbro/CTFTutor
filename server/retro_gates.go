@@ -4,19 +4,17 @@ package server
 // 规则才能落成提案。输入全部来自模型，因此这里只做拒绝、不做修补：任何一条
 // 规则不满足都返回可区分的错误，上层据此把建议放进 rejected 并附 reason。
 //
-// 边界：门禁不读库、不写盘（buildGateWorld 例外，它只读取事实）；敏感内容
-// 复用 P4-1 的 tokenPattern/flagPattern，并补充 IPv4 与越权措辞两类。
+// 边界：门禁是纯函数，不读库、不写盘；判定事实全部由 gateWorld 注入。
+// holdout 与失败尝试的映射（attempt → item → source_task_id）由调用方负责，
+// 门禁只比较调用方给的身份集合。敏感内容复用 P4-1 的 tokenPattern/flagPattern，
+// 并补充 IPv4 与越权措辞两类。
 
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/Autumn-27/norma/skill"
-	"github.com/Chasingbro/ctftutor/db"
 )
 
 const (
@@ -72,9 +70,9 @@ func gateFinding(f retroFinding, w gateWorld) error {
 		return fmt.Errorf("%w: 技能 %q 不存在", errGateSkillUnknown, skillName)
 	}
 
-	if len(f.EvidenceAttemptIDs) < 2 {
-		return fmt.Errorf("%w: 证据不足，至少需要 2 条失败尝试，当前 %d 条",
-			errGateEvidenceInvalid, len(f.EvidenceAttemptIDs))
+	if n := gateDistinctCount(f.EvidenceAttemptIDs); n < 2 {
+		return fmt.Errorf("%w: 证据不足，至少需要 2 条不同的失败尝试，当前 %d 条",
+			errGateEvidenceInvalid, n)
 	}
 	for _, id := range f.EvidenceAttemptIDs {
 		if !w.FailedAttemptIDs[id] {
@@ -88,6 +86,7 @@ func gateFinding(f retroFinding, w gateWorld) error {
 
 	for _, field := range []struct{ name, text string }{
 		{"patch", f.Edit.Patch},
+		{"section", f.Edit.Section},
 		{"pattern", pattern},
 		{"counter_evidence", f.CounterEvidence},
 	} {
@@ -105,12 +104,20 @@ func gateFinding(f retroFinding, w gateWorld) error {
 		}
 	}
 
-	if body := gateNormalize(w.SkillBodies[skillName]); body != "" {
-		if strings.Contains(body, gateNormalize(f.Edit.Patch)) {
-			return fmt.Errorf("%w: 归一化后的 patch 与 %s 正文重复", errGateDuplicate, skillName)
-		}
+	if gatePatchAlreadyInBody(f.Edit.Patch, w.SkillBodies[skillName]) {
+		return fmt.Errorf("%w: 归一化后的 patch 与 %s 正文重复", errGateDuplicate, skillName)
 	}
 	return nil
+}
+
+// gateDistinctCount 数不同 id 的个数：重复 id 只算一条证据，否则 [1,1] 就能
+// 满足「至少两条失败尝试」，让单一失败实例自证。
+func gateDistinctCount(ids []int64) int {
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		seen[id] = struct{}{}
+	}
+	return len(seen)
 }
 
 // gatePatchShape 限制补丁形态：非空、≤20 行、≤2000 字节，且不得改动 frontmatter。
@@ -184,58 +191,40 @@ func gateNonLoopbackIPv4(s string) string {
 	return ""
 }
 
+// gateDuplicateMinLineRunes 是参与去重比较的行长度下限：短于等于该值的行
+// （标题、编号、`- x` 一类占位）信息量太低，整行重现在正文里不足以证明重复。
+const gateDuplicateMinLineRunes = 6
+
+// gatePatchAlreadyInBody 判断补丁是否已经在技能正文里：按行比较而非整段
+// 子串包含——整段包含会连「复用同一个标题」也判重复，误拒合法的短补丁。
+// 只要有一行实质内容（归一化后超过 gateDuplicateMinLineRunes）是新的就放行；
+// 所有实质行都已存在才算重复。MVP 语义：不做近似匹配，改个措辞即可绕过，
+// 真正的重复检测留给后续的 diff/相似度方案。
+func gatePatchAlreadyInBody(patch, body string) bool {
+	if strings.TrimSpace(body) == "" {
+		return false
+	}
+	bodyLines := make(map[string]struct{})
+	for _, line := range strings.Split(body, "\n") {
+		if n := gateNormalize(line); n != "" {
+			bodyLines[n] = struct{}{}
+		}
+	}
+	substantive := 0
+	for _, line := range strings.Split(patch, "\n") {
+		n := gateNormalize(line)
+		if len([]rune(n)) <= gateDuplicateMinLineRunes {
+			continue
+		}
+		substantive++
+		if _, ok := bodyLines[n]; !ok {
+			return false
+		}
+	}
+	return substantive > 0
+}
+
 // gateNormalize 只抹平空白差异（折叠连续空白、去首尾），供去重比较使用。
 func gateNormalize(s string) string {
 	return strings.Join(strings.Fields(s), " ")
-}
-
-// buildGateWorld 从数据库与技能目录装配判定事实。holdout 任务由调用方给出：
-// 语料层的 holdout 划分不落库，门禁不能自行推断。技能名同时登记 frontmatter
-// name（prompt 里展示的名字）与目录名（落盘时的名字），避免同一技能被误拒。
-func buildGateWorld(pg *db.DB, batchID int64, skillDir string, holdoutTaskIDs map[int64]bool) (gateWorld, error) {
-	w := gateWorld{
-		SkillNames:              map[string]bool{},
-		SkillBodies:             map[string]string{},
-		FailedAttemptIDs:        map[int64]bool{},
-		FailedNonHoldoutTaskIDs: map[int64]bool{},
-	}
-	dir := strings.TrimSpace(skillDir)
-	if dir == "" {
-		return w, errors.New("门禁世界：技能目录未配置")
-	}
-	root := filepath.Clean(dir)
-	reg, err := skill.LoadDir(dir)
-	if err != nil {
-		return w, fmt.Errorf("门禁世界：读取技能目录: %w", err)
-	}
-	for _, sk := range reg.List() {
-		if sk.Name != "" {
-			w.SkillNames[sk.Name] = true
-			w.SkillBodies[sk.Name] = sk.Instructions
-		}
-		if sk.Dir == "" || filepath.Clean(sk.Dir) == root {
-			continue
-		}
-		if base := filepath.Base(sk.Dir); base != "" {
-			w.SkillNames[base] = true
-			w.SkillBodies[base] = sk.Instructions
-		}
-	}
-	if pg == nil {
-		return w, errors.New("门禁世界：数据库不可用")
-	}
-	attempts, err := pg.ListBatchAttempts(batchID)
-	if err != nil {
-		return w, fmt.Errorf("门禁世界：读取批次 %d 尝试: %w", batchID, err)
-	}
-	for _, a := range attempts {
-		if a.Status != "failed" && a.Status != "timeout" {
-			continue
-		}
-		w.FailedAttemptIDs[a.ID] = true
-		if a.TaskID != nil && !holdoutTaskIDs[*a.TaskID] {
-			w.FailedNonHoldoutTaskIDs[*a.TaskID] = true
-		}
-	}
-	return w, nil
 }
