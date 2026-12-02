@@ -49,6 +49,42 @@ func (d *DB) CreateSkillProposal(ownerID, batchID int64, finding json.RawMessage
 	return id, err
 }
 
+// SkillProposalReq 是批量落库的一条提案输入。
+type SkillProposalReq struct {
+	Finding json.RawMessage
+	Skill   string
+	Patch   string
+}
+
+// CreateSkillProposals 在一个事务里落多条 proposed 提案：全部成功或一条都不落。
+// 复盘入口依赖这个原子性——部分落库会让幂等分支只看到残缺集合，
+// 缺席的 finding 就再也不会被重放。返回的 id 与 items 顺序一一对应；
+// items 为空时不建事务，返回空切片。
+func (d *DB) CreateSkillProposals(ownerID, batchID int64, items []SkillProposalReq) ([]int64, error) {
+	ids := make([]int64, 0, len(items))
+	if len(items) == 0 {
+		return ids, nil
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, it := range items {
+		var id int64
+		if err := tx.QueryRow(`INSERT INTO skill_proposals(owner_id,batch_id,finding,skill,patch)
+			VALUES (NULLIF($1,0),$2,$3,$4,$5) RETURNING id`,
+			ownerID, batchID, it.Finding, it.Skill, it.Patch).Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 // ListSkillProposals 按 owner 列出提案，batchID 非 nil 时再按批次过滤。
 func (d *DB) ListSkillProposals(ownerID int64, batchID *int64) ([]SkillProposal, error) {
 	q := `SELECT ` + skillProposalCols + ` FROM skill_proposals WHERE owner_id=$1`

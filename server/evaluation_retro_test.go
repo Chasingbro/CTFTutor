@@ -7,8 +7,11 @@ package server
 // 全部离线：reviewer 用 retroFakeProvider 注入，任何用例都不发网络请求。
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,6 +179,19 @@ func (f *retroOrchFixture) retro(t *testing.T, body any) (int, map[string]any) {
 	return spCall(t, f.s, f.tok, "POST", "/api/ctf/evaluations/"+itoa64(f.batchID)+"/retro", body)
 }
 
+// retroRaw 发送原始请求体：合法 JSON 后面跟多余内容这类请求没法用结构体构造。
+func (f *retroOrchFixture) retroRaw(t *testing.T, body string) (int, map[string]any) {
+	t.Helper()
+	r := httptest.NewRequest("POST",
+		"/api/ctf/evaluations/"+itoa64(f.batchID)+"/retro", strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+f.tok)
+	rec := httptest.NewRecorder()
+	f.s.Handler().ServeHTTP(rec, r)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
 // retroProposalList 取出响应里的 proposals 数组。
 func retroProposalList(t *testing.T, out map[string]any) []map[string]any {
 	t.Helper()
@@ -319,6 +335,15 @@ func TestRetroEvaluationRejectsInvalidBody(t *testing.T) {
 			t.Fatalf("%s = %d %v, want 400", c.name, code, out)
 		}
 	}
+	// JSON 之后还有内容同样 400：多段请求体没有「最后一段才算数」的解释空间。
+	for _, raw := range []string{
+		`{"holdout_task_ids":[1]}{"holdout_task_ids":[2]}`,
+		`{"holdout_task_ids":[1]} trailing`,
+	} {
+		if code, out := fx.retroRaw(t, raw); code != 400 {
+			t.Fatalf("多余内容 %q = %d %v, want 400", raw, code, out)
+		}
+	}
 	if n := fx.prov.calls(); n != 0 {
 		t.Fatalf("400 不得调用模型: calls=%d", n)
 	}
@@ -404,6 +429,50 @@ func TestRetroEvaluationPersistsOnlyGatedProposals(t *testing.T) {
 	}
 }
 
+// 通过门禁的建议必须一次全部落库：逐条落库时中途失败会让幂等分支只看到残缺
+// 集合，缺席的 finding 再也不会被重放。两条通过 + 一条门禁拒绝，验证通过项全部
+// 出现、rejected 不被吞掉。
+func TestRetroEvaluationPersistsAllAcceptedProposals(t *testing.T) {
+	fx := newRetroOrchFixture(t)
+	fx.prov.reply = retroReply(t,
+		retroFindingPayload("上传题未确认解析产物权限", "ctf-web",
+			"- 先确认上传目录可执行。", fx.attemptIDs, []int64{fx.sourceIDs[0]}),
+		retroFindingPayload("响应头里的服务标识没看全", "ctf-pwn",
+			"- 先看响应头里的服务标识。", fx.attemptIDs, []int64{fx.sourceIDs[0], fx.sourceIDs[1]}),
+		retroFindingPayload("未知技能的建议要被门禁拒", "ctf-nope",
+			"- 这条会被门禁拒。", fx.attemptIDs, []int64{fx.sourceIDs[0]}),
+	)
+	code, out := fx.retro(t, nil)
+	if code != 200 {
+		t.Fatalf("retro = %d %v, want 200", code, out)
+	}
+	props := retroProposalList(t, out)
+	if len(props) != 2 {
+		t.Fatalf("通过门禁的提案数=%d, want 2: %v", len(props), props)
+	}
+	patches := map[string]bool{}
+	for _, p := range props {
+		patch, _ := p["patch"].(string)
+		patches[patch] = true
+	}
+	for _, want := range []string{"- 先确认上传目录可执行。", "- 先看响应头里的服务标识。"} {
+		if !patches[want] {
+			t.Fatalf("响应缺少通过的提案 %q: %v", want, props)
+		}
+	}
+	rej := retroRejectedList(t, out)
+	if len(rej) != 1 {
+		t.Fatalf("rejected 数=%d, want 1: %v", len(rej), rej)
+	}
+	if reason, _ := rej[0]["reason"].(string); !strings.Contains(reason, "gate_skill_unknown") {
+		t.Fatalf("被拒项应是未知技能: %v", rej[0])
+	}
+	stored, err := fx.s.m.pg.ListSkillProposals(fx.ownerID, &fx.batchID)
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("库中提案数=%d, want 2: %v", len(stored), err)
+	}
+}
+
 // 世界映射：rerun 用 attempt 的临时 task_id 也必须被拒——判定只认 source_task_id。
 func TestRetroEvaluationRejectsAttemptTaskIDAsRerun(t *testing.T) {
 	fx := newRetroOrchFixture(t)
@@ -453,6 +522,29 @@ func TestRetroEvaluationRejectsUnknownSkill(t *testing.T) {
 	}
 	if stored, err := fx.s.m.pg.ListSkillProposals(fx.ownerID, &fx.batchID); err != nil || len(stored) != 0 {
 		t.Fatalf("门禁失败不得落库: %v %v", stored, err)
+	}
+}
+
+// request_id 只用于审计，但不能由它决定日志行长度：超过上限必须截断。
+func TestRetroEvaluationTruncatesRequestID(t *testing.T) {
+	fx := newRetroOrchFixture(t)
+	fx.prov.reply = retroReply(t, retroFindingPayload("上传题未确认解析产物权限", "ctf-web",
+		"- 先确认上传目录可执行。", fx.attemptIDs, []int64{fx.sourceIDs[0]}))
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+
+	longID := strings.Repeat("长", retroRequestIDMaxRunes+50)
+	if code, out := fx.retro(t, map[string]any{"request_id": longID}); code != 200 {
+		t.Fatalf("retro = %d %v, want 200", code, out)
+	}
+	logged := buf.String()
+	if strings.Contains(logged, longID) {
+		t.Fatalf("request_id 未截断就写进日志: %d 字", len([]rune(longID)))
+	}
+	if want := strings.Repeat("长", retroRequestIDMaxRunes); !strings.Contains(logged, want) {
+		t.Fatalf("日志应保留前 %d 字: %q", retroRequestIDMaxRunes, logged)
 	}
 }
 
@@ -602,6 +694,34 @@ func TestBuildRetroGateWorldUsesSourceTaskIDs(t *testing.T) {
 	}
 	if body := world.SkillBodies["ctf-web"]; !strings.Contains(body, "web 正文") {
 		t.Fatalf("技能正文不是 SKILL.md 原文: %q", body)
+	}
+}
+
+// 散装 .md 技能在 registry 里的 Dir 指向技能库根目录本身：既不能唯一标识技能，
+// 也不是落盘脚本能写补丁的目录，必须退出门禁白名单（fail-closed），而不是被当成
+// 「根目录名」这个技能。
+func TestRetroSkillCatalogSkipsFlatMarkdown(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "ctf-web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ctf-web", "SKILL.md"),
+		[]byte("---\nname: ctf-web\ndescription: web\n---\n正文\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "flat-writer.md"),
+		[]byte("---\nname: flat-writer\ndescription: flat\n---\n散装正文\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	names, _, err := retroSkillCatalog(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 || !names["ctf-web"] {
+		t.Fatalf("散装 .md 不应进白名单: %v", names)
+	}
+	if names[filepath.Base(dir)] {
+		t.Fatalf("技能库根目录名不得成为技能身份: %v", names)
 	}
 }
 

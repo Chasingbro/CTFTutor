@@ -33,6 +33,9 @@ const (
 	// 允许整份语料都带上，但请求体仍要有界。
 	retroHoldoutMaxIDs = 200
 	retroBodyMaxBytes  = 1 << 20
+	// retroRequestIDMaxRunes 只约束审计日志的宽度：request_id 由调用方随意填，
+	// 不截断就等于让日志行长度也由它决定。
+	retroRequestIDMaxRunes = 128
 )
 
 // errRetroSkillCatalogEmpty 是配置故障的稳定码：没有技能库时任何补丁都无处可落。
@@ -123,7 +126,7 @@ func retroSkillCatalog(skillDir string) (map[string]bool, map[string]string, err
 	names := map[string]bool{}
 	bodies := map[string]string{}
 	for _, sk := range reg.List() {
-		name := retroSkillName(sk)
+		name := retroSkillName(sk, dir)
 		if name == "" {
 			continue
 		}
@@ -141,22 +144,35 @@ func retroSkillCatalog(skillDir string) (map[string]bool, map[string]string, err
 	return names, bodies, nil
 }
 
-// retroSkillName 用目录 basename 作技能身份；散装 .md 技能没有目录，退回 frontmatter 名。
-func retroSkillName(sk skill.Skill) string {
-	if sk.Dir != "" {
-		return filepath.Base(sk.Dir)
+// retroSkillName 用技能目录名作身份：落盘脚本按目录找 SKILL.md。
+// 散装 .md 技能在 registry 里的 Dir 是技能库根目录本身（所有散装技能同值），
+// 既不能唯一标识技能、也不是可写补丁的目录，因此返回空串把它挡在白名单外——
+// 宁可这类技能不可提案，也不能让模型给根目录这个名字打补丁。
+func retroSkillName(sk skill.Skill, catalogRoot string) string {
+	if sk.Dir == "" || filepath.Clean(sk.Dir) == filepath.Clean(catalogRoot) {
+		return ""
 	}
-	return strings.TrimSpace(sk.Name)
+	return filepath.Base(sk.Dir)
 }
 
 // decodeRetroRequest 解析可选请求体：空体等价于空对象。holdout 直接决定门禁判定，
-// 因此非法 JSON、非正 id、超量都必须 400，不能静默忽略。
+// 因此非法 JSON、非正 id、超量都必须 400，不能静默忽略；JSON 之后还有内容的
+// 请求同样拒绝，否则「后面那段才是我的意思」这类歧义没法排除。
 func decodeRetroRequest(w http.ResponseWriter, r *http.Request) (map[int64]bool, retroRequestBody, bool) {
 	var req retroRequestBody
-	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, retroBodyMaxBytes)).Decode(&req)
-	if err != nil && !errors.Is(err, io.EOF) {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, retroBodyMaxBytes))
+	switch err := dec.Decode(&req); {
+	case errors.Is(err, io.EOF):
+		// 无请求体：按全零请求处理。
+	case err != nil:
 		writeErr(w, 400, "请求体无效")
 		return nil, req, false
+	default:
+		var trailing any
+		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+			writeErr(w, 400, "请求体在 JSON 之后还有内容")
+			return nil, req, false
+		}
 	}
 	if len(req.HoldoutTaskIDs) > retroHoldoutMaxIDs {
 		writeErr(w, 400, fmt.Sprintf("holdout_task_ids 最多 %d 个", retroHoldoutMaxIDs))
@@ -239,7 +255,7 @@ func (s *Server) retroEvaluation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rid := strings.TrimSpace(req.RequestID); rid != "" {
-		log.Printf("[retro] batch %d request_id=%q", batch.ID, rid)
+		log.Printf("[retro] batch %d request_id=%q", batch.ID, truncateRunes(rid, retroRequestIDMaxRunes))
 	}
 
 	world, err := buildRetroGateWorld(s.m.pg, batch.ID, holdout, s.skillDir)
@@ -269,6 +285,7 @@ func (s *Server) retroEvaluation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rejected := make([]retroRejected, 0, len(findings))
+	accepted := make([]db.SkillProposalReq, 0, len(findings))
 	for _, f := range findings {
 		f = redactRetroFinding(f)
 		if gerr := gateFinding(f, world); gerr != nil {
@@ -286,12 +303,18 @@ func (s *Server) retroEvaluation(w http.ResponseWriter, r *http.Request) {
 			})
 			continue
 		}
-		if _, err := s.m.pg.CreateSkillProposal(v.ID, batch.ID, raw,
-			strings.TrimSpace(f.Edit.Skill), f.Edit.Patch); err != nil {
-			log.Printf("[retro] create proposal for batch %d failed: %v", batch.ID, err)
-			writeErr(w, 500, "保存技能提案失败")
-			return
-		}
+		accepted = append(accepted, db.SkillProposalReq{
+			Finding: raw,
+			Skill:   strings.TrimSpace(f.Edit.Skill),
+			Patch:   f.Edit.Patch,
+		})
+	}
+	// 一次事务落全部通过门禁的建议：部分落库会让幂等分支只看到残缺集合，
+	// 缺席的 finding 就再也不会被重放。失败即 500，库里仍为零条。
+	if _, err := s.m.pg.CreateSkillProposals(v.ID, batch.ID, accepted); err != nil {
+		log.Printf("[retro] create proposals for batch %d failed: %v", batch.ID, err)
+		writeErr(w, 500, "保存技能提案失败")
+		return
 	}
 
 	// 落库只回自增 id，重读一次拿完整 DTO（含 created_at），避免在这里复刻扫描逻辑。
