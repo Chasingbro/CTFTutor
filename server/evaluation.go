@@ -633,7 +633,7 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "windows_connector_unsupported")
 		return false, nil
 	}
-	taskID, err := s.createAttemptTask(snap, batch.OwnerID)
+	taskID, err := s.createAttemptTask(snap, batch.OwnerID, conn.LLMProfileID)
 	if err != nil {
 		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "task_create_failed")
 		return true, nil
@@ -752,7 +752,9 @@ func (s *Server) blockBatch(batchID int64, reason string) {
 
 // createAttemptTask 用冻结快照建独立任务：新题面/checkpoint/scope，
 // 不复制探索图、probe 结果、flag、平台账本或旧会话。
-func (s *Server) createAttemptTask(snap db.EvaluationItemSnapshot, ownerID *int64) (int64, error) {
+// solverProfileID 记录这次尝试用哪个 LLM profile 解题（可空）：retro 的独立性门禁
+// 靠它判断 reviewer 是否与解题方同源，缺了就永远无法证明独立。
+func (s *Server) createAttemptTask(snap db.EvaluationItemSnapshot, ownerID, solverProfileID *int64) (int64, error) {
 	tx, err := s.m.pg.Begin()
 	if err != nil {
 		return 0, err
@@ -775,8 +777,10 @@ func (s *Server) createAttemptTask(snap db.EvaluationItemSnapshot, ownerID *int6
 	if ownerID != nil {
 		owner = *ownerID
 	}
-	if _, err := tx.Exec(`UPDATE tasks SET challenge_card=$2::jsonb, mode=$3, owner_id=NULLIF($4,0)
-		WHERE id=$1`, task.ID, cardJSON, snap.Mode, owner); err != nil {
+	if _, err := tx.Exec(`UPDATE tasks SET challenge_card=$2::jsonb, mode=$3, owner_id=NULLIF($4,0),
+		llm_profile_id=COALESCE($5, llm_profile_id),
+		active_llm_profile_id=COALESCE($5, active_llm_profile_id)
+		WHERE id=$1`, task.ID, cardJSON, snap.Mode, owner, solverProfileID); err != nil {
 		return 0, err
 	}
 	for i, cp := range snap.Checkpoints {

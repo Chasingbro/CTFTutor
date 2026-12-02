@@ -229,7 +229,7 @@ func attachPlannerAttemptForTest(t *testing.T, s *Server, batchID int64) (attemp
 	if err := json.Unmarshal(item.Snapshot, &snap); err != nil {
 		t.Fatal(err)
 	}
-	taskID, err = s.createAttemptTask(snap, batch.OwnerID)
+	taskID, err = s.createAttemptTask(snap, batch.OwnerID, conn.LLMProfileID)
 	if err != nil {
 		t.Fatal(err)
 	}

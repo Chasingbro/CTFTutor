@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -263,6 +265,196 @@ func TestSolverProfileIDs(t *testing.T) {
 	}
 	if len(none) != 0 {
 		t.Fatalf("空批次不应给出解题 profile: %v", none)
+	}
+}
+
+// 协作批次的解题方还包含建批冻结的 planner/worker：尝试任务没建成、或角色以平台侧
+// 身份运行时也必须算进独立性比对，否则 reviewer 永远无法证明自己与解题不同源。
+func TestSolverProfileIDsIncludesRoleSnapshot(t *testing.T) {
+	s := newRetroReviewerTestServer(t)
+	pg := s.m.pg
+	suffix := fmt.Sprint(time.Now().UnixNano())
+
+	profile := func(tag string) int64 {
+		var id int64
+		if err := pg.QueryRow(`INSERT INTO llm_profiles(name,format,model)
+			VALUES($1,'openai','m') RETURNING id`, "retro-roles-"+tag+"-"+suffix).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+		return id
+	}
+	planner := profile("planner")
+	worker := profile("worker")
+	active := profile("active")
+
+	var connID int64
+	if err := pg.QueryRow(`INSERT INTO agent_connections(label,adapter_kind,command)
+		VALUES($1,'claude-cli','claude -p') RETURNING id`, "retro-roles-"+suffix).Scan(&connID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	batch := func(title, roles string) int64 {
+		var id int64
+		if err := pg.QueryRow(`INSERT INTO evaluation_batches(title,status,connection_id,runtime_kind,
+				max_concurrency,max_attempts,attempt_timeout_seconds,strategy,role_snapshot)
+			VALUES($1,'completed',$2,'cli',1,1,60,'planner_worker',$3::jsonb) RETURNING id`,
+			title+"-"+suffix, connID, roles).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = pg.Exec(`DELETE FROM evaluation_attempts WHERE batch_id=$1`, id)
+			_, _ = pg.Exec(`DELETE FROM evaluation_items WHERE batch_id=$1`, id)
+			_, _ = pg.Exec(`DELETE FROM evaluation_batches WHERE id=$1`, id)
+		})
+		return id
+	}
+	roleJSON := fmt.Sprintf(`{"planner":{"profile_id":%d},"worker":{"profile_id":%d}}`, planner, worker)
+
+	// 没有任何尝试时，冻结角色本身就是解题方。
+	rolesOnly := batch("roles-only", roleJSON)
+	got, err := solverProfileIDs(pg, rolesOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireProfileIDs(t, got, sortedProfileIDs(planner, worker))
+
+	// 尝试任务的 active profile 并入同一集合：去重且按 id 升序。
+	withAttempt := batch("roles-attempt", roleJSON)
+	var expID, taskID, itemID int64
+	if err := pg.QueryRow(`INSERT INTO explorations(goal) VALUES ('retro roles') RETURNING id`).Scan(&expID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.QueryRow(`INSERT INTO tasks(name,description,goal,exploration_id,mode,active_llm_profile_id)
+		VALUES($1,'retro','retro',$2,'solve',$3) RETURNING id`,
+		"retro-roles-"+suffix, expID, active).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pg.Exec(`DELETE FROM tasks WHERE id=$1`, taskID)
+		_, _ = pg.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	})
+	if err := pg.QueryRow(`INSERT INTO evaluation_items(batch_id,ordinal,name)
+		VALUES($1,1,'item') RETURNING id`, withAttempt).Scan(&itemID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.Exec(`INSERT INTO evaluation_attempts(batch_id,item_id,attempt_no,task_id,status)
+		VALUES($1,$2,1,$3,'failed')`, withAttempt, itemID, taskID); err != nil {
+		t.Fatal(err)
+	}
+	got, err = solverProfileIDs(pg, withAttempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireProfileIDs(t, got, sortedProfileIDs(active, planner, worker))
+
+	// 非正 id 不是 profile：既不算解题方，也不能把空集变成「有解题方」。
+	zeroRoles := batch("roles-zero", `{"planner":{"profile_id":0},"worker":{"profile_id":-3}}`)
+	got, err = solverProfileIDs(pg, zeroRoles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("非正 profile id 不应进入解题集: %v", got)
+	}
+}
+
+// 角色快照坏掉时整批失败：解析不出角色就等于无法证明独立，不能静默按「没有角色」处理。
+func TestSolverProfileIDsRoleSnapshotCorrupt(t *testing.T) {
+	s := newRetroReviewerTestServer(t)
+	pg := s.m.pg
+	suffix := fmt.Sprint(time.Now().UnixNano())
+
+	var connID, batchID int64
+	if err := pg.QueryRow(`INSERT INTO agent_connections(label,adapter_kind,command)
+		VALUES($1,'claude-cli','claude -p') RETURNING id`, "retro-corrupt-"+suffix).Scan(&connID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID) })
+	if err := pg.QueryRow(`INSERT INTO evaluation_batches(title,status,connection_id,runtime_kind,
+			max_concurrency,max_attempts,attempt_timeout_seconds,strategy,role_snapshot)
+		VALUES($1,'completed',$2,'cli',1,1,60,'planner_worker','{"planner":{"profile_id":11}}'::jsonb) RETURNING id`,
+		"retro-corrupt-"+suffix, connID).Scan(&batchID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM evaluation_batches WHERE id=$1`, batchID) })
+
+	// 合法的 jsonb 但不是对象：jsonb 列本身接得住，解析器必须报错。
+	if _, err := pg.Exec(`UPDATE evaluation_batches SET role_snapshot='"not-an-object"'::jsonb WHERE id=$1`, batchID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := solverProfileIDs(pg, batchID); err == nil {
+		t.Fatal("角色快照不可解析时必须报错，不能当作没有角色")
+	}
+}
+
+// 尝试任务建出来就带上解题 profile：retro 独立性门禁只认任务列与角色快照。
+func TestCreateAttemptTaskProfile(t *testing.T) {
+	s := newRetroTestServer(t)
+	pg := s.m.pg
+	suffix := fmt.Sprint(time.Now().UnixNano())
+
+	var solver int64
+	if err := pg.QueryRow(`INSERT INTO llm_profiles(name,format,model)
+		VALUES($1,'openai','m') RETURNING id`, "attempt-solver-"+suffix).Scan(&solver); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, solver) })
+
+	snap := db.EvaluationItemSnapshot{Name: "attempt-profile", Description: "d", Goal: "g", Mode: "solve", Category: "web"}
+	cleanupTask := func(taskID int64) {
+		var expID int64
+		if err := pg.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, taskID).Scan(&expID); err == nil {
+			_, _ = pg.Exec(`DELETE FROM tasks WHERE id=$1`, taskID)
+			_, _ = pg.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+		}
+	}
+
+	taskID, err := s.createAttemptTask(snap, nil, &solver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupTask(taskID) })
+	var llm, active sql.NullInt64
+	if err := pg.QueryRow(`SELECT llm_profile_id, active_llm_profile_id FROM tasks WHERE id=$1`, taskID).
+		Scan(&llm, &active); err != nil {
+		t.Fatal(err)
+	}
+	if !llm.Valid || llm.Int64 != solver || !active.Valid || active.Int64 != solver {
+		t.Fatalf("任务列未记录解题 profile: llm=%v active=%v want %d", llm, active, solver)
+	}
+
+	// 没有解题 profile 时不写入（COALESCE 保持原值，新任务仍是空）。
+	plainID, err := s.createAttemptTask(snap, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupTask(plainID) })
+	llm, active = sql.NullInt64{}, sql.NullInt64{}
+	if err := pg.QueryRow(`SELECT llm_profile_id, active_llm_profile_id FROM tasks WHERE id=$1`, plainID).
+		Scan(&llm, &active); err != nil {
+		t.Fatal(err)
+	}
+	if llm.Valid || active.Valid {
+		t.Fatalf("无解题 profile 时不应写入: llm=%v active=%v", llm, active)
+	}
+}
+
+func sortedProfileIDs(ids ...int64) []int64 {
+	out := append([]int64(nil), ids...)
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func requireProfileIDs(t *testing.T, got, want []int64) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("解题 profile=%v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("解题 profile=%v, want %v", got, want)
+		}
 	}
 }
 

@@ -8,10 +8,14 @@ package server
 // 90s 超时，输出按 retroMaxTokens 限长，解析失败即整批失败。
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -46,29 +50,57 @@ const retroReviewSystem = `你是 CTF 教学复盘的独立评审。用户消息
 confidence 取 0 到 1 之间；至少给出 1 条证据最强的失败模式；禁止输出 flag、密钥或任何凭据。`
 
 // solverProfileIDs 反查本批次实际解题用过的 LLM profile：
-// tasks.active_llm_profile_id 优先（运行期切过链），否则用 llm_profile_id。
+// tasks.active_llm_profile_id 优先（运行期切过链），否则用 llm_profile_id；
+// 协作批次还要并入建批时冻结的 planner/worker 角色 profile——尝试任务可能没建成，
+// 或协作角色以平台侧身份运行而不落在任务列上，只查任务会让独立性永远无法证明。
 // 同一 profile 只出现一次，按 id 升序；空 task_id 或别批次的尝试不参与。
+// 角色快照解析失败按错误返回（fail-closed），不当作「没有角色」放过。
 func solverProfileIDs(pg *db.DB, batchID int64) ([]int64, error) {
 	if pg == nil {
 		return nil, errors.New("复盘独立性：数据库不可用")
 	}
+	ids := make(map[int64]struct{})
 	rows, err := pg.Query(`SELECT DISTINCT COALESCE(t.active_llm_profile_id, t.llm_profile_id)
 		FROM evaluation_attempts a JOIN tasks t ON t.id=a.task_id
-		WHERE a.batch_id=$1 AND COALESCE(t.active_llm_profile_id, t.llm_profile_id) IS NOT NULL
-		ORDER BY 1`, batchID)
+		WHERE a.batch_id=$1 AND COALESCE(t.active_llm_profile_id, t.llm_profile_id) IS NOT NULL`, batchID)
 	if err != nil {
 		return nil, fmt.Errorf("读取批次 %d 解题 profile: %w", batchID, err)
 	}
-	defer rows.Close()
-	out := make([]int64, 0, 2)
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, err
 		}
+		ids[id] = struct{}{}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	var raw []byte
+	err = pg.QueryRow(`SELECT role_snapshot FROM evaluation_batches WHERE id=$1`, batchID).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("读取批次 %d 角色快照: %w", batchID, err)
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		var roles evaluationRoleSnapshot
+		if err := json.Unmarshal(raw, &roles); err != nil {
+			return nil, fmt.Errorf("批次 %d 角色快照不可解析: %w", batchID, err)
+		}
+		for _, role := range []db.RoleProfileSnapshot{roles.Planner, roles.Worker} {
+			if role.ProfileID > 0 {
+				ids[role.ProfileID] = struct{}{}
+			}
+		}
+	}
+	out := make([]int64, 0, len(ids))
+	for id := range ids {
 		out = append(out, id)
 	}
-	return out, rows.Err()
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, nil
 }
 
 // reviewerIndependence 是纯函数门禁：未配置、解题集为空、reviewer 在解题集里
