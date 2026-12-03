@@ -1138,6 +1138,8 @@ func (s *Server) Handler() http.Handler {
 	s.registerTaskRetroRoutes(mux)
 	// 任务复盘 T3：只读技能目录与真实调用统计（生产采集未接线时显式标未观测）。
 	s.registerTaskRetroSkillRoutes(mux)
+	// 候选 flag 人工平台验证：登记后的报告展示与 owner 结论回填（无自动外部提交）。
+	s.registerFlagReviewRoutes(mux)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the

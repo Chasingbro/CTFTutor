@@ -1441,6 +1441,9 @@ func (m *Manager) SetTaskStatusGuardedUnlessLive(id string, liveSessionIDs []int
 
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
+// The DB write is authoritative: when the terminal gate refuses it (candidate flag
+// awaiting the human verdict) the handle keeps its old status and ErrTaskStatusGated
+// is returned, so memory can never claim a state the database rejected.
 func (m *Manager) SetTaskStatus(id, status string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
@@ -1448,8 +1451,12 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	if err != nil {
 		return err
 	}
-	if err := m.pg.SetStatus(n, status); err != nil {
+	applied, err := m.pg.SetStatusAffected(n, status)
+	if err != nil {
 		return err
+	}
+	if !applied {
+		return fmt.Errorf("%w: task %s -> %s", pgdb.ErrTaskStatusGated, id, status)
 	}
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
@@ -1464,6 +1471,91 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 			} else {
 				state.CompletedAt = 0
 			}
+		})
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// RefreshTaskLifecycle re-reads the lifecycle columns from PostgreSQL and mirrors
+// them onto the in-memory handle. Callers that already committed a lifecycle
+// change inside a larger DB transaction (flag review acceptance writes
+// score/done atomically) use this instead of a second write.
+func (m *Manager) RefreshTaskLifecycle(id string) error {
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	var status, queueMode string
+	var paused, queued bool
+	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
+	err = m.pg.QueryRow(`SELECT status, paused, queued, queued_at, COALESCE(queue_mode,''),
+		completed_at, first_run_at, deadline_at
+		FROM tasks WHERE id=$1 AND deleted_at IS NULL`, n).
+		Scan(&status, &paused, &queued, &queuedAt, &queueMode, &completedAt, &firstRunAt, &deadlineAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("task %s not found", id)
+	}
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = status
+			state.Paused = paused
+			state.Queued = queued
+			state.QueueMode = queueMode
+			state.QueuedAt = 0
+			if queuedAt.Valid {
+				state.QueuedAt = queuedAt.Time.UnixNano()
+			}
+			state.CompletedAt = 0
+			if completedAt.Valid {
+				state.CompletedAt = completedAt.Time.Unix()
+			}
+			state.FirstRunAt = 0
+			if firstRunAt.Valid {
+				state.FirstRunAt = firstRunAt.Time.Unix()
+			}
+			state.DeadlineAt = 0
+			if deadlineAt.Valid {
+				state.DeadlineAt = deadlineAt.Time.Unix()
+			}
+		})
+	}
+	return nil
+}
+
+// ResetTaskRunClock clears this run's timeout clock (first_run_at/deadline_at) in
+// PostgreSQL and on the live handle. Used when a task is parked for a human flag
+// verdict: the wait must not consume its budget, so the next real run stamps a
+// fresh full timeout. Terminal rows are left alone.
+func (m *Manager) ResetTaskRunClock(id string) error {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	var firstRunAt, deadlineAt sql.NullTime
+	err = m.pg.QueryRow(`UPDATE tasks SET first_run_at=NULL, deadline_at=NULL
+		WHERE id=$1 AND deleted_at IS NULL AND status NOT IN ('done','failed','timeout')
+		RETURNING first_run_at, deadline_at`, n).Scan(&firstRunAt, &deadlineAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // terminal or gone: nothing to reset
+	}
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.FirstRunAt = 0
+			state.DeadlineAt = 0
 		})
 	}
 	m.mu.Unlock()

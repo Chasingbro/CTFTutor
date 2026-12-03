@@ -361,6 +361,15 @@ func (s *Server) runProbe(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// 人工提交且本地探针通过的候选登记为待平台验证：本地通过不等于平台通过。
+	if run.Pass && checkpointProbeType(*target) == probe.TypeFlagMatch {
+		if value := strings.TrimSpace(override.Value); value != "" {
+			if _, _, regErr := s.registerFlagCandidate(task, db.FlagReviewSourceManualProbe, value, nil); regErr != nil &&
+				!errors.Is(regErr, db.ErrFlagReviewPending) {
+				log.Printf("[flag-review] task %s 登记人工候选失败: %v", task.ID, regErr)
+			}
+		}
+	}
 	out := map[string]any{
 		"probe_id": probeID, "pass": run.Pass, "observed": run.Observed,
 		"elapsed_ms": run.ElapsedMs, "error": run.Error,

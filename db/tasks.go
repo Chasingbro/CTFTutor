@@ -507,16 +507,50 @@ func (d *DB) SetQueued(id int64, queued bool) error {
 	return d.Dequeue(id, true)
 }
 
+// ErrTaskStatusGated 表示生命周期写入没有命中任何行：任务已不存在，或终态闸门
+// （候选 flag 待人工验证）拒绝了本次 done/failed/timeout。
+var ErrTaskStatusGated = errors.New("任务终态写入被拒绝：任务不存在或仍在等待人工平台验证")
+
+// flagReviewTerminalGate 是终态的 SQL 闸门（$1=目标状态, $2=task id）：
+// done 要求最近一次人工结论是 accepted（从未登记视为放行）；done/failed/timeout
+// 都要求没有 pending（等待期间不得被任何终态覆盖，已有 rejected 的任务允许按
+// 原预算超时或失败）。放在 SQL 里，重启、并发收尾与任何后台协调器都无法绕过。
+const flagReviewTerminalGate = `
+   AND NOT ($1 = 'done' AND COALESCE((SELECT r.state FROM task_flag_reviews r
+         WHERE r.task_id=$2 ORDER BY r.id DESC LIMIT 1), 'accepted') <> 'accepted')
+   AND NOT ($1 IN ('done','failed','timeout') AND EXISTS (
+         SELECT 1 FROM task_flag_reviews r WHERE r.task_id=$2 AND r.state='pending'))`
+
 // SetStatus updates a task's lifecycle status. Entering a terminal state
 // (done/failed/timeout) stamps completed_at once (COALESCE keeps the first stamp
 // stable); moving back to a non-terminal state clears it, so a re-run has no stale
 // finish time.
-func (d *DB) SetStatus(id int64, status string) error {
-	_, err := d.Exec(`
+//
+// done/failed/timeout are additionally gated on the human flag verdict (see
+// flagReviewTerminalGate): waiting for the platform must not freeze the task into
+// any terminal state, and a rejected candidate cannot be turned into done.
+//
+// SetStatusAffected is SetStatus plus the affected-row report: false means the
+// write matched nothing (task gone, or the terminal gate refused it), so a caller
+// mirroring the status in memory must leave its copy alone.
+func (d *DB) SetStatusAffected(id int64, status string) (bool, error) {
+	res, err := d.Exec(`
 UPDATE tasks
    SET status = $1,
        completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END
- WHERE id = $2`, status, id)
+ WHERE id = $2`+flagReviewTerminalGate, status, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (d *DB) SetStatus(id int64, status string) error {
+	_, err := d.SetStatusAffected(id, status)
 	return err
 }
 
@@ -524,12 +558,14 @@ UPDATE tasks
 // terminal, so a completed↔timeout race resolves to the first writer (won=true).
 // Returns won=false (no error) when another terminal status already stuck — the
 // caller then leaves it alone. Non-terminal transitions / re-run still use SetStatus.
+// The human flag verdict gate can also yield won=false: waiting must not be timed
+// out, and a rejected candidate must not become done.
 func (d *DB) SetTerminalStatusGuarded(id int64, status string) (won bool, err error) {
 	res, err := d.Exec(`
 UPDATE tasks
    SET status = $1,
        completed_at = COALESCE(completed_at, now())
- WHERE id = $2 AND status NOT IN ('done','failed','timeout')`, status, id)
+ WHERE id = $2 AND status NOT IN ('done','failed','timeout')`+flagReviewTerminalGate, status, id)
 	if err != nil {
 		return false, err
 	}
@@ -557,7 +593,7 @@ UPDATE tasks
    AND NOT EXISTS (SELECT 1 FROM agent_sessions
                     WHERE task_id = $2 AND kind = 'cli'
                       AND status IN ('open','awaiting_reply')
-                      AND id = ANY($3::bigint[]))`, status, taskID, liveSessionIDs)
+                      AND id = ANY($3::bigint[]))` + flagReviewTerminalGate, status, taskID, liveSessionIDs)
 	if err != nil {
 		return false, err
 	}

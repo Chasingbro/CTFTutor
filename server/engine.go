@@ -128,6 +128,13 @@ type Engine struct {
 	execCancel map[string]context.CancelCauseFunc
 	execCtx    map[string]context.Context
 
+	// flagScan 在活动记录落库与广播之前识别并抹掉明确产出的候选 flag，返回
+	// 安全记录与非空候选；flagRegister 在安全记录落库之后登记候选（带真实
+	// activity id），保证普通活动、SSE 与 MCP 永不出现候选明文。
+	// 两者只由服务端接线；未接线时捕获整体关闭。
+	flagScan     func(t *Task, r db.Activity) (db.Activity, string)
+	flagRegister func(t *Task, activityID int64, cand string)
+
 	// Per-work control lets the planner kill a worker and lets the UI pause/cancel
 	// one intent without pausing the whole task. The done channel closes only after
 	// runWorkerStep has stopped writing and committed its final state.
@@ -677,9 +684,32 @@ func (e *Engine) KillWork(intentID int64) error {
 // Broadcaster exposes the engine's live activity pub/sub (used by the SSE handler).
 func (e *Engine) Broadcaster() *Broadcaster { return e.bc }
 
-// emitActivity persists one captured step AND fans it out to live subscribers,
-// from a single point so storage and the SSE stream never diverge.
+// emitActivity sanitizes, persists and fans out one captured step, so storage
+// and the live stream never diverge and neither ever sees a captured candidate.
 func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
+	cand := ""
+	if e.flagScan != nil {
+		r, cand = e.flagScan(t, r)
+	}
+	r = e.persistActivity(t, r)
+	// Registration runs only after the sanitized row is durable: the human-review
+	// ledger anchors on a real activity id, and pausing automation cannot lose the
+	// produced output.
+	if cand != "" && r.ID > 0 && e.flagRegister != nil {
+		e.flagRegister(t, r.ID, cand)
+	}
+	return r
+}
+
+// emitSystemActivity persists a system note without candidate scanning. The
+// note announcing a registration must never be re-scanned/re-registered (that
+// would recurse), and system note text never carries a candidate.
+func (e *Engine) emitSystemActivity(t *Task, r db.Activity) db.Activity {
+	return e.persistActivity(t, r)
+}
+
+// persistActivity writes one already-sanitized activity row and broadcasts it.
+func (e *Engine) persistActivity(t *Task, r db.Activity) db.Activity {
 	id, err := e.appendActivity(t, r)
 	if err != nil {
 		// NO LONGER SILENT: dropping a record breaks command↔result pairing in the
@@ -742,6 +772,31 @@ func (e *Engine) appendActivity(t *Task, r db.Activity) (int64, error) {
 // Ready() / the llm_configured indicator). Called once at startup.
 func (e *Engine) SetReadiness(fn func() bool) { e.readiness = fn }
 
+// SetFlagCapture installs the pre-persist candidate scan/sanitizer and the
+// post-persist candidate sink. Wired by the server together with the flag-review
+// routes; nil disables capture.
+func (e *Engine) SetFlagCapture(scan func(t *Task, r db.Activity) (db.Activity, string), register func(t *Task, activityID int64, cand string)) {
+	e.flagScan = scan
+	e.flagRegister = register
+}
+
+// flagReviewHeld reports whether the task is waiting for a human platform
+// verdict. Only a pending review holds work: a rejected verdict is a planner-
+// visible fact that allows re-solving (but still blocks done). Unreadable DB is
+// treated as "not held" so a transient query failure cannot brick every task;
+// completion and terminal writes still fail closed in SQL.
+func (e *Engine) flagReviewHeld(taskID string) bool {
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || id <= 0 || e.m == nil || e.m.pg == nil {
+		return false
+	}
+	row, err := e.m.pg.PendingTaskFlagReview(id)
+	if err != nil {
+		return false
+	}
+	return row != nil
+}
+
 // SetAgentResolver installs a per-task planner/worker resolver (wired by the server).
 // Called once at startup before any task loop runs, so no lock is needed on reads.
 func (e *Engine) SetAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worker)) {
@@ -794,6 +849,12 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // planner-only entry: the platform planner runs under a single planning lease and
 // the host worker pool is zero — intents are claimed by the isolated guest (KTD3).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	// DB 是重启后的真源：pending 候选存在时不得拉起任何自动解题。
+	if e.flagReviewHeld(t.ID) {
+		e.Pause(t.ID, flagReviewPendingCause)
+		log.Printf("[flag-review] task %s 等待人工平台验证，自动解题不启动", t.ID)
+		return
+	}
 	ref := e.collaborativeRun(t)
 	if ref != nil {
 		// 协作运行统一走 RunCollaborative 生命周期屏障（collabMu 身份发布/stopping 重试/
@@ -841,6 +902,11 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 func (e *Engine) RunCollaborative(ctx context.Context, t *Task, ref *collabRunRef) error {
 	if ref == nil {
 		return errors.New("collaborative run ref required")
+	}
+	// 与宿主引擎同一道门：pending 候选期间协作 planner 也不得启动。
+	if e.flagReviewHeld(t.ID) {
+		e.Pause(t.ID, flagReviewPendingCause)
+		return errors.New("task is waiting for a human flag verdict")
 	}
 	if e.m == nil || e.m.pg == nil {
 		return errors.New("collaborative run requires database")
@@ -1447,7 +1513,8 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "task_deleted",
+		"flag_review_pending", "flag_review_accepted":
 		return true
 	default:
 		return false
@@ -1464,6 +1531,10 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 }
 
 func (e *Engine) claimNext(t *Task, name string) *db.Node {
+	// 等待人工平台验证期间不领新意图：DB 是唯一判据，重启后同样生效。
+	if e.flagReviewHeld(t.ID) {
+		return nil
+	}
 	fr, _ := t.Store.Frontier(20)
 	for _, in := range fr {
 		if ok, _ := t.Store.ClaimIntent(in.ID, name); ok {

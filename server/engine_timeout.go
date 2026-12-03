@@ -91,6 +91,21 @@ func (e *Engine) resetTimeoutRevival(taskID string) {
 	e.coordStarted.Delete(taskID)
 }
 
+// deferDeadlineForFlagReview parks the timeout clock while the task waits for a
+// human platform verdict. PostgreSQL is cleared first (first_run_at/deadline_at
+// and the handle) and only then are the Engine markers dropped, so a failed write
+// leaves the previous deadline in charge instead of silently disarming the timer.
+// The next admission after the verdict re-stamps a fresh full budget and
+// startDeadlineCoordinator arms a new timer; other tasks are untouched.
+func (e *Engine) deferDeadlineForFlagReview(t *Task) {
+	if err := e.m.ResetTaskRunClock(t.ID); err != nil {
+		log.Printf("[deadline] task %s 等待人工结论时冻结超时预算失败: %v", t.ID, err)
+		return
+	}
+	e.resetTimeoutRevival(t.ID)
+	log.Printf("[deadline] task %s 有候选 flag 待人工平台验证,超时预算已冻结,结论后重新计时", t.ID)
+}
+
 // stampFirstRun records first_run_at + deadline_at on the FIRST real run (LLM ready)
 // of a timeout task, once per process. No-op when the task has no timeout.
 func (e *Engine) stampFirstRun(t *Task) {
@@ -186,6 +201,13 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task, collab *colla
 
 // settleTask runs the ordered settle sequence once (§4 steps ①–⑥).
 func (e *Engine) settleTask(ctx context.Context, t *Task, collab *collaborativePlannerScope) {
+	// 等待人工平台结论期间不做超时收尾：收尾时序、终局 planner 轮与终态写入全部
+	// 推迟。等待不消耗本题预算——清掉本次运行的 first_run/deadline 并释放协调器
+	// 标记，结论落定（rejected 恢复准入）后重新盖章、重新起定时器。
+	if e.flagReviewHeld(t.ID) {
+		e.deferDeadlineForFlagReview(t)
+		return
+	}
 	if !e.markSettling(t.ID) {
 		return
 	}
@@ -226,7 +248,7 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, collab *collaborativeP
 	case won:
 		log.Printf("[deadline] task %s 收尾完成,终态=%s", t.ID, status)
 	default:
-		log.Printf("[deadline] task %s 收尾时已是终态,保留原状态", t.ID)
+		log.Printf("[deadline] task %s 收尾未生效(%s): 已是终态或等待人工结论,保留原状态", t.ID, status)
 	}
 }
 

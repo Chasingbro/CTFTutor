@@ -16,15 +16,20 @@ import (
 // CollabService 封装 fencing DB 层。judgeFlag 为 flag 类 finding 的服务端裁决入口
 // （由 Server 注入，见 worker_records.go）；未注入时 flag finding 一律拒绝。
 type CollabService struct {
-	pg        *db.DB
-	judgeFlag FlagJudge
+	pg         *db.DB
+	judgeFlag  FlagJudge
+	recordFlag FlagCandidateRecorder
 }
 
 // NewCollabService 构造协作服务。
 func NewCollabService(pg *db.DB) *CollabService { return &CollabService{pg: pg} }
 
 // ClaimWork 由 worker 能力领取本题一个 open 意图。slot 取自能力。
+// 本题有待人工验证的候选 flag 时拒绝新领取：等待结论期间不派新活。
 func (c *CollabService) ClaimWork(cap WorkerCapability, intentID int64, operationID string, ttl time.Duration) (*db.WorkerAssignment, error) {
+	if c.flagReviewHolds(cap.SessionID) {
+		return nil, db.ErrFlagReviewPending
+	}
 	return c.pg.ClaimWork(db.ClaimWorkRequest{
 		SessionID: cap.SessionID, Epoch: cap.Epoch, IntentID: intentID,
 		WorkerSlot: cap.Slot, OperationID: operationID, LeaseTTL: ttl,
@@ -33,10 +38,27 @@ func (c *CollabService) ClaimWork(cap WorkerCapability, intentID int64, operatio
 
 // ClaimAnyWork 领取本题任一 open 意图（intent_id=0）；队列暂空返回 db.ErrNoWork。
 func (c *CollabService) ClaimAnyWork(cap WorkerCapability, operationID string, ttl time.Duration) (*db.WorkerAssignment, error) {
+	if c.flagReviewHolds(cap.SessionID) {
+		return nil, db.ErrFlagReviewPending
+	}
 	return c.pg.ClaimAnyWork(db.ClaimWorkRequest{
 		SessionID: cap.SessionID, Epoch: cap.Epoch,
 		WorkerSlot: cap.Slot, OperationID: operationID, LeaseTTL: ttl,
 	})
+}
+
+// flagReviewHolds 把「本题有 pending 候选」翻译成领取闸门；查询失败按不阻塞处理，
+// 由终态写入与完成判定的 SQL 兜底。
+func (c *CollabService) flagReviewHolds(sessionID int64) bool {
+	sess, err := c.pg.AgentSessionByID(sessionID)
+	if err != nil || sess.TaskID == nil {
+		return false
+	}
+	pending, err := c.pg.PendingTaskFlagReview(*sess.TaskID)
+	if err != nil {
+		return false
+	}
+	return pending != nil
 }
 
 // RenewWork 续领取租约并回报控制序列（supervisor 固定轮询）。

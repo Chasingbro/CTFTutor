@@ -103,10 +103,22 @@ function StatCard({
   );
 }
 
-export function OverviewTab({ taskId }: { taskId: string }) {
-  const [task, setTask] = React.useState<Task | null>(null);
-  const [stats, setStats] = React.useState<Stats | null>(null);
-  const [intents, setIntents] = React.useState<TaskNode[]>([]);
+export function OverviewTab({
+  taskId,
+  task,
+  stats,
+  intents,
+  onRerunIntent,
+  onRerunBlocked,
+}: {
+  taskId: string;
+  // task/stats/intents 由页面统一轮询后下发，总览不再各自拉一份同源状态。
+  task: Task | null;
+  stats: Stats | null;
+  intents: TaskNode[];
+  onRerunIntent: (intentId: string) => Promise<void>;
+  onRerunBlocked: () => Promise<void>;
+}) {
   const [findings, setFindings] = React.useState<Finding[]>([]);
   const [coverage, setCoverage] = React.useState<{
     enabled: boolean;
@@ -321,12 +333,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       return next;
     });
 
-  // 重跑单条：置回 open（乐观更新本地 state，3s 轮询兜底），worker 会重新认领、从头再跑。
+  // 重跑单条：页面把意图置回 open（乐观更新，3s 轮询兜底），worker 会重新认领、从头再跑。
   const rerunOne = async (id: string) => {
     markRerun(id, true);
     try {
-      await api.rerunIntent(taskId, id);
-      setIntents((prev) => prev.map((i) => (i.id === id ? { ...i, state: "open" } : i)));
+      await onRerunIntent(id);
     } catch {
       // 失败忽略：下次轮询仍显示 blocked，用户可再点
     } finally {
@@ -338,8 +349,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const rerunAll = async () => {
     markRerun("__all__", true);
     try {
-      await api.rerunBlocked(taskId);
-      setIntents((prev) => prev.map((i) => (i.state === "blocked" ? { ...i, state: "open" } : i)));
+      await onRerunBlocked();
     } catch {
       // ignore
     } finally {
@@ -355,28 +365,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       if (loading) return;
       loading = true;
       try {
-        const [taskResp, statsResp, intentsResp, findingsResp] = await Promise.all([
-          api.task(taskId),
-          api.stats(taskId),
-          api.intents(taskId),
-          api.findings(taskId),
-        ]);
+        const findingsResp = await api.findings(taskId);
         if (cancelled) return;
-        const activeTask = statsResp.active_task;
-        setTask(
-          activeTask
-            ? {
-                ...taskResp,
-                in_flight: activeTask.in_flight,
-                goals_total: activeTask.goals_total,
-                goals_met: activeTask.goals_met,
-                engine_mode: statsResp.engine_mode ?? activeTask.engine_mode,
-                paused: activeTask.paused,
-              }
-            : taskResp,
-        );
-        setStats(statsResp);
-        setIntents(intentsResp);
         setFindings(findingsResp);
         // coverage is independent + may 503 when no asset store — fetch separately so
         // its failure never blocks the others.
