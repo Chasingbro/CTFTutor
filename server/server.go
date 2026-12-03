@@ -1134,6 +1134,10 @@ func (s *Server) Handler() http.Handler {
 	s.registerEvaluationRoutes(mux)
 	// benchmark 复盘提案的只读列表与状态迁移（retro 编排见 P4-4b）。
 	s.registerSkillProposalRoutes(mux)
+	// 任务复盘 T1：已结束文档质检运行的选择与不可变报告（只读证据 + 追加报告）。
+	s.registerTaskRetroRoutes(mux)
+	// 任务复盘 T3：只读技能目录与真实调用统计（生产采集未接线时显式标未观测）。
+	s.registerTaskRetroSkillRoutes(mux)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the

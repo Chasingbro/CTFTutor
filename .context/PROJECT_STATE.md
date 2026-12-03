@@ -6,16 +6,9 @@
 
 ## 活跃工作
 
-- Benchmark harness + 技能自动沉淀：**P6-1 技术验收通过（2026-12-02，未 push）**；独立栈真实 direct_cli 批次 8/10、reviewer 产出 3 条提案、M3 应用→验证→自动回滚通过；用户验收待。设计/计划：[设计](../docs/plans/2026-12-01-benchmark-harness-skill-retro-design.md) · [计划](../docs/plans/2026-12-01-benchmark-harness-skill-retro-impl.md)。
-- 侧栏帮填副驾：**done（2026-12-01 按当前版本收尾，已提交）**；P0–P6 全阶段过审，独立实机 35 passed / 0 failed / 1 blocked（独立库无 LLM 配置）+ 真实浏览器 4 链路通过（4 项非阻断 UI 打磨留后续）。[计划](../docs/plans/2026-11-26-sidebar-form-assistant-impl.md) · [P6证据](../docs/checkpoints/sidebar-form-assistant.md)
-- [009](../plans/README.md)：已合并。
-- 隔离执行：[证据](../docs/checkpoints/isolated-execution-backends.md)；U10/U11/U12 四格、U13 浏览器通过；IPv6 spoof `not_run` 已接受。
-- 统一解题 planner_worker：U1–U8 验收绿，已合并 master；浏览器/付费待授权。[checkpoint](../docs/checkpoints/unified-planner-worker-acceptance.md)。
-- 精简与收口：**done**（`63c5b76` 合并）。[计划书](../docs/plans/2026-11-18-lean-and-doc-consolidation.md)。
-- 去上游自建镜像：**accepted（2026-11-19）**，`ctftutor:local` `f8ff2e8a32aa`（`57d891f`）。[计划书](../docs/plans/2026-11-16-de-upstream-self-hosted-image.md)。
-- 统一工作区/Task13：**accepted（2026-11-18）**；平台适配层 GZCTF 实测通过（[任务卡](../tasks/2026-11-18-gzctf-local-verify/card.md)）。
-- 解题运行统一化：**accepted（2026-11-19）**（[任务卡](../tasks/2026-11-19-solve-run-dual-mode/card.md)）；runner 发布：**U1–U6 accepted**（`cdec490`，9787/9788，[checkpoint](../docs/checkpoints/runner-release-acceptance.md)）。
-- Windows 本机连接器：**accepted（2026-11-20）**，已合并 `fca9970`（未 push），[checkpoint](../docs/checkpoints/windows-agent-connector.md)。
+- Benchmark harness + 技能自动沉淀：历史 P6-1 技术验收通过（2026-12-02）。本轮独立合成栈复验：批次切换、缺题不可比、复盘报告与账本/SHA 对账通过；评测详情未接提案/验证批次入口，先用报告 ID 回查；待用户验收，未提交推送。[设计](../docs/plans/2026-12-01-benchmark-harness-skill-retro-design.md) · [计划](../docs/plans/2026-12-01-benchmark-harness-skill-retro-impl.md)。
+- 任务复盘与技能调用证据：**第一阶段 done（2026-12-03，待用户验收）**。三态决策／共同踩坑点／模板/技能/提示词候选、只读技能目录与调用观测（生产未观测显式标注）、报告冻结统计已落地；独立库 18 项后端合同与前端 19 项逻辑测试通过；无运行的一键复验、试用与正式写入属第二阶段，未开工。[计划](../docs/plans/2026-12-03-task-retro-skill-evidence.md)。
+- 已完成（历史，链接见 [plans 索引](../docs/plans/) 与 [checkpoints](../docs/checkpoints/)）：侧栏帮填副驾 accepted（2026-12-01）；隔离执行 U10–U13 通过；统一解题 planner_worker 合并 master；精简收口 `63c5b76`；去上游镜像 accepted（`57d891f`）；工作区/Task13 accepted；解题运行统一化与 runner U1–U6 accepted；Windows 连接器 accepted（`fca9970`）。
 
 ## 阻塞与下一步
 

@@ -2766,3 +2766,161 @@ CREATE INDEX IF NOT EXISTS idx_skill_proposals_batch ON skill_proposals(batch_id
 -- P1-4：建批即冻结协作 worker 上限；strategy/role_snapshot/budget 见上方 U1 段。
 ALTER TABLE evaluation_batches
     ADD COLUMN IF NOT EXISTS worker_limit INT NOT NULL DEFAULT 0;
+
+-- =====================================================================
+-- R. 任务复盘（2026-12-03，T1：运行选择与不可变报告）
+-- 设计/实施：docs/plans/2026-12-03-task-retro-skill-evidence.md §T1
+--
+-- task_retro_evidence_runs 是服务端独占的「普通文档 / 防御质检」证据库。
+-- 首版没有可信的生产运行来源，因此没有任何 HTTP 或生产代码写入它；只有
+-- db 层的夹具写入函数 SeedDocumentQAEvidenceRun。不要把它接到 tasks /
+-- agent_sessions / evaluation_attempts 等解题或进攻账本上。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_retro_evidence_runs (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    owner_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source_kind TEXT NOT NULL DEFAULT 'document_qa' CHECK (source_kind = 'document_qa'),
+    status      TEXT NOT NULL CHECK (status IN ('running','succeeded','failed','canceled')),
+    started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ended_at    TIMESTAMPTZ,
+    -- 只保存脱敏摘要（计数/结论/短摘录），不保存全量轨迹或请求参数正文。
+    summary     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    CONSTRAINT task_retro_evidence_runs_terminal_ended CHECK (
+        (status = 'running' AND ended_at IS NULL)
+        OR (status <> 'running' AND ended_at IS NOT NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_task_retro_evidence_runs_task
+    ON task_retro_evidence_runs(task_id, owner_id, ended_at DESC);
+
+-- 复盘报告只追加：重新生成写新行（新 id、新 revision），不覆盖旧行。
+-- 报告的 selections 冻结运行摘要与指纹；源证据删除/改写只影响读回时的
+-- 来源可用性标注，不改报告内容。
+CREATE TABLE IF NOT EXISTS task_retro_reports (
+    id          BIGSERIAL PRIMARY KEY,
+    owner_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    revision    INTEGER NOT NULL CHECK (revision > 0),
+    selections  JSONB NOT NULL,
+    decisions   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    patterns    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    candidates  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    skill_usage JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (owner_id, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_task_retro_reports_owner
+    ON task_retro_reports(owner_id, id DESC);
+
+CREATE OR REPLACE FUNCTION task_retro_reports_block_update() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'task_retro_reports 只追加：报告以新 revision 落新行，不能原地改写';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_task_retro_reports_immutable ON task_retro_reports;
+CREATE TRIGGER trg_task_retro_reports_immutable BEFORE UPDATE ON task_retro_reports
+    FOR EACH ROW EXECUTE FUNCTION task_retro_reports_block_update();
+
+-- =====================================================================
+-- R-续. 任务复盘 T3：只读技能目录与真实调用观测（2026-12-03）
+-- 设计/实施：docs/plans/2026-12-03-task-retro-skill-evidence.md §T3
+--
+-- 与 skill_usage 旧账本并存但不互通：旧表记录调用前的 found，无法反推成功、
+-- 版本或覆盖；本段两张表只由夹具写入函数（RecordDocumentQASkillInvocation /
+-- RecordDocumentQASkillCoverage）填充，没有 HTTP 写入口。生产采集未接线，
+-- 因此生产路径的统计只能是「未观测」，不得把旧账本或模型自报当成本表数据。
+--
+-- 只存维度（运行、调用 ID、技能、实际装载版本、结果），刻意不存参数、
+-- 提示词或轨迹正文。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_retro_skill_invocations (
+    id            BIGSERIAL PRIMARY KEY,
+    run_id        BIGINT NOT NULL REFERENCES task_retro_evidence_runs(id) ON DELETE CASCADE,
+    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    owner_id      BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    invocation_id      TEXT NOT NULL CHECK (length(invocation_id) BETWEEN 1 AND 128),
+    skill_id      TEXT NOT NULL CHECK (length(skill_id) BETWEEN 1 AND 128),
+    skill_revision TEXT NOT NULL CHECK (length(skill_revision) BETWEEN 1 AND 128),
+    status        TEXT NOT NULL CHECK (status IN ('succeeded','failed')),
+    recorded_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- 同一运行内同一调用 ID 只落一行：重复上报幂等，计数不会翻倍。
+    UNIQUE (run_id, invocation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_retro_skill_invocations_task
+    ON task_retro_skill_invocations(task_id, owner_id);
+
+-- 采集完成度记录：complete 是唯一能支持「零调用」结论的来源；
+-- 缺记录但有事件只能算 partial，两者都没有是 unobserved。
+CREATE TABLE IF NOT EXISTS task_retro_skill_coverage (
+    run_id      BIGINT PRIMARY KEY REFERENCES task_retro_evidence_runs(id) ON DELETE CASCADE,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    owner_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    coverage    TEXT NOT NULL CHECK (coverage IN ('complete','partial')),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 观测证据只追加：重复上报由唯一约束吸收，已记录的版本与结果不能原地改写。
+CREATE OR REPLACE FUNCTION task_retro_skill_invocations_block_update() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'task_retro_skill_invocations 只追加：调用结果与装载版本记录后冻结';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_task_retro_skill_invocations_immutable ON task_retro_skill_invocations;
+CREATE TRIGGER trg_task_retro_skill_invocations_immutable BEFORE UPDATE ON task_retro_skill_invocations
+    FOR EACH ROW EXECUTE FUNCTION task_retro_skill_invocations_block_update();
+
+CREATE OR REPLACE FUNCTION task_retro_skill_coverage_block_update() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'task_retro_skill_coverage 只追加：完成度记录后冻结';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_task_retro_skill_coverage_immutable ON task_retro_skill_coverage;
+CREATE TRIGGER trg_task_retro_skill_coverage_immutable BEFORE UPDATE ON task_retro_skill_coverage
+    FOR EACH ROW EXECUTE FUNCTION task_retro_skill_coverage_block_update();
+
+-- =====================================================================
+-- S. 候选 flag 人工平台验证（2026-12-04，writeup 复核）
+--
+-- 候选 flag 一律 pending，等 owner 自行去平台提交并回填结论；服务端不自动
+-- 外部提交，也不以探针通过代替人工结论。flag_enc 由 server 的 platformBox
+-- 加密，flag_hmac 只用于去重（同一候选只登记一次）。
+-- pending / rejected 期间自动解题保持暂停：终态写入与完成判定都必须先看这张表。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_flag_reviews (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    owner_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    flag_hmac   TEXT NOT NULL CHECK (length(flag_hmac) = 64),
+    flag_enc    TEXT NOT NULL CHECK (flag_enc <> ''),
+    source      TEXT NOT NULL CHECK (source IN ('submit_flag','manual_probe','agenthub_dispatch','worker_finding','activity_capture')),
+    activity_id BIGINT REFERENCES activity(id) ON DELETE SET NULL,
+    state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','accepted','rejected')),
+    feedback    TEXT NOT NULL DEFAULT '',
+    reviewed_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    reviewed_at TIMESTAMPTZ,
+    CONSTRAINT task_flag_reviews_reviewed CHECK (
+        (state = 'pending' AND reviewed_at IS NULL)
+        OR (state <> 'pending' AND reviewed_at IS NOT NULL)
+    ),
+    -- 同一候选只登记一次：历史日志回放与重复上报幂等，已拒绝的旧候选不会被重新激活。
+    UNIQUE (task_id, flag_hmac)
+);
+-- 同一题同一时刻只允许一个待验证候选：人一次只验一个，新候选必须等前一个结论。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_flag_reviews_pending
+    ON task_flag_reviews(task_id) WHERE state = 'pending';
+CREATE INDEX IF NOT EXISTS idx_task_flag_reviews_task
+    ON task_flag_reviews(task_id, id DESC);
+
+-- 复核审计只追加：登记/通过/拒绝各一行，记录操作者与结论；不改写历史。
+CREATE TABLE IF NOT EXISTS task_flag_review_events (
+    id         BIGSERIAL PRIMARY KEY,
+    review_id  BIGINT NOT NULL REFERENCES task_flag_reviews(id) ON DELETE CASCADE,
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    actor_id   BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    event      TEXT NOT NULL CHECK (event IN ('registered','accepted','rejected')),
+    detail     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_flag_review_events_task
+    ON task_flag_review_events(task_id, id DESC);

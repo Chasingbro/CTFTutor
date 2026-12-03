@@ -22,6 +22,7 @@ import {
   ArrowUpDownIcon,
   ArrowUpIcon,
   ChevronRightIcon,
+  ClipboardCheckIcon,
   EyeIcon,
   FolderInputIcon,
   GripVerticalIcon,
@@ -116,6 +117,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
+import { retroHref } from "@/lib/task-retro";
 import type {
   AssetInterceptRuleInput,
   ChatAttachment,
@@ -850,6 +852,12 @@ export default function TasksPage() {
                   <span className="text-xs tabular-nums">已选 {selectedIds.size} 个</span>
                   <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
                     取消选择
+                  </Button>
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={retroHref({ taskIds: [...selectedIds].map(Number) })}>
+                      <ClipboardCheckIcon data-icon="inline-start" />
+                      复盘 {selectedIds.size}
+                    </Link>
                   </Button>
                   {pausableTaskIDs.length > 0 && (
                     <Button

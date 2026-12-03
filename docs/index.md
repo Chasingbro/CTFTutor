@@ -39,6 +39,8 @@
 
 ## 补充实施计划
 
+- [任务复盘与技能调用证据](plans/2026-12-03-task-retro-skill-evidence.md)：第一阶段（复盘决策、只读技能目录、调用观测）done 待用户验收；第二阶段同页一键操作未开工。
+
 - [Worker 配额、多题准入与隔离边界](plans/2026-11-26-worker-capacity-isolation-plan.md)：三层配额、容量域预留、Docker 有界并发与共享 worker 边界；仅规划。
 
 - [全局侧边栏 AI 填表副驾设计](plans/2026-11-26-sidebar-form-assistant-design.md)：已确认的产品与权限边界；尚未实施。
