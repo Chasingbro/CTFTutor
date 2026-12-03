@@ -7,7 +7,7 @@
 | [architecture.md](architecture.md) | 状态 | 包职责速览、能力→落点对照、构建与验证命令、测试库隔离规则 |
 | [deploy.md](deploy.md) | 手册 | 本机 Docker 部署：源码构建、启动、运维、排障 |
 | [windows-connector.md](windows-connector.md) | 手册 | Windows 本机连接器：构建对账、`pair`/`serve`、发现与快速添加、授权撤销、停止清理、故障分类（唯一 owner） |
-| [playbooks/](playbooks/README.md) | 手册集 | 上手、概念、日常操作三本手册 |
+| [playbooks/](playbooks/README.md) | 手册集 | 开发者上手路径、使用、概念、日常操作等手册 |
 | [ctftutor-architecture.html](playbooks/ctftutor-architecture.html) | 架构图 | 当前架构的可视化总览（HTML） |
 | [plans/2026-11-12-ctf-teaching-mode.md](plans/2026-11-12-ctf-teaching-mode.md) | 计划 | CTF 教学模式：解题轨迹 → 知识提取 → 学习 UI → Obsidian 导出 |
 | [plans/2026-11-14-ctf2-agent-integration.md](plans/2026-11-14-ctf2-agent-integration.md) | 计划 | CTF2 双向接入（D2）：7 表账本、凭据加密、提交状态机、入站只读 MCP |
@@ -39,6 +39,9 @@
 
 ## 补充实施计划
 
+- [渗透遗产拆除设计](plans/2026-12-03-pentest-demolition.md)：激进档删除 ARTEX 渗透明面、保留 CTF solve/coach 链路；两轮双模型交叉评议 + 源码硬核实，含删除/保留/改造清单、DB 硬删顺序与分期 P0–P5；待用户审阅。
+- [渗透遗产拆除实施计划](plans/2026-12-03-pentest-demolition-impl.md)：上述设计的可执行任务分解：19 个 Task、P0 文档/快照 → P1 DB/schema → P2 后端包 → P3 前端 → P4 prompt/工具 → P5 回归；删除型循环以 build 通过为准。
+
 - [任务复盘与技能调用证据](plans/2026-12-03-task-retro-skill-evidence.md)：第一阶段（复盘决策、只读技能目录、调用观测）done 待用户验收；第二阶段同页一键操作未开工。
 
 - [任务详情实时进度与诊断](plans/2026-12-03-task-detail-progress.md)：已确认需求、实施边界与验证记录；实现中，尚未验收。
@@ -54,6 +57,7 @@
 
 | 手册 | 场景 |
 |---|---|
+| [onboarding.md](playbooks/onboarding.md) | 开发者上手：四段学习路径（能跑→看懂→读代码→改代码）+ 判据 + 代码阅读路线；新人第一读 |
 | [ctftutor-architecture.html](playbooks/ctftutor-architecture.html) | 先看全局：组件、主链路与硬约束 |
 | [quickstart.md](playbooks/quickstart.md) | 第一次用，从零到跑出第一个任务 |
 | [concepts.md](playbooks/concepts.md) | 理解双图架构与自主推进机制 |
