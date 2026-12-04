@@ -102,6 +102,9 @@ type Server struct {
 	// selfCheck 记录后台循环/一次性任务的注册与心跳，供自检面板读取。
 	selfCheck *selfCheckRegistry
 
+	// startedAt 是本进程的启动时刻，自检用它算 uptime。
+	startedAt time.Time
+
 	// vpnSup 是 VPN sidecar 生命周期管理器（懒初始化，每平台账号一个独立 netns 容器）。
 	vpnMu     sync.Mutex
 	vpnSupVal *vpnSupervisor
@@ -220,7 +223,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
-		agentTokens: map[string]agentTokenEntry{}, selfCheck: newSelfCheckRegistry()}
+		agentTokens: map[string]agentTokenEntry{}, selfCheck: newSelfCheckRegistry(), startedAt: time.Now()}
 	s.initSideQuestions()
 	go s.evaluationLoop()
 	// 服务关闭：停掉所有在跑的 CLI 进程树，否则停栈后仍有监听/写入。
@@ -848,6 +851,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/logs", s.getLogs)
 	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)
 	mux.HandleFunc("GET /api/logs/stream", s.streamLogs)
+	// 自检面板：含部署清单与实例信息，仅 owner 可见。
+	mux.HandleFunc("GET /api/system/self-check", s.ownerOnly(s.getSelfCheck))
 
 	mux.HandleFunc("GET /api/tasks", s.listTasks)
 	mux.HandleFunc("POST /api/tasks", s.createTask)

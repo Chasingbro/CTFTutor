@@ -227,6 +227,7 @@ start_app() {
 				-v "$ROOT/skills:/app/skills:ro" \
 				"${vpn_args[@]}" \
 				-e CTF_PG_DSN="postgres://$PG_USER:$PG_PASS@$PG:5432/$PG_DB?sslmode=disable" \
+				-e "CTF_TOOL_IMAGE=$APP_IMAGE" \
 				"$APP_IMAGE" \
 				-addr :8787 -data /app/data -proxy "" >/dev/null
 		fi

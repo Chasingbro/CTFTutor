@@ -49,10 +49,11 @@ type selfCheckService struct {
 	// LastError 是「当前是否仍在错」的活动错误；Beat 成功后清空。
 	LastError string `json:"last_error,omitempty"`
 	// LastFailure / LastFailureAt / FailureCount 是历史失败，Beat 不清空：
-	// 循环恢复正常后仍需解释「刚才为什么没心跳」。
+	// 循环恢复正常后仍需解释「刚才为什么没心跳」。FailureCount 不带 omitempty：
+	// 0 也是事实（一次没失败过），省略会让前端无法区分「0 次」与「该字段不存在」。
 	LastFailure   string `json:"last_failure,omitempty"`
 	LastFailureAt string `json:"last_failure_at,omitempty"`
-	FailureCount  int64  `json:"failure_count,omitempty"`
+	FailureCount  int64  `json:"failure_count"`
 	Detail        string `json:"detail,omitempty"`
 }
 

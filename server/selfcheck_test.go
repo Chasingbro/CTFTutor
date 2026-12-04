@@ -1,11 +1,229 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Chasingbro/ctftutor/db"
 )
+
+// selfCheckTestSecret 是自检脱敏测试用的假口令：只要它出现在响应里就说明原样回显了
+// 连接串，接缝（DB 摘要 / 代理摘要）失效。
+const selfCheckTestSecret = "selfcheck-dummy-passphrase"
+
+func TestSelfCheckOwnerAndRedaction(t *testing.T) {
+	s, doOwner := newCTFTestServer(t)
+	dsn := "postgres://selfcheck:" + selfCheckTestSecret + "@db.example/ctf?sslmode=disable&application_name=selfcheck"
+	t.Setenv("CTF_PG_DSN", dsn)
+
+	code, out := doOwner("GET", "/api/system/self-check", nil)
+	if code != http.StatusOK {
+		t.Fatalf("owner self-check = %d %v", code, out)
+	}
+	raw, _ := json.Marshal(out)
+	for _, leak := range []string{selfCheckTestSecret, "postgres://", "selfcheck:", "sslmode", "application_name"} {
+		if strings.Contains(string(raw), leak) {
+			t.Fatalf("响应泄漏 DSN 片段 %q: %s", leak, raw)
+		}
+	}
+
+	var resp selfCheckResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("decode self-check: %v", err)
+	}
+	if resp.Overall == "" || resp.CollectedAt == "" {
+		t.Fatalf("overall/collected_at 缺失: %+v", resp)
+	}
+	// 单测里请求发生在同一秒内，uptime 允许为 0；但必须远小于零值时间算出来的量级，
+	// 否则说明 startedAt 没在 New 里初始化。
+	if resp.UptimeSeconds < 0 || resp.UptimeSeconds > 60 {
+		t.Fatalf("uptime_seconds=%d，startedAt 未正确初始化", resp.UptimeSeconds)
+	}
+	if len(resp.Services) == 0 {
+		t.Fatal("services 为空")
+	}
+	if !resp.Counts.Known {
+		t.Fatalf("测试库可 ping，counts 应可信: %+v", resp.Counts)
+	}
+
+	byItem := map[string]selfCheckConfigItem{}
+	for _, item := range resp.Deployment {
+		byItem[item.Key] = item
+	}
+	if got := byItem["db_target"].Value; got != "db.example:5432/ctf" {
+		t.Fatalf("db_target=%q", got)
+	}
+	if got := byItem["db_source"].Value; got != "环境变量 CTF_PG_DSN" {
+		t.Fatalf("db_source=%q", got)
+	}
+	for _, key := range []string{"tool_image", "jwt_key", "instance_id"} {
+		if _, ok := byItem[key]; !ok {
+			t.Fatalf("deployment 缺 %s 行: %+v", key, resp.Deployment)
+		}
+	}
+
+	trainee := newRoleToken(t, s, "selfcheck-trainee", db.RoleTrainee)
+	if code := doAsToken(s, trainee, "GET", "/api/system/self-check", nil); code != http.StatusForbidden {
+		t.Fatalf("trainee self-check = %d, want 403", code)
+	}
+}
+
+func TestSelfCheckDeploymentSummaries(t *testing.T) {
+	cases := []struct {
+		name string
+		fn   func(string) string
+		raw  string
+		want string
+	}{
+		{"dsn 带端口与 query", selfCheckDBSummary, "postgres://user:" + selfCheckTestSecret + "@db.example:5433/ctf?sslmode=disable", "db.example:5433/ctf"},
+		{"dsn 缺省端口", selfCheckDBSummary, "postgres://user:" + selfCheckTestSecret + "@db.example/ctf", "db.example:5432/ctf"},
+		{"dsn 缺省库名", selfCheckDBSummary, "postgres://user:" + selfCheckTestSecret + "@db.example", "db.example:5432/postgres"},
+		{"dsn 解析失败", selfCheckDBSummary, "postgres://user:" + selfCheckTestSecret + "@host/db%zz", "已配置（无法安全展示）"},
+		{"dsn query 非法转义也不回显", selfCheckDBSummary, "postgres://user:" + selfCheckTestSecret + "@host/db?sslmode=%zz", "host:5432/db"},
+		{"dsn 无 host", selfCheckDBSummary, "not a dsn", "已配置（无法安全展示）"},
+		{"代理带 userinfo 与 path", selfCheckEndpointSummary, "socks5://user:" + selfCheckTestSecret + "@127.0.0.1:1080/ignored?x=1", "socks5://127.0.0.1:1080"},
+		{"代理为空", selfCheckEndpointSummary, "  ", ""},
+		{"代理不可解析", selfCheckEndpointSummary, "not a url", "已配置（无法安全展示）"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := c.fn(c.raw)
+			if got != c.want {
+				t.Fatalf("summary=%q want %q", got, c.want)
+			}
+			if strings.Contains(got, selfCheckTestSecret) {
+				t.Fatalf("summary 回显口令: %q", got)
+			}
+		})
+	}
+}
+
+func TestSelfCheckOverallStatus(t *testing.T) {
+	cases := []struct {
+		name string
+		svcs []selfCheckService
+		want string
+	}{
+		{"全部正常", []selfCheckService{
+			{Key: "postgres", Status: selfCheckOK},
+			{Key: "scheduler", Status: selfCheckOK},
+			{Key: "llm", Status: selfCheckNotConfigured},
+		}, "healthy"},
+		{"数据库 error 压过其余降级", []selfCheckService{
+			{Key: "scheduler", Status: selfCheckDegraded},
+			{Key: "postgres", Status: selfCheckError},
+		}, "blocked"},
+		{"数据库 disabled 也算 blocked", []selfCheckService{
+			{Key: "postgres", Status: selfCheckDisabled},
+			{Key: "scheduler", Status: selfCheckOK},
+		}, "blocked"},
+		{"stale 降级", []selfCheckService{{Key: "postgres", Status: selfCheckOK}, {Key: "scheduler", Status: selfCheckStale}}, "degraded"},
+		{"error 降级", []selfCheckService{{Key: "postgres", Status: selfCheckOK}, {Key: "evaluation", Status: selfCheckError}}, "degraded"},
+		{"degraded 降级", []selfCheckService{{Key: "postgres", Status: selfCheckOK}, {Key: "mcp_discovery", Status: selfCheckDegraded}}, "degraded"},
+		{"not_started 只表示没跑，不算降级", []selfCheckService{{Key: "postgres", Status: selfCheckOK}, {Key: "mcp_discovery", Status: selfCheckNotStarted}}, "healthy"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := selfCheckOverallStatus(c.svcs); got != c.want {
+				t.Fatalf("overall=%s want %s", got, c.want)
+			}
+		})
+	}
+}
+
+func TestSelfCheckPostgresFailureBlocksAndBlanksCounts(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	out := s.collectSelfCheck(ctx)
+	if out.Overall != "blocked" {
+		t.Fatalf("overall=%s want blocked", out.Overall)
+	}
+	if out.Counts.Known {
+		t.Fatalf("counts 查询失败时必须 known=false: %+v", out.Counts)
+	}
+	var pg *selfCheckService
+	for _, svc := range out.Services {
+		if svc.Key == "postgres" {
+			svc := svc
+			pg = &svc
+		}
+	}
+	if pg == nil || pg.Status != selfCheckError || pg.LastError == "" {
+		t.Fatalf("postgres 行未记录错误: %+v", pg)
+	}
+	if strings.Contains(pg.LastError, "postgres://") || strings.Contains(pg.LastError, "selfcheck:") {
+		t.Fatalf("postgres last_error 未脱敏: %q", pg.LastError)
+	}
+}
+
+func TestSelfCheckReportSynthesizesMissingBackgroundServices(t *testing.T) {
+	s := &Server{selfCheck: newSelfCheckRegistry()}
+	out := s.collectSelfCheck(context.Background())
+	// 没有 Manager 即 postgres disabled：整体必须 blocked，且计数不可信。
+	if out.Overall != "blocked" {
+		t.Fatalf("overall=%s want blocked", out.Overall)
+	}
+	if out.Counts.Known {
+		t.Fatalf("数据源未初始化时 counts 必须 known=false: %+v", out.Counts)
+	}
+	byKey := map[string]selfCheckService{}
+	for _, svc := range out.Services {
+		byKey[svc.Key] = svc
+	}
+	want := []struct {
+		key      string
+		label    string
+		kind     selfCheckKind
+		interval int64
+	}{
+		{"scheduler", "触发器调度", selfCheckInterval, 5},
+		{"evaluation", "评测循环", selfCheckInterval, 5},
+		{"review_reminder", "复习提醒", selfCheckInterval, 1800},
+		{"vpn_lifecycle", "VPN 生命周期", selfCheckInterval, 30},
+		{"task_archive", "任务归档 worker", selfCheckResident, 0},
+		{"mcp_discovery", "MCP 启动发现", selfCheckOneShot, 0},
+	}
+	for _, w := range want {
+		svc, ok := byKey[w.key]
+		if !ok {
+			t.Fatalf("%s 未出现在自检聚合里", w.key)
+		}
+		if svc.Status != selfCheckNotStarted {
+			t.Fatalf("%s status=%s want not_started", w.key, svc.Status)
+		}
+		if svc.Label != w.label || svc.Kind != w.kind || svc.IntervalSeconds != w.interval {
+			t.Fatalf("%s 合成行不对: %+v", w.key, svc)
+		}
+	}
+}
+
+func TestSelfCheckReportKeepsRegisteredServices(t *testing.T) {
+	r := newSelfCheckRegistry()
+	r.Register(selfCheckSpec{Key: "scheduler", Label: "触发器调度", Kind: selfCheckInterval, Interval: 5 * time.Second})
+	s := &Server{selfCheck: r}
+	out := s.collectSelfCheck(context.Background())
+	seen := 0
+	for _, svc := range out.Services {
+		if svc.Key != "scheduler" {
+			continue
+		}
+		seen++
+		if svc.Status != selfCheckStarting {
+			t.Fatalf("已注册服务被合成行覆盖: %+v", svc)
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("scheduler 出现 %d 次, want 1", seen)
+	}
+}
 
 func TestSelfCheckRegistryLifecycle(t *testing.T) {
 	now := time.Unix(1000, 0)
@@ -201,4 +419,123 @@ func TestSelfCheckDegradeDoesNotCountAsFailure(t *testing.T) {
 	if svc.FailureCount != 0 || svc.LastFailure != "" || svc.LastFailureAt != "" {
 		t.Fatalf("degrade 不应计入失败历史: %+v", svc)
 	}
+}
+
+// TestSelfCheckReportJSONIncludesHistoryAndSynthesizedRows 锁住前端依赖的 JSON 形状：
+// 历史失败字段要出现且脱敏，failure_count 为 0 也必须显式出现（不能被 omitempty 吞掉）。
+func TestSelfCheckReportJSONIncludesHistoryAndSynthesizedRows(t *testing.T) {
+	now := time.Unix(4000, 0)
+	r := newSelfCheckRegistry()
+	r.now = func() time.Time { return now }
+	r.Register(selfCheckSpec{Key: "evaluation", Label: "评测循环", Kind: selfCheckInterval, Interval: 5 * time.Second})
+
+	now = now.Add(5 * time.Second)
+	r.Fail("evaluation", errors.New("tick failed api_key="+selfCheckHistorySecret))
+	now = now.Add(5 * time.Second)
+	r.Fail("evaluation", errors.New("tick failed again"))
+	now = now.Add(5 * time.Second)
+	r.Beat("evaluation")
+
+	s := &Server{selfCheck: r}
+	raw, err := json.Marshal(s.collectSelfCheck(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), selfCheckHistorySecret) {
+		t.Fatalf("响应含未脱敏历史失败: %s", raw)
+	}
+	var doc struct {
+		Overall  string           `json:"overall"`
+		Services []map[string]any `json:"services"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Overall == "" {
+		t.Fatalf("overall 缺失: %s", raw)
+	}
+	byKey := map[string]map[string]any{}
+	for _, svc := range doc.Services {
+		key, _ := svc["key"].(string)
+		byKey[key] = svc
+	}
+
+	evaluation, ok := byKey["evaluation"]
+	if !ok {
+		t.Fatalf("evaluation 未出现在 services: %s", raw)
+	}
+	if got := evaluation["status"]; got != string(selfCheckOK) {
+		t.Fatalf("beat 后 status=%v want ok", got)
+	}
+	if got := evaluation["failure_count"]; got != float64(2) {
+		t.Fatalf("failure_count=%v want 2", got)
+	}
+	if got := evaluation["last_failure"]; got != "tick failed again" {
+		t.Fatalf("last_failure=%v", got)
+	}
+	if _, ok := evaluation["last_failure_at"]; !ok {
+		t.Fatalf("last_failure_at 未序列化: %v", evaluation)
+	}
+	if _, ok := evaluation["last_error"]; ok {
+		t.Fatalf("beat 后不应残留 last_error: %v", evaluation)
+	}
+
+	// 0 次失败的行同样要带 failure_count，否则前端区分不了「0 次」与「没有该字段」。
+	for key, svc := range byKey {
+		if _, ok := svc["failure_count"]; !ok {
+			t.Fatalf("%s 缺 failure_count（0 被 omitempty 吞掉）: %v", key, svc)
+		}
+	}
+
+	scheduler, ok := byKey["scheduler"]
+	if !ok {
+		t.Fatalf("scheduler 未合成: %s", raw)
+	}
+	if got := scheduler["status"]; got != string(selfCheckNotStarted) {
+		t.Fatalf("合成 scheduler status=%v want not_started", got)
+	}
+	if got := scheduler["kind"]; got != string(selfCheckInterval) {
+		t.Fatalf("合成 scheduler kind=%v", got)
+	}
+	if got := scheduler["interval_seconds"]; got != float64(5) {
+		t.Fatalf("合成 scheduler interval_seconds=%v want 5", got)
+	}
+	if _, ok := scheduler["last_failure"]; ok {
+		t.Fatalf("合成行不应编造失败历史: %v", scheduler)
+	}
+}
+
+// TestSelfCheckExpectedBackgroundMatchesRegistrations 防止合成元数据与真实注册漂移：
+// not_started 行的 label/kind/interval 抄错，面板就会把「5 秒一跳」说成别的东西。
+func TestSelfCheckExpectedBackgroundMatchesRegistrations(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		live := map[string]selfCheckSpec{}
+		for _, svc := range s.selfCheck.Snapshot() {
+			live[svc.Key] = selfCheckSpec{
+				Key: svc.Key, Label: svc.Label, Kind: svc.Kind,
+				Interval: time.Duration(svc.IntervalSeconds) * time.Second,
+			}
+		}
+		missing, mismatch := 0, ""
+		for _, want := range selfCheckExpectedBackground {
+			got, ok := live[want.Key]
+			if !ok {
+				missing++
+				continue
+			}
+			if got.Label != want.Label || got.Kind != want.Kind || got.Interval != want.Interval {
+				mismatch = fmt.Sprintf("%s: 注册 %+v 与合成元数据 %+v 不一致", want.Key, got, want)
+			}
+		}
+		if missing == 0 {
+			if mismatch != "" {
+				t.Fatal(mismatch)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("2 秒内后台循环未全部注册，无法校验合成元数据")
 }
