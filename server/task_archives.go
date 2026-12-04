@@ -33,6 +33,7 @@ type archiveBatchItem struct {
 }
 
 func (s *Server) startTaskArchiveWorker() {
+	s.selfCheck.Register(selfCheckSpec{Key: "task_archive", Label: "任务归档 worker", Kind: selfCheckResident})
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
@@ -53,6 +54,7 @@ func (s *Server) startTaskArchiveWorker() {
 		recoveryFailed = true
 	}
 	if recoveryFailed {
+		s.selfCheck.Disable("task_archive", "启动恢复未完成，归档 worker 已停用")
 		log.Printf("[task-archive] worker disabled because startup recovery is incomplete")
 		return
 	}
@@ -62,7 +64,9 @@ func (s *Server) startTaskArchiveWorker() {
 		ticker := time.NewTicker(taskArchivePollInterval)
 		defer ticker.Stop()
 		for {
+			s.selfCheck.Beat("task_archive")
 			if err := s.runOneTaskArchiveJob(); err != nil {
+				s.selfCheck.Fail("task_archive", err)
 				log.Printf("[task-archive] worker: %v", err)
 			}
 			select {

@@ -457,7 +457,9 @@ func (s *Server) cancelRunningAttempts(batchID int64) {
 
 // evaluationLoop 周期性推进本实例持有租约的批次。
 func (s *Server) evaluationLoop() {
+	s.selfCheck.Register(selfCheckSpec{Key: "evaluation", Label: "评测循环", Kind: selfCheckInterval, Interval: evaluationTickInterval})
 	if s.m == nil || s.m.pg == nil {
+		s.selfCheck.Disable("evaluation", "数据库未连接")
 		return
 	}
 	ticker := time.NewTicker(evaluationTickInterval)
@@ -467,19 +469,24 @@ func (s *Server) evaluationLoop() {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
-			s.tickEvaluations()
+			if err := s.tickEvaluations(); err != nil {
+				s.selfCheck.Fail("evaluation", err)
+			} else {
+				s.selfCheck.Beat("evaluation")
+			}
 		}
 	}
 }
 
-func (s *Server) tickEvaluations() {
+func (s *Server) tickEvaluations() error {
 	batches, err := s.m.pg.ListOwnedRunningBatches(s.instanceID)
 	if err != nil {
-		return
+		return err
 	}
 	for _, batch := range batches {
 		s.advanceEvaluation(batch)
 	}
+	return nil
 }
 
 // advanceEvaluation 推进一个批次：续租 → 对账在途 → 按并发补派 → 收敛终态。

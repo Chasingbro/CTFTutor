@@ -178,6 +178,7 @@ const reviewReminderInterval = 30 * time.Minute
 
 // runReviewReminderLoop 周期触发复习提醒，与 notifier 一样失败只记日志。
 func (s *Server) runReviewReminderLoop(ctx context.Context) {
+	s.selfCheck.Register(selfCheckSpec{Key: "review_reminder", Label: "复习提醒", Kind: selfCheckInterval, Interval: reviewReminderInterval})
 	t := time.NewTicker(reviewReminderInterval)
 	defer t.Stop()
 	// 启动后先跑一次：进程可能停机很久，到期节点不该等下一个 tick。
@@ -188,6 +189,7 @@ func (s *Server) runReviewReminderLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			s.reviewSchedulerTick(ctx)
+			s.selfCheck.Beat("review_reminder")
 		}
 	}
 }

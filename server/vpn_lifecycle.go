@@ -49,6 +49,7 @@ func vpnShouldReclaim(refcount int, idleFor, threshold time.Duration) bool {
 
 // runVPNLifecycle 是后台循环入口，随 server 启动；ctx 取消即退出。
 func (s *Server) runVPNLifecycle(ctx context.Context) {
+	s.selfCheck.Register(selfCheckSpec{Key: "vpn_lifecycle", Label: "VPN 生命周期", Kind: selfCheckInterval, Interval: vpnLifecycleInterval})
 	t := time.NewTicker(vpnLifecycleInterval)
 	defer t.Stop()
 	for {
@@ -57,6 +58,7 @@ func (s *Server) runVPNLifecycle(ctx context.Context) {
 			return
 		case <-t.C:
 			s.vpnSup().tick(ctx)
+			s.selfCheck.Beat("vpn_lifecycle")
 		}
 	}
 }

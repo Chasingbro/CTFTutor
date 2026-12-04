@@ -99,6 +99,9 @@ type Server struct {
 	// 过期即被清扫为 interrupted（不会自动复活执行）。
 	instanceID string
 
+	// selfCheck 记录后台循环/一次性任务的注册与心跳，供自检面板读取。
+	selfCheck *selfCheckRegistry
+
 	// vpnSup 是 VPN sidecar 生命周期管理器（懒初始化，每平台账号一个独立 netns 容器）。
 	vpnMu     sync.Mutex
 	vpnSupVal *vpnSupervisor
@@ -217,7 +220,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
-		agentTokens: map[string]agentTokenEntry{}}
+		agentTokens: map[string]agentTokenEntry{}, selfCheck: newSelfCheckRegistry()}
 	s.initSideQuestions()
 	go s.evaluationLoop()
 	// 服务关闭：停掉所有在跑的 CLI 进程树，否则停栈后仍有监听/写入。

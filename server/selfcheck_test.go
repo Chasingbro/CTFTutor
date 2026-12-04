@@ -102,3 +102,28 @@ func TestSelfCheckRedactionAndDegrade(t *testing.T) {
 		}
 	}
 }
+
+func TestSelfCheckBackgroundLoopsRegister(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	deadline := time.Now().Add(2 * time.Second)
+	want := map[string]bool{
+		"scheduler": false, "evaluation": false, "review_reminder": false,
+		"vpn_lifecycle": false, "task_archive": false, "mcp_discovery": false,
+	}
+	for time.Now().Before(deadline) {
+		for _, svc := range s.selfCheck.Snapshot() {
+			if _, ok := want[svc.Key]; ok {
+				want[svc.Key] = true
+			}
+		}
+		all := true
+		for _, ok := range want {
+			all = all && ok
+		}
+		if all {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("missing background services: %+v", want)
+}
