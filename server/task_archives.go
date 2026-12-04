@@ -35,6 +35,7 @@ type archiveBatchItem struct {
 func (s *Server) startTaskArchiveWorker() {
 	s.selfCheck.Register(selfCheckSpec{Key: "task_archive", Label: "任务归档 worker", Kind: selfCheckResident})
 	if s.m == nil || s.m.pg == nil {
+		s.selfCheck.Disable("task_archive", "数据库未连接")
 		return
 	}
 	if err := s.m.pg.RecoverTaskArchiveJobs(); err != nil {

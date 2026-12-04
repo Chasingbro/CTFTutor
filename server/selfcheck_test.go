@@ -103,6 +103,25 @@ func TestSelfCheckRedactionAndDegrade(t *testing.T) {
 	}
 }
 
+func TestSelfCheckTaskArchiveWorkerDisablesWithoutDatabase(t *testing.T) {
+	s := &Server{selfCheck: newSelfCheckRegistry()}
+	s.startTaskArchiveWorker()
+
+	var got *selfCheckService
+	for _, svc := range s.selfCheck.Snapshot() {
+		if svc.Key == "task_archive" {
+			svc := svc
+			got = &svc
+		}
+	}
+	if got == nil {
+		t.Fatal("task_archive 未注册")
+	}
+	if got.Status != selfCheckDisabled || got.Detail != "数据库未连接" {
+		t.Fatalf("task_archive: status=%s detail=%q", got.Status, got.Detail)
+	}
+}
+
 func TestSelfCheckBackgroundLoopsRegister(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	deadline := time.Now().Add(2 * time.Second)
