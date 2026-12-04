@@ -194,14 +194,16 @@ func truncateSelfCheck(s string, max int) string {
 }
 
 var (
-	selfCheckURLSecret   = regexp.MustCompile(`(?i)(://)[^/@\s:]+:[^/@\s]+@`)
-	selfCheckKeySecret   = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|pass\w*|pwd)\b(\s*[:=]\s*)[^\s,;]+`)
+	// URL userinfo 整段遮蔽：没有 `:口令` 的写法（如 postgres://postgres@host/db）
+	// 同样会把用户名带进错误文本，用户名本身也是部署信息。
+	selfCheckURLUserinfo = regexp.MustCompile(`(?i)(://)[^/\s]+@`)
+	selfCheckKeySecret   = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|pass\w*|pwd|username|user)\b(\s*[:=]\s*)[^\s,;]+`)
 	selfCheckBearer      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}`)
 	selfCheckTokenPrefix = regexp.MustCompile(`\b(sk|ghp|gho|ghu|ghs|github_pat)[_-][A-Za-z0-9_-]{8,}`)
 )
 
 func redactSelfCheckError(s string) string {
-	s = selfCheckURLSecret.ReplaceAllString(s, "$1****@")
+	s = selfCheckURLUserinfo.ReplaceAllString(s, "$1****@")
 	s = selfCheckKeySecret.ReplaceAllString(s, "$1$2****")
 	s = selfCheckBearer.ReplaceAllString(s, "$1****")
 	s = selfCheckTokenPrefix.ReplaceAllString(s, "****")

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -129,7 +130,7 @@ func (s *Server) selfCheckPostgres(ctx context.Context) selfCheckService {
 	start := time.Now()
 	if err := s.m.pg.PingContext(pingCtx); err != nil {
 		svc.Status = selfCheckError
-		svc.LastError = truncateSelfCheck(redactSelfCheckError(err.Error()), 500)
+		svc.LastError = selfCheckPostgresFailureCategory(err)
 		return svc
 	}
 	stats := s.m.pg.Stats()
@@ -138,6 +139,26 @@ func (s *Server) selfCheckPostgres(ctx context.Context) selfCheckService {
 	svc.Detail = fmt.Sprintf("ping %dms · 连接 %d/%d", time.Since(start).Milliseconds(), stats.InUse, stats.OpenConnections)
 	return svc
 }
+
+// selfCheckPostgresFailureCategory 把 ping 失败压成固定文案。pgx 的原始错误会原样
+// 带出连接目标（host、用户名、库名，甚至整条 DSN），这些不属于自检面板该展示的信息，
+// 所以只暴露类别，不回显 err 文本。
+func selfCheckPostgresFailureCategory(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return selfCheckPgTimeoutDetail
+	case errors.Is(err, context.Canceled):
+		return selfCheckPgCanceledDetail
+	default:
+		return selfCheckPgFailedDetail
+	}
+}
+
+const (
+	selfCheckPgTimeoutDetail  = "连接超时（2s 内未完成）"
+	selfCheckPgCanceledDetail = "请求已取消"
+	selfCheckPgFailedDetail   = "连接失败"
+)
 
 func (s *Server) selfCheckLLM() selfCheckService {
 	svc := selfCheckService{Key: "llm", Label: "LLM 引擎", Kind: selfCheckDependency}

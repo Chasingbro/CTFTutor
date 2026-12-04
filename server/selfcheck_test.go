@@ -159,8 +159,19 @@ func TestSelfCheckPostgresFailureBlocksAndBlanksCounts(t *testing.T) {
 	if pg == nil || pg.Status != selfCheckError || pg.LastError == "" {
 		t.Fatalf("postgres 行未记录错误: %+v", pg)
 	}
-	if strings.Contains(pg.LastError, "postgres://") || strings.Contains(pg.LastError, "selfcheck:") {
-		t.Fatalf("postgres last_error 未脱敏: %q", pg.LastError)
+	switch pg.LastError {
+	case selfCheckPgTimeoutDetail, selfCheckPgCanceledDetail, selfCheckPgFailedDetail:
+	default:
+		t.Fatalf("postgres last_error 必须是固定安全类别，实际 %q", pg.LastError)
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("encode self-check: %v", err)
+	}
+	for _, leak := range []string{"postgres://", "user=", "host=", "selfcheck:", selfCheckTestSecret} {
+		if strings.Contains(string(raw), leak) {
+			t.Fatalf("数据库失败响应泄漏连接细节 %q: %s", leak, raw)
+		}
 	}
 }
 
@@ -289,9 +300,12 @@ func TestSelfCheckRedactionAndDegrade(t *testing.T) {
 		{"key/value", keyValue},
 		{"bearer", bearerValue},
 		{"sk token", skToken},
+		{"url userinfo 无口令", "postgres@db.example"},
+		{"user= 键值", "user=postgres"},
 	}
 	errText := "url=postgres://user:" + urlUserinfo + "@host/db api_key=" + keyValue +
-		" Bearer " + bearerValue + " " + skToken
+		" Bearer " + bearerValue + " " + skToken +
+		" raw=postgres://postgres@db.example/ctf lookup user=postgres"
 	r.Fail("loop", errors.New(errText))
 	got := r.Snapshot()[0]
 	if got.Status != selfCheckError {
@@ -318,6 +332,61 @@ func TestSelfCheckRedactionAndDegrade(t *testing.T) {
 				t.Fatalf("%s sentinel survived redaction in detail of %s", s.name, svc.Key)
 			}
 		}
+	}
+}
+
+func TestSelfCheckRedactErrorMasksUsernameWithoutSecret(t *testing.T) {
+	// DSN 写法可以不给口令（peer/trust 认证），此时用户名仍必须被遮蔽。
+	// URL 用例的断言落在 userinfo 位置：scheme 名同样是 postgres，无法只断言裸用户名。
+	cases := []struct {
+		name string
+		in   string
+		leak string
+	}{
+		{"URL userinfo 无口令", "ping failed: dial postgres://postgres@db.example/ctf: connection refused", "postgres@db.example"},
+		{"user= 键值", "ping failed: host=db.example user=postgres database=ctf", "user=postgres"},
+		{"username= 键值", "connect: username=postgres dbname=ctf", "username=postgres"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := redactSelfCheckError(c.in)
+			if strings.Contains(got, c.leak) {
+				t.Fatalf("脱敏后仍含用户名 %q: %q", c.leak, got)
+			}
+			if !strings.Contains(got, "****") {
+				t.Fatalf("脱敏后未出现掩码: %q", got)
+			}
+		})
+	}
+}
+
+func TestSelfCheckPostgresFailureCategoryHidesConnectionDetail(t *testing.T) {
+	// pgx 的原始错误会原样带出目标信息；喂给分类器的 sentinel 必须一个都不出现在输出里。
+	raw := errors.New("failed to connect to `host=db.example user=postgres database=ctf`: " +
+		"dial error: postgres://postgres@db.example/ctf: connection refused")
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"超时", context.DeadlineExceeded, selfCheckPgTimeoutDetail},
+		{"超时（包装）", fmt.Errorf("ping: %w", context.DeadlineExceeded), selfCheckPgTimeoutDetail},
+		{"请求取消", context.Canceled, selfCheckPgCanceledDetail},
+		{"其他连接错误", raw, selfCheckPgFailedDetail},
+	}
+	leaks := []string{"postgres", "db.example", "user=", "host=", "database=", "://", "connection refused"}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := selfCheckPostgresFailureCategory(c.err)
+			if got != c.want {
+				t.Fatalf("category=%q want %q", got, c.want)
+			}
+			for _, leak := range leaks {
+				if strings.Contains(got, leak) {
+					t.Fatalf("类别泄漏连接细节 %q: %q", leak, got)
+				}
+			}
+		})
 	}
 }
 
