@@ -1,0 +1,190 @@
+package server
+
+import (
+	"regexp"
+	"sort"
+	"sync"
+	"time"
+)
+
+type selfCheckKind string
+
+const (
+	selfCheckInterval   selfCheckKind = "interval"
+	selfCheckResident   selfCheckKind = "resident"
+	selfCheckOneShot    selfCheckKind = "oneshot"
+	selfCheckDependency selfCheckKind = "dependency"
+	selfCheckOnDemand   selfCheckKind = "ondemand"
+)
+
+type selfCheckStatus string
+
+const (
+	selfCheckStarting      selfCheckStatus = "starting"
+	selfCheckOK            selfCheckStatus = "ok"
+	selfCheckStale         selfCheckStatus = "stale"
+	selfCheckError         selfCheckStatus = "error"
+	selfCheckCompleted     selfCheckStatus = "completed"
+	selfCheckDisabled      selfCheckStatus = "disabled"
+	selfCheckNotStarted    selfCheckStatus = "not_started"
+	selfCheckNotConfigured selfCheckStatus = "not_configured"
+	selfCheckDegraded      selfCheckStatus = "degraded"
+)
+
+type selfCheckSpec struct {
+	Key      string
+	Label    string
+	Kind     selfCheckKind
+	Interval time.Duration
+}
+
+type selfCheckService struct {
+	Key             string          `json:"key"`
+	Label           string          `json:"label"`
+	Kind            selfCheckKind   `json:"kind"`
+	Status          selfCheckStatus `json:"status"`
+	IntervalSeconds int64           `json:"interval_seconds,omitempty"`
+	StartedAt       string          `json:"started_at,omitempty"`
+	LastBeat        string          `json:"last_beat,omitempty"`
+	LastError       string          `json:"last_error,omitempty"`
+	Detail          string          `json:"detail,omitempty"`
+}
+
+type selfCheckRecord struct {
+	spec      selfCheckSpec
+	startedAt time.Time
+	lastBeat  time.Time
+	lastError string
+	detail    string
+	finished  bool
+	disabled  bool
+	degraded  bool
+}
+
+type selfCheckRegistry struct {
+	mu       sync.RWMutex
+	now      func() time.Time
+	services map[string]*selfCheckRecord
+}
+
+func newSelfCheckRegistry() *selfCheckRegistry {
+	return &selfCheckRegistry{now: time.Now, services: map[string]*selfCheckRecord{}}
+}
+
+func (r *selfCheckRegistry) Register(spec selfCheckSpec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	r.services[spec.Key] = &selfCheckRecord{spec: spec, startedAt: now, lastBeat: now}
+}
+
+func (r *selfCheckRegistry) Beat(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rec := r.services[key]; rec != nil {
+		rec.lastBeat = r.now()
+		rec.lastError = ""
+		rec.degraded = false
+	}
+}
+
+func (r *selfCheckRegistry) Fail(key string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rec := r.services[key]; rec != nil && err != nil {
+		rec.lastError = truncateSelfCheck(redactSelfCheckError(err.Error()), 500)
+		rec.lastBeat = r.now()
+	}
+}
+
+func (r *selfCheckRegistry) Degrade(key, detail string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rec := r.services[key]; rec != nil {
+		rec.degraded = true
+		rec.detail = truncateSelfCheck(redactSelfCheckError(detail), 500)
+		rec.lastBeat = r.now()
+	}
+}
+
+func (r *selfCheckRegistry) Complete(key, detail string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rec := r.services[key]; rec != nil {
+		rec.finished = true
+		rec.detail = truncateSelfCheck(detail, 500)
+		rec.lastBeat = r.now()
+	}
+}
+
+func (r *selfCheckRegistry) Disable(key, detail string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rec := r.services[key]; rec != nil {
+		rec.disabled = true
+		rec.detail = truncateSelfCheck(detail, 500)
+	}
+}
+
+func (r *selfCheckRegistry) Snapshot() []selfCheckService {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	now := r.now()
+	out := make([]selfCheckService, 0, len(r.services))
+	for key, rec := range r.services {
+		status := selfCheckOK
+		switch {
+		case rec.disabled:
+			status = selfCheckDisabled
+		case rec.finished && rec.lastError != "":
+			status = selfCheckError
+		case rec.finished:
+			status = selfCheckCompleted
+		case rec.lastError != "":
+			status = selfCheckError
+		case rec.degraded:
+			status = selfCheckDegraded
+		case rec.spec.Kind == selfCheckResident:
+			status = selfCheckOK
+		case rec.spec.Kind == selfCheckInterval && now.Sub(rec.lastBeat) > 3*rec.spec.Interval:
+			status = selfCheckStale
+		case rec.lastBeat.Equal(rec.startedAt):
+			status = selfCheckStarting
+		}
+		svc := selfCheckService{
+			Key: key, Label: rec.spec.Label, Kind: rec.spec.Kind, Status: status,
+			LastError: rec.lastError, Detail: rec.detail,
+			StartedAt: rec.startedAt.Format(time.RFC3339),
+			LastBeat:  rec.lastBeat.Format(time.RFC3339),
+		}
+		if rec.spec.Interval > 0 {
+			svc.IntervalSeconds = int64(rec.spec.Interval / time.Second)
+		}
+		out = append(out, svc)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
+func truncateSelfCheck(s string, max int) string {
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
+}
+
+var (
+	selfCheckURLSecret   = regexp.MustCompile(`(?i)(://)[^/@\s:]+:[^/@\s]+@`)
+	selfCheckKeySecret   = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|pass\w*|pwd)\b(\s*[:=]\s*)[^\s,;]+`)
+	selfCheckBearer      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}`)
+	selfCheckTokenPrefix = regexp.MustCompile(`\b(sk|ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_-]{8,}`)
+)
+
+func redactSelfCheckError(s string) string {
+	s = selfCheckURLSecret.ReplaceAllString(s, "$1****@")
+	s = selfCheckKeySecret.ReplaceAllString(s, "$1$2****")
+	s = selfCheckBearer.ReplaceAllString(s, "$1****")
+	s = selfCheckTokenPrefix.ReplaceAllString(s, "****")
+	return s
+}
