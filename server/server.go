@@ -853,6 +853,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/logs/stream", s.streamLogs)
 	// 自检面板：含部署清单与实例信息，仅 owner 可见。
 	mux.HandleFunc("GET /api/system/self-check", s.ownerOnly(s.getSelfCheck))
+	// 手动探活只有 docker 一个固定动作，写接口与读面板分开，避免 GET 触发外部命令。
+	mux.HandleFunc("POST /api/system/self-check/probe", s.ownerOnly(s.postSelfCheckProbe))
 
 	mux.HandleFunc("GET /api/tasks", s.listTasks)
 	mux.HandleFunc("POST /api/tasks", s.createTask)
@@ -1625,7 +1627,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// 是跑起来之后的事。
 	lat, reply, err := agent.TestConnection(r.Context(), cfg)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, 200, map[string]any{"ok": false, "error": redactSelfCheckError(err.Error())})
 		return
 	}
 	// 回传模型实际回复，让"测试通过"有据可查：看得见它确实说了话，而不只是 HTTP 200。
@@ -3638,7 +3640,7 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	results, err := actool.WebSearchProbe(ctx, cfg, probeQuery, 3)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "backend": backend})
+		writeJSON(w, 200, map[string]any{"ok": false, "error": redactSelfCheckError(err.Error()), "backend": backend})
 		return
 	}
 	if len(results) == 0 {

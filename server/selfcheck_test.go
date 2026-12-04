@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -607,4 +609,71 @@ func TestSelfCheckExpectedBackgroundMatchesRegistrations(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("2 秒内后台循环未全部注册，无法校验合成元数据")
+}
+
+func TestSelfCheckDockerProbe(t *testing.T) {
+	if want := []string{"version", "--format", "{{.Server.Version}}"}; !reflect.DeepEqual(selfCheckDockerArgs, want) {
+		t.Fatalf("docker args = %v, want fixed %v", selfCheckDockerArgs, want)
+	}
+	old := selfCheckDockerProbe
+	t.Cleanup(func() { selfCheckDockerProbe = old })
+	selfCheckDockerProbe = func(context.Context) (string, error) { return "29.8.2", nil }
+
+	_, doOwner := newCTFTestServer(t)
+	code, out := doOwner("POST", "/api/system/self-check/probe", map[string]any{"kind": "docker"})
+	if code != http.StatusOK || out["ok"] != true || out["message"] != "29.8.2" {
+		t.Fatalf("docker probe: %d %v", code, out)
+	}
+
+	code, _ = doOwner("POST", "/api/system/self-check/probe", map[string]any{"kind": "run-anything"})
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid kind = %d, want 400", code)
+	}
+}
+
+func TestSelfCheckProbeRequiresOwner(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	for _, path := range []string{"/api/system/self-check", "/api/system/self-check/probe"} {
+		req := httptest.NewRequest("POST", path, strings.NewReader(`{"kind":"docker"}`))
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("anonymous %s = %d, want 401", path, rec.Code)
+		}
+	}
+	for _, role := range []string{db.RoleTrainee, db.RoleCoach} {
+		tok := newRoleToken(t, s, "selfcheck-"+role, role)
+		// 两条路由的方法各自固定（GET 读面板 / POST 探活）；用错方法会先被 mux 拦成
+		// 405，测不到 owner 闸门，所以这里按真实方法调用。
+		for _, call := range []struct{ method, path string }{
+			{"GET", "/api/system/self-check"},
+			{"POST", "/api/system/self-check/probe"},
+		} {
+			body := map[string]any(nil)
+			if call.method == "POST" {
+				body = map[string]any{"kind": "docker"}
+			}
+			if code := doAsToken(s, tok, call.method, call.path, body); code != http.StatusForbidden {
+				t.Fatalf("%s %s %s = %d, want 403", role, call.method, call.path, code)
+			}
+		}
+	}
+}
+
+func TestSelfCheckDockerProbeTimeoutAndRedaction(t *testing.T) {
+	oldProbe, oldTimeout := selfCheckDockerProbe, selfCheckProbeTimeout
+	t.Cleanup(func() { selfCheckDockerProbe, selfCheckProbeTimeout = oldProbe, oldTimeout })
+	selfCheckProbeTimeout = 20 * time.Millisecond
+	selfCheckDockerProbe = func(ctx context.Context) (string, error) {
+		<-ctx.Done()
+		return "", errors.New("api_key=" + "toBeRedacted")
+	}
+	_, doOwner := newCTFTestServer(t)
+	code, out := doOwner("POST", "/api/system/self-check/probe", map[string]any{"kind": "docker"})
+	if code != http.StatusOK || out["ok"] != false {
+		t.Fatalf("timeout probe: %d %v", code, out)
+	}
+	if strings.Contains(fmt.Sprint(out["message"]), "toBeRedacted") {
+		t.Fatalf("probe leaked error secret: %v", out)
+	}
 }

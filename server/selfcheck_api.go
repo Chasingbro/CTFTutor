@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"runtime"
 	"sort"
 	"strings"
@@ -275,4 +277,55 @@ func selfCheckEndpointSummary(raw string) string {
 		return "已配置（无法安全展示）"
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+type selfCheckProbeResult struct {
+	Kind      string `json:"kind"`
+	OK        bool   `json:"ok"`
+	ElapsedMS int64  `json:"elapsed_ms"`
+	Message   string `json:"message"`
+	CheckedAt string `json:"checked_at"`
+}
+
+var selfCheckProbeTimeout = 5 * time.Second
+
+// selfCheckDockerArgs 是固定白名单：手写探测只跑这一条只读命令，参数不来自请求体，
+// 因此无法借 kind 之外的自由文本注入子命令或改变输出目标。
+var selfCheckDockerArgs = []string{"version", "--format", "{{.Server.Version}}"}
+
+var selfCheckDockerProbe = func(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", selfCheckDockerArgs...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", errors.New(err.Error() + ": " + strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// postSelfCheckProbe 只做只读探活：不执行 shell、不拉镜像、不创建容器；失败仍然是
+// 200 + ok=false，因为「docker 没装/没起」是面板要展示的事实，不是请求错误。
+func (s *Server) postSelfCheckProbe(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if req.Kind != "docker" {
+		writeErr(w, http.StatusBadRequest, "不支持的探测类型")
+		return
+	}
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(r.Context(), selfCheckProbeTimeout)
+	defer cancel()
+	msg, err := selfCheckDockerProbe(ctx)
+	result := selfCheckProbeResult{
+		Kind: req.Kind, OK: err == nil, ElapsedMS: time.Since(start).Milliseconds(),
+		Message: msg, CheckedAt: time.Now().Format(time.RFC3339),
+	}
+	if err != nil {
+		result.Message = truncateSelfCheck(redactSelfCheckError(err.Error()), 300)
+	}
+	writeJSON(w, http.StatusOK, result)
 }
