@@ -2,9 +2,9 @@
 #
 # CTFTutor 一键启动脚本（Windows Git Bash / Linux / macOS 通用）
 #
-# 默认走自建镜像 ctftutor:local（Dockerfile 多阶段构建，含全量 CTF 工具链：
-# nmap/tshark/gdb/playwright/pwntools/Ghidra/jadx 等）。镜像不存在时自动
-# docker compose build。
+# 默认走自建精简镜像 ctf-toolbox-slim:local（Dockerfile 多阶段构建，
+# Web/Pwn + Playwright + Python CTF + rizin/upx）。完整取证/逆向镜像为
+# ctf-toolbox:local，可用 CTF_IMAGE_VARIANT=ctf-toolbox 切换。镜像不存在时自动 build。
 #
 # --no-image：快速迭代路径。不建镜像，用 golang:1.26 作底座，宿主机容器内
 # 编译 dist/ctftutor 后挂载进容器（该底座无 node/playwright/nmap，browser MCP
@@ -27,7 +27,8 @@
 #   CTF_DATA_DIR      数据目录，默认 <仓库>/data
 #   CTF_PG_PASSWORD   数据库密码，默认 ctftutor（仅本地开发用）
 #   CTF_NETWORK       docker 网络名，默认 ctftutor-net
-#   CTF_APP_IMAGE     自建镜像名，默认 ctftutor:local
+#   CTF_APP_IMAGE     自建镜像名，默认 <CTF_IMAGE_VARIANT>:local
+#   CTF_IMAGE_VARIANT 镜像 target：ctf-toolbox-slim（默认）或 ctf-toolbox（完整）
 #   CTF_PULL=1        --no-image 模式下启动前拉取基础镜像
 set -euo pipefail
 
@@ -40,7 +41,23 @@ NET="${CTF_NETWORK:-ctftutor-net}"
 HTTP_PORT="${CTF_HTTP_PORT:-9787}"
 PG_PORT="${CTF_PG_PORT:-5433}"
 DATA_DIR="${CTF_DATA_DIR:-$ROOT/data}"
-APP_IMAGE="${CTF_APP_IMAGE:-ctftutor:local}"
+IMAGE_VARIANT="${CTF_IMAGE_VARIANT:-}"
+APP_IMAGE="${CTF_APP_IMAGE:-}"
+if [ -z "$APP_IMAGE" ]; then
+	IMAGE_VARIANT="${IMAGE_VARIANT:-ctf-toolbox-slim}"
+	APP_IMAGE="$IMAGE_VARIANT:local"
+elif [ -z "$IMAGE_VARIANT" ]; then
+	case "$APP_IMAGE" in
+		ctf-toolbox:*) IMAGE_VARIANT=ctf-toolbox ;;
+		*) IMAGE_VARIANT=ctf-toolbox-slim ;;
+	esac
+fi
+case "$IMAGE_VARIANT" in
+	ctf-toolbox-slim|ctf-toolbox) ;;
+	*) printf '无效 CTF_IMAGE_VARIANT=%s（只允许 ctf-toolbox-slim / ctf-toolbox）\n' "$IMAGE_VARIANT" >&2; exit 1 ;;
+esac
+export CTF_IMAGE_VARIANT="$IMAGE_VARIANT"
+export CTF_APP_IMAGE="$APP_IMAGE"
 GO_IMAGE="${CTF_GO_IMAGE:-golang:1.26}"
 NODE_IMAGE="${CTF_NODE_IMAGE:-node:22-bookworm}"
 PG_IMAGE="${CTF_PG_IMAGE:-postgres:16-alpine}"
@@ -246,7 +263,8 @@ CTFTutor 启动脚本
   CTF_HTTP_PORT   默认 9787
   CTF_PG_PORT     默认 5433
   CTF_DATA_DIR    默认 ./data
-  CTF_APP_IMAGE   默认 ctftutor:local
+  CTF_IMAGE_VARIANT 默认 ctf-toolbox-slim；完整版用 ctf-toolbox
+  CTF_APP_IMAGE   默认 <CTF_IMAGE_VARIANT>:local
   CTF_PULL=1      --no-image 模式下启动前拉取基础镜像
 EOF
 }

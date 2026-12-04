@@ -18,8 +18,8 @@ services:
   ctftutor:
     build:
       context: .
-      target: runtime
-    image: ctftutor:local
+      target: ${CTF_IMAGE_VARIANT:-ctf-toolbox-slim}
+    image: ${CTF_APP_IMAGE:-ctf-toolbox-slim:local}
     pull_policy: never
     depends_on:
       postgres:

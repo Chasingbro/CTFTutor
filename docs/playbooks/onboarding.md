@@ -17,13 +17,13 @@
 
 只学 **compose 栈**一套。三套栈抢同一个 9787 端口是本项目最容易卡死新人的地方，等需要热更新了再引入。
 
-按 [../deploy.md](../deploy.md)「构建与启动」做三件有依赖的事：预拉基础镜像（经 `docker.1ms.run`）→ 带代理 build → `up -d`。首次 build 很久，正好用来理解「为什么镜像这么大」（全量 CTF 工具链：nmap/tshark/gdb/playwright/pwntools/Ghidra/jadx）。
+按 [../deploy.md](../deploy.md)「构建与启动」做三件有依赖的事：预拉基础镜像（经 `docker.1ms.run`）→ 带 HTTPS 代理 build → `up -d`。默认构建 `ctf-toolbox-slim`（Web/Pwn、Playwright、Python CTF 与基础逆向），需要 tshark/Ghidra/jadx 时再切 `ctf-toolbox` 完整镜像。
 
 **判据**：
 - `curl -fsS --noproxy '*' http://127.0.0.1:9787/api/health` 返回 `{"ok":true}`
 - 浏览器进 `http://localhost:9787` → `/setup` 建管理员 → `/login` 用该账号登录成功
 
-**卡住只查** [../deploy.md](../deploy.md) 的排障表，覆盖 90% 新人故障（镜像拉取重置、Ghidra 下载失败、白屏、engine idle）。
+**卡住只查** [../deploy.md](../deploy.md) 的排障表，覆盖 90% 新人故障（镜像拉取重置、GitHub/Playwright 下载失败、白屏、engine idle）。
 
 **第一天就要知道**：没配 LLM 时后端 `engine idle`——能登录、能看界面，但任务不执行。**这不是装坏了**，是已知约束。配 LLM 走 [quickstart.md](quickstart.md) 第 1 步（环境变量或「系统 → LLM」页面）。
 

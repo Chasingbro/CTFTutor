@@ -1,12 +1,16 @@
 .git
 upstream/
 .superpowers/
+.worktrees/
+.eval/
+.qoder/
 data/
 dist/
 screenshots/
 obsidian-note/
 web/node_modules
 web/out
+web/pnpm-lock.yaml
 server/webui/dist
 *.exe
 feedback/
@@ -14,6 +18,7 @@ tasks/
 .archify/
 .context/
 investigations/
+plans/
 
 # 凭据：BuildKit 不读 .gitignore，下面每一条都必须显式写
 .env

@@ -32,7 +32,7 @@ BACKUP_ROOT="$HOME/ctftutor-backups/$STAMP"
 install -d -m 700 "$BACKUP_ROOT"
 PG_CONTAINER=""
 APP_CONTAINER=""
-APP_IMAGE="ctftutor:local"
+APP_IMAGE="ctf-toolbox-slim:local"
 DB_NAME=""
 ```
 
@@ -163,8 +163,8 @@ Expected: `active_tasks=0`；`legacy_tables` 与当前旧库一致；基线文�
 - [ ] **Step 1: 标记迁移前镜像**
 
 ```bash
-docker image tag "$(docker inspect -f '{{.Image}}' "$APP_CONTAINER")" "ctftutor:pre-migration-$STAMP"
-docker image inspect "ctftutor:pre-migration-$STAMP" --format '{{.Id}}' | tee "$BACKUP_ROOT/image-rollback-tag.txt"
+docker image tag "$(docker inspect -f '{{.Image}}' "$APP_CONTAINER")" "ctf-toolbox-pre-migration-$STAMP"
+docker image inspect "ctf-toolbox-pre-migration-$STAMP" --format '{{.Id}}' | tee "$BACKUP_ROOT/image-rollback-tag.txt"
 docker image inspect "$APP_IMAGE" --format '{{.Id}}' | tee "$BACKUP_ROOT/image-production-before.txt"
 ```
 
@@ -555,14 +555,14 @@ Expected: 原生产库名指向回滚库；失败库保留为 `FAILED_DB`，不�
 compose 栈：
 
 ```bash
-docker tag "ctftutor:pre-migration-$STAMP" ctftutor:local
+docker tag "ctf-toolbox-pre-migration-$STAMP" "$APP_IMAGE"
 docker compose up -d --force-recreate ctftutor
 ```
 
 `scripts/start.sh` 栈：
 
 ```bash
-CTF_APP_IMAGE="ctftutor:pre-migration-$STAMP" ./scripts/start.sh -d
+CTF_APP_IMAGE="ctf-toolbox-pre-migration-$STAMP" CTF_IMAGE_VARIANT=ctf-toolbox-slim ./scripts/start.sh -d
 ```
 
 - [ ] **Step 5: 核对回滚结果**

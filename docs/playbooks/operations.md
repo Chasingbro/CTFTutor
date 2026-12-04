@@ -26,7 +26,7 @@ docker system df
 
 原因：并发 worker 已满。
 
-ARTEX 每个任务默认 3 个并发 work agent。这个值在「系统设置」里调整，写法是
+CTFTutor 每个任务默认 3 个并发 work agent。这个值在「系统设置」里调整，写法是
 「并发工作 agent 数（对之后启动的任务生效）」，必须是大于 0 的整数。
 
 处理：

@@ -1,14 +1,15 @@
 # syntax=docker/dockerfile:1
 #
-# 自建镜像（去上游计划 P0-T2/T3）：前端与 Go 都在镜像内编译，runtime 带全量
-# CTF 工具链。只构 linux/amd64，不再依赖上游 release 的预编译二进制。
+# 自建镜像（去上游计划 P0-T2/T3）：前端与 Go 都在镜像内编译。默认构建
+# ctf-toolbox-slim（Web/Pwn + 浏览器 + 基础逆向）；ctf-toolbox 为完整
+# 取证/Java 逆向工具链。只构 linux/amd64，不依赖上游预编译二进制。
 #
 # 基础镜像：本机 Docker Hub 直连会被重置，构建前经 docker.1ms.run 预拉并重打 tag：
 #   docker pull docker.1ms.run/library/node:22-bookworm   && docker tag docker.1ms.run/library/node:22-bookworm node:22-bookworm
 #   docker pull docker.1ms.run/library/golang:1.26        && docker tag docker.1ms.run/library/golang:1.26 golang:1.26
 #   docker pull docker.1ms.run/library/python:3.12-slim-bookworm && docker tag docker.1ms.run/library/python:3.12-slim-bookworm python:3.12-slim-bookworm
-# GitHub 资产（Ghidra/jadx）构建期需注入代理（Docker Desktop 用 host.docker.internal）：
-#   docker compose build --build-arg HTTP_PROXY=http://host.docker.internal:7897 --build-arg HTTPS_PROXY=http://host.docker.internal:7897
+# GitHub 资产构建期需注入代理（Docker Desktop 用 host.docker.internal）：
+#   docker compose build --build-arg HTTPS_PROXY=http://host.docker.internal:7897
 
 # ---------- 前端静态导出 ----------
 FROM node:22-bookworm AS web-builder
@@ -31,42 +32,39 @@ ARG VER=dev
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embedui -trimpath \
       -ldflags "-s -w -buildid= -X main.version=${VER}" -o /out/ctftutor ./cmd/ctftutor
 
-# ---------- 运行时 ----------
-FROM python:3.12-slim-bookworm AS runtime
+# ---------- 运行时基础（slim 与 full 共用） ----------
+FROM node:22-bookworm AS node-dist
+
+FROM python:3.12-slim-bookworm AS runtime-base
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
-# 国内镜像源直连，不走代理；NodeSource/GitHub 走注入的代理
-ENV NO_PROXY=mirrors.tuna.tsinghua.edu.cn,registry.npmmirror.com,npmmirror.com,pypi.tuna.tsinghua.edu.cn,localhost,127.0.0.1
+# 国内镜像源直连，不走代理；npm/GitHub/Playwright 走注入的代理
+ENV NO_PROXY=mirrors.aliyun.com,registry.npmmirror.com,npmmirror.com,pypi.tuna.tsinghua.edu.cn,localhost,127.0.0.1
 ENV DEBIAN_FRONTEND=noninteractive
-# apt 换清华源（bookworm deb822 格式）
-RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources
+# apt 换阿里云源（bookworm deb822 格式）；清华源在 Docker 网络内偶发 502。
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+    && printf 'Acquire::ForceIPv4 "true";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99ctftutor
 
-# 1. 基础工具
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# 1. 基础工具 + 网络/Web/Pwn 工具合并为单次 apt 更新。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
-    && rm -rf /var/lib/apt/lists/*
-
-# 2. 网络诊断与 CTF 常用工具
-RUN apt-get update && apt-get install -y --no-install-recommends \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
+      file binutils gdb wabt binwalk \
     && rm -rf /var/lib/apt/lists/*
 
-# 3. 取证 / 逆向 / 二进制。tshark 的 debconf 提问会卡住非交互构建，先预置；
-#    binwalk 走 apt（pypi 版在 py3.12 上不可靠）。upx/rizin 不在 bookworm 仓库
-#    （main/contrib 均无），改走 GitHub release 静态包，见第 7b 层。
-RUN echo "wireshark-common wireshark-common/install-setuid boolean false" | debconf-set-selections \
-    && apt-get update && apt-get install -y --no-install-recommends \
-      tshark sleuthkit testdisk gdb binutils file wabt fdisk parted \
-      openjdk-17-jdk-headless build-essential binwalk \
-    && rm -rf /var/lib/apt/lists/*
+# 2. Python CTF 核心库（slim 也保留）
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+      pwntools==4.15.1 pycryptodome==4.5.0 gmpy2==2.3.2
 
-# 4. Node 20（bookworm 自带 apt nodejs 是 18，Playwright 要求 >=20）
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
-    && rm -rf /var/lib/apt/lists/*
+# 3. Node 22 从官方镜像复制，避免 NodeSource 再触发一次 apt 全量索引。
+COPY --from=node-dist /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-dist /usr/local/bin/npm /usr/local/bin/npm
+COPY --from=node-dist /usr/local/bin/npx /usr/local/bin/npx
+COPY --from=node-dist /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN node --version && npm --version
 
-# 5. Playwright 三件套（版本钉死，2026-11-18 取 latest 回填）+ chromium 预装。
-#    浏览器二进制走 npmmirror；境外 CDN 偶发 TLS 中断，放宽超时并允许 5 次重试。
+# 5. Playwright 三件套（版本钉死）+ chromium 预装；Web CTF 浏览器自动化依赖它。
 ENV PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright/
 ENV PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=180000
 RUN npm install -g --registry=https://registry.npmmirror.com \
@@ -76,28 +74,7 @@ RUN npm install -g --registry=https://registry.npmmirror.com \
     && playwright install --list \
     && rm -rf /var/lib/apt/lists/*
 
-# 6. Python CTF 库（版本钉死；uncompyle6 在 py3.12 不可用，用 decompyle3）
-RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
-      pwntools==4.15.1 pycryptodome==4.5.0 gmpy2==2.3.2 decompyle3==3.9.3 volatility3==2.28.2
-
-# 7. Ghidra / jadx（GitHub release，版本钉死；需构建期代理）
-#    代理长连接易断（HTTP/2 PROTOCOL_ERROR）：强制 HTTP/1.1 + 断点续传 + 全错误重试。
-ARG GHIDRA_VERSION=12.2
-ARG GHIDRA_DATE=20261016
-ARG JADX_VERSION=1.5.6
-RUN curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /tmp/ghidra.zip \
-      "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${GHIDRA_VERSION}_build/ghidra_${GHIDRA_VERSION}_PUBLIC_${GHIDRA_DATE}.zip" \
-    && unzip -q /tmp/ghidra.zip -d /opt \
-    && mv "/opt/ghidra_${GHIDRA_VERSION}_PUBLIC" /opt/ghidra \
-    && rm /tmp/ghidra.zip \
-    && curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /tmp/jadx.zip \
-      "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip" \
-    && unzip -q /tmp/jadx.zip -d /opt/jadx \
-    && rm /tmp/jadx.zip \
-    && chmod +x /opt/jadx/bin/jadx /opt/ghidra/support/analyzeHeadless
-
-# 7b. rizin / upx：bookworm 仓库（main/contrib）均无此二包，走 GitHub release
-#     静态/预编译包，版本钉死；与 Ghidra/jadx 同走构建期代理。
+# 6. rizin / upx：bookworm 仓库无此二包，走 GitHub release 静态包。
 ARG RIZIN_VERSION=0.9.1
 ARG UPX_VERSION=5.3.0
 RUN curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /tmp/rizin.tar.xz \
@@ -113,23 +90,19 @@ RUN curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /
     && rm -rf /tmp/upx.tar.xz "/tmp/upx-${UPX_VERSION}-amd64_linux" \
     && rizin -v && upx --version | head -1
 
-# 7c. @playwright/mcp 0.0.85 默认找 chrome-for-testing（chromium-1254），
-#     与 playwright@1.65.1 自带的 chromium-1255 不同版；按 MCP 自身版本补装。
+# 7. @playwright/mcp 0.0.85 默认找 chrome-for-testing（chromium-1254），
+#    与 playwright@1.65.1 自带的 chromium-1255 不同版；按 MCP 自身版本补装。
 RUN npx -y @playwright/mcp install-browser chrome-for-testing
 
-# 8-9. 二进制与守护脚本（P0 阶段二进制名改为 ctftutor）。
-#    start.sh 负责退出后按退出码重新拉起，并把 SIGTERM 转发给 ctftutor。
+# 8. 二进制与守护脚本；slim 与 full 共用。
 WORKDIR /app
 COPY --from=go-builder /out/ctftutor /app/ctftutor
 COPY start.sh /app/start.sh
 RUN chmod +x /app/ctftutor /app/start.sh
 COPY skills/ /app/skills/
 
-# 10. data/（SQLite + jwt.key）持久化点
 VOLUME ["/app/data"]
 EXPOSE 8787 8788
-# 发布身份标签放最后：写在运行层之前会让 apt/GitHub 制品层全部失去缓存。
-# VER 为人读版本串，GIT_SHA 为构建时源码修订，供发布清单回溯（KTD2）。
 ARG VER=dev
 ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.title="ctftutor" \
@@ -138,3 +111,35 @@ LABEL org.opencontainers.image.title="ctftutor" \
       org.opencontainers.image.source="https://github.com/Chasingbro/CTFTutor"
 ENTRYPOINT ["/app/start.sh"]
 CMD ["-addr", ":8787", "-proxy", ":8788"]
+
+# ---------- 默认精简镜像：Web/Pwn、Python、浏览器与基础逆向 ----------
+FROM runtime-base AS ctf-toolbox-slim
+
+# ---------- 完整工具链镜像：在 slim 上补取证、Java 逆向与 Ghidra ----------
+FROM ctf-toolbox-slim AS ctf-toolbox
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+# tshark 的 debconf 提问会卡住非交互构建；JDK 供 Ghidra/jadx 使用。
+RUN echo "wireshark-common wireshark-common/install-setuid boolean false" | debconf-set-selections \
+    && apt-get update && apt-get install -y --no-install-recommends \
+      tshark sleuthkit testdisk fdisk parted openjdk-17-jdk-headless build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# 9. Python 取证/反编译扩展（完整镜像独有）
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+      decompyle3==3.9.3 volatility3==2.28.2
+
+# 10. Ghidra / jadx（GitHub release，版本钉死；仅完整镜像）
+ARG GHIDRA_VERSION=12.2
+ARG GHIDRA_DATE=20261016
+ARG JADX_VERSION=1.5.6
+RUN curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /tmp/ghidra.zip \
+      "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${GHIDRA_VERSION}_build/ghidra_${GHIDRA_VERSION}_PUBLIC_${GHIDRA_DATE}.zip" \
+    && unzip -q /tmp/ghidra.zip -d /opt \
+    && mv "/opt/ghidra_${GHIDRA_VERSION}_PUBLIC" /opt/ghidra \
+    && rm /tmp/ghidra.zip \
+    && curl -fsSL --http1.1 -C - --retry 10 --retry-delay 5 --retry-all-errors -o /tmp/jadx.zip \
+      "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip" \
+    && unzip -q /tmp/jadx.zip -d /opt/jadx \
+    && rm /tmp/jadx.zip \
+    && chmod +x /opt/jadx/bin/jadx /opt/ghidra/support/analyzeHeadless

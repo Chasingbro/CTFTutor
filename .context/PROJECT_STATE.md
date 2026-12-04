@@ -6,7 +6,7 @@
 
 ## 活跃工作
 
-- [渗透遗产拆除](../docs/plans/2026-12-03-pentest-demolition-impl.md)：企业范围/ICP 残留与全局/任务资产拦截已删；历史 pentest 任务以 `execution_retired_at` 永久退出准入、两条入队路径及旧存档恢复。隔离 PG 新建/两轮迁移/11-12 快照回放均通过；最终六包独立库回归通过。Go build/vet、前端 tsc、94 测试、37 页导出、认证浏览器、最新内嵌构建通过；Docker 增量验收通过，完整镜像待精简构建；独立审查无新复活/越权 blocker。[生产迁移/回滚方案](../docs/plans/2026-12-04-prod-db-migration.md)已出、未执行；用户验收未完成。
+- [渗透遗产拆除](../docs/plans/2026-12-03-pentest-demolition-impl.md)：企业范围/ICP 残留与全局/任务资产拦截已删；历史 pentest 任务以 `execution_retired_at` 永久退出准入、两条入队路径及旧存档恢复。隔离 PG 新建/两轮迁移/11-12 快照回放均通过；最终六包独立库回归通过。构建、前端检查与六包回归通过；Docker 阶段工具镜像已冻结（slim 4.82GB，见 [快照](../docs/checkpoints/2026-12-04-tool-image-stage.md)）；后续用 `./dev.sh`，不重建镜像。[生产迁移/回滚方案](../docs/plans/2026-12-04-prod-db-migration.md)已出、未执行；用户验收未完成。
 
 - Benchmark harness + 技能自动沉淀：历史 P6-1 技术验收通过（2026-12-02）。本轮独立合成栈复验：批次切换、缺题不可比、复盘报告与账本/SHA 对账通过；评测详情未接提案/验证批次入口，先用报告 ID 回查；待用户验收，未提交推送。[设计](../docs/plans/2026-12-01-benchmark-harness-skill-retro-design.md) · [计划](../docs/plans/2026-12-01-benchmark-harness-skill-retro-impl.md)。
 - 任务复盘与技能调用证据：**第一阶段 done（2026-12-03，待用户验收）**。三态决策／共同踩坑点／模板/技能/提示词候选、只读技能目录与调用观测（生产未观测显式标注）、报告冻结统计已落地；独立库 18 项后端合同与前端 19 项逻辑测试通过；无运行的一键复验、试用与正式写入属第二阶段，未开工。[计划](../docs/plans/2026-12-03-task-retro-skill-evidence.md)。

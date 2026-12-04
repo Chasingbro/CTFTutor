@@ -8,6 +8,8 @@
 
 ### 变更
 
+- **阶段工具镜像与文档收口（2026-12-04）**：Dockerfile 增加 `ctf-toolbox-slim`（默认）与 `ctf-toolbox`（完整）双 target，compose/`scripts/start.sh` 支持 `CTF_IMAGE_VARIANT` 切换；阶段冻结 `ctf-toolbox-slim:stage-20261204`（4.82GB）与完整版。删除已失效的流量证据文档与 4 个架构图生成 JSON，压缩 `docs/index.md`，后续应用开发统一走 `./dev.sh`。镜像证据见 [阶段快照](docs/checkpoints/2026-12-04-tool-image-stage.md)。
+
 - **构建收尾（2026-11-19）**：新增 `.gitattributes`，固定 shell/Dockerfile 为 LF、Windows 批处理为 CRLF，修复 Windows 新检出导致容器入口 shebang 失效的问题；`core.autocrlf=true` 检出与 Linux 容器入口实跑通过。去上游验收镜像及数据库已本机备份并核验，验收容器清理时保留共享数据和数据库卷。
 
 - **去上游 P3：文档与契约收口（2026-11-19，[计划书](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)）**：AGENTS.md 补 `docker compose build/up` 验收路径、「与上游的关系」改为已完全脱钩（无镜像、无发布、无构建期网络依赖，norma 固化为 `third_party/` 本地副本）；部署手册新增镜像备份与迁移（`docker save`/`load`，数据另行导出）；`skills/ctf-rev` 的逆向工具口径改为 Ghidra / rizin 为主、IDA 仅宿主机人工使用；docs 索引状态同步。文档门禁与体积预算（AGENTS.md 8185B ≤8KB）均通过。

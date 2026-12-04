@@ -52,6 +52,12 @@ data/archives/
 # 知识导出物（含题目剧透，仅本机留存）
 /obsidian-note/
 
+# 架构图生成回执（可再生产物，不纳入版本控制）
+/docs/playbooks/ctftutor-architecture.browser-check.json
+/docs/playbooks/ctftutor-architecture.delivery.json
+/docs/playbooks/ctftutor-architecture.finalize.json
+/docs/playbooks/ctftutor-architecture.finalize-summary.json
+
 # OS / 编辑器
 .DS_Store
 Thumbs.db
