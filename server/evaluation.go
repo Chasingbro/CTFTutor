@@ -471,6 +471,9 @@ func (s *Server) evaluationLoop() {
 		case <-ticker.C:
 			if err := s.tickEvaluations(); err != nil {
 				s.selfCheck.Fail("evaluation", err)
+				// 自检面板只留最近一次失败；日志留时间序列，便于回溯。错误原文可能带 DSN 或
+				// 凭据，写日志前与写 registry 走同一套脱敏。
+				log.Printf("[self-check] evaluation tick failed: %s", redactSelfCheckError(err.Error()))
 			} else {
 				s.selfCheck.Beat("evaluation")
 			}

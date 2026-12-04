@@ -146,3 +146,59 @@ func TestSelfCheckBackgroundLoopsRegister(t *testing.T) {
 	}
 	t.Fatalf("missing background services: %+v", want)
 }
+
+// selfCheckHistorySecret 只用于断言历史失败字段同样走脱敏，不依赖 API 测试的共享常量。
+const selfCheckHistorySecret = "selfcheck-history-passphrase"
+
+func TestSelfCheckFailureHistorySurvivesBeat(t *testing.T) {
+	now := time.Unix(2000, 0)
+	r := newSelfCheckRegistry()
+	r.now = func() time.Time { return now }
+	r.Register(selfCheckSpec{Key: "evaluation", Label: "评测循环", Kind: selfCheckInterval, Interval: 5 * time.Second})
+
+	now = now.Add(5 * time.Second)
+	r.Fail("evaluation", errors.New("tick failed api_key="+selfCheckHistorySecret))
+	svc := r.Snapshot()[0]
+	if svc.Status != selfCheckError {
+		t.Fatalf("status=%s want error", svc.Status)
+	}
+	if svc.FailureCount != 1 || svc.LastFailureAt == "" {
+		t.Fatalf("first failure history: %+v", svc)
+	}
+	if svc.LastFailure == "" || strings.Contains(svc.LastFailure, selfCheckHistorySecret) {
+		t.Fatalf("last_failure 未记录或未脱敏: %q", svc.LastFailure)
+	}
+
+	now = now.Add(5 * time.Second)
+	r.Fail("evaluation", errors.New("tick failed again"))
+	if svc = r.Snapshot()[0]; svc.FailureCount != 2 || svc.LastFailure != "tick failed again" {
+		t.Fatalf("second failure history: %+v", svc)
+	}
+
+	now = now.Add(5 * time.Second)
+	r.Beat("evaluation")
+	svc = r.Snapshot()[0]
+	if svc.Status != selfCheckOK || svc.LastError != "" {
+		t.Fatalf("beat must clear active error: %+v", svc)
+	}
+	if svc.FailureCount != 2 || svc.LastFailure != "tick failed again" || svc.LastFailureAt == "" {
+		t.Fatalf("beat must keep failure history: %+v", svc)
+	}
+}
+
+func TestSelfCheckDegradeDoesNotCountAsFailure(t *testing.T) {
+	now := time.Unix(3000, 0)
+	r := newSelfCheckRegistry()
+	r.now = func() time.Time { return now }
+	r.Register(selfCheckSpec{Key: "review_reminder", Label: "复习提醒", Kind: selfCheckInterval, Interval: 30 * time.Second})
+
+	now = now.Add(30 * time.Second)
+	r.Degrade("review_reminder", "notifier 未配置")
+	svc := r.Snapshot()[0]
+	if svc.Status != selfCheckDegraded {
+		t.Fatalf("status=%s want degraded", svc.Status)
+	}
+	if svc.FailureCount != 0 || svc.LastFailure != "" || svc.LastFailureAt != "" {
+		t.Fatalf("degrade 不应计入失败历史: %+v", svc)
+	}
+}

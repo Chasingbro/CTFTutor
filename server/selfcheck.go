@@ -46,19 +46,28 @@ type selfCheckService struct {
 	IntervalSeconds int64           `json:"interval_seconds,omitempty"`
 	StartedAt       string          `json:"started_at,omitempty"`
 	LastBeat        string          `json:"last_beat,omitempty"`
-	LastError       string          `json:"last_error,omitempty"`
-	Detail          string          `json:"detail,omitempty"`
+	// LastError 是「当前是否仍在错」的活动错误；Beat 成功后清空。
+	LastError string `json:"last_error,omitempty"`
+	// LastFailure / LastFailureAt / FailureCount 是历史失败，Beat 不清空：
+	// 循环恢复正常后仍需解释「刚才为什么没心跳」。
+	LastFailure   string `json:"last_failure,omitempty"`
+	LastFailureAt string `json:"last_failure_at,omitempty"`
+	FailureCount  int64  `json:"failure_count,omitempty"`
+	Detail        string `json:"detail,omitempty"`
 }
 
 type selfCheckRecord struct {
-	spec      selfCheckSpec
-	startedAt time.Time
-	lastBeat  time.Time
-	lastError string
-	detail    string
-	finished  bool
-	disabled  bool
-	degraded  bool
+	spec          selfCheckSpec
+	startedAt     time.Time
+	lastBeat      time.Time
+	lastError     string
+	lastFailure   string
+	lastFailureAt time.Time
+	failureCount  int64
+	detail        string
+	finished      bool
+	disabled      bool
+	degraded      bool
 }
 
 type selfCheckRegistry struct {
@@ -92,8 +101,13 @@ func (r *selfCheckRegistry) Fail(key string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if rec := r.services[key]; rec != nil && err != nil {
-		rec.lastError = truncateSelfCheck(redactSelfCheckError(err.Error()), 500)
-		rec.lastBeat = r.now()
+		now := r.now()
+		msg := truncateSelfCheck(redactSelfCheckError(err.Error()), 500)
+		rec.lastError = msg
+		rec.lastBeat = now
+		rec.lastFailure = msg
+		rec.lastFailureAt = now
+		rec.failureCount++
 	}
 }
 
@@ -154,8 +168,12 @@ func (r *selfCheckRegistry) Snapshot() []selfCheckService {
 		svc := selfCheckService{
 			Key: key, Label: rec.spec.Label, Kind: rec.spec.Kind, Status: status,
 			LastError: rec.lastError, Detail: rec.detail,
+			LastFailure: rec.lastFailure, FailureCount: rec.failureCount,
 			StartedAt: rec.startedAt.Format(time.RFC3339),
 			LastBeat:  rec.lastBeat.Format(time.RFC3339),
+		}
+		if !rec.lastFailureAt.IsZero() {
+			svc.LastFailureAt = rec.lastFailureAt.Format(time.RFC3339)
 		}
 		if rec.spec.Interval > 0 {
 			svc.IntervalSeconds = int64(rec.spec.Interval / time.Second)
