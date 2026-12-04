@@ -34,12 +34,10 @@ var knownStringFields = map[string]string{
 	"url":          "url",
 	"page_title":   "page_title",
 	"title":        "page_title",
-	"icp":          "icp",
 	"service_name": "service_name",
 	"app_name":     "app_name",
 	"bundle_id":    "bundle_id",
 	"category":     "category",
-	"app_icp":      "app_icp",
 	"method":       "method",
 	"service_type": "service_type",
 	"record_type":  "record_type",
@@ -64,7 +62,7 @@ func isKnownField(f string) bool {
 	_, s := knownStringFields[f]
 	_, a := knownArrayFields[f]
 	_, n := knownNumericFields[f]
-	return s || a || n || f == "company_id" || f == "task_id"
+	return s || a || n || f == "task_id"
 }
 
 // ── tokeniser ────────────────────────────────────────────────────────────────
@@ -254,7 +252,7 @@ func ParseDSL(s string) (*astNode, error) {
 // fullTextCols are searched for bare-text tokens.
 var fullTextCols = []string{
 	"domain", "root_domain", "ip", "url", "page_title",
-	"icp", "service_name", "app_name", "app_description",
+	"service_name", "app_name", "app_description",
 }
 
 type whereBuilder struct {
@@ -319,15 +317,6 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 			return "", fmt.Errorf("task_id 需要整数值: %s", e.Value)
 		}
 		return b.next(n) + " = ANY(task_ids)", nil
-	}
-
-	// company_id: exact integer
-	if f == "company_id" {
-		n, err := strconv.ParseInt(e.Value, 10, 64)
-		if err != nil {
-			return "", fmt.Errorf("company_id 需要整数值: %s", e.Value)
-		}
-		return "company_id = " + b.next(n), nil
 	}
 
 	// numeric fields
@@ -553,7 +542,7 @@ func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) 
 // direct source tasks') declared scope — membership, not literal value: a
 // root_domain scope returns every subdomain / service / endpoint under it. This is
 // the agent-facing list_assets path, so an agent queries the task's relevant assets
-// instead of the whole shared库. taskID<=0 (non-task contexts: Auto / pentest / chat)
+// instead of the whole shared库. taskID<=0 (non-task contexts: Auto / chat)
 // has no scope to honor and falls back to the plain global QueryDSL. Rows carry the
 // same per-task source metadata as QueryByTask.
 func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offset int) ([]*Asset, error) {

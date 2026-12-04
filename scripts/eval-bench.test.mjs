@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   parseArgs, buildCreateBody, buildReport, decideVerification, readCorpus, runBench,
-  collectFailedSourceTaskIds, summarizeVerification, stampUtc, runAutoRetro,
+  collectFailedSourceTaskIds, summarizeVerification, stampUtc, runAutoRetro, renderMarkdown,
 } from './eval-bench.mjs';
 import { sha256File } from './skill-apply.mjs';
 
@@ -45,11 +45,51 @@ test('验证批次 error 一律回滚', () => {
 
 test('全部满足才 keep', () => {
   const r = decideVerification({
-    base: { holdoutPassed: 2, failedNonHoldout: [3, 4] },
-    verification: { status: 'completed', errorOrBlocked: 0, holdoutPassed: 2, newlyPassed: [3] },
+    base: { holdoutPassed: 2, holdoutPassedIds: [1, 2], failedNonHoldout: [3, 4] },
+    verification: { status: 'completed', errorOrBlocked: 0, holdoutPassed: 2, holdoutPassedIds: [1, 2], newlyPassed: [3] },
     holdoutTaskIds: [1, 2], failedTaskIds: [3, 4],
   });
   assert.deepEqual(r, { keep: true, reasons: [] });
+});
+
+test('holdout 按 source id 比对：一题退步不能被另一题转绿抵消', () => {
+  const base = metricsWith([
+    { item_id: 1, source_task_id: 1, status: 'failed' },
+    { item_id: 2, source_task_id: 2, status: 'passed' },
+    { item_id: 3, source_task_id: 3, status: 'failed' },
+  ]);
+  const verification = {
+    ...metricsWith([
+      { item_id: 4, source_task_id: 1, status: 'passed' },
+      { item_id: 5, source_task_id: 2, status: 'failed' },
+      { item_id: 6, source_task_id: 3, status: 'passed' },
+    ]),
+    status: 'completed',
+    attempts: [{ status: 'passed' }],
+  };
+  const holdout = [2, 3];
+  const summary = summarizeVerification(base, verification, holdout, [1]);
+  // 总数持平：两侧各 1 题通过，但通过的已不是同一题。
+  assert.equal(summary.base.holdoutPassed, 1);
+  assert.equal(summary.verification.holdoutPassed, 1);
+  assert.deepEqual(summary.base.holdoutPassedIds, [2]);
+  assert.deepEqual(summary.verification.holdoutPassedIds, [3]);
+  const verdict = decideVerification({
+    base: summary.base, verification: summary.verification, holdoutTaskIds: holdout, failedTaskIds: [1],
+  });
+  assert.equal(verdict.keep, false);
+  assert.match(verdict.reasons.join(), /holdout 回归/);
+  assert.match(verdict.reasons.join(), /2/);
+});
+
+test('holdout 通过名单缺失时 fail closed', () => {
+  const r = decideVerification({
+    base: { holdoutPassed: 1 },
+    verification: { status: 'completed', errorOrBlocked: 0, holdoutPassed: 1, newlyPassed: [3] },
+    holdoutTaskIds: [1, 2], failedTaskIds: [3],
+  });
+  assert.equal(r.keep, false);
+  assert.match(r.reasons.join(), /holdout 通过名单缺失/);
 });
 
 test('空集拒绝 keep（无法构造验证集）', () => {
@@ -361,6 +401,8 @@ test('runBench 走完建批/启动/轮询/指标并落盘报告', async () => {
     assert.deepEqual(report.items.map((i) => i.item_id), [11, 12]);
     assert.equal(report.items[1].failure_reasons.flag_missing, 1);
     assert.deepEqual(report.corpus.holdout_task_ids, [101]);
+    // 没跑复盘就没有审计段：不要把「未复盘」渲染成「复盘无处置」。
+    assert.equal(report.audit, undefined);
 
     const markdown = await fs.readFile(path.join(out, 'report.md'), 'utf8');
     assert.match(markdown, /# 评测报告/);
@@ -581,9 +623,9 @@ test('summarizeVerification 按 source_task_id 对齐两侧', () => {
     attempts: [{ id: 1, status: 'passed' }, { id: 2, status: 'failed' }],
   };
   const summary = summarizeVerification(base, verification, [101], [102, 103]);
-  assert.deepEqual(summary.base, { holdoutPassed: 1, failedNonHoldout: [102, 103] });
+  assert.deepEqual(summary.base, { holdoutPassed: 1, holdoutPassedIds: [101], failedNonHoldout: [102, 103] });
   assert.deepEqual(summary.verification, {
-    status: 'completed', errorOrBlocked: 0, holdoutPassed: 1, newlyPassed: [102],
+    status: 'completed', errorOrBlocked: 0, holdoutPassed: 1, holdoutPassedIds: [101], newlyPassed: [102],
   });
   assert.equal(decideVerification({ ...summary, holdoutTaskIds: [101], failedTaskIds: [102, 103] }).keep, true);
 });
@@ -612,6 +654,101 @@ test('summarizeVerification 缺 attempts 明细时给 null，不冒充 0', () =>
   const verdict = decideVerification({ base: summary.base, verification: summary.verification, holdoutTaskIds: [101], failedTaskIds: [102] });
   assert.equal(verdict.keep, false);
   assert.match(verdict.reasons.join(), /errorOrBlocked/);
+});
+
+// ---------- holdout / 失败题的逐题记录（P5-2 review fix） ----------
+// 全部用同一份 fixtures：holdout [2,3]、失败题 [1]。基线 2 通过 3 未通过，验证保持 holdout
+// 原样、1 转绿。齐全的那份是 keep 的唯一合法形态，其余用例各自只改一处记录。
+
+const HOLD_BASE_ROWS = [
+  { item_id: 1, source_task_id: 1, status: 'failed' },
+  { item_id: 2, source_task_id: 2, status: 'passed' },
+  { item_id: 3, source_task_id: 3, status: 'failed' },
+];
+
+const HOLD_VERIFY_ROWS = [
+  { item_id: 4, source_task_id: 1, status: 'passed' },
+  { item_id: 5, source_task_id: 2, status: 'passed' },
+  { item_id: 6, source_task_id: 3, status: 'failed' },
+];
+
+function holdVerdict({ baseRows = HOLD_BASE_ROWS, verifyRows = HOLD_VERIFY_ROWS } = {}) {
+  const verification = { ...metricsWith(verifyRows), status: 'completed', attempts: [] };
+  const summary = summarizeVerification(metricsWith(baseRows), verification, [2, 3], [1]);
+  return decideVerification({
+    base: summary.base, verification: summary.verification,
+    holdoutTaskIds: [2, 3], failedTaskIds: [1], rowEvidence: summary.rowEvidence,
+  });
+}
+
+test('holdout 两侧各一条终态记录、失败题转绿才 keep', () => {
+  assert.deepEqual(holdVerdict(), { keep: true, reasons: [] });
+});
+
+test('基线缺 holdout 题项记录时回滚（不按通过数推断）', () => {
+  const baseRows = HOLD_BASE_ROWS.filter((row) => row.source_task_id !== 3);
+  const verdict = holdVerdict({ baseRows });
+  assert.equal(verdict.keep, false);
+  assert.match(verdict.reasons.join('；'), /基线批次缺少题项记录：3/);
+});
+
+test('验证批次缺 holdout 题项记录时回滚', () => {
+  const verifyRows = HOLD_VERIFY_ROWS.filter((row) => row.source_task_id !== 3);
+  const verdict = holdVerdict({ verifyRows });
+  assert.equal(verdict.keep, false);
+  assert.match(verdict.reasons.join('；'), /验证批次缺少题项记录：3/);
+});
+
+test('验证批次同一 holdout 有两行记录时回滚（其中一行是通过也不算）', () => {
+  const verifyRows = [
+    ...HOLD_VERIFY_ROWS.map((row) => (row.source_task_id === 2 ? { ...row, status: 'failed' } : row)),
+    { item_id: 7, source_task_id: 2, status: 'passed' },
+  ];
+  const verdict = holdVerdict({ verifyRows });
+  assert.equal(verdict.keep, false);
+  assert.match(verdict.reasons.join('；'), /验证批次 2 有 2 条题项记录/);
+});
+
+test('验证批次 holdout 停在 running 时回滚', () => {
+  const verifyRows = HOLD_VERIFY_ROWS.map((row) => (row.source_task_id === 3 ? { ...row, status: 'running' } : row));
+  const verdict = holdVerdict({ verifyRows });
+  assert.equal(verdict.keep, false);
+  assert.match(verdict.reasons.join('；'), /验证批次 3 的题项未到终态（running）/);
+});
+
+// 判定说明会原样写进报告：外部 status 若带换行或表格标记，会把伪造内容拼进 Markdown。
+test('判定说明只写受控状态标签：验证批次的外部 status 不进文案', () => {
+  const r = decideVerification({
+    base: { holdoutPassed: 1, holdoutPassedIds: [2], failedNonHoldout: [1] },
+    verification: {
+      status: 'completed\n\n## 伪造标题 | 注入 |',
+      errorOrBlocked: 0, holdoutPassed: 1, holdoutPassedIds: [2], newlyPassed: [1],
+    },
+    holdoutTaskIds: [2], failedTaskIds: [1],
+  });
+  assert.equal(r.keep, false);
+  const text = r.reasons.join('；');
+  assert.match(text, /验证批次状态为 非预期状态，不是 completed/);
+  assert.ok(!text.includes('伪造标题'));
+});
+
+test('判定说明只写受控状态标签：题项的外部 status 同样不进文案', () => {
+  const verifyRows = HOLD_VERIFY_ROWS.map((row) => (row.source_task_id === 3 ? { ...row, status: 'running\n| 伪造 | 行 |' } : row));
+  const verdict = holdVerdict({ verifyRows });
+  assert.equal(verdict.keep, false);
+  const text = verdict.reasons.join('；');
+  assert.match(text, /验证批次 3 的题项未到终态（非预期状态）/);
+  assert.ok(!text.includes('伪造'));
+});
+
+test('验证批次失败题有两行记录时回滚（无法确定是否真的转绿）', () => {
+  const verifyRows = [
+    ...HOLD_VERIFY_ROWS.map((row) => (row.source_task_id === 1 ? { ...row, status: 'failed' } : row)),
+    { item_id: 7, source_task_id: 1, status: 'passed' },
+  ];
+  const verdict = holdVerdict({ verifyRows });
+  assert.equal(verdict.keep, false);
+  assert.match(verdict.reasons.join('；'), /验证批次失败题 1 有 2 条题项记录/);
 });
 
 test('parseArgs 解析 --auto-retro / --dry-run / 技能与备份根', () => {
@@ -839,6 +976,40 @@ test('auto-retro keep 路径：applied → verified（带 verification_batch_id�
     assert.equal(await fs.readFile(path.join(layout.backupsRoot, stamps[0], 'ctf-web', 'SKILL.md'), 'utf8'), originalBytes);
     assert.ok(logs.join('\n').includes(`git diff -- ${layout.skillRoot.split(path.sep).join('/')}`));
     assert.notEqual(sha256File(layout.file), originalSha);
+
+    // 报告在 retro 之前落盘，复盘后必须重写：否则持久化的报告读不出任何处置。
+    const raw = await fs.readFile(path.join(layout.base, 'report', 'report.json'), 'utf8');
+    const persisted = JSON.parse(raw);
+    assert.equal(persisted.batch.status, 'completed');
+    assert.equal(persisted.audit.candidate_batch_id, 7);
+    assert.equal(persisted.audit.verification_batch_id, 8);
+    assert.equal(persisted.audit.decision, 'keep');
+    assert.equal(persisted.audit.exit_code, 0);
+    assert.deepEqual(persisted.audit.reason_codes, ['verification_passed']);
+    // keep 也要落保留理由：只留空数组时读报告的人只能看到「原因码: —」，
+    // 分不清是「判据通过」还是「审计没记」，保留就无从解释。
+    assert.deepEqual(persisted.audit.reasons, [
+      '失败子集至少一题转绿（1 题）',
+      '已通过的留出题无回归（基线 1 题，验证 1 题）',
+      '验证批次无 error/blocked 尝试',
+    ]);
+    assert.equal(persisted.audit.failure, null);
+    assert.deepEqual(persisted.audit.proposals, [
+      { id: 501, skill: 'ctf-web', disposition: 'verified', ledger_status: 'verified', bytes_left_in_place: true, reason_codes: [] },
+    ]);
+    assert.deepEqual(persisted.audit.groups, [
+      { skill: 'ctf-web', proposal_ids: [501], state: 'kept', bytes_left_in_place: true },
+    ]);
+    // 审计段只写受控字段，不得把补丁原文带进报告。
+    assert.ok(!raw.includes('上传目录先确认可执行'));
+    const md = await fs.readFile(path.join(layout.base, 'report', 'report.md'), 'utf8');
+    assert.match(md, /## 复盘审计/);
+    assert.match(md, /- 结论: keep（退出码 0）/);
+    assert.match(md, /- 原因码: verification_passed/);
+    assert.match(md, /- 判定说明: 失败子集至少一题转绿（1 题）；已通过的留出题无回归（基线 1 题，验证 1 题）；验证批次无 error\/blocked 尝试/);
+    assert.match(md, /\| #501 \| ctf-web \| verified \| verified \| 保留 \|/);
+    assert.match(md, /- ctf-web: kept（提案 #501；补丁字节保留）/);
+    assert.ok(!md.includes('上传目录先确认可执行'));
   } finally {
     await stub.close();
     await fs.rm(dir, { recursive: true, force: true });
@@ -1068,6 +1239,7 @@ test('auto-retro 只处理 proposed：重跑拿到 verified 提案时零追加�
 function retroRoutes({
   verifyDetail: verifyDetailReply = () => [200, verificationDetail()],
   verifyMetrics: verifyMetricsReply = () => [200, verificationMetrics()],
+  proposalState = () => [200, { ok: true }],
 } = {}) {
   return (req) => {
     if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
@@ -1077,7 +1249,7 @@ function retroRoutes({
     if (req.method === 'POST' && req.url === '/api/ctf/evaluations/8/start') return [200, { ok: true }];
     if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8') return verifyDetailReply();
     if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8/metrics') return verifyMetricsReply();
-    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') return [200, { ok: true }];
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') return proposalState(req);
     return [404, { error: 'not found' }];
   };
 }
@@ -1151,6 +1323,30 @@ test('auto-retro 验证批次非 completed 回滚并退出 3', async (t) => {
   assert.match(bodies[1].reason, /canceled/);
 });
 
+// 同一 holdout 在验证批次出现两行（一行未通过、一行通过）时，按行数比和按 id 折叠都能得出
+// 「没回归、失败题转绿」；必须拒绝，否则任选一行就能绕过回滚条件。
+test('auto-retro 验证批次 holdout 有重复题项记录时回滚并退出 3', async (t) => {
+  const { result, errors, stub, layout, before } = await runRollbackCase(t, retroRoutes({
+    verifyMetrics: () => [200, {
+      ...metricsWith([
+        { item_id: 21, source_task_id: 102, name: 'web-b', status: 'passed' },
+        { item_id: 22, source_task_id: 101, name: 'holdout-a', status: 'failed' },
+        { item_id: 23, source_task_id: 101, name: 'holdout-a', status: 'passed' },
+      ]),
+      batch_id: 8,
+    }],
+  }));
+  assert.equal(result.exitCode, 3);
+  assert.equal(result.keep, false);
+  assert.equal(sha256File(layout.file), before);
+  const bodies = stateBodies(stub);
+  assert.deepEqual(bodies[0], { status: 'applied' });
+  assert.equal(bodies[1].status, 'reverted');
+  assert.equal(bodies[1].verification_batch_id, 8);
+  assert.match(bodies[1].reason, /101 有 2 条题项记录/);
+  assert.match(errors.join('\n'), /回滚 1\/1 条技能补丁/);
+});
+
 // 还原失败必须 fail closed：文件没回到原样就不能把提案标成 reverted，否则 DB 说
 // 「已还原」而磁盘仍是补丁。这里让 502 的备份在标记 applied 后消失，还原必然失败。
 test('auto-retro 文件还原失败的条目保持 applied 并计入 restore_failed', async (t) => {
@@ -1205,4 +1401,330 @@ test('auto-retro 文件还原失败的条目保持 applied 并计入 restore_fai
   } finally {
     await stub.close();
   }
+});
+
+// waitTerminal 的请求也会失败（503 等），不能让它把异常抛出编排之外：
+// 抛出时文件里已应用补丁、DB 是 applied，却没有任何回滚。
+test('auto-retro 验证批次详情请求失败时回滚并退出 3', async (t) => {
+  const { result, errors, stub, layout, before } = await runRollbackCase(t, retroRoutes({
+    verifyDetail: () => [503, { error: '详情服务不可用' }],
+  }));
+  assert.equal(result.exitCode, 3);
+  assert.equal(sha256File(layout.file), before);
+  const bodies = stateBodies(stub);
+  assert.deepEqual(bodies[0], { status: 'applied' });
+  assert.equal(bodies[1].status, 'reverted');
+  assert.equal(bodies[1].verification_batch_id, 8);
+  assert.match(bodies[1].reason, /verification_setup_failed/);
+  assert.match(errors.join('\n'), /详情服务不可用/);
+  // 503 与普通失败必须在审计里可区分，且不得夹带服务端正文。
+  assert.equal(result.audit.decision, 'revert');
+  assert.deepEqual(result.audit.failure, { code: 'http_503', http_status: 503 });
+  assert.deepEqual(result.audit.reason_codes, ['verification_wait_failed']);
+  assert.deepEqual(result.audit.proposals, [
+    { id: 501, skill: 'ctf-web', disposition: 'reverted', ledger_status: 'reverted', bytes_left_in_place: false, reason_codes: [] },
+  ]);
+  assert.ok(!JSON.stringify(result.audit).includes('详情服务不可用'));
+  assert.equal(result.audit.verification_batch_id, 8);
+});
+
+// 同文件的两条提案共用一个备份：第一条已 verified、第二条 verified 提交失败时，
+// 按文件还原会把已 verified 的补丁一起抹掉。整组留给人工，独立的文件组照常回滚。
+test('auto-retro 同文件部分 verified 时整组保留，独立文件组仍走回滚', async (t) => {
+  const layout = await skillLayout();
+  t.after(() => fs.rm(layout.base, { recursive: true, force: true }));
+  await fs.mkdir(path.join(layout.skillRoot, 'ctf-pwn'), { recursive: true });
+  await fs.writeFile(path.join(layout.skillRoot, 'ctf-pwn', 'SKILL.md'), '# CTF Pwn\n');
+  const pwnFile = path.join(layout.skillRoot, 'ctf-pwn', 'SKILL.md');
+  const webPatchA = '## 记录一\n- 先列目录。\n';
+  const webPatchB = '## 记录二\n- 再看备份文件。\n';
+
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, {
+        proposals: [
+          proposal(501, 'ctf-web', webPatchA),
+          proposal(502, 'ctf-web', webPatchB),
+          proposal(503, 'ctf-pwn', PWN_PATCH),
+        ],
+        rejected: [],
+      }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations') return [200, { batch_id: 8 }];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/8/start') return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8') return [200, verificationDetail()];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8/metrics') return [200, verificationMetrics()];
+    if (req.url === '/api/ctf/skill-proposals/503/state') {
+      // 502 之后没人再提交 verified，503 停在 applied；这里让它的备份消失，还原必然失败。
+      if (req.body?.status === 'applied') {
+        for (const stamp of fsSync.readdirSync(layout.backupsRoot)) {
+          fsSync.rmSync(path.join(layout.backupsRoot, stamp, 'ctf-pwn'), { recursive: true, force: true });
+        }
+      }
+      return [200, { ok: true }];
+    }
+    if (req.url === '/api/ctf/skill-proposals/502/state' && req.body?.status === 'verified') {
+      return [503, { error: '写库超时' }];
+    }
+    if (req.method === 'POST' && req.url.startsWith('/api/ctf/skill-proposals/')) return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/skill-proposals?batch_id=7') {
+      return [200, {
+        items: [
+          { id: 501, status: 'verified' },
+          { id: 502, status: 'applied' },
+          { id: 503, status: 'applied' },
+        ],
+      }];
+    }
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const errors = [];
+    const result = await runAutoRetro(retroOpts(stub.baseUrl, layout), {
+      token: 'tok', batchId: 7, detail: CAND_DETAIL, metrics: CAND_METRICS, holdoutTaskIds: [101],
+      pollIntervalMs: 5, log: () => {}, error: (m) => errors.push(m),
+    });
+    const stateOf = (id) => stub.requests
+      .filter((r) => r.url === `/api/ctf/skill-proposals/${id}/state`).map((r) => r.body);
+    assert.equal(result.exitCode, 3);
+    assert.deepEqual(stateOf(501).map((b) => b.status), ['applied', 'verified']);
+    // 502 的 verified 提交失败，但文件组里有已 verified 的 501：不还原、也不改成 reverted。
+    assert.deepEqual(stateOf(502).map((b) => b.status), ['applied', 'verified']);
+    // 独立的 ctf-pwn 走到还原，备份已丢失：保持 applied，状态没被伪造成 reverted。
+    assert.deepEqual(stateOf(503).map((b) => b.status), ['applied']);
+    assert.deepEqual(result.reverted, []);
+    assert.deepEqual(result.restoreFailed, [503]);
+    assert.deepEqual(result.manual, [
+      { id: 501, skill: 'ctf-web', status: 'verified' },
+      { id: 502, skill: 'ctf-web', status: 'applied' },
+    ]);
+    const webText = await fs.readFile(layout.file, 'utf8');
+    assert.match(webText, /先列目录/);
+    assert.match(webText, /再看备份文件/);
+    // 还原失败的 ctf-pwn 文件保留本轮补丁，与 DB 的 applied 一致。
+    assert.match(await fs.readFile(pwnFile, 'utf8'), /先看 canary/);
+    assert.match(errors.join('\n'), /需人工处置：提案 #501（ctf-web）/);
+    assert.match(errors.join('\n'), /需人工处置：提案 #502（ctf-web）/);
+  } finally {
+    await stub.close();
+  }
+});
+
+// ---------- 报告审计段（复盘后重写 report.json / report.md） ----------
+
+function benchOpts(baseUrl, corpus, out, extra = []) {
+  return parseArgs([
+    'run', '--base-url', baseUrl, '--username', 'alice', '--corpus', corpus,
+    '--connection-id', '3', '--attempt-timeout-seconds', '900', '--batch-seconds', '5400',
+    '--timeout-minutes', '1', '--out', out,
+    ...extra,
+  ]);
+}
+
+// 报告先于 retro 落盘、之后从不更新：读报告的人看不到验证批次、提案处置与回滚原因。
+// 这里让验证批次的详情请求 503，报告必须写出「503 而不是笼统失败」，且回滚到原字节。
+test('runBench 复盘回滚后重写报告：503 失败分类与 reverted 处置落盘', async (t) => {
+  const layout = await skillLayout();
+  const dir = await tempDir();
+  t.after(() => {
+    fs.rm(layout.base, { recursive: true, force: true });
+    fs.rm(dir, { recursive: true, force: true });
+  });
+  const corpus = await writeCorpus(dir, [{ task_id: 101, holdout: true }, { task_id: 102, holdout: false }]);
+  const before = sha256File(layout.file);
+  const out = path.join(layout.base, 'report');
+  let creates = 0;
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/auth/login') return [200, { token: 'tok' }];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations') {
+      creates++;
+      return [200, { batch_id: creates === 1 ? 7 : 8, status: 'pending' }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/start') return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7') return [200, CAND_DETAIL];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7/metrics') return [200, CAND_METRICS];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [proposal(501, 'ctf-web', HQ_PATCH)], rejected: [] }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/8/start') return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8') return [503, { error: '详情服务不可用' }];
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') return [200, { ok: true }];
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const opts = benchOpts(stub.baseUrl, corpus, out, ['--auto-retro', '--skill-root', layout.skillRoot, '--backups-root', layout.backupsRoot]);
+    const result = await runBench(opts, { password: 'pw', pollIntervalMs: 5, log: () => {}, error: () => {} });
+    assert.equal(result.exitCode, 3);
+    assert.equal(sha256File(layout.file), before);
+
+    const raw = await fs.readFile(path.join(out, 'report.json'), 'utf8');
+    const report = JSON.parse(raw);
+    assert.equal(report.batch.status, 'completed');
+    assert.equal(report.audit.candidate_batch_id, 7);
+    assert.equal(report.audit.verification_batch_id, 8);
+    assert.equal(report.audit.decision, 'revert');
+    assert.equal(report.audit.exit_code, 3);
+    assert.deepEqual(report.audit.reason_codes, ['verification_wait_failed']);
+    assert.deepEqual(report.audit.failure, { code: 'http_503', http_status: 503 });
+    assert.deepEqual(report.audit.proposals, [
+      { id: 501, skill: 'ctf-web', disposition: 'reverted', ledger_status: 'reverted', bytes_left_in_place: false, reason_codes: [] },
+    ]);
+    // 服务端正文不进报告。
+    assert.ok(!raw.includes('详情服务不可用'));
+
+    const md = await fs.readFile(path.join(out, 'report.md'), 'utf8');
+    assert.match(md, /## 复盘审计/);
+    assert.match(md, /- 候选批次: 7；验证批次: 8/);
+    assert.match(md, /- 结论: revert（退出码 3）/);
+    assert.match(md, /- 原因码: verification_wait_failed/);
+    assert.match(md, /- 失败分类: http_503（HTTP 503）/);
+    assert.match(md, /\| #501 \| ctf-web \| reverted \| reverted \| 已还原 \| — \|/);
+    assert.match(md, /- ctf-web: rolled_back（提案 #501）/);
+    assert.ok(!md.includes('详情服务不可用'));
+    assert.ok(!md.includes('上传目录先确认可执行'));
+  } finally {
+    await stub.close();
+  }
+});
+
+// 同文件组里一条已 verified、另一条 verified 提交失败：整组字节必须留在原处，
+// 报告要能读出「manual_review + 账本状态 + 字节仍在」以及组未回滚，而不是笼统的「失败」。
+test('runBench 复盘同文件组部分状态：报告标注 manual_review 与整组保留', async (t) => {
+  const layout = await skillLayout();
+  const dir = await tempDir();
+  t.after(() => {
+    fs.rm(layout.base, { recursive: true, force: true });
+    fs.rm(dir, { recursive: true, force: true });
+  });
+  const corpus = await writeCorpus(dir, [{ task_id: 101, holdout: true }, { task_id: 102, holdout: false }]);
+  const out = path.join(layout.base, 'report');
+  const webPatchA = '## 记录一\n- 先列目录。\n';
+  const webPatchB = '## 记录二\n- 再看备份文件。\n';
+  let creates = 0;
+  const stub = await startStub((req) => {
+    if (req.method === 'POST' && req.url === '/api/auth/login') return [200, { token: 'tok' }];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations') {
+      creates++;
+      return [200, { batch_id: creates === 1 ? 7 : 8, status: 'pending' }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/start') return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7') return [200, CAND_DETAIL];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/7/metrics') return [200, CAND_METRICS];
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [proposal(501, 'ctf-web', webPatchA), proposal(502, 'ctf-web', webPatchB)], rejected: [] }];
+    }
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/8/start') return [200, { ok: true }];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8') return [200, verificationDetail()];
+    if (req.method === 'GET' && req.url === '/api/ctf/evaluations/8/metrics') return [200, verificationMetrics()];
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/501/state') return [200, { ok: true }];
+    if (req.method === 'POST' && req.url === '/api/ctf/skill-proposals/502/state') {
+      if (req.body?.status === 'verified') return [503, { error: '写库超时' }];
+      return [200, { ok: true }];
+    }
+    if (req.method === 'GET' && req.url === '/api/ctf/skill-proposals?batch_id=7') {
+      return [200, { items: [{ id: 501, status: 'verified' }, { id: 502, status: 'applied' }] }];
+    }
+    return [404, { error: 'not found' }];
+  });
+  try {
+    const opts = benchOpts(stub.baseUrl, corpus, out, ['--auto-retro', '--skill-root', layout.skillRoot, '--backups-root', layout.backupsRoot]);
+    const result = await runBench(opts, { password: 'pw', pollIntervalMs: 5, log: () => {}, error: () => {} });
+    assert.equal(result.exitCode, 3);
+
+    const raw = await fs.readFile(path.join(out, 'report.json'), 'utf8');
+    const report = JSON.parse(raw);
+    assert.equal(report.audit.verification_batch_id, 8);
+    assert.equal(report.audit.decision, 'manual_review');
+    assert.deepEqual(report.audit.reason_codes, ['verified_partial_failure']);
+    assert.deepEqual(report.audit.failure, { code: 'http_503', http_status: 503 });
+    assert.deepEqual(report.audit.proposals.map((p) => [p.id, p.disposition, p.ledger_status, p.bytes_left_in_place]), [
+      [501, 'manual_review', 'verified', true],
+      [502, 'manual_review', 'applied', true],
+    ]);
+    for (const record of report.audit.proposals) {
+      assert.ok(record.reason_codes.includes('same_file_group_preserved'));
+    }
+    assert.deepEqual(report.audit.groups, [
+      { skill: 'ctf-web', proposal_ids: [501, 502], state: 'preserved_partial', bytes_left_in_place: true },
+    ]);
+    assert.ok(!raw.includes('写库超时'));
+
+    const md = await fs.readFile(path.join(out, 'report.md'), 'utf8');
+    assert.match(md, /- 结论: manual_review（退出码 3）/);
+    assert.match(md, /同文件分组/);
+    assert.match(md, /- ctf-web: preserved_partial（提案 #501、#502；补丁字节保留）/);
+    // 只给 reason code 不够：报告要给出可执行的人工处置与保留原因。
+    assert.match(md, /人工处置（同文件组保留）:/);
+    assert.match(md, /- 保留原因: 同文件组内已有 verified 成员/);
+    assert.match(md, /重新读取候选批次 7 的提案账本/);
+    assert.match(md, /skills\/ctf-web\/SKILL\.md 与本轮备份逐行对比/);
+    assert.match(md, /applied 与状态 unknown 的条目单独判定/);
+    assert.match(md, /verified→reverted 不合法/);
+    // 补丁原文不进报告。
+    assert.ok(!md.includes('先列目录'));
+    assert.ok(!raw.includes('再看备份文件'));
+  } finally {
+    await stub.close();
+  }
+});
+
+// 文件还原成功、POST reverted 失败时文件与账本分叉：这种条目不能算 reverted，
+// 必须在报告里单独成一种处置；POST 失败不代表没写进去，账本状态只能记 unknown 并提示复查。
+test('auto-retro 文件已还原但状态回写失败时报告区分文件与账本', async (t) => {
+  const { result, errors, layout, before } = await runRollbackCase(t, retroRoutes({
+    verifyDetail: () => [200, verificationDetail('completed', ['passed', 'error'])],
+    proposalState: (req) => (req.body?.status === 'reverted' ? [500, { error: '写库失败' }] : [200, { ok: true }]),
+  }));
+  assert.equal(result.exitCode, 3);
+  assert.equal(sha256File(layout.file), before);
+  assert.deepEqual(result.audit.proposals, [
+    { id: 501, skill: 'ctf-web', disposition: 'restored_ledger_unsynced', ledger_status: 'unknown', bytes_left_in_place: false, reason_codes: ['ledger_update_failed'] },
+  ]);
+  assert.deepEqual(result.audit.reason_codes, ['verification_rejected', 'ledger_update_failed']);
+  const logs = errors.join('\n');
+  assert.match(logs, /文件已还原，但标记 reverted 的请求失败/);
+  assert.match(logs, /账本状态未知（请求可能已生效），请先查询提案状态/);
+  assert.ok(!logs.includes('账本仍是 applied'));
+  const md = renderMarkdown({ ...buildReport(CAND_DETAIL, CAND_METRICS), audit: result.audit }, null);
+  assert.match(md, /\| #501 \| ctf-web \| restored_ledger_unsynced \| unknown \| 已还原 \| ledger_update_failed \|/);
+  assert.match(md, /- ctf-web: ledger_unsynced（提案 #501）/);
+  assert.match(md, /restored_ledger_unsynced 表示文件已按备份还原，但标记 reverted 的请求失败，账本状态未知（请求可能已生效）/);
+});
+
+// 报告里的技能名要进 Markdown 表格：单段目录名不够，换行与竖线同样会改写报告结构。
+test('auto-retro 审计段拒收非受限技能名（换行与表格标记不落报告）', async (t) => {
+  const { result } = await runRollbackCase(t, (req) => {
+    if (req.method === 'POST' && req.url === '/api/ctf/evaluations/7/retro') {
+      return [200, { proposals: [proposal(501, 'ctf-web\n| 伪造行 | 注入 |', HQ_PATCH)], rejected: [] }];
+    }
+    return [404, { error: 'not found' }];
+  });
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual(result.audit.proposals, [
+    { id: 501, skill: null, disposition: 'not_applied', ledger_status: null, bytes_left_in_place: false, reason_codes: ['host_review_rejected'] },
+  ]);
+  assert.deepEqual(result.audit.groups, []);
+  const md = renderMarkdown({ ...buildReport(CAND_DETAIL, CAND_METRICS), audit: result.audit }, null);
+  assert.ok(!md.includes('伪造行'));
+  assert.ok(!md.includes('注入'));
+  // 从未应用过的提案不能标成「已还原」。
+  assert.match(md, /\| #501 \| — \| not_applied \| — \| 未写入 \| host_review_rejected \|/);
+});
+
+// 同文件组处置说明只对应这条 reason code：还原失败的 manual_review 不应套用。
+test('renderMarkdown：restore_failed 的 manual_review 不套用同文件组处置说明', () => {
+  const md = renderMarkdown({
+    ...buildReport(CAND_DETAIL, CAND_METRICS),
+    audit: {
+      candidate_batch_id: 7, verification_batch_id: 8, decision: 'manual_review', exit_code: 3,
+      reason_codes: ['verification_rejected', 'restore_failed'], reasons: [], failure: null, truncated: false,
+      proposals: [{
+        id: 501, skill: 'ctf-web', disposition: 'manual_review', ledger_status: 'applied',
+        bytes_left_in_place: true, reason_codes: ['restore_failed'],
+      }],
+      groups: [{ skill: 'ctf-web', proposal_ids: [501], state: 'preserved_partial', bytes_left_in_place: true }],
+    },
+  }, null);
+  assert.match(md, /\| #501 \| ctf-web \| manual_review \| applied \| 保留 \| restore_failed \|/);
+  assert.ok(!md.includes('人工处置（同文件组保留）'));
 });

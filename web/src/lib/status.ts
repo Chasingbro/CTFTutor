@@ -63,6 +63,16 @@ const severity: Record<string, StatusMeta> = {
   low: { label: "低危", tone: "slate" },
 };
 
+export const WRITABLE_FINDING_STATUSES = [
+  "pending", "in_progress", "confirmed", "resolved", "false_positive", "ignored", "duplicate",
+] as const;
+
+export type WritableFindingStatus = (typeof WRITABLE_FINDING_STATUSES)[number];
+
+export function isWritableFindingStatus(value: unknown): value is WritableFindingStatus {
+  return WRITABLE_FINDING_STATUSES.some((status) => status === value);
+}
+
 const finding: Record<string, StatusMeta> = {
   pending: { label: "待处理", tone: "amber" },
   in_progress: { label: "处理中", tone: "blue" },

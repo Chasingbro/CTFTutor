@@ -48,7 +48,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
   const [writeup, setWriteup] = React.useState<TaskWriteup | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
-  const [pentestBlocked, setPentestBlocked] = React.useState(false);
+  const [writeupUnavailable, setWriteupUnavailable] = React.useState(false);
   const [lastLoadedAt, setLastLoadedAt] = React.useState<string | null>(null);
   const [feedback, setFeedback] = React.useState("");
   const [submitting, setSubmitting] = React.useState<FlagReviewDecision | null>(null);
@@ -69,7 +69,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
     taskIdRef.current = taskId;
     setLoading(true);
     setLoadError(null);
-    setPentestBlocked(false);
+    setWriteupUnavailable(false);
     setWriteup(null);
     setLastLoadedAt(null);
     setFeedback("");
@@ -86,10 +86,9 @@ export function ReportTab({ taskId }: { taskId: string }) {
       } catch (err) {
         if (!active || controller.signal.aborted) return;
         const info = describeWriteupLoadError(err);
-        if (info.pentest) {
-          // 渗透任务永远不生成 writeup，继续轮询只是重复 409。
+        if (info.unavailable) {
           stopped = true;
-          setPentestBlocked(true);
+          setWriteupUnavailable(true);
         }
         // 失败时保留上一份报告，只追加提示，不清空。
         setLoadError(info.message);
@@ -189,11 +188,11 @@ export function ReportTab({ taskId }: { taskId: string }) {
         加载中…
       </div>
     );
-  } else if (pentestBlocked) {
+  } else if (writeupUnavailable) {
     content = (
       <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed py-16 text-muted-foreground text-sm">
         <FileTextIcon className="size-8 opacity-40" />
-        渗透测试任务不生成 CTF Writeup
+        此任务的 Writeup 不可用
       </div>
     );
   } else if (writeup?.markdown) {
@@ -235,10 +234,10 @@ export function ReportTab({ taskId }: { taskId: string }) {
         {loadError && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-destructive text-xs">
             <span className="min-w-0 flex-1 break-all">
-              {pentestBlocked ? loadError : `刷新失败：${loadError}`}
-              {!pentestBlocked && writeup && lastLoadedAt && `（仍在显示 ${lastLoadedAt} 的结果）`}
+              {writeupUnavailable ? loadError : `刷新失败：${loadError}`}
+              {!writeupUnavailable && writeup && lastLoadedAt && `（仍在显示 ${lastLoadedAt} 的结果）`}
             </span>
-            {!pentestBlocked && (
+            {!writeupUnavailable && (
               <Button size="sm" variant="outline" onClick={() => reloadRef.current()}>
                 重试
               </Button>

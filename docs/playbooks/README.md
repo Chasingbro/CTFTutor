@@ -13,6 +13,7 @@
 
 | 手册 | 适用场景 | 读者 |
 |---|---|---|
+| [onboarding.md](onboarding.md) | 开发者上手：四段学习路径 + 判据 + 代码阅读路线（新人第一读） | 第一次接触本仓库的开发/使用者 |
 | [quickstart.md](quickstart.md) | 第一次用，从零到跑出第一个任务 | 新用户 |
 | [concepts.md](concepts.md) | 想搞懂它为什么能自主推进 | 需要理解机制的人 |
 | [operations.md](operations.md) | 日常巡检、卡住排查、调并发与拦截 | 日常使用者 |
@@ -22,12 +23,12 @@
 
 ```mermaid
 flowchart LR
-  A[quickstart<br/>跑通一次] --> B[concepts<br/>理解双图]
+  O[onboarding<br/>开发者四段路径] --> A[quickstart<br/>跑通一次]
+  A --> B[concepts<br/>理解双图]
   B --> C[operations<br/>日常使用]
 ```
 
-**时间预算**：quickstart 约 15 分钟（含配 LLM），concepts 约 20 分钟读完，
-operations 按需查阅。
+**时间预算**：onboarding 是开发者的总路线（含下面三本的阅读时机）；quickstart 约 15 分钟（含配 LLM），concepts 约 20 分钟读完，operations 按需查阅。
 
 ## 写作约定
 
@@ -45,7 +46,7 @@ operations 按需查阅。
 |---|---|
 | 任务表单字段或任务状态枚举变化 | quickstart.md |
 | 意图状态机、双图表结构变化 | concepts.md |
-| 拦截动作、复测结论、系统设置项变化 | operations.md |
+| 审批、任务归档或系统设置项变化 | operations.md |
 | 端口、启动方式、镜像构建变化 | 三本全部 + [../deploy.md](../deploy.md) |
 
 ```bash

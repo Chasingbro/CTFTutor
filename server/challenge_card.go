@@ -34,7 +34,7 @@ const (
 var reFlagLikeHint = regexp.MustCompile(`(?i)(flag|ctf)\{[^}\n]{1,200}\}`)
 
 func validTaskMode(mode string) bool {
-	return mode == "pentest" || mode == challengeModeSolve || mode == challengeModeCoach
+	return mode == challengeModeSolve || mode == challengeModeCoach
 }
 
 func validHintMode(mode string) bool {
@@ -256,9 +256,6 @@ func taskScopeAllowValues(rows []db.TaskScope) []string {
 		}
 		if row.Net != "" {
 			out = append(out, row.Net)
-		}
-		if row.Value != "" {
-			out = append(out, row.Value)
 		}
 	}
 	return out

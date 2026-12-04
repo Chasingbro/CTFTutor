@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 日常开发：本机 Go 后端(:9787) + 流量代理(:9788) + Next dev 前端(:5174)。
+# 日常开发：本机 Go 后端(:9787) + 出站代理(:9788) + Next dev 前端(:5174)。
 # 端口约定：上游 ARTEX 占 8787/8788/5173，CTFTutor 用 9787/9788/5174，可并行运行。
 # 同机再跑一份副本时用 CTF_DEV_HTTP_PORT / CTF_DEV_PROXY_PORT / CTF_DEV_WEB_PORT 换段。
 # 前端 /api 反代到后端；数据库用 ctftutor-postgres 容器（127.0.0.1:5433）。
@@ -31,7 +31,7 @@ if [ "$HTTP_PORT" = "$PROXY_PORT" ] || [ "$HTTP_PORT" = "$WEB_PORT" ] || [ "$PRO
 	exit 2
 fi
 
-export AUTOPENTEST_API="${AUTOPENTEST_API:-http://127.0.0.1:$HTTP_PORT}"
+export CTF_DEV_API="${CTF_DEV_API:-http://127.0.0.1:$HTTP_PORT}"
 export NEXT_PUBLIC_SSE_BASE="${NEXT_PUBLIC_SSE_BASE-http://127.0.0.1:$HTTP_PORT}"
 
 # VPN sidecar（dev 栈）：后端跑宿主，经宿主 docker 拉起 sidecar，SOCKS 仅发布到宿主回环。

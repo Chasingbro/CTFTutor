@@ -396,7 +396,6 @@ func TestStaleCollaborativeCapabilitiesCannotMutateGoalFindingOrWorkControl(t *t
 
 	directStalePlanner := agent.NewPlanner(staleToolProv, "stale-test", s.m.dir, nil, 8*1024, 2)
 	directStalePlanner.SetNonStreaming(func() bool { return true })
-	directStalePlanner.SetFindingRecorder(s.evidenceStore())
 	directStalePlanner.SetRestrictHostTools(true)
 	directStalePlanner.SetKillWork(staleRWC.Kill)
 	directStalePlanner.SetSteerWork(staleRWC.Steer)

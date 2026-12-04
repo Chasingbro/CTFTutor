@@ -76,28 +76,38 @@ export function EvaluationMetricsCard({ batchId }: { batchId: number }) {
   const [metrics, setMetrics] = React.useState<EvaluationMetrics | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
+  const requestSeq = React.useRef(0);
 
   const load = React.useCallback(async () => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     try {
       const res = await api.evaluationMetrics(batchId);
+      if (seq !== requestSeq.current) return;
       setMetrics(res);
       setError("");
     } catch (e) {
+      if (seq !== requestSeq.current) return;
       const message = e instanceof Error ? e.message : "读取指标失败";
       setMetrics(null);
       setError(message);
       toast.error(message);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }, [batchId]);
 
   React.useEffect(() => {
     void load();
+    // 卸载或切换到别的批次时作废在途请求，慢响应不再写入指标卡。
+    return () => {
+      requestSeq.current += 1;
+    };
   }, [load]);
 
-  const ledger = metrics?.token_status === "ledger";
+  // 数据跟着批次走：批次已切换时旧指标一律不算数，等新批次结果。
+  const view = metrics !== null && metrics.batch_id === batchId ? metrics : null;
+  const ledger = view?.token_status === "ledger";
 
   return (
     <Card>
@@ -116,49 +126,47 @@ export function EvaluationMetricsCard({ batchId }: { batchId: number }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-3 text-sm">
         {error ? <p className="text-destructive text-xs">{error}</p> : null}
-        {loading && !metrics ? (
+        {loading && !view ? (
           <p className="flex items-center text-muted-foreground text-xs">
             <Loader2 className="mr-2 size-3.5 animate-spin" />
             加载指标…
           </p>
         ) : null}
-        {!loading && !metrics && !error ? <p className="text-muted-foreground text-xs">还没有指标数据。</p> : null}
+        {!loading && !view && !error ? <p className="text-muted-foreground text-xs">还没有指标数据。</p> : null}
 
-        {metrics ? (
+        {view ? (
           <>
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge variant="outline">策略 {metrics.strategy || "未声明"}</Badge>
+              <Badge variant="outline">策略 {view.strategy || "未声明"}</Badge>
               <Badge variant={ledger ? "secondary" : "outline"}>{ledger ? "账本可用" : "无账本（direct_cli）"}</Badge>
               <span className="text-muted-foreground">
-                题项 {metrics.totals.items} · 解出 {metrics.totals.passed}
+                题项 {view.totals.items} · 解出 {view.totals.passed}
               </span>
             </div>
 
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
-              <TotalsBox label="题项" value={String(metrics.totals.items)} />
-              <TotalsBox label="解出" value={String(metrics.totals.passed)} />
-              <TotalsBox label="总耗时" value={formatWallMS(metrics.totals.wall_ms)} />
+              <TotalsBox label="题项" value={String(view.totals.items)} />
+              <TotalsBox label="解出" value={String(view.totals.passed)} />
+              <TotalsBox label="总耗时" value={formatWallMS(view.totals.wall_ms)} />
               <TotalsBox
                 label="输入 token"
                 value={
-                  metrics.totals.input_tokens === null
-                    ? "—（direct_cli 无账本）"
-                    : formatTokens(metrics.totals.input_tokens)
+                  view.totals.input_tokens === null ? "—（direct_cli 无账本）" : formatTokens(view.totals.input_tokens)
                 }
-                muted={metrics.totals.input_tokens === null}
+                muted={view.totals.input_tokens === null}
               />
               <TotalsBox
                 label="输出 token"
                 value={
-                  metrics.totals.output_tokens === null
+                  view.totals.output_tokens === null
                     ? "—（direct_cli 无账本）"
-                    : formatTokens(metrics.totals.output_tokens)
+                    : formatTokens(view.totals.output_tokens)
                 }
-                muted={metrics.totals.output_tokens === null}
+                muted={view.totals.output_tokens === null}
               />
             </div>
 
-            {metrics.items.length === 0 ? (
+            {view.items.length === 0 ? (
               <p className="text-muted-foreground text-xs">本批次还没有题项。</p>
             ) : (
               <Table>
@@ -174,7 +182,7 @@ export function EvaluationMetricsCard({ batchId }: { batchId: number }) {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {metrics.items.map((item) => (
+                  {view.items.map((item) => (
                     <TableRow key={item.item_id}>
                       <TableCell className="max-w-64 truncate text-xs">
                         {item.name || "未命名题项"}

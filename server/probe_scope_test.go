@@ -13,7 +13,6 @@ func TestProbeScopeAllowMapsIPNet(t *testing.T) {
 		{Kind: "ip", Net: "203.0.113.7/32"},
 		{Kind: "cidr", Net: "10.0.0.0/24"},
 		{Kind: "subdomain", Domain: "target.example"},
-		{Kind: "keyword", Value: "kw"},
 	}
 	got := probeScopeAllow(rows)
 	set := make(map[string]bool, len(got))
@@ -24,7 +23,7 @@ func TestProbeScopeAllowMapsIPNet(t *testing.T) {
 		}
 		set[s] = true
 	}
-	for _, want := range []string{"203.0.113.7/32", "10.0.0.0/24", "target.example", "kw"} {
+	for _, want := range []string{"203.0.113.7/32", "10.0.0.0/24", "target.example"} {
 		if !set[want] {
 			t.Errorf("allow missing %q, got %v", want, got)
 		}

@@ -59,13 +59,15 @@ test("非 409 失败保留服务端原文", () => {
   assert.equal(info.message, "network down");
 });
 
-test("writeup 的 409 明确是渗透模式，不假装转成解题", () => {
-  const info = describeWriteupLoadError(
-    Object.assign(new Error("该任务是渗透测试模式，不生成 writeup"), { status: 409 }),
-  );
-  assert.equal(info.pentest, true);
-  assert.match(info.message, /渗透测试/);
-  assert.match(info.message, /不会被强制转成解题模式/);
+test("Writeup 不可用时停止轮询并保留服务器原因", () => {
+  const info = describeWriteupLoadError(Object.assign(new Error("历史任务不生成报告"), { status: 409 }));
+  assert.equal(info.unavailable, true);
+  assert.match(info.message, /历史任务不生成报告/);
+  assert.doesNotMatch(info.message, /渗透测试/);
+});
+
+test("Writeup 临时请求失败仍允许轮询", () => {
+  assert.equal(describeWriteupLoadError(new Error("network down")).unavailable, false);
 });
 
 test("复制按钮只在正文含候选 flag 时才标「含flag」", () => {

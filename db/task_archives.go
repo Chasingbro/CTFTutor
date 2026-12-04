@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -120,8 +118,6 @@ type TaskArchiveSnapshot struct {
 	TaskID            int64                      `json:"task_id"`
 	ExplorationID     int64                      `json:"exploration_id"`
 	SourceTaskIDs     []int64                    `json:"source_task_ids"`
-	Hosts             []string                   `json:"hosts"`
-	ExclusiveHosts    []string                   `json:"exclusive_hosts"`
 	ExclusiveAssetIDs []int64                    `json:"exclusive_asset_ids"`
 	Tables            map[string]json.RawMessage `json:"tables"`
 	StreamedTables    map[string]string          `json:"streamed_tables,omitempty"`
@@ -587,8 +583,6 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		{"task_llm_profiles", `SELECT * FROM task_llm_profiles WHERE task_id=$1 ORDER BY position`, []any{taskID}},
 		{"task_scope", `SELECT * FROM task_scope WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"findings", `SELECT * FROM findings WHERE task_id=$1 ORDER BY id`, []any{taskID}},
-		{"finding_traffic_bindings", `SELECT b.* FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE f.task_id=$1 ORDER BY b.finding_id,b.position,b.id`, []any{taskID}},
-		{"traffic_evidence_snapshots", `SELECT s.* FROM traffic_evidence_snapshots s WHERE EXISTS(SELECT 1 FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE b.snapshot_id=s.id AND f.task_id=$1) ORDER BY s.id`, []any{taskID}},
 		{"llm_records", `SELECT * FROM llm_records WHERE COALESCE(task_id,'')=$1 ORDER BY id`, []any{strconv.FormatInt(taskID, 10)}},
 		{"llm_usage", `SELECT * FROM llm_usage WHERE COALESCE(task_id,'')=$1 OR exploration_id=$2 ORDER BY id`, []any{strconv.FormatInt(taskID, 10), expID}},
 		{"skill_usage", `SELECT * FROM skill_usage WHERE task_id=$1 OR exploration_id=$2 ORDER BY id`, []any{taskID, expID}},
@@ -619,7 +613,7 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		counts[query.name] = count
 	}
 
-	assetIDs, exclusiveAssetIDs, hosts, exclusiveHosts, err := archiveAssetMetadata(tx, taskID, expID, tables["assets"])
+	assetIDs, exclusiveAssetIDs, err := archiveAssetMetadata(tx, taskID, expID, tables["assets"])
 	if err != nil {
 		return nil, err
 	}
@@ -646,69 +640,48 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 	}
 	snapshot := &TaskArchiveSnapshot{
 		FormatVersion: TaskArchiveFormatVersion, CreatedAt: time.Now().UTC(), TaskID: taskID,
-		ExplorationID: expID, SourceTaskIDs: sources, Hosts: hosts, ExclusiveHosts: exclusiveHosts,
+		ExplorationID: expID, SourceTaskIDs: sources,
 		ExclusiveAssetIDs: exclusiveAssetIDs, Tables: tables, StreamedTables: streamedTables,
 		DataCounts: counts, AggregateStats: stats,
 	}
 	return snapshot, tx.Commit()
 }
 
-func archiveAssetMetadata(tx *sql.Tx, taskID, expID int64, assetRows json.RawMessage) ([]int64, []int64, []string, []string, error) {
+func archiveAssetMetadata(tx *sql.Tx, taskID, expID int64, assetRows json.RawMessage) ([]int64, []int64, error) {
 	var rows []map[string]any
 	if err := json.Unmarshal(assetRows, &rows); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, err
 	}
-	allHosts := map[string]struct{}{}
 	assetIDs := make([]int64, 0, len(rows))
 	for _, row := range rows {
 		if id, ok := jsonInt64(row["id"]); ok {
 			assetIDs = append(assetIDs, id)
 		}
-		for _, key := range []string{"domain", "ip"} {
-			if value, _ := row[key].(string); strings.TrimSpace(value) != "" {
-				allHosts[strings.ToLower(strings.TrimSpace(value))] = struct{}{}
-			}
-		}
-		if rawURL, _ := row["url"].(string); rawURL != "" {
-			if parsed, err := url.Parse(rawURL); err == nil && parsed.Hostname() != "" {
-				allHosts[strings.ToLower(parsed.Hostname())] = struct{}{}
-			}
-		}
-	}
-	exclusiveHosts, err := hostsForTaskDeletion(tx, taskID, expID)
-	if err != nil {
-		return nil, nil, nil, nil, err
 	}
 	rowsID, err := tx.Query(`WITH candidate AS (`+archiveAssetIDsQuery()+`)
 SELECT asset.id FROM assets asset JOIN candidate ON candidate.id=asset.id
-WHERE asset.company_id IS NULL
-AND NOT EXISTS (SELECT 1 FROM tasks task WHERE task.id<>$1 AND task.deleted_at IS NULL AND task.id=ANY(asset.task_ids))
+WHERE NOT EXISTS (SELECT 1 FROM tasks task WHERE task.id<>$1 AND task.deleted_at IS NULL AND task.id=ANY(asset.task_ids))
 AND NOT EXISTS (
  SELECT 1 FROM exploration_anchors anchor JOIN exploration_nodes node ON node.id=anchor.node_id
  JOIN tasks task ON task.exploration_id=node.exploration_id
  WHERE anchor.asset_id=asset.id AND task.id<>$1 AND task.deleted_at IS NULL
 ) ORDER BY asset.id`, taskID, expID)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, err
 	}
 	var exclusiveIDs []int64
 	for rowsID.Next() {
 		var id int64
 		if err := rowsID.Scan(&id); err != nil {
 			rowsID.Close()
-			return nil, nil, nil, nil, err
+			return nil, nil, err
 		}
 		exclusiveIDs = append(exclusiveIDs, id)
 	}
 	if err := rowsID.Close(); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, err
 	}
-	hosts := make([]string, 0, len(allHosts))
-	for host := range allHosts {
-		hosts = append(hosts, host)
-	}
-	sort.Strings(hosts)
-	return assetIDs, exclusiveIDs, hosts, exclusiveHosts, nil
+	return assetIDs, exclusiveIDs, nil
 }
 
 func taskArchiveAggregates(tx *sql.Tx, taskID, expID int64) (map[string]any, error) {

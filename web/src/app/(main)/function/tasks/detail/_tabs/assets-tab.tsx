@@ -39,7 +39,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
-import { parseCompanyScopeText } from "@/lib/company-scope";
+import { parseTaskAssetScopeText } from "@/lib/task-asset-scope";
 import { taskAssetSourceLabel } from "@/lib/task-assets";
 import type { Asset, NewAssetType } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -280,7 +280,7 @@ function AddTaskAssetsSheet({
 }) {
   const [scopeText, setScopeText] = React.useState("");
   const [saving, setSaving] = React.useState(false);
-  const parsedScope = React.useMemo(() => parseCompanyScopeText(scopeText), [scopeText]);
+  const parsedScope = React.useMemo(() => parseTaskAssetScopeText(scopeText), [scopeText]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -309,7 +309,7 @@ function AddTaskAssetsSheet({
         <SheetHeader>
           <SheetTitle>新增测试资产</SheetTitle>
           <SheetDescription>
-            直接填写测试范围。域名和 IP 会创建或复用全局资产；CIDR、ICP 和关键词作为 Agent 范围上下文。
+            直接填写测试范围。域名和 IP 会创建或复用全局资产；CIDR 作为 Agent 范围上下文。
           </SheetDescription>
         </SheetHeader>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4">
@@ -319,7 +319,7 @@ function AddTaskAssetsSheet({
             onValueChange={setScopeText}
             parsed={parsedScope}
             label="测试资产与范围"
-            description="每行一条，自动识别域名、IP、CIDR、ICP 备案和关键词。"
+            description="每行一条，自动识别域名、IP 和 CIDR。"
           />
         </div>
         <SheetFooter>
@@ -506,11 +506,10 @@ export function AssetsTab({ taskId }: { taskId: string }) {
         {searchBox}
 
         <TabsContent value="root_domain" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <AssetCard cols={["域名", "ICP 备案", "来源", "操作"]} {...commonCardProps}>
+          <AssetCard cols={["域名", "来源", "操作"]} {...commonCardProps}>
             {rows.map((asset) => (
               <TableRow key={asset.id}>
                 <TableCell className="font-medium font-mono text-xs">{asset.domain}</TableCell>
-                <TableCell className="text-xs">{asset.icp || "—"}</TableCell>
                 <TableCell>
                   <SourceCell asset={asset} />
                 </TableCell>

@@ -815,11 +815,8 @@ func evaluationScopeValue(sc db.TaskScope) string {
 		return sc.Domain
 	case "ip", "cidr":
 		return sc.Net
-	case "company":
-		return sc.CompanyName
-	default:
-		return sc.Value
 	}
+	return ""
 }
 
 // registerEvaluationRoutes 挂在 /api 鉴权 mux 上。

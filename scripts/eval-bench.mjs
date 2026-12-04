@@ -30,6 +30,17 @@ const VERIFIED_PARTIAL_REASON = 'verified_partial_failure';
 // 失败题集口径与 retro 门禁一致（server: evaluation_retro.buildRetroGateWorld）：
 // blocked 是环境阻塞，不算「这题解不出」，不进失败集。
 const FAILED_ITEM_STATUS = new Set(['failed', 'timeout', 'error']);
+// 题项终态：只有这几种状态代表「这道题已被裁判过」。pending/running 还没跑完，
+// canceled/interrupted 是被中途放弃，都没有对技能的结论，按证据不足处理。
+const RESOLVED_ITEM_STATUS = new Set(['passed', 'failed', 'error', 'timeout', 'blocked']);
+// 判定说明会原样落进报告：服务端 status 是自由文本，原样拼接能把换行、表格分隔和
+// 标记带进 Markdown。这里只映射已知值，其余一律按非预期处理。
+const KNOWN_STATUS = new Set([...TERMINAL_STATUS, ...RESOLVED_ITEM_STATUS, 'pending', 'running']);
+
+function statusText(status) {
+  const text = String(status ?? '');
+  return KNOWN_STATUS.has(text) ? text : '非预期状态';
+}
 
 const FLAGS = new Map([
   ['--base-url', 'baseUrl'],
@@ -230,14 +241,14 @@ function mergeItem(detailItem, metricItem) {
 }
 
 // 保留与回滚的判据（P5-2 复用）：五条全部满足才 keep，reasons 逐条说明否决原因。
-export function decideVerification({ base, verification, holdoutTaskIds, failedTaskIds } = {}) {
+export function decideVerification({ base, verification, holdoutTaskIds, failedTaskIds, rowEvidence } = {}) {
   const b = base ?? {};
   const v = verification ?? {};
   const holdout = Array.isArray(holdoutTaskIds) ? holdoutTaskIds : [];
   const failed = Array.isArray(failedTaskIds) ? failedTaskIds : [];
   const reasons = [];
 
-  if (v.status !== 'completed') reasons.push(`验证批次状态为 ${v.status ?? '未知'}，不是 completed`);
+  if (v.status !== 'completed') reasons.push(`验证批次状态为 ${statusText(v.status)}，不是 completed`);
   const errorOrBlocked = v.errorOrBlocked;
   if (!Number.isFinite(errorOrBlocked)) {
     // 缺失不能等同于 0：没有该计数就无法证明验证批次没出过 error/blocked。
@@ -250,12 +261,47 @@ export function decideVerification({ base, verification, holdoutTaskIds, failedT
   if (!(verifyHoldout >= baseHoldout)) {
     reasons.push(`holdout 回归：验证 ${verifyHoldout} 题通过 < 基线 ${baseHoldout} 题`);
   }
+  // 总数持平不等于没有退步：基线通过的那题丢掉、另一题转绿，总数一样是回归。
+  // 只能逐 source id 比对；名单缺失就无法排除这种互换，按证据不足否决，宁可回滚。
+  const basePassedIds = Array.isArray(b.holdoutPassedIds) ? new Set(b.holdoutPassedIds.map(Number)) : null;
+  const verifyPassedIds = Array.isArray(v.holdoutPassedIds) ? new Set(v.holdoutPassedIds.map(Number)) : null;
+  if (!basePassedIds || !verifyPassedIds) {
+    reasons.push('holdout 通过名单缺失，无法排除「一题退步、另一题转绿」的抵消');
+  } else {
+    const regressed = [...basePassedIds].filter((id) => !verifyPassedIds.has(id)).sort((x, y) => x - y);
+    if (regressed.length) reasons.push(`holdout 回归：验证批次未通过 ${regressed.join('、')}（基线已通过）`);
+  }
   const newlyPassed = Array.isArray(v.newlyPassed) ? v.newlyPassed : [];
   if (newlyPassed.length < 1) reasons.push('失败子集没有题目转绿（newlyPassed 为空）');
   if (!failed.length) reasons.push('无法构造验证集：failedTaskIds 为空');
   if (!holdout.length) reasons.push('无法构造验证集：holdoutTaskIds 为空');
+  // 逐题记录：期望的每道题在两侧都必须恰好一条已到终态的记录，缺行、重复行、停在
+  // pending/running 的行都不能折算成「通过/未通过」。缺记录时 holdoutPassed 只能按
+  // 「没在通过名单里」推断，重复记录时同一题的两行还能互相覆盖，全靠总数比看不出来。
+  // 未提供记录（手工拼出来的 summary）时跳过；编排路径必经 summarizeVerification，恒提供。
+  if (rowEvidence) {
+    reasons.push(...rowEvidenceReasons('基线批次', holdout, rowEvidence.baseHoldout));
+    reasons.push(...rowEvidenceReasons('验证批次', holdout, rowEvidence.verifyHoldout));
+    reasons.push(...rowEvidenceReasons('验证批次失败题', failed, rowEvidence.verifyFailed));
+  }
 
   return { keep: reasons.length === 0, reasons };
+}
+
+function rowEvidenceReasons(label, ids, evidence) {
+  const reasons = [];
+  const missing = [];
+  for (const id of ids) {
+    const statuses = Array.isArray(evidence?.[id]) ? evidence[id] : [];
+    if (statuses.length === 0) { missing.push(id); continue; }
+    if (statuses.length > 1) {
+      reasons.push(`${label} ${id} 有 ${statuses.length} 条题项记录，无法确定以哪条为准`);
+    } else if (!RESOLVED_ITEM_STATUS.has(statuses[0])) {
+      reasons.push(`${label} ${id} 的题项未到终态（${statusText(statuses[0])}），不能作为结论`);
+    }
+  }
+  if (missing.length) reasons.push(`${label}缺少题项记录：${missing.join('、')}`);
+  return reasons;
 }
 
 // ---------- auto-retro（P5-2） ----------
@@ -294,13 +340,38 @@ export function collectFailedSourceTaskIds(detail, metrics, holdoutTaskIds) {
   return failed;
 }
 
+// 逐题记录：同一 source id 的每条状态按出现顺序保留。statusBySourceTaskId 只留最后一条，
+// 算通过数够了，但判定要能区分「没有这一行」「两行互相打架」和「还在跑」，不能按 id 折叠。
+function rowStatusesBySourceTaskId(metrics) {
+  const rows = new Map();
+  for (const item of metrics?.items ?? []) {
+    const id = Number(item?.source_task_id);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    const statuses = rows.get(id) ?? [];
+    statuses.push(String(item?.status ?? ''));
+    rows.set(id, statuses);
+  }
+  return rows;
+}
+
+function rowEvidenceFor(ids, rows) {
+  const evidence = {};
+  for (const id of ids) {
+    if (rows.has(id)) evidence[id] = rows.get(id).slice();
+  }
+  return evidence;
+}
+
 // 保留/回滚判据的输入。验证批次的 status 与 attempts 明细不在 metrics DTO 里，
 // 由调用方从批次详情合并进来；attempts 缺失时 errorOrBlocked 给 null 而不是 0。
+// rowEvidence 是同一批题项的逐题记录：判定须逐 id 核对行数，光有通过数不足以排除混淆。
 export function summarizeVerification(baseMetrics, verificationMetrics, holdoutTaskIds, failedTaskIds) {
   const holdout = (holdoutTaskIds ?? []).map(Number);
   const failed = [...new Set((failedTaskIds ?? []).map(Number))];
   const baseStatus = statusBySourceTaskId(baseMetrics);
   const verifyStatus = statusBySourceTaskId(verificationMetrics);
+  const baseRows = rowStatusesBySourceTaskId(baseMetrics);
+  const verifyRows = rowStatusesBySourceTaskId(verificationMetrics);
 
   const attempts = Array.isArray(verificationMetrics?.attempts) ? verificationMetrics.attempts : null;
   const errorAttempts = attempts === null ? 0 : attempts.filter((a) => String(a?.status ?? '') === 'error').length;
@@ -309,13 +380,21 @@ export function summarizeVerification(baseMetrics, verificationMetrics, holdoutT
   return {
     base: {
       holdoutPassed: holdout.filter((id) => baseStatus.get(id) === 'passed').length,
+      // 通过名单随计数一起给出：判定要按 id 比对，不能只比总数。
+      holdoutPassedIds: holdout.filter((id) => baseStatus.get(id) === 'passed'),
       failedNonHoldout: failed.filter((id) => !holdout.includes(id)),
     },
     verification: {
       status: verificationMetrics?.status ?? null,
       errorOrBlocked: attempts === null ? null : errorAttempts + blockedItems,
       holdoutPassed: holdout.filter((id) => verifyStatus.get(id) === 'passed').length,
+      holdoutPassedIds: holdout.filter((id) => verifyStatus.get(id) === 'passed'),
       newlyPassed: failed.filter((id) => verifyStatus.get(id) === 'passed'),
+    },
+    rowEvidence: {
+      baseHoldout: rowEvidenceFor(holdout, baseRows),
+      verifyHoldout: rowEvidenceFor(holdout, verifyRows),
+      verifyFailed: rowEvidenceFor(failed, verifyRows),
     },
   };
 }
@@ -361,21 +440,29 @@ async function setProposalState(baseUrl, token, id, body) {
   return requestJson(`${baseUrl}/api/ctf/skill-proposals/${id}/state`, { method: 'POST', token, body });
 }
 
-// 回滚已应用条目：先还原文件（逆序，同一技能多补丁时以最后一次还原为准），再改状态。
+// 回滚已应用条目：先还原文件，再改状态。
+// 同一技能的补丁共用一个备份、写同一个文件，还原是文件级的：一组只做一次，整组一起成功或一起失败。
 // 回滚过程本身不再抛出：一条失败不能挡住其余条目的还原。
-// 还原失败的条目不改状态：DB 说「已还原」而磁盘仍是补丁，比留在 applied 更难发现。
+// 还原失败组的所有条目都不改状态：DB 说「已还原」而磁盘仍是补丁，比留在 applied 更难发现。
 async function rollbackApplied(opts, token, entries, { reason, verificationBatchId = null, log, error }) {
+  const groups = new Map();
+  for (const entry of entries) {
+    if (!groups.has(entry.skill)) groups.set(entry.skill, []);
+    groups.get(entry.skill).push(entry);
+  }
   const restoreFailed = new Set();
-  for (const entry of [...entries].reverse()) {
+  for (const [skill, group] of groups) {
     try {
-      const restored = restoreSkill(opts.skillRoot, entry.skill, entry.backup, opts.backupsRoot);
-      log(`已回滚 ${entry.skill}（sha ${restored.sha.slice(0, 12)}）`);
+      const restored = restoreSkill(opts.skillRoot, skill, group[0].backup, opts.backupsRoot);
+      log(`已回滚 ${skill}（sha ${restored.sha.slice(0, 12)}）`);
     } catch (err) {
-      restoreFailed.add(entry.proposal.id);
-      error(`回滚 ${entry.skill} 失败：${err.message}`);
+      for (const entry of group) restoreFailed.add(entry.proposal.id);
+      error(`回滚 ${skill} 失败：${err.message}`);
     }
   }
   const reverted = [];
+  // 文件已还原、状态回写失败：这不是 reverted，报告里必须与「账本已同步」分开写。
+  const unsynced = [];
   for (const entry of entries) {
     if (restoreFailed.has(entry.proposal.id)) {
       error(`需人工处置：提案 #${entry.proposal.id}（${entry.skill}）文件还原失败，保持 applied 未标记 reverted；请手动恢复 SKILL.md 后决定状态`);
@@ -387,15 +474,17 @@ async function rollbackApplied(opts, token, entries, { reason, verificationBatch
       await setProposalState(opts.baseUrl, token, entry.proposal.id, body);
       reverted.push(entry.proposal.id);
     } catch (err) {
-      error(`提案 #${entry.proposal.id} 标记 reverted 失败：${err.message}`);
+      unsynced.push(entry.proposal.id);
+      error(`提案 #${entry.proposal.id} 文件已还原，但标记 reverted 的请求失败：${err.message}；账本状态未知（请求可能已生效），请先查询提案状态再决定是否补标记`);
     }
   }
-  return { reverted, restoreFailed: [...restoreFailed] };
+  return { reverted, restoreFailed: [...restoreFailed], unsynced };
 }
 
 // 逐条 verified 中途失败时，服务端可能已经提交了前面几条。verified 是终态：
 // 此时还原文件再 POST reverted 只会拿到 409，留下「文件已还原、DB 仍 verified」的死状态。
-// 因此先重取实时状态再分流：仍是 applied 的回滚，已 verified 的留给人工处置。
+// 因此先重取实时状态再分流。分流按文件分组：同组还有 verified 或状态未知的成员时，
+// 还原会连带抹掉那些补丁，整组留给人工，只回滚组内全是 applied 的文件。
 async function reconcileVerifyFailure(opts, token, batchId, entries, verificationBatchId, { log, error }) {
   let live = null;
   try {
@@ -410,25 +499,218 @@ async function reconcileVerifyFailure(opts, token, batchId, entries, verificatio
     error(`重取提案实时状态失败：${err.message}；无法区分 applied 与 verified，不还原任何技能文件`);
   }
 
+  const groups = new Map();
+  for (const entry of entries) {
+    if (!groups.has(entry.skill)) groups.set(entry.skill, []);
+    groups.get(entry.skill).push(entry);
+  }
   const pending = [];
   const manual = [];
-  for (const entry of entries) {
-    const status = live ? (live.get(entry.proposal.id) ?? null) : null;
-    if (status === 'applied') pending.push(entry);
-    else manual.push({ id: entry.proposal.id, skill: entry.skill, status });
+  for (const [skill, group] of groups) {
+    const statuses = group.map((entry) => (live ? (live.get(entry.proposal.id) ?? null) : null));
+    const unsafe = statuses.some((status) => status !== 'applied');
+    for (let i = 0; i < group.length; i++) {
+      if (unsafe) manual.push({ id: group[i].proposal.id, skill, status: statuses[i] });
+      else pending.push(group[i]);
+    }
   }
 
   const rolled = await rollbackApplied(opts, token, pending, { reason: VERIFIED_PARTIAL_REASON, verificationBatchId, log, error });
   for (const item of manual) {
-    error(`需人工处置：提案 #${item.id}（${item.skill}）实时状态 ${item.status ?? '未知'}，技能文件保留本轮补丁未还原；请核对后人工决定 revert 或保留`);
+    const blocked = item.status === 'applied' ? '；同文件组内有已 verified 或状态未知的提案，整组不自动还原' : '';
+    error(`需人工处置：提案 #${item.id}（${item.skill}）实时状态 ${item.status ?? '未知'}${blocked}；技能文件保留本轮补丁未还原；请核对后人工决定 revert 或保留`);
   }
-  return { reverted: rolled.reverted, restoreFailed: rolled.restoreFailed, manual };
+  return { reverted: rolled.reverted, restoreFailed: rolled.restoreFailed, unsynced: rolled.unsynced, manual };
+}
+
+// ---------- 复盘审计（写进报告，供人事后核对） ----------
+// 审计段只放受控词表与本地生成的说明：模型补丁、finding、服务端 error 正文与任意 status
+// 文本都可能被刻意构造，一律不进报告。
+const AUDIT_MAX_PROPOSALS = 50;
+const AUDIT_MAX_REASONS = 10;
+const AUDIT_LEDGER_STATUS = new Set(['proposed', 'applied', 'verified', 'reverted']);
+
+function auditLedgerStatus(status) {
+  const text = String(status ?? '');
+  return AUDIT_LEDGER_STATUS.has(text) ? text : 'unknown';
+}
+
+// 请求失败只保留类别与状态码：503 与普通 HTTP 失败要能区分，正文不要。
+function classifyFailure(error) {
+  const status = Number(error?.status);
+  if (Number.isInteger(status) && status >= 400) {
+    return { code: status === 503 ? 'http_503' : 'http_error', http_status: status };
+  }
+  return { code: 'request_failed', http_status: null };
+}
+
+// 报告里的技能名只能是受限标识符：它要进 Markdown 表格，换行、竖线与标记都会
+// 改写报告结构；这里比文件路径校验更严，不合格就记 null 而不是保留原文。
+const AUDIT_SKILL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+function auditSkill(skill) {
+  return typeof skill === 'string' && AUDIT_SKILL_PATTERN.test(skill) ? skill : null;
+}
+
+function auditRecord(id, skill, patch = {}) {
+  return {
+    id: Number.isInteger(id) && id > 0 ? id : null,
+    skill: auditSkill(skill),
+    disposition: patch.disposition ?? 'not_applied',
+    ledger_status: patch.ledger_status ?? null,
+    bytes_left_in_place: patch.bytes_left_in_place ?? false,
+    reason_codes: patch.reason_codes ?? [],
+  };
+}
+
+function rejectedAuditRecords(rejected) {
+  return (rejected ?? []).map((item) => auditRecord(item?.id, item?.skill, {
+    disposition: 'not_applied',
+    bytes_left_in_place: false,
+    reason_codes: ['host_review_rejected'],
+  }));
+}
+
+// 回滚结果逐条落成处置：还原失败与「文件已还原、账本没同步」必须各占一种处置。
+function rollbackAuditRecords(entries, rolled, ledgerOf) {
+  const reverted = new Set(rolled.reverted ?? []);
+  const unsynced = new Set(rolled.unsynced ?? []);
+  const restoreFailed = new Set(rolled.restoreFailed ?? []);
+  return entries.map((entry) => {
+    const id = entry.proposal.id;
+    const ledger = ledgerOf(entry);
+    if (restoreFailed.has(id)) {
+      return auditRecord(id, entry.skill, {
+        disposition: 'manual_review', ledger_status: ledger, bytes_left_in_place: true, reason_codes: ['restore_failed'],
+      });
+    }
+    if (unsynced.has(id)) {
+      // 状态 POST 失败不等于没写进去（超时、网关 5xx 都可能已提交），账本状态只能记未知。
+      return auditRecord(id, entry.skill, {
+        disposition: 'restored_ledger_unsynced', ledger_status: 'unknown', bytes_left_in_place: false, reason_codes: ['ledger_update_failed'],
+      });
+    }
+    if (reverted.has(id)) {
+      return auditRecord(id, entry.skill, { disposition: 'reverted', ledger_status: 'reverted', bytes_left_in_place: false });
+    }
+    // 三种结局都没命中：不知道文件与账本各处于什么状态，不猜。
+    return auditRecord(id, entry.skill, {
+      disposition: 'manual_review', ledger_status: 'unknown', bytes_left_in_place: null, reason_codes: ['disposition_unknown'],
+    });
+  });
+}
+
+function reconcileAuditRecords(entries, reconciled) {
+  const manualById = new Map((reconciled.manual ?? []).map((item) => [item.id, item]));
+  return rollbackAuditRecords(entries, reconciled, () => 'applied').map((record) => {
+    const item = manualById.get(record.id);
+    if (!item) return record;
+    const codes = ['same_file_group_preserved'];
+    if (auditLedgerStatus(item.status) === 'unknown') codes.unshift('ledger_status_unknown');
+    return {
+      ...record,
+      disposition: 'manual_review',
+      ledger_status: auditLedgerStatus(item.status),
+      bytes_left_in_place: true,
+      reason_codes: codes,
+    };
+  });
+}
+
+// 同文件组共用一份备份、还原是文件级的：组内处置必须能看出「整组留在原处」。
+function auditGroups(proposals) {
+  const bySkill = new Map();
+  for (const record of proposals) {
+    if (!record.skill) continue;
+    if (!bySkill.has(record.skill)) bySkill.set(record.skill, []);
+    bySkill.get(record.skill).push(record);
+  }
+  return [...bySkill.entries()].map(([skill, list]) => {
+    const kinds = new Set(list.map((record) => record.disposition));
+    let state = 'unknown';
+    if (kinds.size === 1 && kinds.has('verified')) state = 'kept';
+    else if (kinds.size === 1 && kinds.has('reverted')) state = 'rolled_back';
+    else if (kinds.size === 1 && kinds.has('not_applied')) state = 'not_applied';
+    else if (kinds.has('manual_review')) state = 'preserved_partial';
+    else if (kinds.has('restored_ledger_unsynced')) state = 'ledger_unsynced';
+    return {
+      skill,
+      proposal_ids: list.map((record) => record.id).filter((id) => id != null),
+      state,
+      bytes_left_in_place: list.some((record) => record.bytes_left_in_place === true),
+    };
+  });
+}
+
+function auditCounts(proposals, { hostRejected = 0, serverRejected = 0 } = {}) {
+  const counts = {
+    proposals: proposals.length, verified: 0, reverted: 0, restored_ledger_unsynced: 0,
+    manual_review: 0, not_applied: 0, host_rejected: hostRejected, server_rejected: serverRejected,
+  };
+  for (const record of proposals) {
+    if (Object.hasOwn(counts, record.disposition)) counts[record.disposition] += 1;
+  }
+  return counts;
+}
+
+function rollbackReasonCodes(rolled) {
+  const codes = [];
+  if ((rolled.restoreFailed ?? []).length) codes.push('restore_failed');
+  if ((rolled.unsynced ?? []).length) codes.push('ledger_update_failed');
+  return codes;
+}
+
+// keep 的保留理由：判定通过时 verdict.reasons 为空，报告里只剩「原因码: —」和空数组，
+// 读者分不清是「判据全过」还是「审计漏记」。这里把本轮已核对的门禁写成受控事实，
+// 计数取自 summary（本地计算，不含模型补丁、finding 或服务端正文）。
+function keepReasons(summary) {
+  const newlyPassed = (summary?.verification?.newlyPassed ?? []).length;
+  const holdoutBefore = (summary?.base?.holdoutPassedIds ?? []).length;
+  const holdoutAfter = (summary?.verification?.holdoutPassedIds ?? []).length;
+  return [
+    `失败子集至少一题转绿（${newlyPassed} 题）`,
+    `已通过的留出题无回归（基线 ${holdoutBefore} 题，验证 ${holdoutAfter} 题）`,
+    '验证批次无 error/blocked 尝试',
+  ];
 }
 
 export async function runAutoRetro(opts, {
   token, batchId, detail, metrics, holdoutTaskIds,
   pollIntervalMs = POLL_INTERVAL_MS, log = console.log, error = console.error, now = () => new Date(),
 } = {}) {
+  // 报告审计段随每个出口一起定格：读者要能从落盘报告独立读出候选/验证批次、
+  // 每条提案的处置与失败原因，而不必回看控制台。
+  const audit = {
+    candidate_batch_id: Number.isInteger(batchId) && batchId > 0 ? batchId : null,
+    verification_batch_id: null,
+    decision: 'aborted',
+    exit_code: null,
+    reason_codes: [],
+    reasons: [],
+    failure: null,
+    counts: auditCounts([]),
+    proposals: [],
+    groups: [],
+    truncated: false,
+  };
+  const finish = (result, patch = {}) => {
+    const records = patch.proposals ?? [];
+    audit.verification_batch_id = Number.isInteger(result.verificationBatchId) && result.verificationBatchId > 0
+      ? result.verificationBatchId : null;
+    audit.decision = patch.decision ?? 'aborted';
+    audit.exit_code = Number.isInteger(result.exitCode) ? result.exitCode : null;
+    audit.reason_codes = [...new Set(patch.reasonCodes ?? [])];
+    audit.reasons = (patch.reasons ?? []).slice(0, AUDIT_MAX_REASONS);
+    audit.failure = patch.failure ?? null;
+    audit.truncated = records.length > AUDIT_MAX_PROPOSALS;
+    audit.proposals = records.slice(0, AUDIT_MAX_PROPOSALS);
+    audit.groups = auditGroups(audit.proposals);
+    audit.counts = auditCounts(records, {
+      hostRejected: patch.hostRejected ?? 0, serverRejected: patch.serverRejected ?? 0,
+    });
+    return { ...result, audit };
+  };
+
   let retro;
   try {
     retro = await requestJson(`${opts.baseUrl}/api/ctf/evaluations/${batchId}/retro`, {
@@ -437,7 +719,10 @@ export async function runAutoRetro(opts, {
     });
   } catch (err) {
     error(`retro 请求失败：${err.message}；未改动技能文件，退出 1`);
-    return { exitCode: 1, proposals: [], applied: [], verificationBatchId: null };
+    return finish(
+      { exitCode: 1, proposals: [], applied: [], verificationBatchId: null },
+      { decision: 'aborted', reasonCodes: ['retro_request_failed'], failure: classifyFailure(err) },
+    );
   }
   const proposals = Array.isArray(retro?.proposals) ? retro.proposals : [];
   const serverRejected = Array.isArray(retro?.rejected) ? retro.rejected : [];
@@ -447,14 +732,31 @@ export async function runAutoRetro(opts, {
 
   if (opts.dryRun) {
     log('dry-run：不写技能文件、不改提案状态');
-    return { exitCode: 0, proposals, applied: [], rejected: serverRejected, verificationBatchId: null };
+    return finish(
+      { exitCode: 0, proposals, applied: [], rejected: serverRejected, verificationBatchId: null },
+      {
+        decision: 'dry_run',
+        reasonCodes: ['dry_run'],
+        proposals: proposals.map((p) => auditRecord(p?.id, p?.skill, { reason_codes: ['dry_run'] })),
+        serverRejected: serverRejected.length,
+      },
+    );
   }
 
   const review = reviewProposals(proposals, opts.skillRoot);
   for (const r of review.rejected) error(`[宿主复核拒收] #${r.id ?? '—'} ${r.skill || '—'}：${r.reason}`);
   if (review.accepted.length === 0) {
     error(`${proposals.length} 条提案全部未通过宿主复核，未改动技能文件，退出 2`);
-    return { exitCode: 2, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null };
+    return finish(
+      { exitCode: 2, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null },
+      {
+        decision: 'aborted',
+        reasonCodes: ['host_review_rejected'],
+        proposals: rejectedAuditRecords(review.rejected),
+        hostRejected: review.rejected.length,
+        serverRejected: serverRejected.length,
+      },
+    );
   }
 
   const stamp = stampUtc(now());
@@ -465,18 +767,29 @@ export async function runAutoRetro(opts, {
       // 同一技能的多条补丁共用本轮第一份备份：回滚目标始终是「本轮开始前」的字节。
       if (!backups.has(p.skill)) backups.set(p.skill, backupSkill(opts.skillRoot, p.skill, stamp, opts.backupsRoot));
       // 先登记再落盘：追加或改状态失败都要能按备份还原这一条。
-      const entry = { proposal: p, skill: p.skill, backup: backups.get(p.skill) };
+      const entry = { proposal: p, skill: p.skill, backup: backups.get(p.skill), ledgerApplied: false };
       applied.push(entry);
       applyAppend(opts.skillRoot, p.skill, p.patch);
       await setProposalState(opts.baseUrl, token, p.id, { status: 'applied' });
+      entry.ledgerApplied = true;
       log(`已应用提案 #${p.id} → ${p.skill}`);
     } catch (err) {
       error(`应用提案 #${p?.id ?? '—'} 失败：${err.message}；回滚已应用条目，退出 3`);
       const rolled = await rollbackApplied(opts, token, applied, { reason: APPLY_FAILED_REASON, log, error });
-      return {
+      return finish({
         exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null,
         reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
-      };
+      }, {
+        decision: 'revert',
+        reasonCodes: ['host_apply_failed', ...rollbackReasonCodes(rolled)],
+        failure: classifyFailure(err),
+        proposals: [
+          ...rollbackAuditRecords(applied, rolled, (entry) => (entry.ledgerApplied ? 'applied' : 'unknown')),
+          ...rejectedAuditRecords(review.rejected),
+        ],
+        hostRejected: review.rejected.length,
+        serverRejected: serverRejected.length,
+      });
     }
   }
 
@@ -485,10 +798,19 @@ export async function runAutoRetro(opts, {
   if (taskIds.length === 0) {
     error('验证集为空（候选批次没有失败题，语料也没有 holdout）；回滚已应用条目，退出 3');
     const rolled = await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, log, error });
-    return {
+    return finish({
       exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId: null,
       reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
-    };
+    }, {
+      decision: 'revert',
+      reasonCodes: ['verification_setup_failed', 'verification_set_empty', ...rollbackReasonCodes(rolled)],
+      proposals: [
+        ...rollbackAuditRecords(applied, rolled, () => 'applied'),
+        ...rejectedAuditRecords(review.rejected),
+      ],
+      hostRejected: review.rejected.length,
+      serverRejected: serverRejected.length,
+    });
   }
 
   let verificationBatchId = null;
@@ -505,22 +827,63 @@ export async function runAutoRetro(opts, {
   } catch (err) {
     error(`验证批次创建或启动失败：${err.message}；回滚已应用条目，退出 3`);
     const rolled = await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, log, error });
-    return {
+    return finish({
       exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId,
       reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
-    };
+    }, {
+      decision: 'revert',
+      reasonCodes: ['verification_setup_failed', ...rollbackReasonCodes(rolled)],
+      failure: classifyFailure(err),
+      proposals: [
+        ...rollbackAuditRecords(applied, rolled, () => 'applied'),
+        ...rejectedAuditRecords(review.rejected),
+      ],
+      hostRejected: review.rejected.length,
+      serverRejected: serverRejected.length,
+    });
   }
 
-  const verificationDetail = await waitTerminal(opts.baseUrl, token, verificationBatchId, {
-    timeoutMinutes: opts.timeoutMinutes, pollIntervalMs, log,
-  });
+  // 轮询请求也会失败（503 等）：这里必须接住，否则异常抛出编排之外，文件里留着补丁、
+  // DB 停在 applied，却没有任何回滚。
+  let verificationDetail;
+  try {
+    verificationDetail = await waitTerminal(opts.baseUrl, token, verificationBatchId, {
+      timeoutMinutes: opts.timeoutMinutes, pollIntervalMs, log,
+    });
+  } catch (err) {
+    error(`等待验证批次 ${verificationBatchId} 失败：${err.message}；回滚已应用条目，退出 3`);
+    const rolled = await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
+    return finish({
+      exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId,
+      reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
+    }, {
+      decision: 'revert',
+      reasonCodes: ['verification_wait_failed', ...rollbackReasonCodes(rolled)],
+      failure: classifyFailure(err),
+      proposals: [
+        ...rollbackAuditRecords(applied, rolled, () => 'applied'),
+        ...rejectedAuditRecords(review.rejected),
+      ],
+      hostRejected: review.rejected.length,
+      serverRejected: serverRejected.length,
+    });
+  }
   if (!verificationDetail) {
     error(`等待验证批次 ${verificationBatchId} 超时；回滚已应用条目，退出 3`);
     const rolled = await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
-    return {
+    return finish({
       exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId,
       reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
-    };
+    }, {
+      decision: 'revert',
+      reasonCodes: ['verification_timeout', ...rollbackReasonCodes(rolled)],
+      proposals: [
+        ...rollbackAuditRecords(applied, rolled, () => 'applied'),
+        ...rejectedAuditRecords(review.rejected),
+      ],
+      hostRejected: review.rejected.length,
+      serverRejected: serverRejected.length,
+    });
   }
 
   let verificationMetrics = null;
@@ -529,10 +892,20 @@ export async function runAutoRetro(opts, {
   } catch (err) {
     error(`验证批次 ${verificationBatchId} 指标获取失败：${err.message}；回滚已应用条目，退出 3`);
     const rolled = await rollbackApplied(opts, token, applied, { reason: VERIFY_SETUP_FAILED_REASON, verificationBatchId, log, error });
-    return {
+    return finish({
       exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected], verificationBatchId,
       reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
-    };
+    }, {
+      decision: 'revert',
+      reasonCodes: ['verification_metrics_failed', ...rollbackReasonCodes(rolled)],
+      failure: classifyFailure(err),
+      proposals: [
+        ...rollbackAuditRecords(applied, rolled, () => 'applied'),
+        ...rejectedAuditRecords(review.rejected),
+      ],
+      hostRejected: review.rejected.length,
+      serverRejected: serverRejected.length,
+    });
   }
 
   const summary = summarizeVerification(metrics, {
@@ -542,6 +915,7 @@ export async function runAutoRetro(opts, {
   }, holdoutTaskIds, failedTaskIds);
   const verdict = decideVerification({
     base: summary.base, verification: summary.verification, holdoutTaskIds, failedTaskIds,
+    rowEvidence: summary.rowEvidence,
   });
   log(`验证判定：${verdict.keep ? 'keep' : 'revert'}${verdict.reasons.length ? `（${verdict.reasons.join('；')}）` : ''}`);
 
@@ -555,30 +929,63 @@ export async function runAutoRetro(opts, {
     } catch (err) {
       error(`标记 verified 失败：${err.message}；按服务端实时状态分流处置，退出 3`);
       const reconciled = await reconcileVerifyFailure(opts, token, batchId, applied, verificationBatchId, { log, error });
-      return {
+      return finish({
         exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected],
         verificationBatchId, keep: false, reasons: verdict.reasons,
-        reverted: reconciled.reverted, manual: reconciled.manual,
-      };
+        reverted: reconciled.reverted, restoreFailed: reconciled.restoreFailed, manual: reconciled.manual,
+      }, {
+        decision: (reconciled.manual ?? []).length ? 'manual_review' : 'revert',
+        reasonCodes: ['verified_partial_failure', ...rollbackReasonCodes(reconciled)],
+        failure: classifyFailure(err),
+        reasons: verdict.reasons,
+        proposals: [
+          ...reconcileAuditRecords(applied, reconciled),
+          ...rejectedAuditRecords(review.rejected),
+        ],
+        hostRejected: review.rejected.length,
+        serverRejected: serverRejected.length,
+      });
     }
     for (const entry of applied) log(`提案 #${entry.proposal.id} → verified（验证批次 ${verificationBatchId}）`);
     const skillRootHint = opts.skillRoot.split(path.sep).join('/');
     log(`技能补丁已保留；复核请运行 git diff -- ${skillRootHint}（脚本不执行 git，也不提交）`);
-    return {
+    return finish({
       exitCode: 0, proposals, applied: applied.map((entry) => entry.skill),
       rejected: [...serverRejected, ...review.rejected], verificationBatchId, keep: true, reasons: [],
-    };
+    }, {
+      decision: 'keep',
+      reasonCodes: ['verification_passed'],
+      reasons: keepReasons(summary),
+      proposals: [
+        ...applied.map((entry) => auditRecord(entry.proposal.id, entry.skill, {
+          disposition: 'verified', ledger_status: 'verified', bytes_left_in_place: true,
+        })),
+        ...rejectedAuditRecords(review.rejected),
+      ],
+      hostRejected: review.rejected.length,
+      serverRejected: serverRejected.length,
+    });
   }
 
   const reason = verdict.reasons.join('；') || 'verification_failed';
   const rolled = await rollbackApplied(opts, token, applied, { reason, verificationBatchId, log, error });
   const manual = rolled.restoreFailed.length ? `，${rolled.restoreFailed.length} 条文件还原失败需人工处置` : '';
   error(`验证未通过，已回滚 ${rolled.reverted.length}/${applied.length} 条技能补丁${manual}，退出 3`);
-  return {
+  return finish({
     exitCode: 3, proposals, applied: [], rejected: [...serverRejected, ...review.rejected],
     verificationBatchId, keep: false, reasons: verdict.reasons,
     reverted: rolled.reverted, restoreFailed: rolled.restoreFailed,
-  };
+  }, {
+    decision: rolled.restoreFailed.length ? 'manual_review' : 'revert',
+    reasonCodes: ['verification_rejected', ...rollbackReasonCodes(rolled)],
+    reasons: verdict.reasons,
+    proposals: [
+      ...rollbackAuditRecords(applied, rolled, () => 'applied'),
+      ...rejectedAuditRecords(review.rejected),
+    ],
+    hostRejected: review.rejected.length,
+    serverRejected: serverRejected.length,
+  });
 }
 
 async function requestJson(url, { method = 'GET', body, token, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
@@ -599,7 +1006,11 @@ async function requestJson(url, { method = 'GET', body, token, timeoutMs = REQUE
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : {}; } catch { data = null; }
-  if (!res.ok) throw new Error(`${method} ${endpoint} 返回 ${res.status}: ${data?.error ?? text.slice(0, 200)}`);
+  if (!res.ok) {
+    const failure = new Error(`${method} ${endpoint} 返回 ${res.status}: ${data?.error ?? text.slice(0, 200)}`);
+    failure.status = res.status;
+    throw failure;
+  }
   if (data === null) throw new Error(`${method} ${endpoint} 返回非 JSON 响应`);
   return data;
 }
@@ -636,6 +1047,62 @@ function fmtTokens(input, output, tokenStatus) {
 
 function cell(text) {
   return String(text ?? '').replace(/\|/g, '\\|') || '—';
+}
+
+function bytesLabel(value, disposition) {
+  // 未应用的提案从没写过文件，不能和「回滚后已还原」共用同一个标签。
+  if (disposition === 'not_applied') return '未写入';
+  if (value === true) return '保留';
+  if (value === false) return '已还原';
+  return '—';
+}
+
+// 审计段：只用受控词表与本地生成的说明，逐条给出提案的真实处置。
+function renderAudit(audit) {
+  const lines = ['## 复盘审计', ''];
+  const verification = audit.verification_batch_id == null ? '未创建' : String(audit.verification_batch_id);
+  lines.push(`- 候选批次: ${audit.candidate_batch_id ?? '—'}；验证批次: ${verification}`);
+  lines.push(`- 结论: ${audit.decision}（退出码 ${audit.exit_code ?? '—'}）`);
+  lines.push(`- 原因码: ${audit.reason_codes.join('、') || '—'}`);
+  if ((audit.reasons ?? []).length) lines.push(`- 判定说明: ${audit.reasons.join('；')}`);
+  const failure = audit.failure;
+  lines.push(`- 失败分类: ${failure ? `${failure.code}${failure.http_status ? `（HTTP ${failure.http_status}）` : ''}` : '无'}`);
+  const counts = audit.counts ?? {};
+  lines.push(`- 提案: 共 ${counts.proposals ?? 0} 条，verified ${counts.verified ?? 0}，reverted ${counts.reverted ?? 0}，restored_ledger_unsynced ${counts.restored_ledger_unsynced ?? 0}，manual_review ${counts.manual_review ?? 0}，未应用 ${counts.not_applied ?? 0}；宿主复核拒收 ${counts.host_rejected ?? 0} 条，服务端拒收 ${counts.server_rejected ?? 0} 条`);
+  if (audit.truncated) lines.push(`- 提案清单已截断，只列前 ${audit.proposals.length} 条`);
+  lines.push('');
+  lines.push('| 提案 | 技能 | 处置 | 账本状态 | 补丁字节 | 原因码 |');
+  lines.push('|---|---|---|---|---|---|');
+  for (const record of audit.proposals ?? []) {
+    lines.push(`| ${record.id == null ? '—' : `#${record.id}`} | ${cell(record.skill)} | ${cell(record.disposition)} | ${cell(record.ledger_status)} | ${bytesLabel(record.bytes_left_in_place, record.disposition)} | ${cell(record.reason_codes.join('，'))} |`);
+  }
+  lines.push('', '同文件分组:', '');
+  const groups = audit.groups ?? [];
+  if (!groups.length) lines.push('- 无');
+  for (const group of groups) {
+    const ids = group.proposal_ids.map((id) => `#${id}`).join('、') || '—';
+    lines.push(`- ${group.skill}: ${group.state}（提案 ${ids}${group.bytes_left_in_place ? '；补丁字节保留' : ''}）`);
+  }
+  lines.push('');
+  // 同文件组只留住补丁的处置必须给出可执行动作与保留原因：只列 reason code 读不出下一步。
+  const preserved = (audit.proposals ?? []).filter((record) => record.disposition === 'manual_review'
+    && (record.reason_codes ?? []).includes('same_file_group_preserved'));
+  if (preserved.length) {
+    const skills = [...new Set(preserved.map((record) => record.skill).filter(Boolean))];
+    const targets = skills.length ? skills.map((skill) => `skills/${skill}/SKILL.md`).join('、') : '相关技能的 SKILL.md';
+    lines.push('人工处置（同文件组保留）:', '');
+    lines.push('- 保留原因: 同文件组内已有 verified 成员，组内补丁共用同一份备份与 SKILL.md；整文件还原会连带抹掉已验证补丁，因此这些字节保留原处。');
+    lines.push(`- 第一步: 重新读取候选批次 ${audit.candidate_batch_id ?? '—'} 的提案账本，以服务端实时状态为准；报告里的账本状态只是本轮观测值。`);
+    lines.push(`- 第二步: 把当前 ${targets} 与本轮备份逐行对比，确认哪些字节属于本次运行的补丁。`);
+    lines.push('- 逐条核对: applied 与状态 unknown 的条目单独判定保留或人工撤销；共享文件只能手工编辑，不要整组还原。');
+    lines.push('- 状态机: verified 是终态，账本只允许 applied→verified 或 applied→reverted，verified→reverted 不合法（db/skill_proposals.go）；撤销已验证补丁要改回文件内容并另立提案，不能只改状态。');
+    lines.push('');
+  }
+  // 文件还原与账本同步是两件事：写清楚，避免把「已还原」读成「账本已回滚」。
+  if ((audit.proposals ?? []).some((record) => record.disposition === 'restored_ledger_unsynced')) {
+    lines.push('- 注意: restored_ledger_unsynced 表示文件已按备份还原，但标记 reverted 的请求失败，账本状态未知（请求可能已生效）；请先查询提案状态再补标记', '');
+  }
+  return lines;
 }
 
 export function renderMarkdown(report, corpus) {
@@ -680,6 +1147,7 @@ export function renderMarkdown(report, corpus) {
     lines.push(`| ${cell(label)} | ${cell(item.status)} | ${item.attempts ?? '—'} | ${fmtSeconds(item.wall_ms)} | ${fmtTokens(item.input_tokens, item.output_tokens, tokenStatus)} | ${cell(reasons)} |`);
   }
   lines.push('');
+  if (report.audit) lines.push(...renderAudit(report.audit));
   return lines.join('\n');
 }
 
@@ -714,12 +1182,17 @@ export async function runBench(opts, { password, pollIntervalMs = POLL_INTERVAL_
   const report = buildReport(detail, metrics);
   const outDir = path.resolve(opts.out);
   await fs.mkdir(outDir, { recursive: true });
-  const withCorpus = {
-    ...report,
-    corpus: { path: opts.corpus, task_ids: corpus.taskIds, holdout_task_ids: corpus.holdoutTaskIds },
+  const corpusInfo = { ...corpus, path: opts.corpus };
+  // 复盘会改提案状态与技能文件：这里留出重写入口，否则磁盘上的报告永远停在复盘之前。
+  const persist = async (current) => {
+    const withCorpus = {
+      ...current,
+      corpus: { path: opts.corpus, task_ids: corpus.taskIds, holdout_task_ids: corpus.holdoutTaskIds },
+    };
+    await fs.writeFile(path.join(outDir, 'report.json'), `${JSON.stringify(withCorpus, null, 2)}\n`);
+    await fs.writeFile(path.join(outDir, 'report.md'), renderMarkdown(current, corpusInfo));
   };
-  await fs.writeFile(path.join(outDir, 'report.json'), `${JSON.stringify(withCorpus, null, 2)}\n`);
-  await fs.writeFile(path.join(outDir, 'report.md'), renderMarkdown(report, { ...corpus, path: opts.corpus }));
+  await persist(report);
 
   const status = report.batch?.status ?? null;
   const passed = report.metrics?.totals?.passed ?? report.summary?.passed_items ?? 0;
@@ -738,6 +1211,8 @@ export async function runBench(opts, { password, pollIntervalMs = POLL_INTERVAL_
     token, batchId, detail, metrics,
     holdoutTaskIds: corpus.holdoutTaskIds, pollIntervalMs, log, error,
   });
+  // 复盘已落定处置：把审计段并入报告并重写两份文件，报告与磁盘/账本状态保持一致。
+  await persist({ ...report, audit: retro.audit });
   return { exitCode: retro.exitCode, batchId, status, out: outDir, retro };
 }
 

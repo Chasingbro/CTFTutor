@@ -347,14 +347,10 @@ func probeKind(raw json.RawMessage) string {
 func scopeLine(sc db.TaskScope) map[string]any {
 	out := map[string]any{"kind": sc.Kind, "reason": sc.Reason}
 	switch sc.Kind {
-	case "company":
-		out["value"] = sc.CompanyName
 	case "root_domain", "subdomain":
 		out["value"] = sc.Domain
 	case "ip", "cidr":
 		out["value"] = sc.Net
-	default:
-		out["value"] = sc.Value
 	}
 	return out
 }

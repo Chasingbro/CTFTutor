@@ -67,7 +67,6 @@ export const sidebarItems: NavGroup[] = [
           { id: "tools", title: "工具链", url: "/system/tools" },
           { id: "notify", title: "通知推送", url: "/system/notify" },
           { id: "intercept", title: "拦截规则", url: "/system/intercept" },
-          { id: "asset-intercept", title: "资产拦截", url: "/system/intercept/assets" },
           { id: "approvals", title: "审批记录", url: "/system/intercept/approvals" },
           { id: "logs", title: "运行日志", url: "/system/logs" },
           { id: "settings", title: "系统配置", url: "/system/settings" },

@@ -12,8 +12,12 @@ import (
 	"github.com/Chasingbro/ctftutor/notify"
 )
 
+// settingNotifyEnabled 是复习提醒总开关。默认开：它用于维护期一键止血，
+// 真正的启用条件仍是「有没有配渠道」。
+const settingNotifyEnabled = "notify_enabled"
+
 // reviewReminderMessage 复用 notify 渠道渲染一条「该复习了」消息（计划书 Q5 / D9）。
-// 走现有 Channel.Send，不新建投递机制。
+// 走通用 Channel.Send，不经过任何事件表或投递队列。
 func reviewReminderMessage(items []reviewReminderItem) notify.Message {
 	m := notify.Message{Items: make([]notify.Item, 0, len(items))}
 	for _, it := range items {
@@ -39,6 +43,9 @@ type reviewReminderItem struct {
 // sendReviewReminders 把当前用户到期的复习节点经启用的通知渠道发出去。
 // 返回成功投递的渠道数。没有启用渠道时不报错——提醒是可选增强。
 func (s *Server) sendReviewReminders(ctx context.Context, userID int64) (int, error) {
+	if !s.m.pg.GetBool(settingNotifyEnabled, true) {
+		return 0, nil
+	}
 	due, err := s.m.pg.DueReviews(userID, time.Now(), 20)
 	if err != nil {
 		return 0, err

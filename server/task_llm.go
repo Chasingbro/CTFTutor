@@ -574,7 +574,7 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 
 // collabProviderForProfile 为协作模型中继构造 provider（计划 2026-11-23 U4/KTD5）：
 // 三层重试全置负数关闭——SDK 建连（ConnectAttempts→MaxRetries）、SDK 空响应
-//（EmptyAttempts→EmptyResponseRetries）、本仓提交前重放（StreamAttempts）。
+// （EmptyAttempts→EmptyResponseRetries）、本仓提交前重放（StreamAttempts）。
 // 重试与记账由受管预算层逐 attempt 负责，防止隐藏费用。不改宿主 provider 缓存路径，
 // 普通模式不变；协作模式也不走绑定静默降级与 pool fallback。
 func (s *Server) collabProviderForProfile(id int64) (llm.Provider, agent.Config, bool) {
@@ -761,7 +761,6 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		extra = append(extra, s.runProbeTool(t))
 	}
 	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"), extra...)
-	wk.SetFindingRecorder(s.evidenceStore())
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
 	wk.SetNonStreaming(workerRuntime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
 	wk.SetMaxTokens(workerRuntime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
@@ -776,7 +775,6 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetDryRun(func() bool { return s.taskIsCoachMode(mustParseInt64(rawTaskID)) })
 	wk.SetCTFMode(func() bool { return s.taskIsCTFMode(mustParseInt64(rawTaskID)) })
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
-	pl.SetFindingRecorder(s.evidenceStore())
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
 	pl.SetMaxTokens(plannerRuntime.maxTokens)
@@ -804,7 +802,6 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		pl.SetRestrictHostTools(true) // KTD8/R6：协作 planner 只用领域工具，禁宿主执行/MCP 扩展
 	}
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
-	main.SetFindingRecorder(s.evidenceStore())
 	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)
 	main.SetNonStreaming(mainRuntime.nonStreaming)
 	main.SetMaxTokens(mainRuntime.maxTokens)
@@ -838,7 +835,6 @@ func (s *Server) collaborativePlannerFor(t *Task, ref *collabRunRef, owner strin
 	}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
-	pl.SetFindingRecorder(s.evidenceStore())
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
 	pl.SetMaxTokens(plannerRuntime.maxTokens)

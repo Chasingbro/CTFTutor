@@ -28,9 +28,9 @@ func (s *Server) attachTaskAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTaskAssetRequestBytes)
 	var request struct {
-		AssetIDs      []int64            `json:"asset_ids"`
-		SourceSummary string             `json:"source_summary"`
-		Scope         companyScopeInputs `json:"scope"`
+		AssetIDs      []int64          `json:"asset_ids"`
+		SourceSummary string           `json:"source_summary"`
+		Scope         assetScopeInputs `json:"scope"`
 	}
 	if err := decode(r, &request); err != nil {
 		var tooLarge *http.MaxBytesError

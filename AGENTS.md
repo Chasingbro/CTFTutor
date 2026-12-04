@@ -1,6 +1,6 @@
 # CTFTutor 操作契约
 
-基于 **ARTEX** 二次改造的 CTF 解题与教学闭环系统。目标是把 ARTEX 的自主渗透能力重映射为「AI 解题 + 人类选手受指导解题」双模式。
+CTFTutor 是基于 **ARTEX** 改造的 CTF 学习平台，提供题目管理、分级提示、结果验证和复盘。
 
 本文件是会话入口，只放**规则与导航**；细节用链接。
 
@@ -13,7 +13,6 @@
 | **local** | `127.0.0.1` / `localhost` | 无需声明，`probe.AllowedTarget` 默认放行 |
 | **sandbox** | 本地 docker 网段内的靶机 | 需在 `task_scope` 登记 CIDR，由 `port_open` 探针校验 |
 | **declared** | 显式登记的远程靶机 | 必须在 `task_scope` 中且经人工确认勾选 |
-| **pentest 模式** | 沿用原有边界：仅限本地隔离环境 | `tasks.mode='pentest'` 时不做任何放行 |
 | **其他外部目标** | —— | **仍严格禁止** |
 
 技术实现：`probe.AllowedTarget()`（[probe/probe.go](probe/probe.go)）是纯函数内核，
@@ -33,17 +32,16 @@
 | **架构与实现落点** | [docs/architecture.md](docs/architecture.md) | 包职责、能力→落点对照表、验证命令与测试库隔离规则 |
 | 部署手册 | [docs/deploy.md](docs/deploy.md) | 本机 Docker 构建、compose 与 `start.sh` 两套栈的差异、排障 |
 | 闭环方法论 | [CTF教学闭环落地路线图.html](CTF教学闭环落地路线图.html) | 上游方法论（五层架构 L0–L4 / P0–P5 / hint ladder / CCI） |
-| 上游源码 | [upstream/artex/](upstream/artex/) | ARTEX 快照，只读参考 |
 | 热状态 | `.context/PROJECT_STATE.md` | 当前阶段与阻塞 |
 
 ## 目录结构
 
 仓库根即实现目录：`db/` `server/` `agent/` `probe/` `score/` `coach/` `report/` `web/` `skills/`。
-**关键约定**：只在仓库根开发；`upstream/artex/` 只读、仅作 diff 参照。
+**关键约定**：只在仓库根开发。
 
 ## 开发与验收规则
 
-- **本地优先**：`./dev.sh`（Go/air + Next dev）；数据库/数据集/靶场/runner 用 Docker。不可信样本/攻击不得在宿主机执行。
+- **本地优先**：默认在当前树 `./dev.sh` 直改，不先开 worktree，冲突就地调整；DB/靶场/runner 用 Docker；不可信样本/攻击不上宿主；开发库污染事后删除；收尾保证栈可跑。
 - **按需验证**：本机测试/编译、前端检查/浏览器，必要时导出/嵌入；[命令](docs/architecture.md)。独立测试库，全 SKIP 不算通过。
 - **不逐次构建镜像**：容器配置/启动/构建/嵌入/工具链变更、容器差异、Docker 演示/发布时验收。提交或阶段验收前至少一次，可批量；纯文档除外。
 - **分层举证**：本地/依赖/镜像分别报告，说明未跑原因；镜像须记源码版本/未提交改动及 ID。
@@ -55,22 +53,22 @@
 
 原始及后续模块设计共同表达产品意图，不得放宽契约边界：
 
-1. **表名与 Go 包名不改**，只在语义层重映射（`companies` → 赛事/题集，`assets` → 题目资产）。理由：存量查询、索引、前端路由零改动，回滚成本最低。
+1. **保留题目资产及任务授权**。企业归属已从代码中退役，不将历史企业范围转换成任务授权；升级迁移须先在独立库验证。
 2. **LLM 提议，确定性探针裁决**。flag 与 checkpoint 判定必须走 `probe/`，不得由 LLM 自证。现有 `prove_goal` 降级为辅助信号。
-3. **`tasks.mode` 默认 `'pentest'`，不是 `'solve'`**。写错会把所有存量任务误判为 CTF 题。
+3. **任务模式仅支持 `solve` 和 `coach`**，默认 `solve`；退役模式的历史记录不得自动恢复执行，其旧范围不得进入任务授权。
 4. **多用户改造的唯一风险是横向越权**。新增 `tasks.owner_id` 后必须逐接口补过滤，漏一个即数据泄漏。
 
 ## 工程规则（继承自 ARTEX）
 
 - **Go 版本**：`go.mod` 声明 `go 1.26.3`，构建镜像用 `golang:1.26`。
 - **前端**：Next.js 16 + React 19，静态导出（`output: "export"`）；`_next/` 目录靠 `go:embed all:` 前缀才能内嵌。
-- **数据库迁移**：无需手动执行。每次启动幂等重跑 `schema.sql`，即「重启即迁移」。新增表/列一律用 `IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`；改 CHECK 约束照抄 [upstream/artex/db/schema.sql:204](upstream/artex/db/schema.sql) 的 `DO $$` 条件重建模式，不要写成裸 ALTER。
+- **数据库迁移**：无需手动执行。每次启动幂等重跑 `schema.sql`，即「重启即迁移」。新增表/列一律用 `IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`；改 CHECK 约束照抄 [db/schema.sql:204](db/schema.sql) 的 `DO $$` 条件重建模式，不要写成裸 ALTER。
 - **启动入口**：必须用 `start.sh` / `start.bat`，不要直接跑 `ctftutor` —— 它负责 SIGTERM 转发（否则 `docker stop` 10 秒后 SIGKILL 硬杀）与崩溃退避重启。
 - **凭据**：`.env`、`jwt.key`、`config.json` 不得提交或写入文档正文。
 
 ## 与上游的关系
 
-上游 **ARTEX**（AGPL-3.0）已停止维护，快照冻结于 `upstream/artex/`（2026-11-09 快照）。
+上游 **ARTEX**（AGPL-3.0）已停止维护，源码快照已移除；历史追溯以 git 历史为准。
 **已完全脱钩**：无镜像、无发布、无构建期网络依赖，norma 已固化为 `third_party/` 本地副本。
 **许可义务**：沿用 AGPL-3.0；若对外提供服务，必须公开完整源码（计划书 §9.3）。
 
@@ -96,7 +94,7 @@
 
 - 未配置 LLM 时后端 `engine idle`：能登录、看界面，但任务不会真正执行。
 - 单二进制内的 Playwright 浏览器、nmap 等工具链随镜像固定，更新 = 重建镜像；额外工具用 `customtool` 的 `shell` kind 补，或改 Dockerfile 升级镜像。
-- 上游快照不含 `node_modules`，前端需先 `npm ci`。
+- 仓库不含 `node_modules`，前端需先 `npm ci`。
 
 ## 实现落点导航
 

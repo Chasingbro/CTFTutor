@@ -33,10 +33,50 @@ func seedEvaluationIsolatedConn(t *testing.T, s *Server) int64 {
 		t.Fatalf("建隔离连接失败: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID)
-		_, _ = s.m.pg.Exec(`DELETE FROM agent_connectors WHERE id=$1`, connectorID)
+		if _, err := s.m.pg.Exec(`DELETE FROM execution_environments WHERE session_id IN
+			(SELECT id FROM agent_sessions WHERE connection_id=$1)`, connID); err != nil {
+			t.Errorf("清理隔离环境失败: %v", err)
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM executor_run_starts WHERE connection_id=$1`, connID); err != nil {
+			t.Errorf("清理隔离启动授权失败: %v", err)
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM agent_connections WHERE id=$1`, connID); err != nil {
+			t.Errorf("清理隔离连接失败: %v", err)
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM agent_connectors WHERE id=$1`, connectorID); err != nil {
+			t.Errorf("清理隔离设备失败: %v", err)
+		}
 	})
 	return connID
+}
+
+func TestEvaluationIsolatedConnCleanupRemovesEnvironment(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	var connID int64
+	t.Run("fixture", func(t *testing.T) {
+		connID = seedEvaluationIsolatedConn(t, s)
+		var sessionID int64
+		if err := s.m.pg.QueryRow(`INSERT INTO agent_sessions(connection_id,kind,execution_owner,lease_epoch,lease_expires_at)
+			VALUES ($1,'cli','manager:test',1,now()+interval '5 minutes') RETURNING id`, connID).Scan(&sessionID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.m.pg.Exec(`INSERT INTO execution_environments
+			(session_id,epoch,user_id,manager_owner,backend,vcpus,memory_bytes,disk_bytes,artifact_bytes,policy_digest)
+			VALUES ($1,1,1,'manager:test','container',1,1,1,1,'sha256:test')`, sessionID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var envs, conns int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM execution_environments WHERE session_id IN
+		(SELECT id FROM agent_sessions WHERE connection_id=$1)`, connID).Scan(&envs); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM agent_connections WHERE id=$1`, connID).Scan(&conns); err != nil {
+		t.Fatal(err)
+	}
+	if envs != 0 || conns != 0 {
+		t.Fatalf("fixture cleanup leaked environments=%d connections=%d", envs, conns)
+	}
 }
 
 // 建批冻结协作参数（P1-4）：strategy 缺省回退 direct_cli；planner_worker 必须显式

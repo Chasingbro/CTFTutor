@@ -127,9 +127,9 @@ SET source=EXCLUDED.source,
 	return nil
 }
 
-// RegisterTaskAssetScopes accepts the same structured scope rules as enterprise
-// assets. The entire request is atomic: invalid input or any storage failure
-// leaves both global assets and task scope unchanged.
+// RegisterTaskAssetScopes accepts structured scope rules. The entire request is
+// atomic: invalid input or any storage failure leaves both global assets and task
+// scope unchanged.
 func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) (TaskAssetScopeMutation, error) {
 	mutation := TaskAssetScopeMutation{Requested: len(inputs)}
 	if taskID <= 0 {
@@ -138,7 +138,7 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 	if len(inputs) == 0 {
 		return mutation, fmt.Errorf("%w: scope is required", ErrTaskAssetInvalid)
 	}
-	if err := ValidateCompanyScopeInputBounds(inputs); err != nil {
+	if err := validateScopeInputBounds(inputs); err != nil {
 		return mutation, fmt.Errorf("%w: %v", ErrTaskAssetInvalid, err)
 	}
 	parsed := make([]ParsedScope, 0, len(inputs))
@@ -158,9 +158,6 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 		return mutation, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if err := lockCompanyScopeMutation(tx); err != nil {
-		return mutation, err
-	}
 	var taskExists bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, taskID).Scan(&taskExists); err != nil {
 		return mutation, err
@@ -169,7 +166,7 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 		return mutation, ErrTaskAssetTaskNotFound
 	}
 
-	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
+	scoped := &AssetStore{db: s.db, tx: tx}
 	for _, rule := range parsed {
 		taskScope := TaskScope{
 			TaskID: taskID,
@@ -222,9 +219,6 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 		case "cidr":
 			taskScope.Kind = "cidr"
 			taskScope.Net = rule.Net
-		case "icp", "keyword":
-			taskScope.Kind = rule.Kind
-			taskScope.Value = rule.Value
 		default:
 			return mutation, fmt.Errorf("%w: unsupported scope kind %q", ErrTaskAssetInvalid, rule.Kind)
 		}

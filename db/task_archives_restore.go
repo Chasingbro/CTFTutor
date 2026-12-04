@@ -105,7 +105,7 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	}
 	if len(snapshot.ExclusiveAssetIDs) > 0 {
 		if _, err := tx.Exec(`DELETE FROM assets asset
-WHERE asset.id=ANY($2::bigint[]) AND asset.company_id IS NULL
+WHERE asset.id=ANY($2::bigint[])
 AND NOT EXISTS (SELECT 1 FROM tasks task WHERE task.id<>$1 AND task.deleted_at IS NULL AND task.id=ANY(asset.task_ids))
 AND NOT EXISTS (
  SELECT 1 FROM exploration_anchors anchor JOIN exploration_nodes node ON node.id=anchor.node_id
@@ -121,7 +121,7 @@ AND NOT EXISTS (
 	if _, err := tx.Exec(`UPDATE tasks SET
  name='',category_id=NULL,description='',goal='',paused=true,queued=false,queued_at=NULL,queue_mode='',
  llm_profile_id=NULL,active_llm_profile_id=NULL,llm_chain_revision=llm_chain_revision+1,
- company_id=NULL,parent_ref=NULL,timeout_seconds=0,coverage_enabled=true,pinned_at=NULL,
+ parent_ref=NULL,timeout_seconds=0,coverage_enabled=true,pinned_at=NULL,
  first_run_at=NULL,deadline_at=NULL,archived_at=now(),deleted_at=now()
 WHERE id=$1`, taskID); err != nil {
 		return err
@@ -138,8 +138,8 @@ WHERE id=$1`, archiveID, ArchiveReady, archivePath, sha256, originalSize, compre
 }
 
 // RestoreTaskArchive restores PostgreSQL rows from a verified manifest. It is
-// idempotent for accounting/traffic retry scenarios and returns non-fatal
-// warnings for global objects that intentionally are not recreated.
+// idempotent for accounting retry scenarios and returns non-fatal warnings for
+// global objects that intentionally are not recreated.
 func (d *DB) RestoreTaskArchive(archiveID int64, snapshot *TaskArchiveSnapshot, remainingTimeoutSeconds int64) ([]string, error) {
 	return d.restoreTaskArchive(archiveID, snapshot, remainingTimeoutSeconds, nil)
 }
@@ -213,17 +213,18 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 		taskRow["category_id"] = nil
 		warnings = append(warnings, fmt.Sprintf("任务分类 %d 已删除，已恢复为未分类", categoryID))
 	}
-	companyID, _ := jsonInt64(taskRow["company_id"])
-	if companyID > 0 && !rowExists(tx, "companies", companyID) {
-		taskRow["company_id"] = nil
-		warnings = append(warnings, fmt.Sprintf("任务企业 %d 已删除，企业关联已跳过", companyID))
-	}
 	for _, key := range []string{"llm_profile_id", "active_llm_profile_id"} {
 		profileID, _ := jsonInt64(taskRow[key])
 		if profileID > 0 && !rowExists(tx, "llm_profiles", profileID) {
 			taskRow[key] = nil
 			warnings = append(warnings, fmt.Sprintf("LLM 配置 %d 已删除，已从任务配置中移除", profileID))
 		}
+	}
+	// 渗透模式已退役：旧存档快照仍可能带 mode='pentest'，恢复成历史记录即可，
+	// 绝不能回到可自动执行的活跃状态（restoreTaskStub 会按 paused=true 落库）。
+	pentestRestored := normalizeArchivedTaskRow(taskRow)
+	if pentestRestored {
+		warnings = append(warnings, "归档的渗透测试任务按历史记录恢复为 solve 模式，不会自动执行")
 	}
 	if err := restoreExplorationStub(tx, snapshot.Tables["explorations"], expID); err != nil {
 		return nil, err
@@ -257,6 +258,12 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
+	// 旧渗透任务的 task_scope 未参与过代理 allow 聚合的授权，恢复会把它
+	// 提升成允许名单，因此连同归档快照一并跳过。
+	if pentestRestored && len(remappedTables["task_scope"]) > 0 {
+		remappedTables["task_scope"] = nil
+		warnings = append(warnings, "旧渗透任务归档的 task_scope 授权已跳过，不参与 allow 聚合")
+	}
 	if warning, err := restoreTaskScopes(tx, remappedTables["task_scope"]); err != nil {
 		return nil, err
 	} else {
@@ -271,9 +278,6 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
-	}
-	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
-		return nil, fmt.Errorf("restore finding traffic: %w", err)
 	}
 	if streamedLLMRecords != "" {
 		count, err := insertArchiveJSONSequenceRows(tx, "llm_records", llmRecords)
@@ -310,6 +314,25 @@ WHERE current.id=$1 AND archived.id=$1`, expID, string(firstArchiveRow(raw)))
 	return err
 }
 
+// normalizeArchivedTaskRow 把退役的 pentest 快照行改写为 solve 历史记录，
+// 强制 paused=true 移除自动启动资格，并把非终态状态落为现有终态 failed
+// （与存量迁移同一不变量，防止启动自恢复拉起）；原有终态保留。
+// 返回是否命中退役行。
+func normalizeArchivedTaskRow(row map[string]any) bool {
+	if mode, _ := row["mode"].(string); mode == "pentest" {
+		row["mode"] = "solve"
+		row["paused"] = true
+		row["execution_retired_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+		switch row["status"] {
+		case "done", "failed", "timeout":
+		default:
+			row["status"] = "failed"
+		}
+		return true
+	}
+	return false
+}
+
 func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) error {
 	raw, err := json.Marshal(row)
 	if err != nil {
@@ -318,8 +341,10 @@ func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) er
 	_, err = tx.Exec(`UPDATE tasks current SET
  name=archived.name,category_id=archived.category_id,description=archived.description,goal=archived.goal,
  status=archived.status,paused=archived.paused,queued=false,queued_at=NULL,queue_mode='',
+ mode=COALESCE(archived.mode,current.mode),
+ execution_retired_at=COALESCE(archived.execution_retired_at,current.execution_retired_at),
  llm_profile_id=archived.llm_profile_id,active_llm_profile_id=archived.active_llm_profile_id,
- llm_chain_revision=archived.llm_chain_revision,company_id=archived.company_id,parent_ref=archived.parent_ref,
+ llm_chain_revision=archived.llm_chain_revision,parent_ref=archived.parent_ref,
  timeout_seconds=archived.timeout_seconds,plan_heartbeat_seconds=archived.plan_heartbeat_seconds,
  coverage_enabled=archived.coverage_enabled,pinned_at=archived.pinned_at,first_run_at=archived.first_run_at,
  deadline_at=CASE WHEN archived.paused AND $3>0 THEN now()+make_interval(secs=>$3::double precision)
@@ -353,7 +378,7 @@ func decodeArchiveRows(raw json.RawMessage) ([]map[string]any, error) {
 }
 
 func rowExists(tx *sql.Tx, table string, id int64) bool {
-	if table != "task_categories" && table != "llm_profiles" && table != "companies" && table != "tasks" && table != "assets" {
+	if table != "task_categories" && table != "llm_profiles" && table != "tasks" && table != "assets" {
 		return false
 	}
 	var exists bool
@@ -442,11 +467,8 @@ func restoreArchiveAssets(tx *sql.Tx, taskID int64, raw json.RawMessage) (map[in
 		if !ok || oldID <= 0 {
 			return nil, nil, errors.New("archived asset has invalid id")
 		}
-		if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 && !rowExists(tx, "companies", companyID) {
-			row["company_id"] = nil
-			row["company_source"] = "explicit"
-			warnings = append(warnings, fmt.Sprintf("资产 %d 的企业 %d 已删除，已恢复为未归属", oldID, companyID))
-		}
+		// Archived rows may carry company_id/company_source from before retirement;
+		// json_populate_record ignores keys absent from the current composite type.
 		if existing, found, err := findArchiveAssetNaturalID(tx, row); err != nil {
 			return nil, nil, err
 		} else if found {
@@ -622,10 +644,12 @@ func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	warnings := []string{}
 	kept := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 && !rowExists(tx, "companies", companyID) {
-			warnings = append(warnings, fmt.Sprintf("企业 %d 已删除，关联范围已跳过", companyID))
+		if kind, _ := row["kind"].(string); kind == "company" {
+			warnings = append(warnings, "旧归档中的企业范围已跳过（企业归属已退役）")
 			continue
 		}
+		// company_id predates company retirement; the current table has no such column.
+		delete(row, "company_id")
 		kept = append(kept, row)
 	}
 	if len(kept) == 0 {

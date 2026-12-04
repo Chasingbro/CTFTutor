@@ -114,42 +114,18 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
   ],
 };
 
-export const SEVERITY_OPTIONS = [
-  { value: "", label: "不限" },
-  { value: "low", label: "低危及以上" },
-  { value: "medium", label: "中危及以上" },
-  { value: "high", label: "高危及以上" },
-  { value: "critical", label: "仅严重" },
-];
-
 export type ChannelForm = {
   name: string;
   kind: string;
-  mode: "realtime" | "digest";
   enabled: boolean;
-  ratePerMin: string;
   config: Record<string, unknown>;
-  minSeverity: string;
-  includeText: string;
-  excludeText: string;
-  taskIDsText: string;
-  assetIDsText: string;
-  onStatusChange: boolean;
 };
 
 export const emptyForm = (kind: string): ChannelForm => ({
   name: "",
   kind,
-  mode: "realtime",
   enabled: true,
-  ratePerMin: "",
   config: {},
-  minSeverity: "",
-  includeText: "",
-  excludeText: "",
-  taskIDsText: "",
-  assetIDsText: "",
-  onStatusChange: false,
 });
 
 // parseKV 解析「每行 KEY=VALUE」的文本域。
@@ -162,20 +138,4 @@ export function parseKV(text: string): Record<string, string> {
     if (i > 0) out[t.slice(0, i).trim()] = t.slice(i + 1).trim();
   }
   return out;
-}
-// parseIDs 解析逗号/空白分隔的 id 列表。
-export function parseIDs(text: string): number[] {
-  return text
-    .split(/[\s,，]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((s) => Number(s))
-    .filter((n) => Number.isFinite(n) && n > 0);
-}
-// parseKeywords 解析行/逗号分隔的关键词列表（漏洞类型名可能含空格，所以按行或逗号切）。
-export function parseKeywords(text: string): string[] {
-  return text
-    .split(/[\n,，]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
 }

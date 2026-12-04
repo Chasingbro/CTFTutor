@@ -36,8 +36,7 @@ type Guard struct {
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
 }
 
-// New creates a Guard without user-configured intercept rules (used for pentest
-// tasks where the Interceptor is not yet available).
+// New creates a Guard without user-configured intercept rules.
 func New() *Guard { return newGuard(nil) }
 
 // NewWithInterceptor creates a Guard with user-configured intercept rules.
@@ -127,7 +126,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 // decision so the agent does not mistake it for a target-side defense.
 //
 // The bare reasons ("禁止执行此工具" / "用户拒绝") read exactly like a WAF/403 on
-// the target, so a pentest agent's instinct is to bypass them — rewrite the
+// the target, so an agent's instinct is to bypass them — rewrite the
 // command, swap the payload, re-encode, retry. That is both futile (the platform
 // blocks the class of action, not one string) and wrong (it's a policy decision,
 // not an obstacle to defeat). This prefix states plainly that the block comes

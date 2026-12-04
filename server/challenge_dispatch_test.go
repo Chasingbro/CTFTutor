@@ -81,20 +81,6 @@ func TestStartTraineeNotFound(t *testing.T) {
 	}
 }
 
-func TestStartRejectsNonChallengeTask(t *testing.T) {
-	s, do := newCTFTestServer(t)
-	task, err := s.m.CreateTask("pentest", "goal", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.m.pg.DeleteTask(mustParseInt64(task.ID)) })
-	_ = s.m.pg.SetTaskChallengeMeta(mustParseInt64(task.ID), nil, strPtr("pentest"), int64Ptr(1))
-	code, out := do("POST", "/api/tasks/"+task.ID+"/start", map[string]any{"start_engine": false})
-	if code != 409 {
-		t.Fatalf("pentest start should be 409, got %d %v", code, out)
-	}
-}
-
 func strPtr(s string) *string { return &s }
 func int64Ptr(n int64) *int64 { return &n }
 

@@ -9,11 +9,8 @@ import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
-import { FindingRetestPanel } from "@/components/finding-retest-panel";
-import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
 import { StatusBadge } from "@/components/status-badge";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,23 +19,12 @@ import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
-import { statusMeta } from "@/lib/status";
-import type { Finding, FindingStatus, Severity } from "@/lib/types";
+import { isWritableFindingStatus, statusMeta, WRITABLE_FINDING_STATUSES, type WritableFindingStatus } from "@/lib/status";
+import type { Finding, Severity } from "@/lib/types";
 
 import { FindingLineageView } from "./lineage";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
-const FINDING_STATUSES: FindingStatus[] = [
-  "pending",
-  "in_progress",
-  "confirmed",
-  "resolved",
-  "fixed",
-  "false_positive",
-  "ignored",
-  "duplicate",
-  "risk_accepted",
-];
 
 function fmtTime(ts: string) {
   return new Date(ts).toLocaleString("zh-CN");
@@ -95,7 +81,7 @@ function FindingDetailInner() {
   );
 
   const changeStatus = React.useCallback(
-    async (next: FindingStatus) => {
+    async (next: WritableFindingStatus) => {
       if (!finding || finding.inherited || next === finding.status) return;
       const prev = finding.status;
       setFinding({ ...finding, status: next });
@@ -117,8 +103,8 @@ function FindingDetailInner() {
         <p className="text-muted-foreground">{loaded ? `未找到发现 ${id}` : "加载中…"}</p>
         {loaded && (
           <Button asChild variant="outline">
-            <Link href="/function/findings">
-              <ArrowLeftIcon /> 返回发现列表
+            <Link href="/function/tasks">
+              <ArrowLeftIcon /> 返回任务列表
             </Link>
           </Button>
         )}
@@ -135,7 +121,7 @@ function FindingDetailInner() {
         <div className="flex flex-wrap items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">
-            <Link href="/function/findings">
+            <Link href={(contextTaskId || finding.task_id) ? `/function/tasks/detail?id=${encodeURIComponent(contextTaskId || finding.task_id || "")}` : "/function/tasks"} aria-label="返回任务">
               <ArrowLeftIcon />
             </Link>
           </Button>
@@ -172,7 +158,6 @@ function FindingDetailInner() {
                   <p className="text-sm leading-relaxed whitespace-pre-wrap">{finding.summary || "（无摘要）"}</p>
                 </CardContent>
               </Card>
-              <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">证据 / PoC</CardTitle>
@@ -187,13 +172,6 @@ function FindingDetailInner() {
                   )}
                 </CardContent>
               </Card>
-              <FindingTrafficPanel
-                key={id}
-                findingId={id}
-                contextTask={contextTaskId || undefined}
-                readOnly={finding.inherited}
-                onChanged={load}
-              />
               {/* 证据下方：详细报告(Markdown 渲染) */}
               <Card>
                 <CardHeader className="flex-row items-center justify-between">
@@ -201,11 +179,6 @@ function FindingDetailInner() {
                   {finding.report && <CopyButton text={finding.report} successMessage="已复制详细报告" />}
                 </CardHeader>
                 <CardContent>
-                  {finding.report_stale ? (
-                    <Alert>
-                      <AlertDescription>流量证据已变更，详细报告待更新。</AlertDescription>
-                    </Alert>
-                  ) : null}
                   {finding.report ? (
                     <Markdown text={finding.report} />
                   ) : (
@@ -255,13 +228,13 @@ function FindingDetailInner() {
                   {finding.inherited ? (
                     <StatusBadge domain="finding" value={finding.status} dot />
                   ) : (
-                    <Select value={finding.status} onValueChange={(v) => changeStatus(v as FindingStatus)}>
+                    <Select value={finding.status} onValueChange={(v) => { if (isWritableFindingStatus(v)) void changeStatus(v); }}>
                       <SelectTrigger size="sm" className="h-7 w-auto border-none px-1 shadow-none focus-visible:ring-0">
                         <StatusBadge domain="finding" value={finding.status} dot />
                       </SelectTrigger>
                       <SelectContent position="popper" align="end">
                         <SelectGroup>
-                          {FINDING_STATUSES.map((st) => (
+                          {WRITABLE_FINDING_STATUSES.map((st) => (
                             <SelectItem key={st} value={st}>
                               {statusMeta("finding", st).label}
                             </SelectItem>

@@ -21,11 +21,8 @@ func (s *Server) taskWriteup(w http.ResponseWriter, r *http.Request) {
 	}
 	taskID := mustParseInt64(task.ID)
 	card, mode, _, _ := s.m.pg.TaskChallengeMeta(taskID)
-	if mode == "" {
-		mode = "pentest"
-	}
-	if mode == "pentest" {
-		writeErr(w, 409, "该任务是渗透测试模式，不生成 writeup")
+	if !validTaskMode(mode) {
+		writeErr(w, 409, "该任务不生成 Writeup")
 		return
 	}
 	// 候选 / 已验证 flag / 人工反馈只对 owner 或任务归属人可见；指派 coach

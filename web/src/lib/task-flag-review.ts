@@ -87,12 +87,9 @@ export function describeFlagReviewError(err: unknown): FlagReviewErrorInfo {
 
 export interface WriteupLoadErrorInfo {
   status?: number;
-  pentest: boolean;
+  unavailable: boolean;
   message: string;
 }
-
-// writeup 的 409 只来自渗透测试模式（后端不生成 writeup）。这里按实说明并
-// 停止轮询，不把任务改成 solve 模式。
 export function describeWriteupLoadError(err: unknown): WriteupLoadErrorInfo {
   const e = err as { status?: number; message?: string } | null;
   const status = typeof e?.status === "number" ? e.status : undefined;
@@ -100,11 +97,11 @@ export function describeWriteupLoadError(err: unknown): WriteupLoadErrorInfo {
   if (status === 409) {
     return {
       status,
-      pentest: true,
-      message: `该任务不生成 CTF Writeup（409：${detail}）。渗透测试任务保持原有边界，不会被强制转成解题模式。`,
+      unavailable: true,
+      message: `报告不可用：${detail}`,
     };
   }
-  return { status, pentest: false, message: detail };
+  return { status, unavailable: false, message: detail };
 }
 
 export interface WriteupCopyHint {

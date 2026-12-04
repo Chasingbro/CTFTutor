@@ -111,10 +111,7 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "读取题目元数据失败: "+err.Error())
 		return
 	}
-	if mode == "" {
-		mode = "pentest"
-	}
-	if mode != challengeModeSolve && mode != challengeModeCoach {
+	if !validTaskMode(mode) {
 		writeErr(w, http.StatusConflict, "只有 solve / coach 题目可以派发")
 		return
 	}

@@ -233,8 +233,8 @@ func (s *Server) commitChallengeImport(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "solve"
 	}
-	if mode != "pentest" && mode != "solve" && mode != "coach" {
-		writeErr(w, 400, "mode 只能是 pentest / solve / coach")
+	if !validTaskMode(mode) {
+		writeErr(w, 400, "mode 只能是 solve / coach")
 		return
 	}
 	created := make([]map[string]any, 0, len(req.Challenges))

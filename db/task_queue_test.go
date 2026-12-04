@@ -5,6 +5,33 @@ import (
 	"time"
 )
 
+func TestTaskQueueRejectsPermanentlyRetiredTask(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTask("retired queue history", "must never enter the queue", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	if _, err := d.Exec(`UPDATE tasks SET execution_retired_at=now(), paused=true WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Enqueue(task.ID, "resume"); err == nil {
+		t.Fatal("permanently retired task must not enter the persistent queue")
+	}
+	stored, err := d.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored == nil || stored.Queued || stored.QueuedAt != nil || stored.QueueMode != "" {
+		t.Fatalf("retired task queue state changed: %+v", stored)
+	}
+}
+
 func TestTaskQueuePreservesBootstrapAndFIFOPosition(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

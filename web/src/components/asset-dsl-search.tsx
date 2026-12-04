@@ -58,15 +58,6 @@ const DSL_FIELDS: { name: string; desc: string; ops: { op: string; desc: string 
     ],
   },
   {
-    name: "icp",
-    desc: "ICP 备案号",
-    ops: [
-      { op: "=", desc: "模糊匹配" },
-      { op: "==", desc: "精确匹配" },
-      { op: "!=", desc: "排除" },
-    ],
-  },
-  {
     name: "service_name",
     desc: "服务名称（非 HTTP 服务）",
     ops: [
@@ -96,15 +87,6 @@ const DSL_FIELDS: { name: string; desc: string; ops: { op: string; desc: string 
   {
     name: "category",
     desc: "应用分类",
-    ops: [
-      { op: "=", desc: "模糊匹配" },
-      { op: "==", desc: "精确匹配" },
-      { op: "!=", desc: "排除" },
-    ],
-  },
-  {
-    name: "app_icp",
-    desc: "应用 ICP 备案",
     ops: [
       { op: "=", desc: "模糊匹配" },
       { op: "==", desc: "精确匹配" },
@@ -168,7 +150,6 @@ const DSL_FIELDS: { name: string; desc: string; ops: { op: string; desc: string 
       { op: "<=", desc: "小于等于" },
     ],
   },
-  { name: "company_id", desc: "归属企业 ID（整数）", ops: [{ op: "==", desc: "等于" }] },
   { name: "task_id", desc: "来源任务 ID（整数）", ops: [{ op: "==", desc: "等于" }] },
 ];
 

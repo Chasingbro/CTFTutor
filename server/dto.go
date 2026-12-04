@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/Chasingbro/ctftutor/db"
-	"github.com/Chasingbro/ctftutor/traffic"
 )
 
 // DTO/serialization layer: each handler emits EXACTLY the frontend's spec shapes
@@ -59,7 +58,6 @@ type TaskDTO struct {
 	LLMFailoverReason  string             `json:"llm_failover_reason,omitempty"`
 	SourceTaskIDs      []string           `json:"source_task_ids"`
 	ArchiveBlockedBy   string             `json:"archive_blocked_by_task_id,omitempty"`
-	CompanyIDs         []int64            `json:"company_ids"`
 	CoverageEnabled    bool               `json:"coverage_enabled"` // 资产覆盖度功能开关(创建时定)
 	// Mode / ChallengeCategory 是 CTF 扩展列（计划书 §12.4 / §7.1）。
 	// taskDTO 是纯函数不查库，所以由列表/详情 handler 事后填入。
@@ -143,7 +141,6 @@ func taskDTO(t *Task, status string) TaskDTO {
 		LLMFailoverState:   llmState.FailoverState,
 		LLMFailoverReason:  llmState.FailoverReason,
 		SourceTaskIDs:      sourceIDs,
-		CompanyIDs:         lifecycle.CompanyIDs,
 		CoverageEnabled:    t.CoverageEnabled,
 	}
 }
@@ -154,35 +151,6 @@ func completedRFC(unix int64) string {
 		return ""
 	}
 	return rfc3339(time.Unix(unix, 0))
-}
-
-// ---- TrafficExchange (frontend "TrafficExchange") ---- ts as RFC3339.
-type TrafficExchangeDTO struct {
-	ID          string `json:"id"`
-	TS          string `json:"ts"`
-	Host        string `json:"host"`
-	Method      string `json:"method"`
-	URL         string `json:"url"`
-	Status      int    `json:"status"`
-	ContentType string `json:"content_type"`
-	RespLen     int    `json:"resp_len"`
-}
-
-func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
-	out := make([]TrafficExchangeDTO, 0, len(ex))
-	for _, e := range ex {
-		out = append(out, TrafficExchangeDTO{
-			ID:          e.ID,
-			TS:          rfc3339(time.Unix(e.TS, 0)),
-			Host:        e.Host,
-			Method:      e.Method,
-			URL:         e.URL,
-			Status:      e.Status,
-			ContentType: e.ContentType,
-			RespLen:     e.RespLen,
-		})
-	}
-	return out
 }
 
 // ---- TaskNode (frontend "TaskNode") — frontier, intents, exploration graph nodes ----
@@ -314,11 +282,9 @@ func coverageAssetRefDTO(ref db.AssetRef) CoverageAssetRefDTO {
 // ---- Finding (frontend "Finding") ----
 
 type FindingDTO struct {
-	TrafficCount          int                        `json:"traffic_count"`
-	EvidenceVersion       int64                      `json:"evidence_version"`
-	ReportEvidenceVersion int64                      `json:"report_evidence_version"`
-	ReportStale           bool                       `json:"report_stale"`
-	TrafficBindings       []db.FindingTrafficBinding `json:"traffic_bindings,omitempty"`
+	EvidenceVersion       int64 `json:"evidence_version"`
+	ReportEvidenceVersion int64 `json:"report_evidence_version"`
+	ReportStale           bool  `json:"report_stale"`
 
 	ID        string `json:"id"`
 	FindingID string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
@@ -427,7 +393,6 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 		if m, ok := meta[n.ID]; ok {
 			d.FindingID = i64s(m.ID)
 			d.Status = m.Status
-			d.TrafficCount = m.TrafficCount
 			d.Assets = findingAssetDTOs(m.AssetIDs, assets)
 		}
 		out = append(out, d)
@@ -455,18 +420,19 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		status = db.FindingPending
 	}
 	d := FindingDTO{
-		ID:           i64s(f.ID),
-		FindingID:    i64s(f.ID),
-		TrafficCount: f.TrafficCount, EvidenceVersion: f.EvidenceVersion, ReportEvidenceVersion: f.ReportEvidenceVersion,
-		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
-		VulnClass: f.VulnClass,
-		Name:      f.Name,
-		Severity:  f.Severity,
-		Status:    status,
-		Summary:   f.Summary,
-		Evidence:  f.Evidence,
-		Report:    f.Report,
-		TS:        rfc3339(f.CreatedAt),
+		ID:                    i64s(f.ID),
+		FindingID:             i64s(f.ID),
+		EvidenceVersion:       f.EvidenceVersion,
+		ReportEvidenceVersion: f.ReportEvidenceVersion,
+		ReportStale:           f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion,
+		VulnClass:             f.VulnClass,
+		Name:                  f.Name,
+		Severity:              f.Severity,
+		Status:                status,
+		Summary:               f.Summary,
+		Evidence:              f.Evidence,
+		Report:                f.Report,
+		TS:                    rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {

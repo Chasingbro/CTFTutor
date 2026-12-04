@@ -39,8 +39,9 @@
 
 ## 补充实施计划
 
-- [渗透遗产拆除设计](plans/2026-12-03-pentest-demolition.md)：激进档删除 ARTEX 渗透明面、保留 CTF solve/coach 链路；两轮双模型交叉评议 + 源码硬核实，含删除/保留/改造清单、DB 硬删顺序与分期 P0–P5；待用户审阅。
-- [渗透遗产拆除实施计划](plans/2026-12-03-pentest-demolition-impl.md)：上述设计的可执行任务分解：19 个 Task、P0 文档/快照 → P1 DB/schema → P2 后端包 → P3 前端 → P4 prompt/工具 → P5 回归；删除型循环以 build 通过为准。
+- [渗透遗产拆除设计](plans/2026-12-03-pentest-demolition.md)：已实施，待用户验收；删除 ARTEX 渗透专属能力，保留 CTF 解题、教学和任务授权。
+- [渗透遗产拆除实施计划](plans/2026-12-03-pentest-demolition-impl.md)：已实施，本地回归、全量历史快照回放与认证浏览器验收通过、待用户验收；最终六包已各用全新独立库通过，Docker 增量验收通过，完整镜像待精简构建，当前进度见 [项目热状态](../.context/PROJECT_STATE.md)。
+- [生产数据库迁移与回滚](plans/2026-12-04-prod-db-migration.md)：方案已出，未执行；停应用、备份、异库演练、单事务迁移、验收与按库名切换回滚。Docker 镜像验收后再进入演练与切换。
 
 - [任务复盘与技能调用证据](plans/2026-12-03-task-retro-skill-evidence.md)：第一阶段（复盘决策、只读技能目录、调用观测）done 待用户验收；第二阶段同页一键操作未开工。
 
@@ -61,7 +62,7 @@
 | [ctftutor-architecture.html](playbooks/ctftutor-architecture.html) | 先看全局：组件、主链路与硬约束 |
 | [quickstart.md](playbooks/quickstart.md) | 第一次用，从零到跑出第一个任务 |
 | [concepts.md](playbooks/concepts.md) | 理解双图架构与自主推进机制 |
-| [operations.md](playbooks/operations.md) | 巡检、排障、调参、复测、备份 |
+| [operations.md](playbooks/operations.md) | 巡检、排障、调参、归档、备份 |
 
 ## 入库边界
 

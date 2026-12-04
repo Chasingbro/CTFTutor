@@ -17,6 +17,8 @@
 
 ### 移除
 
+- **渗透遗产拆除（2026-12-03，[实施计划](docs/plans/2026-12-03-pentest-demolition-impl.md)）**：删除企业范围、全局/任务资产拦截、全局漏洞发现与报告、流量证据/录制、漏洞通知队列、复测、侦察技能及退役 agent/工具注册；任务内发现改为必须携带任务上下文并校验来源任务权限，删除任务 API 不再接受或返回流量清理字段。数据库启动迁移硬删退役表与触发器，旧 `pentest` 任务转为失败停用的 `solve`、写入永久退役标记、移除旧授权，统一准入与入队路径均拒绝其恢复执行；旧存档恢复保留退役标记。既有 CTF 任务、范围与复习通知频道保留。首次升级前须备份数据库和 `data/`，镜像回滚不会恢复已删除数据。
+
 - **去上游 P1：拆除一键更新（2026-11-19，[计划书](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)）**：删除 `selfupdate` 包与 `/api/update/*` 四条路由、main 的换装自举与 Settle 计数、前端「版本与更新」卡片与顶栏「新版本」角标、`admin_rbac_test.go` 的换装测试桩；`start.sh`/`start.bat` 去掉退出码 75 语义，保留 SIGTERM 转发与崩溃退避重启。程序更新改为重建镜像重建容器（`docker compose build && docker compose up -d`），数据库靠启动幂等迁移。验收证据见计划书 §5.4。
 - **清理上游与本轮残留，释放磁盘约 14.2GB**（精简与收口轮，[计划书](docs/plans/2026-11-18-lean-and-doc-consolidation.md)）：删除 artex compose 栈（容器 `artex-artex-1`/`artex-postgres-1` + 卷 `artex_pgdata`）、五份 `autumn27/*` 镜像与 `artex:local` 族三份、DVWA 两容器（镜像保留）、三个临时 e2e/uiverify/fixture 容器、封存 `ctftutor` 容器与 7 个无引用匿名卷、`.superpowers/sdd/`（4.8GB）、`dist/` `screenshots/` `.archify/`；`data/pg-backup-2026-11-12-pre-cleanup.sql` gzip 归档至 `data/archives/`（50.8MB→12.9MB，约 2026-12-18 删）。正式测试与 `scripts/` 零触碰；当前开发库 `ctftutor-postgres` 与构建缓存卷保留；收尾协议固化为 [收尾清理手册](docs/playbooks/end-of-round-cleanup.md)。
 

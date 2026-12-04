@@ -9,12 +9,20 @@ import (
 	"github.com/Chasingbro/ctftutor/db"
 )
 
+func TestProxyScopeWithoutAuthorizationAllowsOnlyLoopback(t *testing.T) {
+	s := &Server{}
+	for host, want := range map[string]bool{"127.0.0.1": true, "localhost": true, "192.0.2.1": false} {
+		if got := s.hostAllowedForCTF(host); got != want {
+			t.Errorf("hostAllowedForCTF(%q) = %t, want %t", host, got, want)
+		}
+	}
+}
+
 func TestShouldRunProbeTool(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	solveID := seedChallenge(t, s, seedOpts{Mode: "solve", Card: db.ChallengeCard{Category: "web"}})
 	coachID := seedChallenge(t, s, seedOpts{Mode: "coach", Card: db.ChallengeCard{Category: "web"}})
-	pentestID := seedChallenge(t, s, seedOpts{Mode: "pentest", Card: db.ChallengeCard{Category: "web"}})
-	for id, want := range map[string]bool{solveID: true, coachID: true, pentestID: false} {
+	for id, want := range map[string]bool{solveID: true, coachID: true} {
 		task, ok := s.m.Task(id)
 		if !ok {
 			t.Fatalf("task %s missing", id)
@@ -122,14 +130,9 @@ func TestRunProbeToolHidesObservedInCoachMode(t *testing.T) {
 	}
 }
 
-func TestRunProbeToolRejectsNonCTFTask(t *testing.T) {
-	s, _ := newCTFTestServer(t)
-	taskID := seedChallenge(t, s, seedOpts{Mode: "pentest", Card: db.ChallengeCard{Category: "web"}})
-	task, ok := s.m.Task(taskID)
-	if !ok {
-		t.Fatal("task missing")
-	}
-	res, err := s.runProbeTool(task).Call(context.Background(), json.RawMessage(`{"probe_id":"c1"}`), nil)
+func TestRunProbeToolRejectsMissingTask(t *testing.T) {
+	s := &Server{}
+	res, err := s.runProbeTool(nil).Call(context.Background(), json.RawMessage(`{"probe_id":"c1"}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

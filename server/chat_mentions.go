@@ -17,9 +17,9 @@ const maxChatMentions = 10
 
 // The visible token survives drafts, uploads, retries and conversation history.
 // Labels are only for display: the server trusts only the type and numeric ID.
-var chatMentionPattern = regexp.MustCompile(`@\[(漏洞|资产|企业|接口|IP|应用|域名|子域名|服务)#([0-9]+)(?: [^\]\r\n]*)?\]`)
+var chatMentionPattern = regexp.MustCompile(`@\[(漏洞|资产|接口|IP|应用|域名|子域名|服务)#([0-9]+)(?: [^\]\r\n]*)?\]`)
 var chatMentionKinds = map[string]string{
-	"漏洞": "finding", "资产": "asset", "企业": "company", "接口": "endpoint",
+	"漏洞": "finding", "资产": "asset", "接口": "endpoint",
 	"IP": "ip", "应用": "app", "域名": "root_domain", "子域名": "subdomain", "服务": "service",
 }
 
@@ -148,16 +148,6 @@ func loadChatMention(pg *db.DB, ref chatMentionRef) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"finding": f, "assets": assets}, nil
-	case "company":
-		c, err := pg.Companies().GetCompany(ref.ID)
-		if err != nil || c == nil {
-			return nil, err
-		}
-		scope, err := pg.Companies().GetScope(c.ID)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"company": c, "scope": scope}, nil
 	default:
 		assets, err := pg.Assets().GetByIDs([]int64{ref.ID})
 		if err != nil || len(assets) == 0 {
@@ -167,15 +157,7 @@ func loadChatMention(pg *db.DB, ref chatMentionRef) (any, error) {
 		if ref.Kind != "asset" && a.Type != ref.Kind {
 			return nil, nil
 		}
-		out := map[string]any{"asset": a}
-		if a.CompanyID != nil {
-			company, err := pg.Companies().GetCompany(*a.CompanyID)
-			if err != nil {
-				return nil, err
-			}
-			out["company"] = company
-		}
-		return out, nil
+		return map[string]any{"asset": a}, nil
 	}
 }
 

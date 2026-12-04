@@ -50,6 +50,7 @@ import {
 } from "@/lib/task-progress";
 import type { LLMProfile, Task, TaskNode } from "@/lib/types";
 
+import { TaskRetroEntry } from "./_components/task-retro-entry";
 import { TaskStageProgress } from "./_components/task-stage-progress";
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
@@ -59,7 +60,6 @@ import { GraphTab } from "./_tabs/graph-tab";
 import { InterceptTab } from "./_tabs/intercept-tab";
 import { OverviewTab } from "./_tabs/overview-tab";
 import { ReportTab } from "./_tabs/report-tab";
-import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
 
 const TABS = [
@@ -68,7 +68,6 @@ const TABS = [
   { value: "graph", label: "探索链路" },
   { value: "broadcast", label: "播报板" },
   { value: "findings", label: "发现" },
-  { value: "retests", label: "复测" },
   { value: "assets", label: "测试资产" },
   { value: "coverage", label: "资产覆盖图" },
   { value: "intercept", label: "拦截审批" },
@@ -559,6 +558,11 @@ function TaskDetailInner() {
         <TaskStageProgress progress={progress} health={health} onOpenLog={openLog} />
       </div>
 
+      {/* 任务复盘入口：只读运行选择与调用观测，不发起任务；详情单项与列表勾选共用同一页。 */}
+      <div className="px-4 pt-3 lg:px-6">
+        <TaskRetroEntry taskId={id} fromReportId={searchParams.get("report") ?? ""} />
+      </div>
+
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
@@ -588,9 +592,6 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="findings" className="mt-0">
           <FindingsTab taskId={id} />
-        </TabsContent>
-        <TabsContent value="retests" className="mt-0">
-          <RetestsTab key={id} taskId={id} />
         </TabsContent>
         <TabsContent value="assets" className="mt-0">
           <AssetsTab taskId={id} />

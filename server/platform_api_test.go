@@ -10,13 +10,18 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Chasingbro/ctftutor/db"
 )
 
-func serverUniqueSuffix() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
+var serverSuffixSequence atomic.Uint64
+
+func serverUniqueSuffix() string {
+	return strconv.FormatInt(time.Now().UnixNano(), 10) + "-" + strconv.FormatUint(serverSuffixSequence.Add(1), 10)
+}
 
 // seedPlatformKey 在测试 keyDir 预置主密钥：测试库可能已有账号行，
 // 缺省会触发「有账号但无密钥」保护（那是生产正确行为）。

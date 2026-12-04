@@ -1,6 +1,6 @@
 # CTFTutor
 
-CTFTutor 是基于 [ARTEX](upstream/artex/) 二次改造的 CTF 解题与教学闭环系统。它保留 ARTEX 的双图调度、工具链和多 agent 内核，把目标从自主渗透测试换成 CTF 单题：AI 可以自主解题，人类选手也可以在分级提示下自己完成题目。
+CTFTutor 是基于 ARTEX 改造的 CTF 解题与教学平台，提供题目管理、分级提示、结果验证与复盘。
 
 当前代码覆盖计划书的阶段 A–E，CTF 题库、探针判题、提示闸门、CCI 评分、复习与复盘已经落地。已知限制见[当前状态](#当前状态)。
 
@@ -12,7 +12,7 @@ CTFTutor 是基于 [ARTEX](upstream/artex/) 二次改造的 CTF 解题与教学�
 - **教学闭环**：CCI 部分给分、T/K/R/X 卡点分类、SM-2 复习、40 个知识节点与 17 条前置边、一页四格复盘。
 - **多用户**：owner / coach / trainee 三角色；任务、附件和统计按归属过滤，越权返回 404。
 - **题目管理**：CTFd / ChallengeCard 两段式导入；web / pwn / rev / crypto / misc / forensics 六套赛道 playbook。
-- **沿用 ARTEX**：资产图与探索图、planner/worker 调度、会话轨迹、流量录制、审批拦截。
+- **任务记录**：题目资产、探索图、会话轨迹与操作审批。
 
 ## 快速开始
 
@@ -69,7 +69,6 @@ web/        Next.js 前端
 skills/     六个赛道 playbook
 scripts/    一键启动与部署
 docs/       维护层文档
-upstream/   ARTEX 源码快照（只读）
 ```
 
 ## 测试
@@ -91,7 +90,6 @@ CTFTutor 的探针与流量出站都经过 `probe.AllowedTarget`，按 `task_sco
 | local | `127.0.0.1` / `localhost` 默认放行 |
 | sandbox | 本地 Docker 网段靶机，需在 `task_scope` 登记 CIDR |
 | declared | 显式登记的远程靶机，需人工确认后放行 |
-| pentest 模式 | 沿用原有边界，仅限本地隔离环境 |
 | 其他外部目标 | 禁止 |
 
 空白名单只放行回环地址，不会退化成不限制。完整规则和反模式见 [AGENTS.md](AGENTS.md)。
@@ -113,7 +111,7 @@ CTFTutor 的探针与流量出站都经过 `probe.AllowedTarget`，按 `task_sco
 
 ## 上游与许可
 
-`upstream/artex/` 是 2026-11-09 的 ARTEX 源码快照，只读参考，不在其中开发。上游已停止维护，本项目独立演进。
+上游 ARTEX 源码快照已移除；上游已停止维护，本项目独立演进，源码追溯以 git 历史为准。
 
 本项目沿用 ARTEX 的 **GNU Affero General Public License v3.0（AGPL-3.0）**，完整条款见 [LICENSE](LICENSE)。若修改后的版本向网络用户提供服务，需要公开对应源码。
 

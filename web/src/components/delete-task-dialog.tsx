@@ -31,7 +31,6 @@ import type { DeleteTaskOptions, Task } from "@/lib/types";
 
 export const emptyDeleteOptions = (): DeleteTaskOptions => ({
   delete_assets: false,
-  delete_traffic: false,
   delete_files: false,
   delete_findings: false,
   delete_llm_records: false,
@@ -39,7 +38,6 @@ export const emptyDeleteOptions = (): DeleteTaskOptions => ({
 
 const deleteOptionKeys: (keyof DeleteTaskOptions)[] = [
   "delete_assets",
-  "delete_traffic",
   "delete_files",
   "delete_findings",
   "delete_llm_records",
@@ -74,7 +72,6 @@ export function DeleteOptionFields({
   const updateAllOptions = (checked: boolean) => {
     onOptionsChange({
       delete_assets: checked,
-      delete_traffic: checked,
       delete_files: checked,
       delete_findings: checked,
       delete_llm_records: checked,
@@ -93,7 +90,7 @@ export function DeleteOptionFields({
           />
           <FieldContent>
             <FieldLabel htmlFor={`delete-all-${idPrefix}`}>全部删除</FieldLabel>
-            <FieldDescription>选中下方全部关联数据，包括资产、流量、文件、漏洞和 LLM 请求/响应记录。</FieldDescription>
+            <FieldDescription>选中下方全部关联数据，包括资产、文件、解题线索和 LLM 请求/响应记录。</FieldDescription>
           </FieldContent>
         </Field>
         <Field orientation="horizontal">
@@ -105,17 +102,6 @@ export function DeleteOptionFields({
           <FieldContent>
             <FieldLabel htmlFor={`delete-assets-${idPrefix}`}>关联资产</FieldLabel>
             <FieldDescription>删除仅属于该任务的资产；共享资产只解除当前任务关联。</FieldDescription>
-          </FieldContent>
-        </Field>
-        <Field orientation="horizontal">
-          <Checkbox
-            id={`delete-traffic-${idPrefix}`}
-            checked={options.delete_traffic}
-            onCheckedChange={(checked) => updateOption("delete_traffic", checked === true)}
-          />
-          <FieldContent>
-            <FieldLabel htmlFor={`delete-traffic-${idPrefix}`}>关联流量</FieldLabel>
-            <FieldDescription>按关联资产的精确主机名删除；仍被其他任务引用的共享主机流量会保留。</FieldDescription>
           </FieldContent>
         </Field>
         <Field orientation="horizontal">

@@ -36,26 +36,6 @@ type notifyChannelDTO struct {
 	SecretKeys []string `json:"secret_keys"`
 }
 
-// notifyDeliveryDTO 是投递历史的对外表述。
-type notifyDeliveryDTO struct {
-	ID          int64      `json:"id"`
-	FindingID   int64      `json:"finding_id,string"`
-	EventKind   string     `json:"event_kind"`
-	ChannelID   int64      `json:"channel_id"`
-	ChannelName string     `json:"channel_name"`
-	ChannelKind string     `json:"channel_kind"`
-	State       string     `json:"state"`
-	Attempts    int        `json:"attempts"`
-	LastError   string     `json:"last_error"`
-	BatchID     *int64     `json:"batch_id,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	SentAt      *time.Time `json:"sent_at,omitempty"`
-	NextAttempt time.Time  `json:"next_attempt_at"`
-	// 消息标题摘要，让历史列表不必展开就能看出这条推的是什么。
-	Title    string `json:"title"`
-	Severity string `json:"severity"`
-}
-
 func toNotifyChannelDTO(ch *db.NotificationChannel) notifyChannelDTO {
 	var cfg map[string]any
 	if len(ch.Config) > 0 {
@@ -83,33 +63,7 @@ func toNotifyChannelDTO(ch *db.NotificationChannel) notifyChannelDTO {
 	}
 }
 
-func toNotifyDeliveryDTO(dl *db.NotificationDelivery) notifyDeliveryDTO {
-	snap, _ := parseSnapshot(dl)
-	dto := notifyDeliveryDTO{
-		ID:          dl.ID,
-		FindingID:   dl.FindingID,
-		EventKind:   dl.EventKind,
-		ChannelID:   dl.ChannelID,
-		ChannelName: dl.ChannelName,
-		ChannelKind: dl.ChannelKind,
-		State:       dl.State,
-		Attempts:    dl.Attempts,
-		LastError:   dl.LastError,
-		BatchID:     dl.BatchID,
-		CreatedAt:   dl.CreatedAt,
-		SentAt:      dl.SentAt,
-		NextAttempt: dl.NextAttemptAt,
-		Severity:    snap.Severity,
-	}
-	if snap.Name != "" {
-		dto.Title = snap.Name
-	} else {
-		dto.Title = snap.VulnClass
-	}
-	return dto
-}
-
-// notifyMeta 返回通知页需要的静态元数据与全局设置，一次请求拿全，
+// notifyMeta 返回复习提醒渠道页需要的静态元数据与全局开关，一次请求拿全，
 // 避免前端为了渲染一个下拉框发三次请求。
 func (s *Server) notifyMeta(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
@@ -125,22 +79,15 @@ func (s *Server) notifyMeta(w http.ResponseWriter, r *http.Request) {
 			"secret_keys":          ch.SecretKeys(),
 		})
 	}
-	baseURL, _, _ := pg.GetSetting(settingNotifyPublicBaseURL)
-	digest, _, _ := pg.GetSetting(settingNotifyDigestMinutes)
 	stats, err := pg.NotificationStatsSnapshot(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"kinds":               kinds,
-		"enabled":             pg.GetBool(settingNotifyEnabled, true),
-		"public_base_url":     baseURL,
-		"digest_interval_min": digest,
-		"defaults": map[string]any{
-			"digest_interval_min": notifyDefaultDigestMinutes,
-		},
-		"stats": stats,
+		"kinds":   kinds,
+		"enabled": pg.GetBool(settingNotifyEnabled, true),
+		"stats":   stats,
 	})
 }
 
@@ -347,26 +294,6 @@ func (s *Server) notifyUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		ch.Filter = raw
 	}
 
-	// 走 SetNotificationChannelEnabled 而非 SaveNotificationChannel 的路径，
-	// 是为了让「停用」同时把存量待发投递标记为 skipped，避免重新启用时收到
-	// 一批已过时的积压消息。
-	enabledChanged := ch.Enabled != nil && current.Enabled != nil && *ch.Enabled != *current.Enabled
-	if enabledChanged {
-		// 先把配置更新落库（此时 enabled 用旧值，避免提前触发跳过逻辑），
-		// 再单独切开关。两步之间没有并发窗口：本接口是唯一改这两个字段的入口。
-		prev := ch.Enabled
-		ch.Enabled = current.Enabled
-		if _, err := pg.SaveNotificationChannel(r.Context(), ch); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if err := pg.SetNotificationChannelEnabled(r.Context(), id, *prev); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"id": id})
-		return
-	}
 	if _, err := pg.SaveNotificationChannel(r.Context(), ch); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -393,8 +320,8 @@ func (s *Server) notifyDeleteChannel(w http.ResponseWriter, r *http.Request) {
 
 // notifyTestChannel 用当前保存的配置发一条测试消息。
 //
-// 直接调用渠道 Send 而不经投递队列：测试的目的是立刻告诉用户「这套配置能不能
-// 发出去」，走队列会把结果藏进投递历史，用户得再去翻一遍才知道成没成。
+// 直接调用渠道 Send 同步发送：测试的目的是立刻告诉用户「这套配置能不能
+// 发出去」，异步化会把结果藏起来，用户得再等一轮才知道成没成。
 // 因此本接口是**同步**的，超时上限由 notify 包的 HTTP 客户端决定（15 秒）。
 func (s *Server) notifyTestChannel(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
@@ -424,7 +351,7 @@ func (s *Server) notifyTestChannel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	msg := notifyTestMessage(s.notifierBaseURL(pg))
+	msg := notifyTestMessage()
 	start := time.Now()
 	// 测试消息只有一条，送达条数这里不需要（渠道长度上限对单条消息而言
 	// 由截断兜底，不涉及分段）。
@@ -440,69 +367,17 @@ func (s *Server) notifyTestChannel(w http.ResponseWriter, r *http.Request) {
 }
 
 // notifyTestMessage 构造测试消息。刻意用一眼能看出是测试的内容：
-// 收到的人不应该把它误判成真实漏洞。
-func notifyTestMessage(baseURL string) notify.Message {
+// 收到的人不应该把它误判成真实的复习提醒。
+func notifyTestMessage() notify.Message {
 	return notify.Message{
 		Items: []notify.Item{{
 			FindingID: 0,
 			Name:      "测试消息 · 渠道配置正常",
 			VulnClass: "连通性测试",
 			Severity:  "low",
-			Summary:   "这是 CTFTutor 推送渠道的测试消息，收到即表示该渠道配置可用。",
-			Assets:    []string{"artex.example.com"},
-			DetailURL: baseURL,
+			Summary:   "这是 CTFTutor 复习提醒渠道的测试消息，收到即表示该渠道配置可用。",
 		}},
-		HomeURL: baseURL,
 	}
-}
-
-// notifierBaseURL 读回链用的外部地址。
-func (s *Server) notifierBaseURL(pg *db.DB) string {
-	v, _, _ := pg.GetSetting(settingNotifyPublicBaseURL)
-	return trimTrailingSlash(v)
-}
-
-func (s *Server) notifyListDeliveries(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	f := db.NotificationDeliveryFilter{
-		State:     r.URL.Query().Get("state"),
-		EventKind: r.URL.Query().Get("event_kind"),
-	}
-	if v := r.URL.Query().Get("channel_id"); v != "" {
-		f.ChannelID = int64(atoiDefault(v, 0))
-	}
-	page := queryInt(r, "page", 1)
-	pageSize := queryInt(r, "page_size", 50)
-	items, total, err := pg.ListNotificationDeliveries(r.Context(), f, page, pageSize)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	out := make([]notifyDeliveryDTO, 0, len(items))
-	for _, dl := range items {
-		out = append(out, toNotifyDeliveryDTO(dl))
-	}
-	writeJSON(w, 200, map[string]any{"deliveries": out, "total": total, "page": page, "page_size": pageSize})
-}
-
-func (s *Server) notifyRetryDelivery(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
-	if !ok {
-		writeErr(w, 400, "投递 id 无效")
-		return
-	}
-	if err := pg.RetryNotificationDelivery(r.Context(), id); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // notifyChannelLookupErr 把「渠道不存在」翻译成 404，其余错误 500。

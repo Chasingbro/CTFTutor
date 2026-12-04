@@ -235,16 +235,12 @@ func TestAgentHubDispatchRejectsNonSolveAndNoAccess(t *testing.T) {
 	}
 	baseURL := newAgentHubFakeOpenAI(t, "x", new(int))
 	connID := seedAgentHubConnection(t, s, do, baseURL)
-	// pentest 模式（未设 challenge card）拒绝派发。
-	task, err := s.m.CreateTask("pentest 模式", "goal", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	taskID := seedChallenge(t, s, seedOpts{Mode: "coach", Card: db.ChallengeCard{Category: "misc"}})
 	code, out := do("POST", "/api/agenthub/dispatch", map[string]any{
-		"connection_id": connID, "task_id": mustParseInt64(task.ID),
+		"connection_id": connID, "task_id": mustParseInt64(taskID),
 	})
 	if code != 400 {
-		t.Fatalf("pentest dispatch must 400, got %d %v", code, out)
+		t.Fatalf("coach dispatch must return 400, got %d %v", code, out)
 	}
 }
 

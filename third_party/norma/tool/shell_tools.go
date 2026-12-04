@@ -75,9 +75,9 @@ func ms(v int, def int) time.Duration {
 
 // NewShellOpen 开一个交互会话。
 func NewShellOpen() CoreTool {
-	desc := "开一个持久 PTY 交互会话运行【交互式/需真 TTY 的程序】(msfconsole/ssh 交互/mysql、python 等 REPL/密码提示/nc 会话)，返回 session_id。**一次性、非交互命令用 Bash**。mode: interactive=阻塞到首个提示符/静默再返回启动输出; hands-free(默认)=立即返回, 之后用 shell_read 轮询; dispatch=立即返回, 完成时发通知; monitor=立即返回, 后台盯 watch 关键词命中即发通知(会话不结束, 仅本次运行内存活)。可设 prompt_regex(如 'msf6? >\\s*$')精确判定完成。用完务必 shell_close。"
+	desc := "开一个持久 PTY 交互会话运行【交互式/需真 TTY 的程序】(gdb/ssh 交互/mysql、python 等 REPL/密码提示)，返回 session_id。**一次性、非交互命令用 Bash**。mode: interactive=阻塞到首个提示符/静默再返回启动输出; hands-free(默认)=立即返回, 之后用 shell_read 轮询; dispatch=立即返回, 完成时发通知; monitor=立即返回, 后台盯 watch 关键词命中即发通知(会话不结束, 仅本次运行内存活)。可设 prompt_regex(如 'gdb>\\s*$')精确判定完成。用完务必 shell_close。"
 	schema := obj(map[string]any{
-		"command":          strProp("要运行的交互程序，如 'msfconsole -q' / 'ssh user@host' / 'python3'"),
+		"command":          strProp("要运行的交互程序，如 'gdb' / 'ssh user@host' / 'python3'"),
 		"mode":             strProp("interactive | hands-free(默认) | dispatch | monitor"),
 		"watch":            arrStr("monitor 模式必填：要盯的关键词/正则数组，输出里命中任一即发通知(每个只报一次)"),
 		"prompt_regex":     strProp("可选：命令完成判定的提示符正则(匹配输出末尾)"),

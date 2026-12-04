@@ -9,7 +9,7 @@ import (
 func TestConversationListRunningState(t *testing.T) {
 	s, _ := newRetestServer(t)
 	var ids []int64
-	for _, key := range []string{"auto", "reporter", "retester"} {
+	for _, key := range []string{"auto", "worker"} {
 		c, err := s.m.pg.CreateConversation(key, "runtime status test", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -49,15 +49,15 @@ func TestConversationListRunningState(t *testing.T) {
 			t.Fatalf("found %d of %d conversations", found, len(want))
 		}
 	}
-	check(map[int64]bool{ids[0]: false, ids[1]: false, ids[2]: false})
+	check(map[int64]bool{ids[0]: false, ids[1]: false})
 	s.chatMu.Lock()
+	s.chatBusy[s.convBusyKey(ids[0])] = true
 	s.chatBusy[s.convBusyKey(ids[1])] = true
-	s.chatBusy[s.convBusyKey(ids[2])] = true
 	s.chatBusy["unrelated-task"] = true
 	s.chatMu.Unlock()
-	check(map[int64]bool{ids[0]: false, ids[1]: true, ids[2]: true})
+	check(map[int64]bool{ids[0]: true, ids[1]: true})
 	s.chatMu.Lock()
 	clear(s.chatBusy)
 	s.chatMu.Unlock()
-	check(map[int64]bool{ids[0]: false, ids[1]: false, ids[2]: false})
+	check(map[int64]bool{ids[0]: false, ids[1]: false})
 }

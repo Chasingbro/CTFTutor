@@ -68,13 +68,14 @@ function SideCell({ side }: { side: EvaluationCompareSide }) {
 }
 
 // 逐题变化：先标通过状态的变化（转绿/转红），再列耗时与 token 的数值 delta。
+// 任一侧缺题时两侧状态不可比：不给通过/失败标签，只写「不可比」。
 function DeltaCell({ row }: { row: EvaluationCompareRow }) {
-  const basePassed = !row.base.missing && row.base.status === "passed";
-  const candPassed = !row.cand.missing && row.cand.status === "passed";
   let flip: React.ReactNode = null;
-  if (row.delta.passed) {
+  if (row.base.missing || row.cand.missing) {
+    flip = <span className={NEUTRAL}>—（不可比：一侧无此题）</span>;
+  } else if (row.delta.passed) {
     flip = <span className={IMPROVED}>转绿 · 本次解出</span>;
-  } else if (basePassed && !candPassed) {
+  } else if (row.base.status === "passed" && row.cand.status !== "passed") {
     flip = <span className={REGRESSED}>转红 · 本次未解出</span>;
   }
   return (
@@ -104,6 +105,9 @@ export function EvaluationCompare({ batches }: { batches: { id: number; title: s
     }
     let alive = true;
     setLoading(true);
+    // 选择一变化就先撤掉旧对比：在途结果作废，避免旧表挂在新选择下面。
+    setResult(null);
+    setError("");
     api
       .evaluationCompare(Number(baseId), Number(candId))
       .then((res) => {

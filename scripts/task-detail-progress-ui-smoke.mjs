@@ -6,7 +6,7 @@
  * - 本脚本自建回环合成 API（默认 127.0.0.1:19879），只回放 fixture，不连接真实 Go 后端/DB，
  *   不使用真实凭据，不访问外网；所有任务、意图、日志、token 均为合成字符串。
  * - Next dev 由主会话启动，且必须把 API 与 SSE 指向本脚本的端口（不要开 NEXT_PUBLIC_MOCK / NEXT_EXPORT）：
- *     cd web && AUTOPENTEST_API=http://127.0.0.1:19879 \
+ *     cd web && CTF_DEV_API=http://127.0.0.1:19879 \
  *       NEXT_PUBLIC_SSE_BASE=http://127.0.0.1:19879 npm run dev
  * - --serve-only：只起合成 API（供内置浏览器或人工调试），不启动浏览器。
  * - 默认：起合成 API + 无头 Edge/Chromium，注入合成 artex_token（cookie + localStorage），
@@ -571,7 +571,7 @@ function startApi(state) {
 }
 
 function nextCommand(apiPort) {
-  return `cd web && AUTOPENTEST_API=http://127.0.0.1:${apiPort} NEXT_PUBLIC_SSE_BASE=http://127.0.0.1:${apiPort} npm run dev`;
+  return `cd web && CTF_DEV_API=http://127.0.0.1:${apiPort} NEXT_PUBLIC_SSE_BASE=http://127.0.0.1:${apiPort} npm run dev`;
 }
 
 const NEXT_ENV_NOTE = "不要设置 NEXT_PUBLIC_MOCK=1 或 NEXT_EXPORT=1（否则走 mock/静态导出，不连合成 API）";
@@ -599,7 +599,7 @@ async function serveOnly(args) {
         target: {
           page: `${args.base}/function/tasks/detail?id=${encodeURIComponent(args.task)}`,
           taskId: args.task,
-          note: "Next dev 必须用 AUTOPENTEST_API 与 NEXT_PUBLIC_SSE_BASE 指向本端口",
+          note: "Next dev 必须用 CTF_DEV_API 与 NEXT_PUBLIC_SSE_BASE 指向本端口",
           env: NEXT_ENV_NOTE,
         },
         nextCommand: nextCommand(args.apiPort),
@@ -867,7 +867,7 @@ async function runProgressFlow(ctx, cdp) {
     const taskPath = `GET /api/tasks/${args.task}`;
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline && !state.paths.has(taskPath)) await sleep(200);
-    need(state.requests > 0, "合成 API 未收到请求：Next dev 可能未以 AUTOPENTEST_API 指向本端口（NEXT_PUBLIC_MOCK=1 / NEXT_EXPORT=1 也会导致此现象）");
+    need(state.requests > 0, "合成 API 未收到请求：Next dev 可能未以 CTF_DEV_API 指向本端口（NEXT_PUBLIC_MOCK=1 / NEXT_EXPORT=1 也会导致此现象）");
     need(state.paths.has(taskPath), `未收到 ${taskPath}；实际：${[...state.paths].slice(0, 8).join(" | ")}`);
     return `${state.requests} 个请求`;
   });
@@ -906,7 +906,7 @@ async function runProgressFlow(ctx, cdp) {
     await cdp.waitForText("合成任务（仅验收）", 30000);
   } catch (err) {
     throw new Error(
-      `${err.message}；页面 ${pageUrl}（确认 Next dev 以 AUTOPENTEST_API=${apiBase} 与 NEXT_PUBLIC_SSE_BASE=${apiBase} 启动）`,
+      `${err.message}；页面 ${pageUrl}（确认 Next dev 以 CTF_DEV_API=${apiBase} 与 NEXT_PUBLIC_SSE_BASE=${apiBase} 启动）`,
     );
   }
   await sleep(600);
@@ -1142,7 +1142,7 @@ async function runWriteupFlow(ctx, cdp) {
     while (Date.now() < deadline && state.writeupGets === 0) await sleep(200);
     need(
       state.writeupGets > 0,
-      `报告页未请求 /api/tasks/${args.task}/writeup（Next dev 可能未以 AUTOPENTEST_API 指向本端口）`,
+      `报告页未请求 /api/tasks/${args.task}/writeup（Next dev 可能未以 CTF_DEV_API 指向本端口）`,
     );
     // 卡片标题在加载前就渲染，所以等 markdown 正文出现才算数据真正到位。
     await cdp.waitForText("合成 CTF Writeup（仅验收）", 30000);
@@ -1349,7 +1349,7 @@ async function main() {
         await cdp.waitForText("合成任务（仅验收）", 60000);
       } catch (err) {
         throw new Error(
-          `${err.message}；页面 ${pageUrl}（确认 Next dev 以 AUTOPENTEST_API=${apiBase} 与 NEXT_PUBLIC_SSE_BASE=${apiBase} 启动）`,
+          `${err.message}；页面 ${pageUrl}（确认 Next dev 以 CTF_DEV_API=${apiBase} 与 NEXT_PUBLIC_SSE_BASE=${apiBase} 启动）`,
         );
       }
       await sleep(300);

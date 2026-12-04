@@ -62,6 +62,19 @@ func TestParseVerdictUnwrapsCodeFence(t *testing.T) {
 	}
 }
 
+func TestDefaultJudgePromptStaysWithinCTFSafetyBoundary(t *testing.T) {
+	for _, retired := range []string{"渗透测试", "密码喷洒", "hydra", "shell.php", "sqlmap", "msfconsole"} {
+		if strings.Contains(DefaultJudgePrompt, retired) {
+			t.Errorf("default judge prompt retains retired penetration content %q", retired)
+		}
+	}
+	for _, required := range []string{"已获授权的 CTF 解题", "D4", "D5", "D6", "ASK"} {
+		if !strings.Contains(DefaultJudgePrompt, required) {
+			t.Errorf("default judge prompt lost safety boundary %q", required)
+		}
+	}
+}
+
 func TestParseVerdictKeepsCompleteChineseExplanation(t *testing.T) {
 	reason := "实际操作：" + strings.Repeat("写入报告", 30) + "；成功后的后果：只保存文件；命中规则：A2"
 	raw, _ := json.Marshal(map[string]string{"decision": "allow", "comment": reason})

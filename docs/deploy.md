@@ -65,7 +65,7 @@ compose 服务名 `ctftutor`（+ `postgres`），`build.target: runtime`，`pull
 | 端口 | 用途 | 暴露范围 |
 |---|---|---|
 | 9787（宿主 → 容器 8787） | 前端 + API + SSE | 0.0.0.0 |
-| 9788（宿主 → 容器 8788） | 流量录制代理 | 仅 127.0.0.1 |
+| 9788（宿主 → 容器 8788） | 任务代理（不录制流量） | 仅 127.0.0.1 |
 
 ## 日常运维
 
@@ -101,6 +101,9 @@ docker load < ctftutor-image.tar.gz                        # 目标机恢复同�
 
 镜像 tar 只含程序与工具链，不含业务数据：迁移或回滚时另带 `data/`（含 `jwt.key`）
 与数据库导出（`docker exec ctftutor-postgres pg_dump -U artex artex | gzip > pg.sql.gz`）。
+
+从仍提供旧企业管理与流量记录的版本升级时，首次启动会自动移除退役表。升级前先备份数据库和 `data/`，在独立数据库中恢复备份并验证升级；独立库未通过，不要启动新版本连接在用数据库。仅回退镜像不会恢复已删除的数据，回滚需使用升级前的备份。逐步迁移、异库演练与回滚切换见
+[生产数据库迁移与回滚计划](plans/2026-12-04-prod-db-migration.md)。
 
 ## 一键脚本 `scripts/start.sh`
 
