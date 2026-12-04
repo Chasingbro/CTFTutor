@@ -59,15 +59,46 @@ func TestSelfCheckRegistryTerminalStates(t *testing.T) {
 func TestSelfCheckRedactionAndDegrade(t *testing.T) {
 	r := newSelfCheckRegistry()
 	r.Register(selfCheckSpec{Key: "loop", Label: "循环", Kind: selfCheckInterval, Interval: time.Second})
-	errText := "url=postgres://user:" + "test-url-secret" + "@host/db api_key=" + "test-key-value" + " Bearer test-bearer-value"
+	urlUserinfo := "test-url-secret"
+	keyValue := "test-key-value"
+	bearerValue := "test-bearer-value"
+	skToken := "sk-" + strings.Repeat("a", 12)
+	sentinels := []struct {
+		name  string
+		value string
+	}{
+		{"url userinfo", urlUserinfo},
+		{"key/value", keyValue},
+		{"bearer", bearerValue},
+		{"sk token", skToken},
+	}
+	errText := "url=postgres://user:" + urlUserinfo + "@host/db api_key=" + keyValue +
+		" Bearer " + bearerValue + " " + skToken
 	r.Fail("loop", errors.New(errText))
 	got := r.Snapshot()[0]
-	if got.Status != selfCheckError || strings.Contains(got.LastError, "test-url-secret") || strings.Contains(got.LastError, "test-bearer-value") {
-		t.Fatalf("error not redacted: %+v", got)
+	if got.Status != selfCheckError {
+		t.Fatalf("status=%s want error", got.Status)
+	}
+	for _, s := range sentinels {
+		if strings.Contains(got.LastError, s.value) {
+			t.Fatalf("%s sentinel survived redaction in last_error", s.name)
+		}
 	}
 	r.Beat("loop")
 	r.Degrade("loop", "partial failure")
 	if got = r.Snapshot()[0]; got.Status != selfCheckDegraded || got.Detail != "partial failure" {
 		t.Fatalf("degrade: %+v", got)
+	}
+
+	r.Register(selfCheckSpec{Key: "mcp", Label: "MCP 发现", Kind: selfCheckOneShot})
+	r.Complete("mcp", "api_key="+keyValue)
+	r.Register(selfCheckSpec{Key: "archive", Label: "任务归档", Kind: selfCheckResident})
+	r.Disable("archive", skToken)
+	for _, svc := range r.Snapshot() {
+		for _, s := range sentinels {
+			if strings.Contains(svc.Detail, s.value) {
+				t.Fatalf("%s sentinel survived redaction in detail of %s", s.name, svc.Key)
+			}
+		}
 	}
 }

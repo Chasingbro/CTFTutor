@@ -112,7 +112,7 @@ func (r *selfCheckRegistry) Complete(key, detail string) {
 	defer r.mu.Unlock()
 	if rec := r.services[key]; rec != nil {
 		rec.finished = true
-		rec.detail = truncateSelfCheck(detail, 500)
+		rec.detail = truncateSelfCheck(redactSelfCheckError(detail), 500)
 		rec.lastBeat = r.now()
 	}
 }
@@ -122,7 +122,7 @@ func (r *selfCheckRegistry) Disable(key, detail string) {
 	defer r.mu.Unlock()
 	if rec := r.services[key]; rec != nil {
 		rec.disabled = true
-		rec.detail = truncateSelfCheck(detail, 500)
+		rec.detail = truncateSelfCheck(redactSelfCheckError(detail), 500)
 	}
 }
 
@@ -178,7 +178,7 @@ var (
 	selfCheckURLSecret   = regexp.MustCompile(`(?i)(://)[^/@\s:]+:[^/@\s]+@`)
 	selfCheckKeySecret   = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|pass\w*|pwd)\b(\s*[:=]\s*)[^\s,;]+`)
 	selfCheckBearer      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}`)
-	selfCheckTokenPrefix = regexp.MustCompile(`\b(sk|ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_-]{8,}`)
+	selfCheckTokenPrefix = regexp.MustCompile(`\b(sk|ghp|gho|ghu|ghs|github_pat)[_-][A-Za-z0-9_-]{8,}`)
 )
 
 func redactSelfCheckError(s string) string {
