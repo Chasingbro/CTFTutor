@@ -357,10 +357,16 @@ func TestSelfCheckRedactionAndDegrade(t *testing.T) {
 	}
 }
 
-func TestSelfCheckRedactionDoesNotMaskPassed(t *testing.T) {
-	for _, raw := range []string{"passed: 3 checks", "pass: true"} {
+func TestSelfCheckRedactionKeepsPassSemantics(t *testing.T) {
+	for _, raw := range []string{"passed: 3 checks", "passing: true"} {
 		if got := redactSelfCheckError(raw); got != raw {
 			t.Fatalf("benign text was masked: %q -> %q", raw, got)
+		}
+	}
+	for _, raw := range []string{"pass=value-one", "passwd=value-two", "passphrase=value-three"} {
+		got := redactSelfCheckError(raw)
+		if !strings.Contains(got, "****") || strings.Contains(got, "value-") {
+			t.Fatalf("credential key was not masked: %q -> %q", raw, got)
 		}
 	}
 }

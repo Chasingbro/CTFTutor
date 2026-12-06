@@ -39,19 +39,19 @@ func (s *Server) startTaskArchiveWorker() {
 		return
 	}
 	if err := s.m.pg.RecoverTaskArchiveJobs(); err != nil {
-		log.Printf("[task-archive] recover jobs: %v", err)
+		log.Printf("[task-archive] recover jobs: %s", redactSelfCheckError(err.Error()))
 	}
 	recoveryFailed := false
 	if err := recoverTaskArchiveStages(s.m.dir, s.m.pg); err != nil {
-		log.Printf("[task-archive] recover file staging: %v", err)
+		log.Printf("[task-archive] recover file staging: %s", redactSelfCheckError(err.Error()))
 		recoveryFailed = true
 	}
 	if err := recoverTaskArchiveRestoreStages(s.m.dir, s.m.pg); err != nil {
-		log.Printf("[task-archive] recover restore staging: %v", err)
+		log.Printf("[task-archive] recover restore staging: %s", redactSelfCheckError(err.Error()))
 		recoveryFailed = true
 	}
 	if err := recoverTaskArchiveDeletePackages(s.m.dir, s.m.pg); err != nil {
-		log.Printf("[task-archive] recover delete packages: %v", err)
+		log.Printf("[task-archive] recover delete packages: %s", redactSelfCheckError(err.Error()))
 		recoveryFailed = true
 	}
 	if recoveryFailed {
@@ -196,7 +196,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	removePackage = false
 	if err := fileStage.commit(); err != nil {
 		warning := "归档已完成，但暂存目录清理失败：" + err.Error()
-		log.Printf("[task-archive] task %s: %s", taskID, warning)
+		log.Printf("[task-archive] task %s: %s", taskID, redactSelfCheckError(warning))
 		_ = s.m.pg.AppendTaskArchiveWarning(job.ID, warning)
 	}
 	s.engine.StopTask(taskID)
@@ -299,13 +299,13 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 		return err
 	}
 	for _, warning := range warnings {
-		log.Printf("[task-archive] restored task %d with warning: %s", job.TaskID, warning)
+		log.Printf("[task-archive] restored task %d with warning: %s", job.TaskID, redactSelfCheckError(warning))
 	}
 	if len(warnings) > 0 {
 		if _, err := s.m.pg.Exploration(snapshot.ExplorationID).AppendActivity(pgdb.Activity{
 			Worker: "system", Kind: "system", Summary: "任务还原完成，但部分关联已降级", Detail: strings.Join(warnings, "\n"),
 		}); err != nil {
-			log.Printf("[task-archive] persist restore warnings for task %d: %v", job.TaskID, err)
+			log.Printf("[task-archive] persist restore warnings for task %d: %s", job.TaskID, redactSelfCheckError(err.Error()))
 		}
 	}
 	databaseRestored = true
@@ -367,7 +367,7 @@ func (s *Server) deleteTaskArchive(job *pgdb.TaskArchive) error {
 	}
 	if moved {
 		if err := os.Remove(staged); err != nil && !os.IsNotExist(err) {
-			log.Printf("[task-archive] archived task %d metadata deleted; stale package cleanup failed: %v", job.TaskID, err)
+			log.Printf("[task-archive] archived task %d metadata deleted; stale package cleanup failed: %s", job.TaskID, redactSelfCheckError(err.Error()))
 		}
 	}
 	return nil
