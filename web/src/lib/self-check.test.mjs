@@ -31,6 +31,21 @@ test("uptime 与分组稳定", () => {
   assert.deepEqual(groups.dependencies.map((s) => s.key), ["db"]);
 });
 
+test("分组保留历史失败字段", () => {
+  const failing = {
+    key: "llm",
+    label: "LLM",
+    kind: "dependency",
+    status: "degraded",
+    last_failure: "401 invalid api key",
+    last_failure_at: "2026-12-04T10:00:00Z",
+    failure_count: 0,
+  };
+  const groups = groupSelfCheckServices([failing]);
+  assert.deepEqual(groups.dependencies, [failing]);
+  assert.deepEqual(groups.background, []);
+});
+
 test("九个后端状态都有文案与非空色调", () => {
   const statuses = [
     "starting",

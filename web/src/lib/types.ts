@@ -1741,6 +1741,10 @@ export interface SelfCheckService {
   last_beat?: string;
   last_error?: string;
   detail?: string;
+  // 历史失败账目：后端 failure_count 无 omitempty，0 也回传。
+  last_failure?: string;
+  last_failure_at?: string;
+  failure_count: number;
 }
 
 export interface SelfCheckConfigItem {
