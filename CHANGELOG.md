@@ -8,6 +8,8 @@
 
 ### 变更
 
+- **服务自检（2026-12-04，[计划](docs/plans/2026-12-04-self-check-impl.md)）**：新增 owner-only“服务自检”页与 API；后台循环显式心跳（调度/评测/提醒/VPN/归档/MCP），DB/LLM/代理/隔离后端状态，历史失败计数；部署配置只读且 DB/代理脱敏；热配置复用现有 settings API；Docker/LLM/搜索手动探测，错误统一脱敏；侧边栏与搜索按 JWT role 过滤 owner-only 入口。不新增 DB 表，不重建冻结镜像。
+
 - **阶段工具镜像与文档收口（2026-12-04）**：Dockerfile 增加 `ctf-toolbox-slim`（默认）与 `ctf-toolbox`（完整）双 target，compose/`scripts/start.sh` 支持 `CTF_IMAGE_VARIANT` 切换；阶段冻结 `ctf-toolbox-slim:stage-20261204`（4.82GB）与完整版。删除已失效的流量证据文档与 4 个架构图生成 JSON，压缩 `docs/index.md`，后续应用开发统一走 `./dev.sh`。镜像证据见 [阶段快照](docs/checkpoints/2026-12-04-tool-image-stage.md)。
 
 - **构建收尾（2026-11-19）**：新增 `.gitattributes`，固定 shell/Dockerfile 为 LF、Windows 批处理为 CRLF，修复 Windows 新检出导致容器入口 shebang 失效的问题；`core.autocrlf=true` 检出与 Linux 容器入口实跑通过。去上游验收镜像及数据库已本机备份并核验，验收容器清理时保留共享数据和数据库卷。

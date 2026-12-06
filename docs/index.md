@@ -15,7 +15,10 @@
 
 ## 进行中计划
 
+> 本节只列 `docs/plans/` 的设计与实施计划；`/improve` 产出的交接计划与状态见 [../plans/README.md](../plans/README.md)。
+
 - [渗透遗产拆除](plans/2026-12-03-pentest-demolition-impl.md)：已实施，回归、快照回放、阶段工具镜像验收通过，待用户验收。镜像快照见 [2026-12-04-tool-image-stage.md](checkpoints/2026-12-04-tool-image-stage.md)。
+- [服务自检设计](plans/2026-12-04-self-check-design.md) / [实施计划](plans/2026-12-04-self-check-impl.md)：已实施，回归与静态验收通过，待浏览器验收与用户验收；后台心跳、owner-only 自检 API、热配置入口与手动探测。
 - [生产数据库迁移与回滚](plans/2026-12-04-prod-db-migration.md)：方案已出、未执行；镜像与异库演练后再切换。
 - [任务复盘与技能调用证据](plans/2026-12-03-task-retro-skill-evidence.md)：第一阶段 done 待验收；第二阶段未开工。
 - [任务详情实时进度](plans/2026-12-03-task-detail-progress.md)：实现中，未验收。
@@ -54,6 +57,7 @@
 | 当前实现 | [architecture.md](architecture.md) | 查能力落点 |
 | 操作 | [deploy.md](deploy.md) / playbooks | 执行前 |
 | 功能交付 | `tasks/*/card.md` | 接手对应任务 |
+| 实施交接计划 | [../plans/README.md](../plans/README.md) | 接手 /improve 任务 |
 | 用户回答 | `feedback/*.md` | 回填反馈 |
 | 历史事件 | [CHANGELOG.md](../CHANGELOG.md) / [changelog/](../changelog/) | 追溯 |
 
