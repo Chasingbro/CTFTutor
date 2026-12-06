@@ -66,6 +66,7 @@ type selfCheckRecord struct {
 	lastFailureAt time.Time
 	failureCount  int64
 	detail        string
+	started       bool
 	finished      bool
 	disabled      bool
 	degraded      bool
@@ -95,6 +96,7 @@ func (r *selfCheckRegistry) Beat(key string) {
 		rec.lastBeat = r.now()
 		rec.lastError = ""
 		rec.degraded = false
+		rec.started = true
 	}
 }
 
@@ -109,6 +111,7 @@ func (r *selfCheckRegistry) Fail(key string, err error) {
 		rec.lastFailure = msg
 		rec.lastFailureAt = now
 		rec.failureCount++
+		rec.started = true
 	}
 }
 
@@ -119,6 +122,7 @@ func (r *selfCheckRegistry) Degrade(key, detail string) {
 		rec.degraded = true
 		rec.detail = truncateSelfCheck(redactSelfCheckError(detail), 500)
 		rec.lastBeat = r.now()
+		rec.started = true
 	}
 }
 
@@ -129,6 +133,7 @@ func (r *selfCheckRegistry) Complete(key, detail string) {
 		rec.finished = true
 		rec.detail = truncateSelfCheck(redactSelfCheckError(detail), 500)
 		rec.lastBeat = r.now()
+		rec.started = true
 	}
 }
 
@@ -159,11 +164,9 @@ func (r *selfCheckRegistry) Snapshot() []selfCheckService {
 			status = selfCheckError
 		case rec.degraded:
 			status = selfCheckDegraded
-		case rec.spec.Kind == selfCheckResident:
-			status = selfCheckOK
 		case rec.spec.Kind == selfCheckInterval && now.Sub(rec.lastBeat) > 3*rec.spec.Interval:
 			status = selfCheckStale
-		case rec.lastBeat.Equal(rec.startedAt):
+		case !rec.started:
 			status = selfCheckStarting
 		}
 		svc := selfCheckService{
@@ -198,9 +201,9 @@ var (
 	// 同样会把用户名带进错误文本，用户名本身也是部署信息。
 	selfCheckURLUserinfo = regexp.MustCompile(`(?i)(://)[^/\s]+@`)
 	// 基础键值遮蔽：`api_key=xxx`、`api_key: xxx`、`api_key xxx`（=/:/空白分隔）。
-	selfCheckKeySecret = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|pass\w*|pwd|username|user)\b(\s*(?:[:=]\s*|\s+))[^\s,;]+`)
+	selfCheckKeySecret = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|pass(?:word|wd)|pwd|username|user)\b(\s*(?:[:=]\s*|\s+))[^\s,;]+`)
 	// 引号形式：`"api_key": "xxx"` 或 `'api_key': 'xxx'`（JSON/日志风格，含单引号包裹）。
-	selfCheckQuotedKeySecret = regexp.MustCompile(`(?i)(["'])(api[_-]?key|token|secret|pass\w*|pwd|username|user)(["'])\s*:\s*(["'])([^"']*)(["'])`)
+	selfCheckQuotedKeySecret = regexp.MustCompile(`(?i)(["'])(api[_-]?key|token|secret|pass(?:word|wd)|pwd|username|user)(["'])\s*:\s*(["'])([^"']*)(["'])`)
 	selfCheckBearer          = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}`)
 	selfCheckTokenPrefix     = regexp.MustCompile(`\b(sk|ghp|gho|ghu|ghs|github_pat)[_-][A-Za-z0-9_-]{8,}`)
 )

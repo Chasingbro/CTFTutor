@@ -434,7 +434,7 @@ func (s *Server) cancelRunningAttempts(batchID int64) {
 	defer unlock()
 	attempts, err := s.m.pg.RunningAttemptsForBatch(batchID)
 	if err != nil {
-		log.Printf("[evaluation] 读取在途尝试失败: %v", err)
+		log.Printf("[evaluation] 读取在途尝试失败: %s", redactSelfCheckError(err.Error()))
 		return
 	}
 	for _, a := range attempts {
@@ -526,7 +526,7 @@ func (s *Server) advanceEvaluation(batch db.EvaluationBatch) {
 	for len(running) < batch.MaxConcurrency && pending > 0 {
 		started, err := s.startEvaluationAttempt(batch)
 		if err != nil {
-			log.Printf("[evaluation] 批次 %d 启动尝试失败: %v", batch.ID, err)
+			log.Printf("[evaluation] 批次 %d 启动尝试失败: %s", batch.ID, redactSelfCheckError(err.Error()))
 			return
 		}
 		if !started {
@@ -666,7 +666,7 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 	run := cliRun{SessionID: sessID, Owner: s.instanceID, Epoch: 1}
 	evalBarrierHook(evalBarrierBeforeAttach, batch.ID, attempt.ID)
 	if err := s.m.pg.AttachAttemptTask(attempt.ID, taskID, sessID); err != nil {
-		log.Printf("[evaluation] 尝试 %d 挂接任务/会话失败: %v", attempt.ID, err)
+		log.Printf("[evaluation] 尝试 %d 挂接任务/会话失败: %s", attempt.ID, redactSelfCheckError(err.Error()))
 		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "attach_failed")
 		return true, nil
 	}
@@ -701,7 +701,7 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 			s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "windows_connector_unsupported")
 			return true, nil
 		}
-		log.Printf("[evaluation] 尝试 %d 启动前检查失败: %v", attempt.ID, checkErr)
+		log.Printf("[evaluation] 尝试 %d 启动前检查失败: %s", attempt.ID, redactSelfCheckError(checkErr.Error()))
 		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "precheck_failed")
 		return true, nil
 	}
@@ -742,16 +742,16 @@ func (s *Server) evaluationAttemptRunnable(batchID, attemptID int64) error {
 func (s *Server) settleEvaluationRun(taskID, sessID, attemptID, itemID int64, run cliRun, runStatus, attemptStatus, reason string) {
 	if sessID > 0 {
 		if _, err := s.m.pg.CloseAgentRun(sessID, run.Owner, run.Epoch, runStatus, reason); err != nil {
-			log.Printf("[evaluation] 会话 %d 结算失败: %v", sessID, err)
+			log.Printf("[evaluation] 会话 %d 结算失败: %s", sessID, redactSelfCheckError(err.Error()))
 		}
 	}
 	if taskID > 0 {
 		if err := s.m.SetTaskStatus(strconv.FormatInt(taskID, 10), "failed"); err != nil {
-			log.Printf("[evaluation] 任务 %d 结算失败: %v", taskID, err)
+			log.Printf("[evaluation] 任务 %d 结算失败: %s", taskID, redactSelfCheckError(err.Error()))
 		}
 	}
 	if _, err := s.m.pg.FinishEvaluationAttempt(attemptID, attemptStatus, reason); err != nil {
-		log.Printf("[evaluation] 尝试 %d 结算失败: %v", attemptID, err)
+		log.Printf("[evaluation] 尝试 %d 结算失败: %s", attemptID, redactSelfCheckError(err.Error()))
 	}
 	_ = s.m.pg.FinishEvaluationItem(itemID, attemptStatus)
 }

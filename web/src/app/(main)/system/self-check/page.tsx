@@ -154,7 +154,7 @@ export default function SelfCheckPage() {
             <ShieldCheckIcon className="size-5" /> 服务自检
           </h1>
           <p className="text-muted-foreground text-sm">
-            {data ? `整体 ${overallSelfCheckLabel(data.overall)} · 运行 ${formatUptime(data.uptime_seconds)} · 任务 ${data.counts?.known ? `${data.counts.active_tasks} 运行 / ${data.counts.queued_tasks} 排队` : "计数未知"} · ${data.collected_at}` : "正在采集服务状态"}
+            {data ? `整体 ${overallSelfCheckLabel(data.overall)} · 运行 ${formatUptime(data.uptime_seconds)} · 任务 ${data.counts?.known ? `${data.counts.active_tasks} 运行 / ${data.counts.queued_tasks} 排队` : "计数未知"} · ${data.collected_at || "时间未知"}` : "正在采集服务状态"}
           </p>
         </div>
         <Button variant="outline" onClick={() => void load()} disabled={loading}>

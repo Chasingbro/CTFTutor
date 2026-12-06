@@ -283,10 +283,28 @@ func TestSelfCheckRegistryTerminalStates(t *testing.T) {
 		t.Fatalf("complete: %+v", got)
 	}
 	r.Register(selfCheckSpec{Key: "archive", Label: "任务归档", Kind: selfCheckResident})
+	if got := selfCheckSnapshotByKey(t, r, "archive"); got.Status != selfCheckStarting {
+		t.Fatalf("resident before first beat: %+v", got)
+	}
+	r.Beat("archive")
+	if got := selfCheckSnapshotByKey(t, r, "archive"); got.Status != selfCheckOK {
+		t.Fatalf("resident after first beat: %+v", got)
+	}
 	r.Disable("archive", "recovery incomplete")
 	if got := r.Snapshot()[0]; got.Status != selfCheckDisabled || got.Detail != "recovery incomplete" {
 		t.Fatalf("disable: %+v", got)
 	}
+}
+
+func selfCheckSnapshotByKey(t *testing.T, r *selfCheckRegistry, key string) selfCheckService {
+	t.Helper()
+	for _, svc := range r.Snapshot() {
+		if svc.Key == key {
+			return svc
+		}
+	}
+	t.Fatalf("service %q not found", key)
+	return selfCheckService{}
 }
 
 func TestSelfCheckRedactionAndDegrade(t *testing.T) {
@@ -335,6 +353,14 @@ func TestSelfCheckRedactionAndDegrade(t *testing.T) {
 			if strings.Contains(svc.Detail, s.value) {
 				t.Fatalf("%s sentinel survived redaction in detail of %s", s.name, svc.Key)
 			}
+		}
+	}
+}
+
+func TestSelfCheckRedactionDoesNotMaskPassed(t *testing.T) {
+	for _, raw := range []string{"passed: 3 checks", "pass: true"} {
+		if got := redactSelfCheckError(raw); got != raw {
+			t.Fatalf("benign text was masked: %q -> %q", raw, got)
 		}
 	}
 }
@@ -684,6 +710,41 @@ func TestSelfCheckDockerProbeTimeoutAndRedaction(t *testing.T) {
 	}
 	if strings.Contains(fmt.Sprint(out["message"]), "toBeRedacted") {
 		t.Fatalf("probe leaked error secret: %v", out)
+	}
+	if got := fmt.Sprint(out["message"]); got != "探测超时" {
+		t.Fatalf("timeout message=%q", got)
+	}
+
+	selfCheckProbeTimeout = 5 * time.Second
+	selfCheckDockerProbe = func(context.Context) (string, error) { return strings.Repeat("x", 500), nil }
+	_, doOwner = newCTFTestServer(t)
+	code, out = doOwner("POST", "/api/system/self-check/probe", map[string]any{"kind": "docker"})
+	if code != http.StatusOK || out["ok"] != true {
+		t.Fatalf("success probe: %d %v", code, out)
+	}
+	if got := fmt.Sprint(out["message"]); len([]rune(got)) != 301 {
+		t.Fatalf("success message length=%d", len([]rune(got)))
+	}
+}
+
+func TestSelfCheckHTTPPathAndProxySemantics(t *testing.T) {
+	httpSvc := (&Server{}).selfCheckHTTP()
+	if httpSvc.Key != "http" || httpSvc.Status != selfCheckOK || httpSvc.Detail == "" {
+		t.Fatalf("http service: %+v", httpSvc)
+	}
+	proxySvc := (&Server{m: &Manager{}}).selfCheckProxy()
+	if proxySvc.Status != selfCheckNotConfigured {
+		t.Fatalf("proxy status=%s want not_configured", proxySvc.Status)
+	}
+	dir := t.TempDir()
+	if got := selfCheckPathNote(dir); got != "存在" {
+		t.Fatalf("existing path note=%q", got)
+	}
+	if got := selfCheckPathNote(dir + "/missing"); got != "不存在或不可读" {
+		t.Fatalf("missing path note=%q", got)
+	}
+	if got := selfCheckPathNote(""); got != "未配置" {
+		t.Fatalf("empty path note=%q", got)
 	}
 }
 

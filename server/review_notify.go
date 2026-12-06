@@ -183,6 +183,7 @@ func (s *Server) runReviewReminderLoop(ctx context.Context) {
 	defer t.Stop()
 	// 启动后先跑一次：进程可能停机很久，到期节点不该等下一个 tick。
 	s.reviewSchedulerTick(ctx)
+	s.selfCheck.Beat("review_reminder")
 	for {
 		select {
 		case <-ctx.Done():

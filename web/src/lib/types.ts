@@ -1762,6 +1762,7 @@ export interface SelfCheckCounts {
 
 export interface SelfCheckResponse {
   collected_at: string;
+  started_at: string;
   overall: "healthy" | "degraded" | "blocked";
   version: string;
   go_version: string;

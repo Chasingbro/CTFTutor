@@ -35,6 +35,7 @@ type selfCheckCounts struct {
 
 type selfCheckResponse struct {
 	CollectedAt   string                `json:"collected_at"`
+	StartedAt     string                `json:"started_at"`
 	Overall       string                `json:"overall"`
 	Version       string                `json:"version"`
 	GoVersion     string                `json:"go_version"`
@@ -48,6 +49,8 @@ type selfCheckResponse struct {
 // selfCheckExpectedBackground 是「应当在册」的后台服务的元数据，用于在 registry
 // 里查不到该 key 时合成一行 not_started：数据库未连接或循环未接线时，自检面板要能
 // 说清「这活儿没跑」，而不是静默少一行。label/kind/interval 必须与实际注册处一致。
+const selfCheckPostgresKey = "postgres"
+
 var selfCheckExpectedBackground = []selfCheckSpec{
 	{Key: "scheduler", Label: "触发器调度", Kind: selfCheckInterval, Interval: 5 * time.Second},
 	{Key: "evaluation", Label: "评测循环", Kind: selfCheckInterval, Interval: evaluationTickInterval},
@@ -64,6 +67,7 @@ func (s *Server) getSelfCheck(w http.ResponseWriter, r *http.Request) {
 func (s *Server) collectSelfCheck(ctx context.Context) selfCheckResponse {
 	now := time.Now()
 	services := append(s.selfCheck.Snapshot(),
+		s.selfCheckHTTP(),
 		s.selfCheckPostgres(ctx),
 		s.selfCheckLLM(),
 		s.selfCheckProxy(),
@@ -73,6 +77,7 @@ func (s *Server) collectSelfCheck(ctx context.Context) selfCheckResponse {
 
 	return selfCheckResponse{
 		CollectedAt:   now.Format(time.RFC3339),
+		StartedAt:     s.startedAt.Format(time.RFC3339),
 		Overall:       selfCheckOverallStatus(services),
 		Version:       BuildVersion,
 		GoVersion:     runtime.Version(),
@@ -90,7 +95,7 @@ func selfCheckOverallStatus(services []selfCheckService) string {
 	overall := "healthy"
 	for _, svc := range services {
 		switch {
-		case svc.Key == "postgres" && (svc.Status == selfCheckError || svc.Status == selfCheckDisabled):
+		case svc.Key == selfCheckPostgresKey && (svc.Status == selfCheckError || svc.Status == selfCheckDisabled):
 			return "blocked"
 		case svc.Status == selfCheckError || svc.Status == selfCheckStale || svc.Status == selfCheckDegraded:
 			overall = "degraded"
@@ -123,7 +128,7 @@ func withSelfCheckNotStarted(services []selfCheckService) []selfCheckService {
 }
 
 func (s *Server) selfCheckPostgres(ctx context.Context) selfCheckService {
-	svc := selfCheckService{Key: "postgres", Label: "PostgreSQL", Kind: selfCheckDependency}
+	svc := selfCheckService{Key: selfCheckPostgresKey, Label: "PostgreSQL", Kind: selfCheckDependency}
 	if s.m == nil || s.m.pg == nil {
 		svc.Status = selfCheckDisabled
 		svc.Detail = "数据源未初始化"
@@ -164,6 +169,17 @@ const (
 	selfCheckPgFailedDetail   = "连接失败"
 )
 
+func (s *Server) selfCheckHTTP() selfCheckService {
+	addr := strings.TrimSpace(os.Getenv("CTF_HTTP_ADDR"))
+	if addr == "" {
+		addr = ":8787"
+	}
+	return selfCheckService{
+		Key: "http", Label: "HTTP 服务", Kind: selfCheckDependency, Status: selfCheckOK,
+		LastBeat: time.Now().Format(time.RFC3339), Detail: addr,
+	}
+}
+
 func (s *Server) selfCheckLLM() selfCheckService {
 	svc := selfCheckService{Key: "llm", Label: "LLM 引擎", Kind: selfCheckDependency}
 	if s.engine != nil && s.engine.Ready() {
@@ -186,8 +202,8 @@ func (s *Server) selfCheckProxy() selfCheckService {
 		svc.Status = selfCheckOK
 		svc.Detail = selfCheckEndpointSummary(addr)
 	} else {
-		svc.Status = selfCheckDisabled
-		svc.Detail = "未启用（-proxy 为空）"
+		svc.Status = selfCheckNotConfigured
+		svc.Detail = "未配置（-proxy 为空）"
 	}
 	return svc
 }
@@ -230,12 +246,12 @@ func (s *Server) selfCheckDeployment() []selfCheckConfigItem {
 		{Key: "version", Label: "构建版本", Value: BuildVersion},
 		{Key: "go_version", Label: "Go 版本", Value: runtime.Version()},
 		{Key: "instance_id", Label: "实例 ID", Value: s.instanceID},
-		{Key: "config_path", Label: "配置文件", Value: config.Path()},
-		{Key: "data_dir", Label: "数据目录", Value: s.dataDir},
-		{Key: "skill_dir", Label: "技能目录", Value: s.skillDir},
+		{Key: "config_path", Label: "配置文件", Value: config.Path(), Note: selfCheckPathNote(config.Path())},
+		{Key: "data_dir", Label: "数据目录", Value: s.dataDir, Note: selfCheckPathNote(s.dataDir)},
+		{Key: "skill_dir", Label: "技能目录", Value: s.skillDir, Note: selfCheckPathNote(s.skillDir)},
 		{Key: "jwt_key", Label: "JWT key", Value: "已加载", Note: "只显示存在性，不返回内容"},
 		{Key: "http_addr", Label: "HTTP 监听", Value: os.Getenv("CTF_HTTP_ADDR")},
-		{Key: "tool_image", Label: "工具镜像", Value: os.Getenv("CTF_TOOL_IMAGE"), Note: "由部署环境传入；开发栈可为空"},
+		{Key: "tool_image", Label: "应用/工具镜像", Value: os.Getenv("CTF_TOOL_IMAGE"), Note: "由部署环境传入；开发栈可为空"},
 	}
 	if s.m != nil {
 		items = append(items, selfCheckConfigItem{Key: "proxy_addr", Label: "出站代理", Value: selfCheckEndpointSummary(s.m.ProxyAddr())})
@@ -249,6 +265,16 @@ func (s *Server) selfCheckDeployment() []selfCheckConfigItem {
 		items = append(items, selfCheckConfigItem{Key: "db_source", Label: "数据库配置来源", Value: "未配置", Note: "未提供可用数据库连接配置"})
 	}
 	return items
+}
+
+func selfCheckPathNote(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return "未配置"
+	}
+	if _, err := os.Stat(path); err != nil {
+		return "不存在或不可读"
+	}
+	return "存在"
 }
 
 // selfCheckDBSummary 把 DSN 压成 host:port/db；解析不出 host 时只说「已配置」，
@@ -332,10 +358,14 @@ func (s *Server) postSelfCheckProbe(w http.ResponseWriter, r *http.Request) {
 	msg, err := selfCheckDockerProbe(ctx)
 	result := selfCheckProbeResult{
 		Kind: req.Kind, OK: err == nil, ElapsedMS: time.Since(start).Milliseconds(),
-		Message: msg, CheckedAt: time.Now().Format(time.RFC3339),
+		Message: truncateSelfCheck(msg, 300), CheckedAt: time.Now().Format(time.RFC3339),
 	}
 	if err != nil {
-		result.Message = truncateSelfCheck(redactSelfCheckError(err.Error()), 300)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			result.Message = "探测超时"
+		} else {
+			result.Message = truncateSelfCheck(redactSelfCheckError(err.Error()), 300)
+		}
 	}
 	writeJSON(w, http.StatusOK, result)
 }

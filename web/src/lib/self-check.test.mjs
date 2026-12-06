@@ -9,7 +9,7 @@ import {
   selfCheckTone,
 } from "./self-check.ts";
 
-test("状态文案与色调覆盖全部后端枚举", () => {
+test("状态文案与色调抽样", () => {
   assert.equal(selfCheckStatusLabel("not_configured"), "未配置");
   assert.equal(selfCheckStatusLabel("stale"), "心跳超时");
   assert.equal(selfCheckTone("ok"), "ok");
@@ -17,12 +17,15 @@ test("状态文案与色调覆盖全部后端枚举", () => {
   assert.equal(selfCheckTone("degraded"), "warn");
   assert.equal(selfCheckTone("error"), "danger");
   assert.equal(selfCheckTone("disabled"), "muted");
-  assert.equal(overallSelfCheckLabel("blocked"), "阻塞");
 });
 
 test("uptime 与分组稳定", () => {
   assert.equal(formatUptime(0), "0 秒");
   assert.equal(formatUptime(3661), "1 小时 1 分");
+  assert.equal(formatUptime(90061), "1 天 1 小时");
+  assert.equal(formatUptime(-5), "0 秒");
+  assert.equal(formatUptime(Number.NaN), "未知");
+  assert.equal(formatUptime(undefined), "未知");
   const groups = groupSelfCheckServices([
     { key: "db", label: "DB", kind: "dependency", status: "ok" },
     { key: "scheduler", label: "调度", kind: "interval", status: "ok" },
@@ -44,7 +47,6 @@ test("分组只做过滤不重建对象", () => {
   const groups = groupSelfCheckServices([failing]);
   assert.equal(groups.dependencies.length, 1);
   assert.equal(groups.dependencies[0], failing);
-  assert.deepEqual(groups.dependencies[0], failing);
   assert.deepEqual(groups.background, []);
 });
 
@@ -80,4 +82,5 @@ test("九个后端状态的文案与色调、三种整体状态文案逐项锁�
   assert.equal(overallSelfCheckLabel("healthy"), "正常");
   assert.equal(overallSelfCheckLabel("degraded"), "降级");
   assert.equal(overallSelfCheckLabel("blocked"), "阻塞");
+  assert.equal(overallSelfCheckLabel(undefined), "未知");
 });

@@ -520,6 +520,41 @@ export async function mockHandle<T>(method: string, rawPath: string, body?: Body
 function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
   const task = q.get("task") ?? undefined;
 
+  if (path === "/system/self-check" && m === "GET") {
+    return {
+      collected_at: "2026-12-06T00:00:00Z",
+      started_at: "2026-12-06T00:00:00Z",
+      overall: "healthy",
+      version: "mock",
+      go_version: "mock",
+      instance_id: "mock",
+      uptime_seconds: 0,
+      services: [
+        {
+          key: "http",
+          label: "HTTP 服务",
+          kind: "dependency",
+          status: "ok",
+          failure_count: 0,
+          detail: "127.0.0.1:9787",
+        },
+        {
+          key: "postgres",
+          label: "PostgreSQL",
+          kind: "dependency",
+          status: "ok",
+          failure_count: 0,
+          detail: "mock",
+        },
+      ],
+      deployment: [{ key: "version", label: "构建版本", value: "mock" }],
+      counts: { active_tasks: 0, queued_tasks: 0, known: true },
+    };
+  }
+  if (path === "/system/self-check/probe" && m === "POST") {
+    return { kind: "docker", ok: true, elapsed_ms: 1, message: "mock", checked_at: "2026-12-06T00:00:00Z" };
+  }
+
   if (path === "/chat/mentions" && m === "GET") {
     const kind = q.get("kind") ?? "";
     const query = (q.get("q") ?? "").trim().toLowerCase();

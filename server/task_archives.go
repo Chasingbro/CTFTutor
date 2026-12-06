@@ -68,7 +68,7 @@ func (s *Server) startTaskArchiveWorker() {
 			s.selfCheck.Beat("task_archive")
 			if err := s.runOneTaskArchiveJob(); err != nil {
 				s.selfCheck.Fail("task_archive", err)
-				log.Printf("[task-archive] worker: %v", err)
+				log.Printf("[task-archive] worker: %s", redactSelfCheckError(err.Error()))
 			}
 			select {
 			case <-s.ctx.Done():

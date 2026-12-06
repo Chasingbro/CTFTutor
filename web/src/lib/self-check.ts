@@ -24,14 +24,16 @@ export function selfCheckTone(status: SelfCheckStatus): "ok" | "warn" | "danger"
   return "muted";
 }
 
-export function overallSelfCheckLabel(overall: string): string {
+export function overallSelfCheckLabel(overall?: string): string {
+  if (!overall) return "未知";
   if (overall === "healthy") return "正常";
   if (overall === "degraded") return "降级";
   if (overall === "blocked") return "阻塞";
   return overall;
 }
 
-export function formatUptime(seconds: number): string {
+export function formatUptime(seconds?: number): string {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds)) return "未知";
   const s = Math.max(0, Math.floor(seconds));
   const days = Math.floor(s / 86400);
   const hours = Math.floor((s % 86400) / 3600);

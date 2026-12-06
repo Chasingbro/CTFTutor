@@ -693,10 +693,10 @@ export const api = {
   }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
 
   // ---- 服务自检（仅 owner） ----
-  selfCheck: () => get<SelfCheckResponse>("/system/self-check"),
+  selfCheck: () => get<SelfCheckResponse>(`/system/self-check`),
   // 手写探测只开放 docker 一种只读检查，kind 由后端白名单裁决。
   probeSelfCheck: (kind: "docker") =>
-    post<SelfCheckProbeResult>("/system/self-check/probe", { kind }),
+    post<SelfCheckProbeResult>(`/system/self-check/probe`, { kind }),
 
   // ---- 复习提醒渠道 ----
   // 渠道是多实例资源（同一类型可配多个机器人），因此独立成组，
