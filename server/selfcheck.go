@@ -200,7 +200,7 @@ var (
 	// 基础键值遮蔽：`api_key=xxx`、`api_key: xxx`、`api_key xxx`（=/:/空白分隔）。
 	selfCheckKeySecret = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|pass\w*|pwd|username|user)\b(\s*(?:[:=]\s*|\s+))[^\s,;]+`)
 	// 引号形式：`"api_key": "xxx"` 或 `'api_key': 'xxx'`（JSON/日志风格，含单引号包裹）。
-	selfCheckQuotedKeySecret = regexp.MustCompile(`(?i)(["'])(api[_-]?key|token|secret|pass\w*|pwd|username|user)(["'])\s*:\s*(["'])([^"']{4,})(["'])`)
+	selfCheckQuotedKeySecret = regexp.MustCompile(`(?i)(["'])(api[_-]?key|token|secret|pass\w*|pwd|username|user)(["'])\s*:\s*(["'])([^"']*)(["'])`)
 	selfCheckBearer          = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}`)
 	selfCheckTokenPrefix     = regexp.MustCompile(`\b(sk|ghp|gho|ghu|ghs|github_pat)[_-][A-Za-z0-9_-]{8,}`)
 )

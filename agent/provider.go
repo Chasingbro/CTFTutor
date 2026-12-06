@@ -426,8 +426,10 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) 
 func redactLog(s string) string {
 	// URL userinfo: scheme://user:pass@host → scheme://****@host
 	s = regexp.MustCompile(`(?i)(://)[^/\s]+@`).ReplaceAllString(s, "$1****@")
-	// Key-value pairs: api_key=xxx, "api_key": "xxx", api_key xxx, Bearer xxx
-	s = regexp.MustCompile(`(?i)(?:")?(api[_-]?key|token|secret|pass\w*|pwd|username|user)(?:")?\s*(?::|=\s|:)\s*(?:"|')?([^"',;\s]+)(?:"|')?`).ReplaceAllString(s, `"$1": "****"`)
+	// 引号形式：`"api_key": "xxx"` 或 `'api_key': 'xxx'`。
+	s = regexp.MustCompile(`(?i)(["'])(api[_-]?key|token|secret|pass\w*|pwd|username|user)(["'])\s*:\s*(["'])([^"']*)(["'])`).ReplaceAllString(s, `$1$2$3: $4****$6`)
+	// 基础键值：api_key=xxx、api_key: xxx、api_key xxx。
+	s = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|pass\w*|pwd|username|user)\b(\s*(?:[:=]\s*|\s+))[^\s,;]+`).ReplaceAllString(s, "$1$2****")
 	s = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}`).ReplaceAllString(s, "$1****")
 	s = regexp.MustCompile(`\b(sk|ghp|gho|ghu|ghs|github_pat)[_-][A-Za-z0-9_-]{8,}`).ReplaceAllString(s, "****")
 	return s
