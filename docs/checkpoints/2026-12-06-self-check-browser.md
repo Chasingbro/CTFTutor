@@ -31,3 +31,13 @@
 
 - 本记录证明真实浏览器渲染、导航过滤、权限与配置持久化；不等同用户验收。
 - LLM/搜索探测只验证“结果与耗时可见”，不把本机网络或外部服务可用性当作平台保证。
+
+## Deferred-minor 收口
+
+浏览器验收后继续关闭了账本中的安全与展示 Minor：
+
+- registry 使用显式 `started` 状态；HTTP 依赖行、响应 `started_at` 与路径存在性已补。
+- 出站代理空配置改为 `not_configured`；Docker 超时与成功消息长度已收敛。
+- MCP 统计实际扫描数；复习提醒启动即 Beat；评测、MCP、归档错误日志统一脱敏。
+- MOCK 自检路由与非有限 uptime/overall 防御已补；`pass/passwd/password/passphrase` 凭据遮蔽保留，`passed/passing` 不误遮蔽。
+- `TestSelfCheck`、整包 server（307s）、agent、vet、tsc、5 个 node 测试与静态导出全部通过；两轮独立复审 CLEAN。
