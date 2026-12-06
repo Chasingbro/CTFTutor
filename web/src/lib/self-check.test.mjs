@@ -31,7 +31,7 @@ test("uptime 与分组稳定", () => {
   assert.deepEqual(groups.dependencies.map((s) => s.key), ["db"]);
 });
 
-test("分组保留历史失败字段", () => {
+test("分组只做过滤不重建对象", () => {
   const failing = {
     key: "llm",
     label: "LLM",
@@ -42,32 +42,42 @@ test("分组保留历史失败字段", () => {
     failure_count: 0,
   };
   const groups = groupSelfCheckServices([failing]);
-  assert.deepEqual(groups.dependencies, [failing]);
+  assert.equal(groups.dependencies.length, 1);
+  assert.equal(groups.dependencies[0], failing);
+  assert.deepEqual(groups.dependencies[0], failing);
   assert.deepEqual(groups.background, []);
 });
 
-test("九个后端状态都有文案与非空色调", () => {
-  const statuses = [
-    "starting",
-    "ok",
-    "stale",
-    "error",
-    "completed",
-    "disabled",
-    "not_started",
-    "not_configured",
-    "degraded",
-  ];
-  for (const status of statuses) {
-    assert.equal(typeof selfCheckStatusLabel(status), "string", status);
-    assert.ok(selfCheckStatusLabel(status).length > 0, status);
-    assert.ok(["ok", "warn", "danger", "muted"].includes(selfCheckTone(status)), status);
-  }
+test("未知 kind 被分组丢弃（记录现状）", () => {
+  const groups = groupSelfCheckServices([
+    { key: "mystery", label: "未知", kind: "mystery", status: "ok" },
+  ]);
+  assert.deepEqual(groups.background, []);
+  assert.deepEqual(groups.dependencies, []);
+});
+
+test("九个后端状态的文案与色调、三种整体状态文案逐项锁定", () => {
   assert.equal(selfCheckStatusLabel("starting"), "启动中");
+  assert.equal(selfCheckStatusLabel("ok"), "正常");
+  assert.equal(selfCheckStatusLabel("stale"), "心跳超时");
+  assert.equal(selfCheckStatusLabel("error"), "错误");
+  assert.equal(selfCheckStatusLabel("completed"), "已完成");
+  assert.equal(selfCheckStatusLabel("disabled"), "已停用");
+  assert.equal(selfCheckStatusLabel("not_started"), "未启动");
+  assert.equal(selfCheckStatusLabel("not_configured"), "未配置");
   assert.equal(selfCheckStatusLabel("degraded"), "降级");
+
+  assert.equal(selfCheckTone("starting"), "warn");
+  assert.equal(selfCheckTone("ok"), "ok");
+  assert.equal(selfCheckTone("stale"), "warn");
+  assert.equal(selfCheckTone("error"), "danger");
   assert.equal(selfCheckTone("completed"), "ok");
+  assert.equal(selfCheckTone("disabled"), "muted");
   assert.equal(selfCheckTone("not_started"), "muted");
   assert.equal(selfCheckTone("not_configured"), "muted");
+  assert.equal(selfCheckTone("degraded"), "warn");
+
   assert.equal(overallSelfCheckLabel("healthy"), "正常");
   assert.equal(overallSelfCheckLabel("degraded"), "降级");
+  assert.equal(overallSelfCheckLabel("blocked"), "阻塞");
 });
