@@ -1723,3 +1723,55 @@ export interface ChallengeDraftImage {
   width: number;
   height: number;
 }
+
+// ---- 服务自检 ----
+export type SelfCheckStatus =
+  | "starting" | "ok" | "stale" | "error" | "completed"
+  | "disabled" | "not_started" | "not_configured" | "degraded";
+
+export type SelfCheckKind = "interval" | "resident" | "oneshot" | "dependency" | "ondemand";
+
+export interface SelfCheckService {
+  key: string;
+  label: string;
+  kind: SelfCheckKind;
+  status: SelfCheckStatus;
+  interval_seconds?: number;
+  started_at?: string;
+  last_beat?: string;
+  last_error?: string;
+  detail?: string;
+}
+
+export interface SelfCheckConfigItem {
+  key: string;
+  label: string;
+  value: string;
+  note?: string;
+}
+
+export interface SelfCheckCounts {
+  active_tasks: number;
+  queued_tasks: number;
+  known: boolean;
+}
+
+export interface SelfCheckResponse {
+  collected_at: string;
+  overall: "healthy" | "degraded" | "blocked";
+  version: string;
+  go_version: string;
+  instance_id: string;
+  uptime_seconds: number;
+  services: SelfCheckService[];
+  deployment: SelfCheckConfigItem[];
+  counts: SelfCheckCounts;
+}
+
+export interface SelfCheckProbeResult {
+  kind: "docker";
+  ok: boolean;
+  elapsed_ms: number;
+  message: string;
+  checked_at: string;
+}

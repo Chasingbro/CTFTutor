@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  formatUptime,
+  groupSelfCheckServices,
+  overallSelfCheckLabel,
+  selfCheckStatusLabel,
+  selfCheckTone,
+} from "./self-check.ts";
+
+test("状态文案与色调覆盖全部后端枚举", () => {
+  assert.equal(selfCheckStatusLabel("not_configured"), "未配置");
+  assert.equal(selfCheckStatusLabel("stale"), "心跳超时");
+  assert.equal(selfCheckTone("ok"), "ok");
+  assert.equal(selfCheckTone("stale"), "warn");
+  assert.equal(selfCheckTone("degraded"), "warn");
+  assert.equal(selfCheckTone("error"), "danger");
+  assert.equal(selfCheckTone("disabled"), "muted");
+  assert.equal(overallSelfCheckLabel("blocked"), "阻塞");
+});
+
+test("uptime 与分组稳定", () => {
+  assert.equal(formatUptime(0), "0 秒");
+  assert.equal(formatUptime(3661), "1 小时 1 分");
+  const groups = groupSelfCheckServices([
+    { key: "db", label: "DB", kind: "dependency", status: "ok" },
+    { key: "scheduler", label: "调度", kind: "interval", status: "ok" },
+  ]);
+  assert.deepEqual(groups.background.map((s) => s.key), ["scheduler"]);
+  assert.deepEqual(groups.dependencies.map((s) => s.key), ["db"]);
+});
+
+test("九个后端状态都有文案与非空色调", () => {
+  const statuses = [
+    "starting",
+    "ok",
+    "stale",
+    "error",
+    "completed",
+    "disabled",
+    "not_started",
+    "not_configured",
+    "degraded",
+  ];
+  for (const status of statuses) {
+    assert.equal(typeof selfCheckStatusLabel(status), "string", status);
+    assert.ok(selfCheckStatusLabel(status).length > 0, status);
+    assert.ok(["ok", "warn", "danger", "muted"].includes(selfCheckTone(status)), status);
+  }
+  assert.equal(selfCheckStatusLabel("starting"), "启动中");
+  assert.equal(selfCheckStatusLabel("degraded"), "降级");
+  assert.equal(selfCheckTone("completed"), "ok");
+  assert.equal(selfCheckTone("not_started"), "muted");
+  assert.equal(selfCheckTone("not_configured"), "muted");
+  assert.equal(overallSelfCheckLabel("healthy"), "正常");
+  assert.equal(overallSelfCheckLabel("degraded"), "降级");
+});
