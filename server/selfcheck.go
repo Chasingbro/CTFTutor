@@ -197,13 +197,17 @@ var (
 	// URL userinfo 整段遮蔽：没有 `:口令` 的写法（如 postgres://postgres@host/db）
 	// 同样会把用户名带进错误文本，用户名本身也是部署信息。
 	selfCheckURLUserinfo = regexp.MustCompile(`(?i)(://)[^/\s]+@`)
-	selfCheckKeySecret   = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|pass\w*|pwd|username|user)\b(\s*[:=]\s*)[^\s,;]+`)
-	selfCheckBearer      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}`)
-	selfCheckTokenPrefix = regexp.MustCompile(`\b(sk|ghp|gho|ghu|ghs|github_pat)[_-][A-Za-z0-9_-]{8,}`)
+	// 基础键值遮蔽：`api_key=xxx`、`api_key: xxx`、`api_key xxx`（=/:/空白分隔）。
+	selfCheckKeySecret = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|pass\w*|pwd|username|user)\b(\s*(?:[:=]\s*|\s+))[^\s,;]+`)
+	// 引号形式：`"api_key": "xxx"` 或 `'api_key': 'xxx'`（JSON/日志风格，含单引号包裹）。
+	selfCheckQuotedKeySecret = regexp.MustCompile(`(?i)(["'])(api[_-]?key|token|secret|pass\w*|pwd|username|user)(["'])\s*:\s*(["'])([^"']{4,})(["'])`)
+	selfCheckBearer          = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}`)
+	selfCheckTokenPrefix     = regexp.MustCompile(`\b(sk|ghp|gho|ghu|ghs|github_pat)[_-][A-Za-z0-9_-]{8,}`)
 )
 
 func redactSelfCheckError(s string) string {
 	s = selfCheckURLUserinfo.ReplaceAllString(s, "$1****@")
+	s = selfCheckQuotedKeySecret.ReplaceAllString(s, `$1$2$3: $4****$6`)
 	s = selfCheckKeySecret.ReplaceAllString(s, "$1$2****")
 	s = selfCheckBearer.ReplaceAllString(s, "$1****")
 	s = selfCheckTokenPrefix.ReplaceAllString(s, "****")

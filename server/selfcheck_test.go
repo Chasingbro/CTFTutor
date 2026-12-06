@@ -350,17 +350,24 @@ func TestSelfCheckRedactErrorMasksUsernameWithoutSecret(t *testing.T) {
 		{"URL userinfo 无口令", "ping failed: dial postgres://postgres@db.example/ctf: connection refused", "postgres@db.example"},
 		{"user= 键值", "ping failed: host=db.example user=postgres database=ctf", "user=postgres"},
 		{"username= 键值", "connect: username=postgres dbname=ctf", "username=postgres"},
+		{"JSON 双引号 api_key", `{"api_key": "sk-abcdef12345678", "status": "ok"}`, "sk-abcdef12345678"},
+		{"单引号 api_key", `error: 'api_key': 'verylongsecretvalue'; retry`, "verylongsecretvalue"},
+		{"空白分隔 api_key", "api_key some-long-secret-value here", "some-long-secret-value"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := redactSelfCheckError(c.in)
 			if strings.Contains(got, c.leak) {
-				t.Fatalf("脱敏后仍含用户名 %q: %q", c.leak, got)
+				t.Fatalf("脱敏后仍含敏感值 %q: %q", c.leak, got)
 			}
 			if !strings.Contains(got, "****") {
 				t.Fatalf("脱敏后未出现掩码: %q", got)
 			}
 		})
+	}
+	// 正常非敏感键不被误遮。
+	if got := redactSelfCheckError(`{"status": "ok", "model": "gpt-4"}`); strings.Contains(got, "****") {
+		t.Fatalf("非敏感 JSON 被误遮: %q", got)
 	}
 }
 

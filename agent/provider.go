@@ -419,21 +419,37 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) 
 	return &http.Client{Transport: quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey)}}, nil
 }
 
+// redactLog masks credential-bearing substrings before they reach the server
+// log. Semantics mirror server/selfcheck.go's redactSelfCheckError: URL
+// userinfo, key=value pairs (api_key/token/secret/pass*/pwd/user), Bearer
+// tokens, and known token prefixes. Keep both sides aligned when editing.
+func redactLog(s string) string {
+	// URL userinfo: scheme://user:pass@host → scheme://****@host
+	s = regexp.MustCompile(`(?i)(://)[^/\s]+@`).ReplaceAllString(s, "$1****@")
+	// Key-value pairs: api_key=xxx, "api_key": "xxx", api_key xxx, Bearer xxx
+	s = regexp.MustCompile(`(?i)(?:")?(api[_-]?key|token|secret|pass\w*|pwd|username|user)(?:")?\s*(?::|=\s|:)\s*(?:"|')?([^"',;\s]+)(?:"|')?`).ReplaceAllString(s, `"$1": "****"`)
+	s = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{8,}`).ReplaceAllString(s, "$1****")
+	s = regexp.MustCompile(`\b(sk|ghp|gho|ghu|ghs|github_pat)[_-][A-Za-z0-9_-]{8,}`).ReplaceAllString(s, "****")
+	return s
+}
+
 // logTestConnection prints the raw HTTP status code(s) and response body of a
 // connection test to the server log, so "点击测试" leaves a diagnosable trail of
 // exactly what the gateway returned — 401 bodies, quota text, empty frames — not
 // just the collapsed ok/err the UI shows. Bodies are clipped to keep a chatty
-// SSE stream from flooding the log.
+// SSE stream from flooding the log. BaseURL and body pass through redactLog
+// first so API keys in URLs or gateway error bodies never reach the log.
 func logTestConnection(c Config, capt *llmrec.Capture) {
+	baseURL := redactLog(c.BaseURL)
 	attempts := capt.Attempts()
 	if len(attempts) == 0 {
 		log.Printf("[llm-test] %s / %s @ %s — 未发出任何 HTTP 请求(配置解析或建连即失败)",
-			c.Provider(), c.Model, c.BaseURL)
+			c.Provider(), c.Model, baseURL)
 		return
 	}
 	for i, a := range attempts {
 		log.Printf("[llm-test] %s / %s @ %s — 尝试 %d/%d HTTP %d\n响应体: %s",
-			c.Provider(), c.Model, c.BaseURL, i+1, len(attempts), a.Status, clipBody(a.Body))
+			c.Provider(), c.Model, baseURL, i+1, len(attempts), a.Status, redactLog(clipBody(a.Body)))
 	}
 }
 

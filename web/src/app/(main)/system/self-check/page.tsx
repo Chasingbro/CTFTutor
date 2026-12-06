@@ -68,7 +68,7 @@ export default function SelfCheckPage() {
   const [data, setData] = React.useState<SelfCheckResponse | null>(null);
   const [error, setError] = React.useState("");
   const [loading, setLoading] = React.useState(false);
-  const [probe, setProbe] = React.useState<SelfCheckProbeResult | null>(null);
+  const [probes, setProbes] = React.useState<Record<string, { ok: boolean; elapsed_ms: number; message: string }>>({});
   const [probeBusy, setProbeBusy] = React.useState("");
 
   const load = React.useCallback(() => {
@@ -94,8 +94,10 @@ export default function SelfCheckPage() {
   const runDocker = async () => {
     setProbeBusy("docker");
     try {
-      setProbe(await api.probeSelfCheck("docker"));
+      const result = await api.probeSelfCheck("docker");
+      setProbes((prev) => ({ ...prev, docker: { ok: result.ok, elapsed_ms: result.elapsed_ms, message: result.message } }));
     } catch (cause) {
+      setProbes((prev) => ({ ...prev, docker: { ok: false, elapsed_ms: 0, message: "请求失败" } }));
       toast.error("Docker 探测失败：" + (cause instanceof Error ? cause.message : String(cause)));
     } finally {
       setProbeBusy("");
@@ -104,15 +106,19 @@ export default function SelfCheckPage() {
 
   const runLLM = async () => {
     setProbeBusy("llm");
+    const start = Date.now();
     try {
       const cfg = await api.getLLM();
       const result = await api.testLLM(
         cfg.provider, cfg.model, cfg.base_url, "", cfg.proxy ?? "",
         cfg.thinking_type ?? "", cfg.reasoning_effort ?? "",
       );
-      if (result.ok) toast.success(`LLM 可用 · ${result.latency_ms ?? 0}ms`);
+      const elapsed = result.latency_ms ?? (Date.now() - start);
+      setProbes((prev) => ({ ...prev, llm: { ok: result.ok, elapsed_ms: elapsed, message: result.ok ? `模型 ${cfg.model} 回复正常` : (result.error || "不可用") } }));
+      if (result.ok) toast.success(`LLM 可用 · ${elapsed}ms`);
       else toast.error(result.error || "LLM 不可用");
     } catch (cause) {
+      setProbes((prev) => ({ ...prev, llm: { ok: false, elapsed_ms: Date.now() - start, message: "请求失败" } }));
       toast.error("LLM 探测失败：" + (cause instanceof Error ? cause.message : String(cause)));
     } finally {
       setProbeBusy("");
@@ -121,11 +127,15 @@ export default function SelfCheckPage() {
 
   const runSearch = async () => {
     setProbeBusy("search");
+    const start = Date.now();
     try {
       const result = await api.testWebSearch({});
+      const elapsed = Date.now() - start;
+      setProbes((prev) => ({ ...prev, search: { ok: result.ok, elapsed_ms: elapsed, message: result.ok ? `${result.count ?? 0} 条结果` : (result.error || "不可用") } }));
       if (result.ok) toast.success(`搜索可用 · ${result.count ?? 0} 条`);
       else toast.error(result.error || "搜索不可用");
     } catch (cause) {
+      setProbes((prev) => ({ ...prev, search: { ok: false, elapsed_ms: Date.now() - start, message: "请求失败" } }));
       toast.error("搜索探测失败：" + (cause instanceof Error ? cause.message : String(cause)));
     } finally {
       setProbeBusy("");
@@ -214,7 +224,16 @@ export default function SelfCheckPage() {
               <Button variant="outline" onClick={() => void runDocker()} disabled={probeBusy !== ""}>Docker daemon</Button>
               <Button variant="outline" onClick={() => void runLLM()} disabled={probeBusy !== ""}>LLM 连通性</Button>
               <Button variant="outline" onClick={() => void runSearch()} disabled={probeBusy !== ""}>网络搜索</Button>
-              {probe && <span className="text-xs">{probe.ok ? "Docker 可用" : "Docker 不可用"} · {probe.elapsed_ms}ms · {probe.message}</span>}
+              {Object.entries(probes).length > 0 && (
+                <div className="flex w-full flex-col gap-1">
+                  {Object.entries(probes).map(([kind, r]) => (
+                    <span key={kind} className="text-xs">
+                      <span className={r.ok ? "text-emerald-600" : "text-red-600"}>{r.ok ? "可用" : "不可用"}</span>
+                      {" · "}{kind} · {r.elapsed_ms}ms · {r.message}
+                    </span>
+                  ))}
+                </div>
+              )}
               {probeBusy && <span className="text-muted-foreground text-xs">探测中…</span>}
             </CardContent>
           </Card>
