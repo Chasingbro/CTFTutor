@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/db"
 )
 
@@ -676,4 +678,78 @@ func TestSelfCheckDockerProbeTimeoutAndRedaction(t *testing.T) {
 	if strings.Contains(fmt.Sprint(out["message"]), "toBeRedacted") {
 		t.Fatalf("probe leaked error secret: %v", out)
 	}
+}
+
+// selfCheckProbeSecret 是注入给两个真实探测的假口令：它一旦出现在 HTTP 响应里，
+// 就说明 /api/llm/test 或 /api/settings/web-search/test 的错误文本没走脱敏。
+const selfCheckProbeSecret = "selfcheck-probe-error-secret"
+
+func selfCheckProbeFailure() error {
+	return errors.New("upstream rejected: api_key=" + selfCheckProbeSecret)
+}
+
+// assertNoProbeSecret 只报字段名与长度，绝不回显可能含 sentinel 的响应体。
+func assertNoProbeSecret(t *testing.T, what string, out map[string]any) {
+	t.Helper()
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("%s: 序列化响应用于脱敏断言失败: %v", what, err)
+	}
+	if strings.Contains(string(raw), selfCheckProbeSecret) {
+		t.Fatalf("%s: 响应泄漏探测错误里的口令（未打印响应体，避免二次泄露）", what)
+	}
+	msg, _ := out["error"].(string)
+	if !strings.Contains(msg, "****") {
+		t.Fatalf("%s: 错误字段未出现掩码，长度 %d", what, len(msg))
+	}
+}
+
+func TestSelfCheckLLMTestRedactsProbeError(t *testing.T) {
+	old := selfCheckLLMTest
+	t.Cleanup(func() { selfCheckLLMTest = old })
+	calls := 0
+	selfCheckLLMTest = func(context.Context, agent.Config) (time.Duration, string, error) {
+		calls++
+		return 0, "", selfCheckProbeFailure()
+	}
+
+	_, doOwner := newCTFTestServer(t)
+	code, out := doOwner("POST", "/api/llm/test", map[string]any{
+		"provider": "openai",
+		"model":    "unit-test-model",
+		// 回环地址：若测试路径回归成直连 agent.TestConnection，也只会被本机拒连。
+		"base_url": "http://127.0.0.1:1/v1",
+		"api_key":  "unit-test-api-key",
+	})
+	if calls != 1 {
+		t.Fatalf("注入的 LLM 探测被调用 %d 次，测试路径绕过了 selfCheckLLMTest", calls)
+	}
+	if code != http.StatusOK || out["ok"] != false {
+		t.Fatalf("LLM 测试响应 code=%d ok=%v, want 200/false", code, out["ok"])
+	}
+	assertNoProbeSecret(t, "LLM 测试", out)
+}
+
+func TestSelfCheckWebSearchTestRedactsProbeError(t *testing.T) {
+	old := selfCheckWebSearchProbe
+	t.Cleanup(func() { selfCheckWebSearchProbe = old })
+	calls := 0
+	selfCheckWebSearchProbe = func(context.Context, actool.WebSearchConfig, string, int) ([]actool.SearchResult, error) {
+		calls++
+		return nil, selfCheckProbeFailure()
+	}
+
+	_, doOwner := newCTFTestServer(t)
+	code, out := doOwner("POST", "/api/settings/web-search/test", map[string]any{
+		"web_search_backend": "ddgs",
+		// 同上：代理指向已关闭的本机端口，直连回归时不会打出真实外网请求。
+		"web_search_proxy": "http://127.0.0.1:1",
+	})
+	if calls != 1 {
+		t.Fatalf("注入的搜索探测被调用 %d 次，测试路径绕过了 selfCheckWebSearchProbe", calls)
+	}
+	if code != http.StatusOK || out["ok"] != false {
+		t.Fatalf("搜索测试响应 code=%d ok=%v, want 200/false", code, out["ok"])
+	}
+	assertNoProbeSecret(t, "搜索测试", out)
 }

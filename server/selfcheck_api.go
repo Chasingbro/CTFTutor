@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/config"
 	"github.com/Chasingbro/ctftutor/executor"
 )
@@ -301,6 +303,14 @@ var selfCheckDockerProbe = func(ctx context.Context) (string, error) {
 	}
 	return strings.TrimSpace(string(out)), nil
 }
+
+// 两个「测试连接」错误响应都接入了 redactSelfCheckError，但它们要真的打到上游才
+// 会返回错误，单测无法覆盖。这两个变量让测试能注入含 api_key= 的失败，锁住
+// 「测试面板不回显凭据」这条回归。
+var (
+	selfCheckLLMTest        = agent.TestConnection
+	selfCheckWebSearchProbe = actool.WebSearchProbe
+)
 
 // postSelfCheckProbe 只做只读探活：不执行 shell、不拉镜像、不创建容器；失败仍然是
 // 200 + ok=false，因为「docker 没装/没起」是面板要展示的事实，不是请求错误。
