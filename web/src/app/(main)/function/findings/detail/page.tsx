@@ -103,7 +103,7 @@ function FindingDetailInner() {
         <p className="text-muted-foreground">{loaded ? `未找到发现 ${id}` : "加载中…"}</p>
         {loaded && (
           <Button asChild variant="outline">
-            <Link href="/function/tasks">
+            <Link href="/ctf/challenges">
               <ArrowLeftIcon /> 返回任务列表
             </Link>
           </Button>
@@ -121,7 +121,7 @@ function FindingDetailInner() {
         <div className="flex flex-wrap items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">
-            <Link href={(contextTaskId || finding.task_id) ? `/function/tasks/detail?id=${encodeURIComponent(contextTaskId || finding.task_id || "")}` : "/function/tasks"} aria-label="返回任务">
+            <Link href={(contextTaskId || finding.task_id) ? `/function/tasks/detail?id=${encodeURIComponent(contextTaskId || finding.task_id || "")}` : "/ctf/challenges"} aria-label="返回任务">
               <ArrowLeftIcon />
             </Link>
           </Button>

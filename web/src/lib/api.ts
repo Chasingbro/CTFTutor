@@ -5,8 +5,6 @@
 
 import type { ChatMention } from "@/lib/chat-mentions";
 import { readDraftSSE } from "@/lib/draft-sse";
-import { MOCK } from "@/lib/mock/enabled";
-import { mockHandle } from "@/lib/mock/handler";
 import type {
   Activity,
   Agent,
@@ -43,13 +41,7 @@ import type {
   CtfHintGate,
   CtfHintRequest,
   CtfImportPreview,
-  CtfKBGraph,
   CtfKBNode,
-  CtfKBNodeDetail,
-  CtfKBPack,
-  CtfKBPackDetail,
-  CtfKBSearchHit,
-  CtfKBStep,
   CtfProbeResult,
   CtfScoreBreakdown,
   CtfScoreResponse,
@@ -125,7 +117,6 @@ function getToken(): string | null {
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
-  if (MOCK) return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
   const token = getToken();
   const r = await fetch(`/api${path}`, {
     ...init,
@@ -508,7 +499,6 @@ export const api = {
   workspaceMkdir: (path: string) => post<{ ok: boolean; path: string }>(`/workspace/mkdir`, { path }),
   workspaceDelete: (path: string) => del<{ ok: boolean }>(`/workspace/delete?path=${encodeURIComponent(path)}`),
   workspaceUpload: async (dir: string, files: File[]) => {
-    if (MOCK) return { uploaded: files.length };
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const token = getToken();
@@ -521,17 +511,12 @@ export const api = {
     return r.json() as Promise<{ uploaded: number }>;
   },
   workspaceDownload: async (path: string) => {
-    let blob: Blob;
-    if (MOCK) {
-      blob = new Blob([`（demo）${path} 的下载内容示例。`], { type: "text/plain" });
-    } else {
-      const token = getToken();
-      const r = await fetch(`/api/workspace/download?path=${encodeURIComponent(path)}`, {
-        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      });
-      if (!r.ok) throw new Error(`下载失败: ${r.status}`);
-      blob = await r.blob();
-    }
+    const token = getToken();
+    const r = await fetch(`/api/workspace/download?path=${encodeURIComponent(path)}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!r.ok) throw new Error(`下载失败: ${r.status}`);
+    const blob = await r.blob();
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = objUrl;
@@ -743,15 +728,6 @@ export const api = {
   chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
   // 方式1 文件上传:落到会话/任务工作目录 uploads/，返回可供 agent Read 的相对路径。
   chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
-    if (MOCK)
-      return {
-        attachments: files.map((f) => ({
-          name: f.name,
-          path: `uploads/${f.name}`,
-          size: f.size,
-          abs: `/mock/${f.name}`,
-        })),
-      };
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const token = getToken();
@@ -982,7 +958,6 @@ export const api = {
   // uploadSkill installs a skill from a .zip (multipart). Surfaces the backend
   // error text (e.g. 已存在 / 缺少 SKILL.md) so the UI can show a precise message.
   uploadSkill: async (file: File, overwrite = false): Promise<{ name: string; files: number }> => {
-    if (MOCK) return { name: file.name.replace(/\.zip$/i, ""), files: 1 };
     const fd = new FormData();
     fd.append("file", file);
     const token = getToken();
@@ -1063,7 +1038,6 @@ export const api = {
 
   // ---- intercept tool-config (全局工具拦截范围) ----
   interceptGetToolConfig: async (): Promise<{ enabled_tools: string[] }> => {
-    if (MOCK) return { enabled_tools: ["bash"] };
     const token = getToken();
     const r = await fetch("/api/intercept/tool-config", {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -1072,7 +1046,6 @@ export const api = {
     return r.json();
   },
   interceptSetToolConfig: async (enabledTools: string[]): Promise<void> => {
-    if (MOCK) return;
     const token = getToken();
     const r = await fetch("/api/intercept/tool-config", {
       method: "PUT",
@@ -1194,7 +1167,6 @@ export const api = {
     file: File,
     role: "material" | "answer" | "solve_script" = "material",
   ) => {
-    if (MOCK) return null;
     const fd = new FormData();
     fd.append("file", file);
     fd.append("role", role);
@@ -1223,85 +1195,6 @@ export const api = {
     get<{ nodes: CtfKBNode[] }>(`/kb/nodes${category ? `?category=${encodeURIComponent(category)}` : ""}`).then(
       (r) => r.nodes ?? [],
     ),
-
-  // ---- 知识包（每题子图）----
-  // 生成是异步的：202 返回 pack_id，之后轮询 kbPack 看 status。
-  generateKBPack: (taskId: string) =>
-    post<{ pack_id: number; status: string; version: number }>("/kb/packs/generate", { task_id: Number(taskId) }),
-  kbPacks: (taskId?: string) =>
-    get<{ packs: CtfKBPack[] }>(`/kb/packs${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ""}`).then(
-      (r) => r.packs ?? [],
-    ),
-  kbPack: (packId: number | string) =>
-    get<CtfKBPackDetail>(`/kb/packs/${packId}`).then((d) => ({
-      ...d,
-      steps: arr(d.steps),
-      nodes: arr(d.nodes),
-      pack_nodes: arr(d.pack_nodes),
-      edges: arr(d.edges),
-    })),
-  reviewKBPack: (packId: number | string, action: "publish" | "reject", notes = "") =>
-    post<{ ok: boolean; status: string }>(`/kb/packs/${packId}/review`, { action, notes }),
-  patchKBPack: (
-    packId: number | string,
-    body: {
-      title?: string;
-      summary?: string;
-      report?: unknown;
-      steps?: CtfKBStep[];
-      node?: { id: string; name?: string; aliases?: string[]; teaching?: unknown };
-      expected_updated_at?: string;
-    },
-  ) => patch<{ ok: boolean; updated_at?: string }>(`/kb/packs/${packId}`, body),
-  kbGraph: (params: { pack_id?: number | string; category?: string }) => {
-    const sp = new URLSearchParams();
-    if (params.pack_id !== undefined) sp.set("pack_id", String(params.pack_id));
-    if (params.category) sp.set("category", params.category);
-    return get<CtfKBGraph>(`/kb/graph?${sp}`).then((g) => ({ ...g, nodes: arr(g.nodes), edges: arr(g.edges) }));
-  },
-  kbNode: (id: string) =>
-    get<CtfKBNodeDetail>(`/kb/nodes/${encodeURIComponent(id)}`).then((d) => ({
-      ...d,
-      node: { ...d.node, aliases: arr(d.node.aliases) },
-      examples: arr(d.examples),
-      edges: arr(d.edges),
-      related: arr(d.related),
-    })),
-  kbSearch: (q: string, category?: string) => {
-    const sp = new URLSearchParams({ q });
-    if (category) sp.set("category", category);
-    return get<{ nodes: CtfKBSearchHit[] }>(`/kb/search?${sp}`).then((r) => r.nodes ?? []);
-  },
-  // 导出已发布知识包到服务端目录（省略 packId 导出全部）。
-  exportKBPacks: (packId?: number | string) =>
-    post<{ ok: boolean; dir: string; files: string[]; pack_ids: number[] }>(
-      "/kb/export",
-      packId === undefined ? {} : { pack_id: Number(packId) },
-    ),
-  // 下载同一份导出物的 zip 快照；浏览器端手动触发，需带 Bearer 头。
-  downloadKBExportZip: async (packId?: number | string) => {
-    const token = getToken();
-    const q = packId === undefined ? "" : `?pack_id=${encodeURIComponent(String(packId))}`;
-    const r = await fetch(`/api/kb/export/zip${q}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!r.ok) {
-      const body = await r.json().catch(() => ({ error: `导出失败(${r.status})` }));
-      throw new Error(body.error ?? `导出失败(${r.status})`);
-    }
-    const blob = await r.blob();
-    const disp = r.headers.get("Content-Disposition") ?? "";
-    const m = disp.match(/filename="?([^"]+)"?/);
-    const filename = m?.[1] ?? "ctftutor-kb.zip";
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  },
   dueReviews: () => get<{ due: CtfDueReview[] }>("/review/due").then((r) => r.due ?? []),
   submitReviewResult: (nodeId: string, correct: boolean) =>
     post<{ next_due: string }>(`/review/${encodeURIComponent(nodeId)}/result`, { correct }),
@@ -1343,7 +1236,6 @@ export const api = {
       image_ids: body.imageIds ?? [],
       llm_profile_id: body.llm_profile_id ?? 0,
     };
-    if (MOCK) return post<ChallengeDraftAssistantReply>(path, payload);
     const token = getToken();
     const response = await fetch(`/api${path}`, {
       method: "POST",

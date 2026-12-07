@@ -400,3 +400,10 @@ func (s *Server) ahPutConnectionRuntimeConfig(w http.ResponseWriter, r *http.Req
 		"enabled_skills": in.EnabledSkills,
 	})
 }
+
+func onOff(v bool) string {
+	if v {
+		return "开"
+	}
+	return "关"
+}

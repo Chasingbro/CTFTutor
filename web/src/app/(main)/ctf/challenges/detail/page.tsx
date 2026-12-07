@@ -6,13 +6,10 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
 import {
-  BookOpen,
   Check,
   ChevronRight,
-  Download,
   Loader2,
   Lock,
-  Network,
   Paperclip,
   Play,
   RefreshCw,
@@ -32,8 +29,6 @@ import { InterceptTab } from "@/app/(main)/function/tasks/detail/_tabs/intercept
 import { OverviewTab } from "@/app/(main)/function/tasks/detail/_tabs/overview-tab";
 import { ReportTab } from "@/app/(main)/function/tasks/detail/_tabs/report-tab";
 import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
-import { KnowledgeGraph } from "@/components/ctf/kb-graph";
-import { KnowledgeSteps } from "@/components/ctf/kb-steps";
 import { SolveRunSection } from "@/components/ctf/solve-run-section";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -52,8 +47,6 @@ import type {
   CtfChallengeFile,
   CtfCheckpoint,
   CtfDiagnosis,
-  CtfKBPack,
-  CtfKBPackDetail,
   CtfScoreResponse,
   Stats,
   Task,
@@ -77,7 +70,7 @@ export default function CtfChallengeDetailPage() {
 
 // 静态导出（output: export）不支持动态路由，与 findings 详情页一致改用 ?id=。
 // key 让同一路由换 id 时整体重挂载：授权勾选、checkpoint 选择等一次性状态不会串题。
-const TAB_VALUES = new Set(["overview", "execution", "intel", "demo", "graph", "files", "settings"]);
+const TAB_VALUES = new Set(["overview", "execution", "intel", "files", "settings"]);
 const EXEC_SUB_TABS = [
   { value: "runs", label: "派发与实时会话" },
   { value: "overview", label: "任务总览" },
@@ -140,32 +133,20 @@ function CtfChallengeDetailContent({
   const [tab, setTab] = React.useState(initialTab);
   const [execSub, setExecSub] = React.useState(initialExecSub);
   const [intelNodeId, setIntelNodeId] = React.useState<string | null>(initialIntelNodeId);
-  const [packs, setPacks] = React.useState<CtfKBPack[]>([]);
-  const [packId, setPackId] = React.useState("");
-  const [packDetail, setPackDetail] = React.useState<CtfKBPackDetail | null>(null);
-  const [kbNotice, setKbNotice] = React.useState("");
 
   const load = React.useCallback(async () => {
     setError("");
     try {
-      const [a, fs, sc, dg, pk] = await Promise.all([
+      const [a, fs, sc, dg] = await Promise.all([
         api.taskChallengeCard(taskId),
         api.challengeFiles(taskId),
         api.taskScore(taskId).catch(() => null),
         api.taskDiagnosis(taskId).catch(() => null),
-        api.kbPacks(taskId).catch(() => [] as CtfKBPack[]),
       ]);
       setAgg(a);
       setFiles(fs);
       setScore(sc);
       setDiag(dg);
-      setPacks(pk);
-      // 学员只能看到已发布包；管理者优先选已发布，否则选待审阅/最新版本。
-      setPackId((prev) => {
-        if (prev && pk.some((p) => String(p.id) === prev)) return prev;
-        const pick = pk.find((p) => p.status === "published") ?? pk.find((p) => p.status === "review") ?? pk[0];
-        return pick ? String(pick.id) : "";
-      });
       // 用函数式更新，避免把 selectedCp 放进 load 的依赖导致每次切 checkpoint 都整页重拉。
       setSelectedCp((prev) => {
         if (prev) return prev;
@@ -179,71 +160,6 @@ function CtfChallengeDetailContent({
   React.useEffect(() => {
     void load();
   }, [load]);
-
-  React.useEffect(() => {
-    if (!packId) {
-      setPackDetail(null);
-      return;
-    }
-    let alive = true;
-    void api
-      .kbPack(packId)
-      .then((d) => {
-        if (alive) setPackDetail(d);
-      })
-      .catch(() => {
-        if (alive) setPackDetail(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [packId]);
-
-  // 提取在后台跑（分钟级），用 3 秒的 interval 轮询；状态离开 extracting 自动停。
-  const extracting = packs.some((p) => p.status === "extracting");
-  React.useEffect(() => {
-    if (!extracting) return;
-    const timer = window.setInterval(() => {
-      void api
-        .kbPacks(taskId)
-        .then((pk) => {
-          setPacks(pk);
-          const active = pk.find((p) => p.status === "review" || p.status === "published" || p.status === "failed");
-          if (active) {
-            setPackId(String(active.id));
-            // 详情在提取开始时是空步骤；状态落定后主动重取一次。
-            if (active.status !== "extracting") {
-              void api
-                .kbPack(String(active.id))
-                .then((d) => setPackDetail(d))
-                .catch(() => {
-                  /* 包可能刚被替换，下一次刷新再取 */
-                });
-            }
-          }
-        })
-        .catch(() => {
-          /* 下一轮再试 */
-        });
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [extracting, taskId]);
-
-  const generatePack = async () => {
-    setBusy("kb");
-    setKbNotice("");
-    try {
-      const res = await api.generateKBPack(taskId);
-      setPackId(String(res.pack_id));
-      setKbNotice("已开始后台提取知识包，通常 1–3 分钟；完成后在这里审阅。");
-      setTab("demo");
-      await load();
-    } catch (e) {
-      setKbNotice(errorText(e));
-    } finally {
-      setBusy("");
-    }
-  };
 
   const dispatch = async () => {
     if (!agg) return;
@@ -379,14 +295,6 @@ function CtfChallengeDetailContent({
   const started = task.status !== "created";
   const terminal = task.status === "done" || task.status === "failed" || task.status === "timeout";
   const ctfMode = agg.mode === "solve" || agg.mode === "coach";
-  const canGenerateKB =
-    agg.can_manage && ctfMode && checkpoints.length > 0 && checkpoints.every((c) => c.pass) && !extracting;
-  const graphNodes = packDetail
-    ? packDetail.nodes.map((n) => {
-        const pn = packDetail.pack_nodes.find((p) => p.node_id === n.id);
-        return { ...n, role: pn?.role, step_nos: pn?.step_nos };
-      })
-    : [];
 
   return (
     <div className="flex flex-col gap-6 p-6">
@@ -425,17 +333,12 @@ function CtfChallengeDetailContent({
       {notice ? (
         <div className="rounded-md border border-primary/30 bg-primary/10 px-4 py-3 text-sm">{notice}</div>
       ) : null}
-      {kbNotice ? (
-        <div className="rounded-md border border-primary/30 bg-primary/10 px-4 py-3 text-sm">{kbNotice}</div>
-      ) : null}
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="overview">概览</TabsTrigger>
           <TabsTrigger value="execution">执行</TabsTrigger>
           {agg.mode === "solve" ? <TabsTrigger value="intel">情报链</TabsTrigger> : null}
-          <TabsTrigger value="demo">解题演示</TabsTrigger>
-          <TabsTrigger value="graph">知识图</TabsTrigger>
           <TabsTrigger value="files">
             <Paperclip className="mr-1 size-3.5" />
             工具与附件
@@ -788,112 +691,6 @@ function CtfChallengeDetailContent({
           </TabsContent>
         ) : null}
 
-        <TabsContent value="demo" className="flex flex-col gap-4">
-          <PackToolbar
-            packs={packs}
-            packId={packId}
-            onSelect={setPackId}
-            canManage={agg.can_manage}
-            canGenerate={canGenerateKB}
-            generating={busy === "kb"}
-            onGenerate={() => void generatePack()}
-            onRefresh={() => void load()}
-            blockReason={
-              checkpoints.length === 0
-                ? "本题还没有 checkpoint，无法提取知识包。"
-                : !checkpoints.every((c) => c.pass)
-                  ? "所有 checkpoint 通过后才能提取知识包。"
-                  : ""
-            }
-          />
-          {packDetail && (packDetail.pack.status === "published" || agg.can_manage) ? (
-            <KnowledgeSteps detail={packDetail} />
-          ) : (
-            <Card>
-              <CardContent className="flex flex-col gap-2 p-4 text-sm">
-                {extracting ? (
-                  <span className="flex items-center gap-2 text-muted-foreground">
-                    <Loader2 className="size-4 animate-spin" /> 知识包正在后台提取（两遍 LLM +
-                    确定性校验），完成后自动出现。
-                  </span>
-                ) : packDetail?.pack.status === "failed" ? (
-                  <span className="text-destructive">提取失败：{packDetail.pack.error || "未知原因"}</span>
-                ) : (
-                  <span className="text-muted-foreground">
-                    还没有已发布的知识包。管理者在 checkpoint 全部通过后可生成，审阅通过后学员可见。
-                  </span>
-                )}
-              </CardContent>
-            </Card>
-          )}
-        </TabsContent>
-
-        <TabsContent value="graph" className="flex flex-col gap-4">
-          <PackToolbar
-            packs={packs}
-            packId={packId}
-            onSelect={setPackId}
-            canManage={agg.can_manage}
-            canGenerate={canGenerateKB}
-            generating={busy === "kb"}
-            onGenerate={() => void generatePack()}
-            onRefresh={() => void load()}
-            blockReason=""
-          />
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Network className="size-4" /> 本题知识子图
-              </CardTitle>
-              <CardDescription>
-                {packDetail ? `${graphNodes.length} 个节点 · ${packDetail.edges.length} 条关系` : "没有可展示的知识包"}
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <KnowledgeGraph
-                nodes={graphNodes}
-                edges={packDetail?.edges ?? []}
-                emptyHint="知识包发布后，这里会显示本题的概念、技法与工具关系。"
-                className="h-[560px]"
-              />
-            </CardContent>
-          </Card>
-          {packs.length > 0 ? (
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">版本历史</CardTitle>
-                <CardDescription>同一题可以多次提取，旧版本保留用于对比。</CardDescription>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-2">
-                {packs.map((p) => (
-                  <div
-                    key={p.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
-                  >
-                    <div className="flex items-center gap-2">
-                      <Badge variant={p.status === "published" ? "default" : "outline"}>{p.status}</Badge>
-                      <span className="font-mono text-xs">
-                        v{p.version} · #{p.id}
-                      </span>
-                      <span className="text-muted-foreground text-xs">{p.title || "（无标题）"}</span>
-                    </div>
-                    <div className="flex gap-2">
-                      <Button size="sm" variant="ghost" onClick={() => setPackId(String(p.id))}>
-                        查看
-                      </Button>
-                      {agg.can_manage ? (
-                        <Button size="sm" variant="outline" asChild>
-                          <Link href={`/ctf/knowledge/review?pack=${p.id}`}>审阅</Link>
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          ) : null}
-        </TabsContent>
-
         <TabsContent value="files" className="flex flex-col gap-4">
           <Card>
             <CardHeader>
@@ -953,84 +750,6 @@ function CtfChallengeDetailContent({
         ) : null}
       </Tabs>
     </div>
-  );
-}
-
-function PackToolbar({
-  packs,
-  packId,
-  onSelect,
-  canManage,
-  canGenerate,
-  generating,
-  onGenerate,
-  onRefresh,
-  blockReason,
-}: {
-  packs: CtfKBPack[];
-  packId: string;
-  onSelect: (id: string) => void;
-  canManage: boolean;
-  canGenerate: boolean;
-  generating: boolean;
-  onGenerate: () => void;
-  onRefresh: () => void;
-  blockReason: string;
-}) {
-  const selected = packs.find((p) => String(p.id) === packId);
-  const [exporting, setExporting] = React.useState(false);
-  const [exportErr, setExportErr] = React.useState("");
-  const exportPack = async () => {
-    setExporting(true);
-    setExportErr("");
-    try {
-      await api.downloadKBExportZip(packId);
-    } catch (e) {
-      setExportErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setExporting(false);
-    }
-  };
-  return (
-    <Card>
-      <CardContent className="flex flex-wrap items-center gap-2 p-4 text-sm">
-        <BookOpen className="size-4 text-muted-foreground" />
-        <Select value={packId} onValueChange={onSelect} disabled={packs.length === 0}>
-          <SelectTrigger className="w-72">
-            <SelectValue placeholder="还没有知识包" />
-          </SelectTrigger>
-          <SelectContent>
-            {packs.map((p) => (
-              <SelectItem key={p.id} value={String(p.id)}>
-                v{p.version} · {p.status} · {p.title || `#${p.id}`}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Button size="sm" variant="outline" onClick={onRefresh}>
-          <RefreshCw className="size-4" /> 刷新
-        </Button>
-        {canManage && selected?.status === "published" ? (
-          <Button size="sm" variant="outline" disabled={exporting} onClick={() => void exportPack()}>
-            {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
-            导出此包
-          </Button>
-        ) : null}
-        {canManage && packId ? (
-          <Button size="sm" variant="outline" asChild>
-            <Link href={`/ctf/knowledge/review?pack=${packId}`}>审阅 / 发布</Link>
-          </Button>
-        ) : null}
-        {canManage ? (
-          <Button size="sm" disabled={!canGenerate || generating} onClick={onGenerate}>
-            {generating ? <Loader2 className="size-4 animate-spin" /> : <BookOpen className="size-4" />}
-            生成知识包
-          </Button>
-        ) : null}
-        {blockReason && canManage ? <span className="text-muted-foreground text-xs">{blockReason}</span> : null}
-        {exportErr ? <span className="text-destructive text-xs">{exportErr}</span> : null}
-      </CardContent>
-    </Card>
   );
 }
 

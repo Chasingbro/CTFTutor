@@ -246,7 +246,7 @@ function TaskRetroContent({ initial }: { initial: RetroQuery }) {
 
   const backToList = (
     <Button asChild variant="outline" size="sm">
-      <Link href="/function/tasks">
+      <Link href="/ctf/challenges">
         <ArrowLeftIcon data-icon="inline-start" /> 返回任务列表
       </Link>
     </Button>

@@ -53,7 +53,7 @@ export default function SetupPage() {
     try {
       const { token } = await api.initPassword(password, username.trim() || "ARTEX");
       auth.setToken(token);
-      router.replace("/function/tasks");
+      router.replace("/ctf/challenges");
     } catch (err) {
       setError(err instanceof Error ? err.message : "初始化失败");
     } finally {

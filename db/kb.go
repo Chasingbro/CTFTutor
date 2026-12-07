@@ -204,7 +204,28 @@ func KBNodeMaterial(n KBNode) []KBMaterial {
 	return out
 }
 
-// SetKBPrereq 实现在 kb_edges.go：双写 kb_prereq 与 kb_edges。
+// SetKBPrereq 建立「node 依赖 prereq」的边；双写旧表与 kb_edges。
+func (d *DB) SetKBPrereq(nodeID, prereqID string) error {
+	if nodeID == prereqID {
+		return errors.New("知识节点不能以自己为前置")
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.Exec(`INSERT INTO kb_prereq(node_id, prereq_id) VALUES ($1,$2)
+ON CONFLICT DO NOTHING`, nodeID, prereqID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO kb_edges(src_id, dst_id, kind, source, status) VALUES ($1,$2,'prereq','human','published')
+ON CONFLICT (src_id, dst_id, kind) DO UPDATE SET status='published',
+    source=CASE WHEN kb_edges.source='seed' THEN 'seed' ELSE 'human' END`, nodeID, prereqID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 // ListKBPrereqs 返回某节点的全部前置 id。
 func (d *DB) ListKBPrereqs(nodeID string) ([]string, error) {

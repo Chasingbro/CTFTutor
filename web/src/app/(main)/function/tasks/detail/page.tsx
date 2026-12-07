@@ -418,7 +418,7 @@ function TaskDetailInner() {
     try {
       await api.archiveTask(task.id);
       toast.success("任务已加入归档队列");
-      router.push("/function/tasks");
+      router.push("/ctf/challenges");
     } catch (error) {
       toast.error(`归档失败：${(error as Error).message}`);
       setArchiving(false);
@@ -444,7 +444,7 @@ function TaskDetailInner() {
         ) : null}
         {(!id || loaded) && (
           <Button asChild variant="outline">
-            <Link href="/function/tasks">
+            <Link href="/ctf/challenges">
               <ArrowLeftIcon /> 返回任务列表
             </Link>
           </Button>

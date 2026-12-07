@@ -443,26 +443,6 @@ export interface SelfCheckGuide {
   doc_path?: string;
 }
 
-export interface SelfCheckItem {
-  id: string;
-  category: string;
-  name: string;
-  status: "ok" | "warn" | "error";
-  optional?: boolean;
-  summary: string;
-  detail?: string;
-  action_label?: string;
-  action_url?: string;
-  setup_guide?: SelfCheckGuide;
-}
-
-export interface SystemSelfCheckResponse {
-  checked_at: string;
-  overall: "ok" | "warn" | "error";
-  counts: { ok: number; warn: number; error: number; optional?: number };
-  items: SelfCheckItem[];
-}
-
 export interface AgentConnCheckItem {
   id: string;
   name: string;
