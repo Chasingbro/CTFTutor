@@ -62,9 +62,9 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const isAllSettings = inSettings && !isPlatform && !isLLM;
 
   return (
-    <Sidebar {...props} variant={variant} collapsible="offcanvas" className="border-r">
-      {/* 极简 Codex 顶头：品牌 + 侧栏折叠按钮 */}
-      <SidebarHeader className="h-11 flex-row items-center justify-between border-b px-3 py-0">
+    <Sidebar {...props} variant="sidebar" collapsible="offcanvas" className="border-r">
+      {/* 极简 Codex 顶头：品牌 + 侧栏折叠按钮（box-border h-12 与右侧顶栏底线严格对齐） */}
+      <SidebarHeader className="box-border h-12 shrink-0 flex-row items-center justify-between border-b px-3 py-0">
         <Link prefetch={false} href="/ctf/challenges" className="flex min-w-0 items-center gap-2">
           <BrandMark size={22} className="shrink-0" />
           <span className="truncate font-semibold text-sm tracking-tight">{APP_CONFIG.name}</span>

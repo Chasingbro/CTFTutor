@@ -357,7 +357,7 @@ function SidebarBody({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background" data-slot="assistant-sidebar-body">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background" data-slot="assistant-sidebar-body">
       <div className="flex items-center gap-2 border-b px-3 py-2.5">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
@@ -376,7 +376,7 @@ function SidebarBody({
         <ConversationBar />
       </div>
 
-      <ScrollArea className="min-h-0 flex-1">
+      <ScrollArea className="min-h-0 flex-1 overflow-hidden">
         <div className="flex flex-col gap-3 p-3" ref={scrollRef}>
           {!activeTarget && <ShellEmptyState />}
 

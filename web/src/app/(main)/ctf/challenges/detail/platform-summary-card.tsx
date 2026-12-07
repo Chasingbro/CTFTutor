@@ -162,9 +162,11 @@ export function PlatformSummaryCard({ taskId, canManage }: { taskId: string; can
       </CardHeader>
       <CardContent className="flex flex-col gap-3 text-sm">
         <p>
-          环境：{data.environment.status || "未启动"}
-          {data.environment.urls.length > 0 ? (
-            <span className="text-muted-foreground ml-2 font-mono text-xs">{data.environment.urls.join(" , ")}</span>
+          环境：{data.environment?.status || "未启动"}
+          {(data.environment?.urls ?? []).length > 0 ? (
+            <span className="text-muted-foreground ml-2 font-mono text-xs">
+              {(data.environment?.urls ?? []).join(" , ")}
+            </span>
           ) : null}
         </p>
         {error ? <p className="text-destructive text-xs">{error}</p> : null}

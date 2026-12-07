@@ -442,6 +442,8 @@ export interface IntelGraphWorkbenchProps {
   focusNodeId?: string | null;
   onSelectNodeChange?: (nodeId: string | null) => void;
   onJumpToExecution?: () => void;
+  /** 窄栏模式（如右侧 Side Panel 内）：画布与详情上下排布，避免画布被挤压。 */
+  compact?: boolean;
 }
 
 function IntelGraphWorkbenchInner({
@@ -449,6 +451,7 @@ function IntelGraphWorkbenchInner({
   focusNodeId,
   onSelectNodeChange,
   onJumpToExecution,
+  compact = false,
 }: IntelGraphWorkbenchProps) {
   const rf = useReactFlow();
 
@@ -1002,10 +1005,10 @@ function IntelGraphWorkbenchInner({
         </div>
       </div>
 
-      {/* 主体：画布 + 右侧检查与精准干预抽屉 */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_340px]">
+      {/* 主体：画布 + 检查与精准干预抽屉（窄栏模式上下排布，避免画布被挤压） */}
+      <div className={compact ? "grid grid-cols-1 gap-3" : "grid grid-cols-1 gap-3 lg:grid-cols-[1fr_340px]"}>
         <div className="flex flex-col overflow-hidden rounded-lg border bg-card">
-          <div className="relative h-[540px] w-full">
+          <div className={compact ? "relative h-[340px] w-full" : "relative h-[540px] w-full"}>
             {/* 左上角 5 颗一键定位胶囊 */}
             <div className="absolute top-2.5 left-2.5 z-10 flex flex-wrap gap-1.5">
               <button

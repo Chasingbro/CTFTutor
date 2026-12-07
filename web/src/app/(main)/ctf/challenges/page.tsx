@@ -615,7 +615,7 @@ export default function CtfChallengesPage() {
                   activeField={sort.field}
                   direction={sort.direction}
                   onSort={toggleSort}
-                  className="min-w-64"
+                  className="min-w-44"
                 />
                 <SortableHead
                   field="category"
@@ -623,7 +623,7 @@ export default function CtfChallengesPage() {
                   activeField={sort.field}
                   direction={sort.direction}
                   onSort={toggleSort}
-                  className="w-24"
+                  className="w-20"
                 />
                 <SortableHead
                   field="difficulty"
@@ -631,7 +631,7 @@ export default function CtfChallengesPage() {
                   activeField={sort.field}
                   direction={sort.direction}
                   onSort={toggleSort}
-                  className="w-20"
+                  className="w-16"
                 />
                 <SortableHead
                   field="mode"
@@ -639,7 +639,7 @@ export default function CtfChallengesPage() {
                   activeField={sort.field}
                   direction={sort.direction}
                   onSort={toggleSort}
-                  className="w-28"
+                  className="w-24"
                 />
                 <SortableHead
                   field="status"
@@ -647,7 +647,7 @@ export default function CtfChallengesPage() {
                   activeField={sort.field}
                   direction={sort.direction}
                   onSort={toggleSort}
-                  className="w-28"
+                  className="w-24"
                 />
                 <SortableHead
                   field="dispatched"
@@ -655,7 +655,7 @@ export default function CtfChallengesPage() {
                   activeField={sort.field}
                   direction={sort.direction}
                   onSort={toggleSort}
-                  className="w-36"
+                  className="hidden w-32 2xl:table-cell"
                 />
                 <SortableHead
                   field="created"
@@ -663,9 +663,9 @@ export default function CtfChallengesPage() {
                   activeField={sort.field}
                   direction={sort.direction}
                   onSort={toggleSort}
-                  className="w-36"
+                  className="hidden w-32 2xl:table-cell"
                 />
-                <TableHead className="w-44 text-right">操作</TableHead>
+                <TableHead className="w-36 text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -688,7 +688,7 @@ export default function CtfChallengesPage() {
                       aria-label={`选择 ${taskLabel(task)}`}
                     />
                   </TableCell>
-                  <TableCell className="min-w-64">
+                  <TableCell className="min-w-44">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Link className="font-medium hover:underline" href={detailHref}>
                         {taskLabel(task)}
@@ -738,7 +738,7 @@ export default function CtfChallengesPage() {
                       ) : null}
                     </div>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden 2xl:table-cell">
                     {task.challenge_dispatched_at ? (
                       formatTime(task.challenge_dispatched_at)
                     ) : sess ? (
@@ -747,7 +747,7 @@ export default function CtfChallengesPage() {
                       <span className="text-amber-600 text-xs dark:text-amber-400">未派发</span>
                     )}
                   </TableCell>
-                  <TableCell>{formatTime(task.created_at)}</TableCell>
+                  <TableCell className="hidden 2xl:table-cell">{formatTime(task.created_at)}</TableCell>
                   <TableCell className="text-right">
                     <div className="inline-flex items-center justify-end gap-1">
                       <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs">

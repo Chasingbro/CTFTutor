@@ -46,6 +46,8 @@ type Busy = "" | "load" | "save" | "preview" | "commit" | "dispatch";
 
 export interface ChallengeCreateWizardProps {
   draftId?: string;
+  /** 从指定题单分组点击「新建题目」进入时携带，建题成功后自动归入该分组。 */
+  initialCategoryId?: number;
   /** 调用方已知的草稿版本；与服务端不一致说明草稿被别处改过，会提示并要求重新预览。 */
   initialRevision?: number;
   onSaved: (taskId: string) => void;
@@ -70,6 +72,7 @@ function errorText(err: unknown, fallback: string): string {
  */
 export function ChallengeCreateWizard({
   draftId: draftIdProp,
+  initialCategoryId,
   initialRevision,
   onSaved,
   onDispatched,
@@ -219,14 +222,12 @@ export function ChallengeCreateWizard({
   const [inlineAssistantOpen, setInlineAssistantOpen] = React.useState(false);
 
   function toggleInlineAssistant() {
-    setInlineAssistantOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        closeAssistant();
-        focusTarget(draftId ?? CHALLENGE_NEW_INSTANCE_ID);
-      }
-      return next;
-    });
+    const next = !inlineAssistantOpen;
+    setInlineAssistantOpen(next);
+    if (next) {
+      closeAssistant();
+      focusTarget(draftId || CHALLENGE_NEW_INSTANCE_ID);
+    }
   }
 
   async function leaveStep0() {
@@ -296,6 +297,12 @@ export function ChallengeCreateWizard({
     try {
       const res = await api.commitChallengeDraft(draftId, state.revision);
       const taskId = String(res.task_id);
+      if (initialCategoryId) {
+        await api.updateTaskCategory(taskId, initialCategoryId).catch(() => {
+          // 分组归属失败不阻断建题主流程
+        });
+      }
+      window.dispatchEvent(new Event("ctftutor:tasks-changed"));
       dispatch({ type: "saved", taskId });
       // 没有绑定智能体时建题就是终点，直接交给调用方跳转。
       if (state.connectionId === null) onSaved(taskId);

@@ -318,9 +318,9 @@ function CtfChallengeDetailContent({
   };
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      {/* 极简 Codex 顶部上下文条：后退前进 + 题名 + 状态 + 刷新 + 右侧信息/副驾面板开关 */}
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b bg-background/90 px-3 backdrop-blur-md">
+    <div className="flex h-dvh max-h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {/* 极简 Codex 顶部上下文条：box-border h-12 与左侧 CTFTutor 顶栏高度及底线严格对齐 */}
+      <header className="box-border flex h-12 shrink-0 items-center justify-between gap-2 border-b bg-background/90 px-3 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-2">
           {!leftSidebarOpen || isMobile ? (
             <SidebarTrigger className="size-7 shrink-0 text-muted-foreground hover:text-foreground" />
@@ -499,8 +499,8 @@ function CtfChallengeDetailContent({
 
         {/* 右侧可折叠信息面板：题面 / 附件 / 情报 / 设置 / 填表副驾 */}
         {rightOpen ? (
-          <aside className="flex min-h-0 w-[380px] shrink-0 flex-col border-l bg-background xl:w-[420px]">
-            <Tabs value={rightTab} onValueChange={setRightTab} className="flex min-h-0 flex-1 flex-col gap-0">
+          <aside className="flex h-full max-h-full min-h-0 w-[380px] shrink-0 flex-col overflow-hidden border-l bg-background xl:w-[420px]">
+            <Tabs value={rightTab} onValueChange={setRightTab} className="flex h-full min-h-0 flex-1 flex-col gap-0 overflow-hidden">
               <div className="shrink-0 border-b bg-muted/20 px-2 py-1.5">
                 <TabsList className="h-7 w-full justify-start bg-transparent p-0">
                   <TabsTrigger value="overview" className="h-7 px-2 text-xs">
@@ -793,6 +793,7 @@ function CtfChallengeDetailContent({
                   {rightTab === "intel" ? (
                     <IntelGraphWorkbench
                       taskId={taskId}
+                      compact
                       focusNodeId={intelNodeId}
                       onSelectNodeChange={(nid) => {
                         setIntelNodeId(nid);
@@ -867,7 +868,7 @@ function CtfChallengeDetailContent({
             />
           </TabsContent>
         ) : null}
-              <TabsContent value="copilot" className="mt-0 min-h-0 flex-1 overflow-hidden">
+              <TabsContent value="copilot" className="mt-0 flex h-full min-h-0 flex-1 flex-col overflow-hidden">
                 <AssistantPanelBody onClose={() => setRightOpen(false)} />
               </TabsContent>
             </Tabs>

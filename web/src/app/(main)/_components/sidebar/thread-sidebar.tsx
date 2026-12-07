@@ -202,13 +202,13 @@ function ThreadSidebarInner() {
         ungrouped.push(t);
       }
     }
-    const sections: { key: string; label: string; tasks: Task[]; isUngrouped?: boolean }[] = [];
+    const sections: { key: string; label: string; tasks: Task[]; categoryId?: number; isUngrouped?: boolean }[] = [];
     const seenIds = new Set<number>();
     for (const cat of categories) {
       seenIds.add(cat.id);
       const list = byCatId.get(cat.id) ?? [];
       if (query.trim() && list.length === 0) continue;
-      sections.push({ key: `cat:${cat.id}`, label: cat.name, tasks: list });
+      sections.push({ key: `cat:${cat.id}`, label: cat.name, tasks: list, categoryId: cat.id });
     }
     for (const [cid, list] of byCatId.entries()) {
       if (seenIds.has(cid)) continue;
@@ -216,6 +216,7 @@ function ThreadSidebarInner() {
         key: `cat:${cid}`,
         label: list[0]?.category_name || `题单 #${cid}`,
         tasks: list,
+        categoryId: cid,
       });
     }
     sections.push({ key: "ungrouped", label: "未分组", tasks: ungrouped, isUngrouped: true });
@@ -581,18 +582,6 @@ function ThreadSidebarInner() {
               >
                 <FolderPlus className="size-3.5" />
               </Button>
-              <Button
-                asChild
-                size="icon"
-                variant="ghost"
-                className="size-7 rounded-md text-muted-foreground hover:text-foreground"
-                title="新建题目"
-                aria-label="新建题目"
-              >
-                <Link prefetch={false} href="/ctf/challenges/new">
-                  <Plus className="size-3.5" />
-                </Link>
-              </Button>
             </div>
           </div>
         )}
@@ -658,7 +647,7 @@ function ThreadSidebarInner() {
 
               return (
                 <div key={section.key} className="space-y-0.5">
-                  <div className="flex items-center gap-0.5 rounded-md pr-0.5 transition-colors hover:bg-sidebar-accent/50">
+                  <div className="group/section flex items-center gap-0.5 rounded-md pr-0.5 transition-colors hover:bg-sidebar-accent/50">
                     <button
                       type="button"
                       onClick={() => toggleGroup(section.key)}
@@ -671,6 +660,25 @@ function ThreadSidebarInner() {
                       <span className="truncate">{section.label}</span>
                       <span className="ml-auto tabular-nums text-[10px] opacity-75">{section.tasks.length}</span>
                     </button>
+                    <Button
+                      asChild
+                      size="icon"
+                      variant="ghost"
+                      className="size-6 shrink-0 rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/section:opacity-100 focus-visible:opacity-100"
+                      title={`在「${section.label}」下新建题目`}
+                      aria-label={`在 ${section.label} 下新建题目`}
+                    >
+                      <Link
+                        prefetch={false}
+                        href={
+                          section.categoryId
+                            ? `/ctf/challenges/new?category=${encodeURIComponent(String(section.categoryId))}`
+                            : "/ctf/challenges/new"
+                        }
+                      >
+                        <Plus className="size-3.5" />
+                      </Link>
+                    </Button>
                     <Button
                       type="button"
                       size="icon"

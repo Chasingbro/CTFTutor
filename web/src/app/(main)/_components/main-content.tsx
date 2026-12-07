@@ -63,8 +63,8 @@ export function MainContent({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
-      {/* 极简去后台感顶栏：仅承载侧栏展开（收起时）、当前页极简标题与右侧副驾面板开关 */}
-      <header className="sticky top-0 z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b bg-background/85 px-4 backdrop-blur-md">
+      {/* 极简去后台感顶栏：box-border h-12 与左侧 CTFTutor 顶栏高度及底线严格对齐 */}
+      <header className="sticky top-0 z-30 box-border flex h-12 shrink-0 items-center justify-between gap-2 border-b bg-background/85 px-4 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-2">
           {!sidebarOpen || isMobile ? (
             <SidebarTrigger className="size-7 text-muted-foreground hover:text-foreground" />
