@@ -1,11 +1,12 @@
 "use client";
 
-import { Activity, AlertTriangle, Bot, Cpu, Pause, Play, Square } from "lucide-react";
+import { Activity, AlertTriangle, Bot, Cpu, Pause, Play, Square, Zap } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import { toast } from "sonner";
 
 import { SessionsTab } from "@/app/(main)/function/tasks/detail/_tabs/sessions-tab";
+import { EngineRacePanel } from "@/components/ctf/engine-race-panel";
 import { IntelSummaryCard } from "@/components/ctf/intel-graph-workbench";
 import {
   type DispatchConnection,
@@ -45,6 +46,7 @@ export interface SolveRunSectionProps {
   taskStatus: string;
   canManage: boolean;
   initialSessionId?: string;
+  initialStreamView?: "builtin" | "cli" | "race";
   onJumpToIntelNode?: (nodeId?: string) => void;
 }
 
@@ -53,6 +55,7 @@ export function SolveRunSection({
   taskStatus,
   canManage,
   initialSessionId = "",
+  initialStreamView,
   onJumpToIntelNode,
 }: SolveRunSectionProps) {
   const [connections, setConnections] = React.useState<DispatchConnection[]>([]);
@@ -64,8 +67,10 @@ export function SolveRunSection({
 
   // 单活动流子视图：默认若 URL 指定 session 则看 CLI 会话流，否则按当前占用自动选一次；
   // 一旦用户手动切换，后续轮询绝不抢焦点。
-  const [streamView, setStreamView] = React.useState<"builtin" | "cli">(initialSessionId ? "cli" : "builtin");
-  const userPinnedStreamRef = React.useRef<boolean>(Boolean(initialSessionId));
+  const [streamView, setStreamView] = React.useState<"builtin" | "cli" | "race">(
+    initialStreamView ?? (initialSessionId ? "cli" : "builtin"),
+  );
+  const userPinnedStreamRef = React.useRef<boolean>(Boolean(initialSessionId || initialStreamView));
 
   const load = React.useCallback(async () => {
     try {
@@ -290,6 +295,17 @@ export function SolveRunSection({
               >
                 <Bot className="size-3.5" /> 外接 CLI 会话流
               </Button>
+              <Button
+                size="sm"
+                variant={streamView === "race" ? "default" : "ghost"}
+                className="h-7 gap-1 text-xs"
+                onClick={() => {
+                  userPinnedStreamRef.current = true;
+                  setStreamView("race");
+                }}
+              >
+                <Zap className="size-3.5" /> 多策略赛马
+              </Button>
             </div>
           </div>
         </CardHeader>
@@ -298,6 +314,8 @@ export function SolveRunSection({
             <div className="min-h-[480px] overflow-hidden rounded-md border">
               <SessionsTab taskId={String(taskID)} />
             </div>
+          ) : streamView === "race" ? (
+            <EngineRacePanel taskId={String(taskID)} canManage={canManage} />
           ) : (
             <TaskExecutionPanel taskId={String(taskID)} initialSessionId={initialSessionId} />
           )}

@@ -275,7 +275,7 @@ function ToolActivityCardView({ card, runActive }: { card: ToolActivityCard; run
 function SidebarBody({
   onClose,
   inDrawer,
-  title = "填表副驾",
+  title = "助手",
   embedded = false,
 }: {
   onClose: () => void;
@@ -528,7 +528,7 @@ function SidebarBody({
           </ul>
         ) : null}
         <Textarea
-          aria-label="给填表副驾的说明"
+          aria-label="给助手的说明"
           className="min-h-16 min-w-0 resize-y text-sm"
           disabled={!activeTarget || busy}
           value={draft}
@@ -699,7 +699,7 @@ export function AssistantSidebar() {
       <Sheet open={open} onOpenChange={(o) => (o ? openAssistant() : closeAssistant())}>
         <SheetContent side="right" className="flex flex-col gap-0 p-0 sm:max-w-[min(26rem,92vw)]">
           <SheetHeader className="sr-only">
-            <SheetTitle>填表副驾</SheetTitle>
+            <SheetTitle>助手</SheetTitle>
             <SheetDescription>审核 AI 提案并回填当前表单；只写本地表单，不自动保存。</SheetDescription>
           </SheetHeader>
           <SidebarBody onClose={closeAssistant} inDrawer />

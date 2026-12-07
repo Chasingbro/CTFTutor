@@ -1334,6 +1334,73 @@ export const api = {
       { method: "PUT", body: JSON.stringify(body) },
     ),
 
+  // ---- Flag 人工平台验证与任务重试 ----
+  taskFlagReview: (taskId: string | number) =>
+    get<{
+      latest: {
+        id: number;
+        state: "pending" | "accepted" | "rejected";
+        candidate: string;
+        source: string;
+        feedback: string;
+        created_at: string;
+        reviewed_at?: string;
+      } | null;
+      history: {
+        id: number;
+        state: "pending" | "accepted" | "rejected";
+        candidate: string;
+        source: string;
+        feedback: string;
+        created_at: string;
+        reviewed_at?: string;
+      }[];
+    }>(`/tasks/${encodeURIComponent(String(taskId))}/flag-review`),
+  decideTaskFlagReview: (
+    taskId: string | number,
+    reviewId: number,
+    body: { decision: "accepted" | "rejected"; feedback?: string },
+  ) =>
+    post<{ id: number; state: string; feedback?: string }>(
+      `/tasks/${encodeURIComponent(String(taskId))}/flag-review/${reviewId}`,
+      body,
+    ),
+  retryTask: (
+    taskId: string | number,
+    body: {
+      llm_profile_id?: number;
+      connection_info?: string;
+      target_authorized?: boolean;
+      reset_history: boolean;
+    },
+  ) =>
+    post<{ ok: boolean; reset_history: boolean; status: string }>(
+      `/tasks/${encodeURIComponent(String(taskId))}/retry`,
+      body,
+    ),
+
+  // ---- 统一解题引擎：多策略赛马与显式预算 ----
+  engineStrategies: () =>
+    get<{
+      max_branches: number;
+      strategies: { id: string; name: string; description: string; allowed_tools: string[] }[];
+    }>("/engine/strategies"),
+  startEngineRace: (
+    taskId: string | number,
+    body: {
+      strategies: string[];
+      connection_ids: number[];
+      max_tokens: number;
+      max_tool_calls: number;
+      max_wall_seconds: number;
+      max_consecutive_stalls: number;
+    },
+  ) => post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race`, body),
+  getEngineRace: (taskId: string | number) =>
+    get<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race`),
+  cancelEngineRace: (taskId: string | number) =>
+    post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race/cancel`, {}),
+
   // ---- 固定评测指标与批次对比 ----
   // 指标只读；跨 owner 与不存在统一 404。
   evaluationMetrics: (id: number) => get<EvaluationMetrics>(`/ctf/evaluations/${id}/metrics`),

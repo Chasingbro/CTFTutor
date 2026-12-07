@@ -102,6 +102,10 @@ type Server struct {
 	// selfCheck 记录后台循环/一次性任务的注册与心跳，供自检面板读取。
 	selfCheck *selfCheckRegistry
 
+	// engineRaces 记录统一引擎（1+2+3：多策略赛马与显式预算）的按任务运行态。
+	engineRacesMu sync.Mutex
+	engineRaces   map[int64]*activeEngineRace
+
 	// startedAt 是本进程的启动时刻，自检用它算 uptime。
 	startedAt time.Time
 
@@ -906,6 +910,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // 约束管理:修改约束
 	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint) // 约束管理:删除约束
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
+	mux.HandleFunc("POST /api/tasks/{id}/retry", s.retryTask)
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
@@ -918,6 +923,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/intel/nodes/{node_id}", s.patchIntelNode)
 	mux.HandleFunc("GET /api/tasks/{id}/intel/kb-matches", s.getIntelKBMatches)
 	mux.HandleFunc("GET /api/tasks/{id}/runs/status", s.getUnifiedRunStatus)
+	mux.HandleFunc("GET /api/engine/strategies", s.listEngineStrategies)
+	mux.HandleFunc("POST /api/tasks/{id}/engine/race", s.startTaskEngineRace)
+	mux.HandleFunc("GET /api/tasks/{id}/engine/race", s.getTaskEngineRace)
+	mux.HandleFunc("POST /api/tasks/{id}/engine/race/cancel", s.cancelTaskEngineRace)
 	mux.HandleFunc("POST /api/active", s.setActive)
 
 	mux.HandleFunc("GET /api/llm", s.getLLM)

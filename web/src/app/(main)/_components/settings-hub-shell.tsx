@@ -72,7 +72,7 @@ export function SettingsHubShell({ children }: { children: ReactNode }) {
   };
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:flex-row">
       {/* 移动端/中等屏：顶部紧凑横向切换条 */}
       <nav
         aria-label="全部设置导航"
@@ -103,7 +103,7 @@ export function SettingsHubShell({ children }: { children: ReactNode }) {
       {/* 桌面端：左侧极简二级设置目录 */}
       <aside
         aria-label="全部设置导航"
-        className="hidden w-48 shrink-0 border-r bg-muted/15 p-2.5 lg:block"
+        className="hidden w-48 shrink-0 overflow-y-auto border-r bg-muted/15 p-2.5 lg:block"
       >
         <div className="space-y-0.5">
           {items.map((item) => {
@@ -129,7 +129,7 @@ export function SettingsHubShell({ children }: { children: ReactNode }) {
         </div>
       </aside>
 
-      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
+      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
         {children}
       </div>
     </div>

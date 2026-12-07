@@ -62,9 +62,9 @@ export function MainContent({ children }: { children: ReactNode }) {
   const inSettingsHub = isSettingsHubPath(normalized);
 
   return (
-    <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
-      {/* 极简去后台感顶栏：box-border h-12 与左侧 CTFTutor 顶栏高度及底线严格对齐 */}
-      <header className="sticky top-0 z-30 box-border flex h-12 shrink-0 items-center justify-between gap-2 border-b bg-background/85 px-4 backdrop-blur-md">
+    <div className="flex h-dvh max-h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {/* 极简去后台感顶栏：固定在视口顶部，不随下方内容滚动消失 */}
+      <header className="z-30 box-border flex h-12 shrink-0 items-center justify-between gap-2 border-b bg-background/95 px-4 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-2">
           {!sidebarOpen || isMobile ? (
             <SidebarTrigger className="size-7 text-muted-foreground hover:text-foreground" />
@@ -104,8 +104,8 @@ export function MainContent({ children }: { children: ReactNode }) {
             size="icon"
             className="size-7 text-muted-foreground hover:text-foreground"
             onClick={() => (assistantOpen ? closeAssistant() : openAssistant())}
-            title={assistantOpen ? "收起右侧填表副驾" : "打开右侧填表副驾"}
-            aria-label={assistantOpen ? "收起右侧填表副驾" : "打开右侧填表副驾"}
+            title={assistantOpen ? "收起右侧助手" : "打开右侧助手"}
+            aria-label={assistantOpen ? "收起右侧助手" : "打开右侧助手"}
           >
             {assistantOpen ? <PanelRightClose className="size-4" /> : <PanelRightOpen className="size-4" />}
           </Button>
@@ -115,7 +115,7 @@ export function MainContent({ children }: { children: ReactNode }) {
       {inSettingsHub ? (
         <SettingsHubShell>{children}</SettingsHubShell>
       ) : (
-        <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
+        <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
           {children}
         </div>
       )}

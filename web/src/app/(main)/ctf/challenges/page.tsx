@@ -4,7 +4,23 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { Activity, Bot, Flag, Folder, FolderPlus, GitBranch, Loader2, Play, RefreshCw, Rocket, Search, Tag, X } from "lucide-react";
+import {
+  Activity,
+  Bot,
+  Columns3,
+  Flag,
+  Folder,
+  FolderPlus,
+  GitBranch,
+  Loader2,
+  Play,
+  RefreshCw,
+  Rocket,
+  Search,
+  Tag,
+  X,
+  Zap,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { DeleteTaskDialog } from "@/components/delete-task-dialog";
@@ -13,11 +29,20 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SortableHead } from "@/components/ui/sortable-head";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
@@ -35,6 +60,28 @@ import { ImportChallengesDialog } from "./import-challenges-dialog";
 const SORT_FIELDS = ["name", "category", "difficulty", "mode", "status", "dispatched", "created"] as const;
 type SortField = (typeof SORT_FIELDS)[number];
 const SORT_STORAGE_KEY = "ctf_challenge_list_sort";
+
+type OptionalColumnKey = "category" | "difficulty" | "mode" | "status" | "dispatched" | "created";
+const OPTIONAL_COLUMNS: { key: OptionalColumnKey; label: string; defaultVisible: boolean }[] = [
+  { key: "category", label: "赛道", defaultVisible: true },
+  { key: "difficulty", label: "难度", defaultVisible: true },
+  { key: "mode", label: "模式", defaultVisible: true },
+  { key: "status", label: "状态", defaultVisible: true },
+  { key: "dispatched", label: "派发时间", defaultVisible: false },
+  { key: "created", label: "创建时间", defaultVisible: false },
+];
+const COLUMNS_STORAGE_KEY = "ctf_challenge_list_columns";
+
+function defaultColumnVisibility(): Record<OptionalColumnKey, boolean> {
+  return {
+    category: true,
+    difficulty: true,
+    mode: true,
+    status: true,
+    dispatched: false,
+    created: false,
+  };
+}
 
 const ALL = "all";
 const NONE = "__none__";
@@ -73,7 +120,36 @@ export default function CtfChallengesPage() {
   const [modeFilter, setModeFilter] = React.useState(ALL);
   const [statusFilter, setStatusFilter] = React.useState(ALL);
   const [quickFilter, setQuickFilter] = React.useState<"all" | "active" | "undispatched" | "done" | "issue">("all");
-  const [includePentest, setIncludePentest] = React.useState(false);
+  const [visibleCols, setVisibleCols] = React.useState<Record<OptionalColumnKey, boolean>>(defaultColumnVisibility);
+
+  React.useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(COLUMNS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<Record<OptionalColumnKey, boolean>>;
+      setVisibleCols((prev) => {
+        const next = { ...prev };
+        for (const col of OPTIONAL_COLUMNS) {
+          if (typeof parsed[col.key] === "boolean") next[col.key] = parsed[col.key] as boolean;
+        }
+        return next;
+      });
+    } catch {
+      // 忽略损坏的本地存储
+    }
+  }, []);
+
+  const toggleColumn = (key: OptionalColumnKey, checked: boolean) => {
+    setVisibleCols((prev) => {
+      const next = { ...prev, [key]: checked };
+      try {
+        window.localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // 忽略
+      }
+      return next;
+    });
+  };
 
   const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "created", "desc");
 
@@ -85,7 +161,7 @@ export default function CtfChallengesPage() {
         api.tasks(),
         api.taskCategories().catch(() => [] as TaskCategory[]),
       ]);
-      const nextTasks = includePentest ? res.tasks : res.tasks.filter((t) => t.mode === "solve" || t.mode === "coach");
+      const nextTasks = res.tasks.filter((t) => t.mode === "solve" || t.mode === "coach");
       setTasks(nextTasks);
       setTaskGroups(cats);
       const validIds = new Set(nextTasks.map((t) => t.id));
@@ -99,7 +175,7 @@ export default function CtfChallengesPage() {
     } finally {
       setLoading(false);
     }
-  }, [includePentest]);
+  }, []);
 
   React.useEffect(() => {
     void load();
@@ -375,14 +451,6 @@ export default function CtfChallengesPage() {
           ))}
         </div>
         <div className="flex items-center gap-1.5">
-          <Button
-            size="sm"
-            variant={includePentest ? "default" : "outline"}
-            className="h-7 text-xs"
-            onClick={() => setIncludePentest((v) => !v)}
-          >
-            {includePentest ? "已含渗透任务" : "含渗透任务"}
-          </Button>
           <Button asChild size="sm" variant="outline" className="h-7 gap-1 text-xs">
             <Link href="/system/self-check">
               <Activity className="size-3.5" /> 服务自检
@@ -576,6 +644,28 @@ export default function CtfChallengesPage() {
             ))}
           </SelectContent>
         </Select>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" variant="outline" className="h-9 gap-1.5 text-xs">
+              <Columns3 className="size-3.5" />
+              显示列
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-40">
+            <DropdownMenuLabel className="text-xs">表格属性列</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {OPTIONAL_COLUMNS.map((col) => (
+              <DropdownMenuCheckboxItem
+                key={col.key}
+                checked={visibleCols[col.key]}
+                onCheckedChange={(v) => toggleColumn(col.key, v === true)}
+                className="text-xs"
+              >
+                {col.label}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
         <span className="text-muted-foreground text-xs tabular-nums">
           {filtered.length}/{tasks.length} 条
         </span>
@@ -617,55 +707,67 @@ export default function CtfChallengesPage() {
                   onSort={toggleSort}
                   className="min-w-44"
                 />
-                <SortableHead
-                  field="category"
-                  label="赛道"
-                  activeField={sort.field}
-                  direction={sort.direction}
-                  onSort={toggleSort}
-                  className="w-20"
-                />
-                <SortableHead
-                  field="difficulty"
-                  label="难度"
-                  activeField={sort.field}
-                  direction={sort.direction}
-                  onSort={toggleSort}
-                  className="w-16"
-                />
-                <SortableHead
-                  field="mode"
-                  label="模式"
-                  activeField={sort.field}
-                  direction={sort.direction}
-                  onSort={toggleSort}
-                  className="w-24"
-                />
-                <SortableHead
-                  field="status"
-                  label="状态"
-                  activeField={sort.field}
-                  direction={sort.direction}
-                  onSort={toggleSort}
-                  className="w-24"
-                />
-                <SortableHead
-                  field="dispatched"
-                  label="派发时间"
-                  activeField={sort.field}
-                  direction={sort.direction}
-                  onSort={toggleSort}
-                  className="hidden w-32 2xl:table-cell"
-                />
-                <SortableHead
-                  field="created"
-                  label="创建时间"
-                  activeField={sort.field}
-                  direction={sort.direction}
-                  onSort={toggleSort}
-                  className="hidden w-32 2xl:table-cell"
-                />
-                <TableHead className="w-36 text-right">操作</TableHead>
+                {visibleCols.category ? (
+                  <SortableHead
+                    field="category"
+                    label="赛道"
+                    activeField={sort.field}
+                    direction={sort.direction}
+                    onSort={toggleSort}
+                    className="w-20"
+                  />
+                ) : null}
+                {visibleCols.difficulty ? (
+                  <SortableHead
+                    field="difficulty"
+                    label="难度"
+                    activeField={sort.field}
+                    direction={sort.direction}
+                    onSort={toggleSort}
+                    className="w-16"
+                  />
+                ) : null}
+                {visibleCols.mode ? (
+                  <SortableHead
+                    field="mode"
+                    label="模式"
+                    activeField={sort.field}
+                    direction={sort.direction}
+                    onSort={toggleSort}
+                    className="w-24"
+                  />
+                ) : null}
+                {visibleCols.status ? (
+                  <SortableHead
+                    field="status"
+                    label="状态"
+                    activeField={sort.field}
+                    direction={sort.direction}
+                    onSort={toggleSort}
+                    className="w-24"
+                  />
+                ) : null}
+                {visibleCols.dispatched ? (
+                  <SortableHead
+                    field="dispatched"
+                    label="派发时间"
+                    activeField={sort.field}
+                    direction={sort.direction}
+                    onSort={toggleSort}
+                    className="w-32"
+                  />
+                ) : null}
+                {visibleCols.created ? (
+                  <SortableHead
+                    field="created"
+                    label="创建时间"
+                    activeField={sort.field}
+                    direction={sort.direction}
+                    onSort={toggleSort}
+                    className="w-32"
+                  />
+                ) : null}
+                <TableHead className="w-28 text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -679,6 +781,7 @@ export default function CtfChallengesPage() {
                   ? `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=execution&session=${sess.session_id}`
                   : `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=execution`;
                 const intelHref = `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=intel`;
+                const raceHref = `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&sub=race`;
                 return (
                 <TableRow key={task.id}>
                   <TableCell className="w-10">
@@ -704,63 +807,93 @@ export default function CtfChallengesPage() {
                       <div className="font-mono text-muted-foreground text-xs">{task.challenge_connection}</div>
                     ) : null}
                   </TableCell>
-                  <TableCell>{task.challenge_category || <span className="text-muted-foreground">—</span>}</TableCell>
-                  <TableCell>
-                    {task.challenge_difficulty ? (
-                      <StatusBadge domain="difficulty" value={task.challenge_difficulty} />
-                    ) : (
-                      <span className="text-muted-foreground">—</span>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <span className="inline-flex items-center gap-1.5">
-                      <StatusBadge domain="mode" value={task.mode ?? "solve"} />
-                      {task.mode === "coach" && task.challenge_hint_mode ? (
-                        <span className="text-muted-foreground text-xs">{task.challenge_hint_mode}</span>
-                      ) : null}
-                    </span>
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex flex-col gap-1">
-                      {sessActive ? (
-                        <span className="inline-flex items-center gap-1.5 font-medium text-sky-600 text-xs dark:text-sky-400">
-                          <span className="size-2 animate-pulse rounded-full bg-sky-500" />
-                          {sess.connection_label || "Agent"} · {sess.status === "awaiting_reply" ? "待回复" : "运行中"}
-                          {sess.turn_count > 0 ? ` (${sess.turn_count} 轮)` : ""}
-                        </span>
+                  {visibleCols.category ? (
+                    <TableCell>{task.challenge_category || <span className="text-muted-foreground">—</span>}</TableCell>
+                  ) : null}
+                  {visibleCols.difficulty ? (
+                    <TableCell>
+                      {task.challenge_difficulty ? (
+                        <StatusBadge domain="difficulty" value={task.challenge_difficulty} />
                       ) : (
-                        <StatusBadge domain="task" value={task.status} dot />
+                        <span className="text-muted-foreground">—</span>
                       )}
-                      {sess && !sessActive ? (
-                        <span className="text-[11px] text-muted-foreground">
-                          最近会话 #{sess.session_id} ({sess.status} · {sess.turn_count} 轮)
-                        </span>
-                      ) : null}
-                    </div>
-                  </TableCell>
-                  <TableCell className="hidden 2xl:table-cell">
-                    {task.challenge_dispatched_at ? (
-                      formatTime(task.challenge_dispatched_at)
-                    ) : sess ? (
-                      <span className="text-emerald-600 text-xs dark:text-emerald-400">已派给 Agent</span>
-                    ) : (
-                      <span className="text-amber-600 text-xs dark:text-amber-400">未派发</span>
-                    )}
-                  </TableCell>
-                  <TableCell className="hidden 2xl:table-cell">{formatTime(task.created_at)}</TableCell>
+                    </TableCell>
+                  ) : null}
+                  {visibleCols.mode ? (
+                    <TableCell>
+                      <span className="inline-flex items-center gap-1.5">
+                        <StatusBadge domain="mode" value={task.mode ?? "solve"} />
+                        {task.mode === "coach" && task.challenge_hint_mode ? (
+                          <span className="text-muted-foreground text-xs">{task.challenge_hint_mode}</span>
+                        ) : null}
+                      </span>
+                    </TableCell>
+                  ) : null}
+                  {visibleCols.status ? (
+                    <TableCell>
+                      <div className="flex flex-col gap-1">
+                        {sessActive ? (
+                          <span className="inline-flex items-center gap-1.5 font-medium text-sky-600 text-xs dark:text-sky-400">
+                            <span className="size-2 animate-pulse rounded-full bg-sky-500" />
+                            {sess.connection_label || "Agent"} · {sess.status === "awaiting_reply" ? "待回复" : "运行中"}
+                            {sess.turn_count > 0 ? ` (${sess.turn_count} 轮)` : ""}
+                          </span>
+                        ) : (
+                          <StatusBadge domain="task" value={task.status} dot />
+                        )}
+                        {sess && !sessActive ? (
+                          <span className="text-[11px] text-muted-foreground">
+                            最近会话 #{sess.session_id} ({sess.status} · {sess.turn_count} 轮)
+                          </span>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                  ) : null}
+                  {visibleCols.dispatched ? (
+                    <TableCell>
+                      {task.challenge_dispatched_at ? (
+                        formatTime(task.challenge_dispatched_at)
+                      ) : sess ? (
+                        <span className="text-emerald-600 text-xs dark:text-emerald-400">已派给 Agent</span>
+                      ) : (
+                        <span className="text-amber-600 text-xs dark:text-amber-400">未派发</span>
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {visibleCols.created ? <TableCell>{formatTime(task.created_at)}</TableCell> : null}
                   <TableCell className="text-right">
                     <div className="inline-flex items-center justify-end gap-1">
-                      <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs">
-                        <Link href={execHref} title="查看执行流">
-                          <Play className="mr-1 size-3" /> 执行
-                        </Link>
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button asChild size="icon" variant="ghost" className="size-7" aria-label="执行">
+                            <Link href={execHref}>
+                              <Play className="size-3.5" />
+                            </Link>
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>执行</TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button asChild size="icon" variant="ghost" className="size-7" aria-label="多策略赛马">
+                            <Link href={raceHref}>
+                              <Zap className="size-3.5" />
+                            </Link>
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>多策略赛马</TooltipContent>
+                      </Tooltip>
                       {task.mode === "solve" ? (
-                        <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs">
-                          <Link href={intelHref} title="查看情报链图谱">
-                            <GitBranch className="mr-1 size-3" /> 情报
-                          </Link>
-                        </Button>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button asChild size="icon" variant="ghost" className="size-7" aria-label="情报">
+                              <Link href={intelHref}>
+                                <GitBranch className="size-3.5" />
+                              </Link>
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>情报</TooltipContent>
+                        </Tooltip>
                       ) : null}
                       <DeleteTaskDialog task={task} onDelete={deleteTask} />
                     </div>

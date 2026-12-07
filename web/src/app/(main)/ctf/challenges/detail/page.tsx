@@ -18,28 +18,35 @@ import {
   RefreshCw,
   Rocket,
   Settings,
+  ShieldAlert,
   Sparkles,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 
-import { AssetsTab } from "@/app/(main)/function/tasks/detail/_tabs/assets-tab";
-import { BroadcastTab } from "@/app/(main)/function/tasks/detail/_tabs/broadcast-tab";
-import { CoverageGraphTab } from "@/app/(main)/function/tasks/detail/_tabs/coverage-graph-tab";
 import { FindingsTab } from "@/app/(main)/function/tasks/detail/_tabs/findings-tab";
 import { GraphTab } from "@/app/(main)/function/tasks/detail/_tabs/graph-tab";
 import { InterceptTab } from "@/app/(main)/function/tasks/detail/_tabs/intercept-tab";
-import { OverviewTab } from "@/app/(main)/function/tasks/detail/_tabs/overview-tab";
 import { ReportTab } from "@/app/(main)/function/tasks/detail/_tabs/report-tab";
 import { AssistantPanelBody } from "@/components/assistant/assistant-sidebar";
+import { ChallengeOverviewDashboard } from "@/components/ctf/challenge-overview-dashboard";
+import { FlagReviewCard, type FlagReviewRecord } from "@/components/ctf/flag-review-card";
 import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
+import { RetryTaskDialog } from "@/components/ctf/retry-task-dialog";
 import { SolveRunSection } from "@/components/ctf/solve-run-section";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -54,9 +61,6 @@ import type {
   CtfCheckpoint,
   CtfDiagnosis,
   CtfScoreResponse,
-  Stats,
-  Task,
-  TaskNode,
 } from "@/lib/types";
 
 import { AgentHubDispatchCard } from "./agent-hub-dispatch-card";
@@ -78,14 +82,9 @@ export default function CtfChallengeDetailPage() {
 // key 让同一路由换 id 时整体重挂载：授权勾选、checkpoint 选择等一次性状态不会串题。
 const RIGHT_TAB_VALUES = new Set(["overview", "intel", "files", "settings", "copilot"]);
 const EXEC_SUB_TABS = [
-  { value: "runs", label: "实时会话" },
-  { value: "overview", label: "任务总览" },
-  { value: "graph", label: "探索链路" },
-  { value: "broadcast", label: "播报板" },
+  { value: "overview", label: "总览" },
+  { value: "runs", label: "会话" },
   { value: "findings", label: "发现" },
-  { value: "assets", label: "测试资产" },
-  { value: "coverage", label: "覆盖图" },
-  { value: "intercept", label: "拦截审批" },
   { value: "report", label: "报告" },
 ] as const;
 const EXEC_SUB_VALUES = new Set<string>(EXEC_SUB_TABS.map((t) => t.value));
@@ -104,6 +103,7 @@ function CtfChallengeDetailRoute() {
       initialTab={RIGHT_TAB_VALUES.has(tab) ? tab : "overview"}
       initialRightOpen={RIGHT_TAB_VALUES.has(tab) ? true : undefined}
       initialSessionId={runParam}
+      initialStreamView={subParam === "race" ? "race" : undefined}
       initialIntelNodeId={nodeParam || null}
       initialExecSub={EXEC_SUB_VALUES.has(subParam) ? subParam : "runs"}
     />
@@ -115,6 +115,7 @@ function CtfChallengeDetailContent({
   initialTab,
   initialRightOpen,
   initialSessionId,
+  initialStreamView,
   initialIntelNodeId,
   initialExecSub,
 }: {
@@ -122,6 +123,7 @@ function CtfChallengeDetailContent({
   initialTab: string;
   initialRightOpen?: boolean;
   initialSessionId: string;
+  initialStreamView?: "builtin" | "cli" | "race";
   initialIntelNodeId: string | null;
   initialExecSub: string;
 }) {
@@ -149,6 +151,81 @@ function CtfChallengeDetailContent({
   });
   const [execSub, setExecSub] = React.useState(initialExecSub);
   const [intelNodeId, setIntelNodeId] = React.useState<string | null>(initialIntelNodeId);
+  const [intelMode, setIntelMode] = React.useState<"intel" | "chain">("intel");
+  const [flagReviewLatest, setFlagReviewLatest] = React.useState<FlagReviewRecord | null>(null);
+  const [flagReviewHistory, setFlagReviewHistory] = React.useState<FlagReviewRecord[]>([]);
+  const [intelUnread, setIntelUnread] = React.useState(false);
+  const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
+  const intelSigRef = React.useRef<string>("");
+
+  React.useEffect(() => {
+    let alive = true;
+    const pollIntercept = async () => {
+      try {
+        const list = await api.interceptPending();
+        if (!alive) return;
+        setInterceptPendingCount(list.filter((r) => String(r.task_id) === String(taskId)).length);
+      } catch {
+        // 忽略
+      }
+    };
+    void pollIntercept();
+    const timer = window.setInterval(() => void pollIntercept(), 8000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [taskId]);
+
+  const loadFlagReview = React.useCallback(async () => {
+    try {
+      const res = await api.taskFlagReview(taskId);
+      setFlagReviewLatest(res.latest ?? null);
+      setFlagReviewHistory(res.history ?? []);
+    } catch {
+      // 忽略瞬时拉取失败
+    }
+  }, [taskId]);
+
+  React.useEffect(() => {
+    void loadFlagReview();
+    const timer = window.setInterval(() => {
+      void loadFlagReview();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [loadFlagReview]);
+
+  // 轻量轮询情报/探索图指纹：一旦有新节点且当前未停留在右侧「情报」Tab，点亮红点提示。
+  React.useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const g = await api.intelGraph(taskId);
+        if (!alive) return;
+        const nodes = g.nodes ?? [];
+        const maxId = nodes.reduce((acc, n) => Math.max(acc, Number(n.id) || 0), 0);
+        const sig = `${nodes.length}:${maxId}`;
+        if (intelSigRef.current && intelSigRef.current !== sig && (!rightOpen || rightTab !== "intel")) {
+          setIntelUnread(true);
+        }
+        intelSigRef.current = sig;
+      } catch {
+        // 忽略
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 8000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [taskId, rightOpen, rightTab]);
+
+  React.useEffect(() => {
+    if (rightOpen && rightTab === "intel") {
+      setIntelUnread(false);
+    }
+  }, [rightOpen, rightTab]);
 
   const load = React.useCallback(async () => {
     setError("");
@@ -312,9 +389,13 @@ function CtfChallengeDetailContent({
   const terminal = task.status === "done" || task.status === "failed" || task.status === "timeout";
   const ctfMode = agg.mode === "solve" || agg.mode === "coach";
 
+  const hasPendingFlag = flagReviewLatest?.state === "pending";
+  const hasAnyRightDot = hasPendingFlag || intelUnread;
+
   const openRightTab = (next: string) => {
     setRightTab(next);
     setRightOpen(true);
+    if (next === "intel") setIntelUnread(false);
   };
 
   return (
@@ -363,12 +444,52 @@ function CtfChallengeDetailContent({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {agg.can_manage ? (
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button
+                  type="button"
+                  variant={interceptPendingCount > 0 ? "secondary" : "ghost"}
+                  size="sm"
+                  className="relative h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  title="命令拦截审批"
+                >
+                  <ShieldAlert className="size-3.5" />
+                  <span className="hidden sm:inline">审批</span>
+                  {interceptPendingCount > 0 ? (
+                    <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold text-white">
+                      {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
+                    </span>
+                  ) : null}
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+                <DialogHeader>
+                  <DialogTitle>拦截审批</DialogTitle>
+                </DialogHeader>
+                <InterceptTab taskId={taskId} />
+              </DialogContent>
+            </Dialog>
+          ) : null}
+          {agg.can_manage && ctfMode ? (
+            <RetryTaskDialog
+              taskId={taskId}
+              currentConnection={challenge.connection_info || ""}
+              onRetried={() => {
+                void load();
+                void loadFlagReview();
+              }}
+            />
+          ) : null}
           <Button
             type="button"
             variant="ghost"
             size="icon"
             className="size-7 text-muted-foreground hover:text-foreground"
-            onClick={() => void load()}
+            onClick={() => {
+              void load();
+              void loadFlagReview();
+            }}
             title="刷新题目状态"
             aria-label="刷新题目状态"
           >
@@ -383,22 +504,25 @@ function CtfChallengeDetailContent({
               if (rightOpen && rightTab === "copilot") setRightOpen(false);
               else openRightTab("copilot");
             }}
-            title="右侧填表副驾"
+            title="右侧助手"
           >
             <Sparkles className="size-3.5" />
-            <span className="hidden sm:inline">副驾</span>
+            <span className="hidden sm:inline">助手</span>
           </Button>
           <Button
             type="button"
             variant={rightOpen ? "secondary" : "ghost"}
             size="sm"
-            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            className="relative h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
             onClick={() => setRightOpen((v) => !v)}
             title={rightOpen ? "收起右侧信息面板" : "展开右侧信息面板"}
             aria-label={rightOpen ? "收起右侧信息面板" : "展开右侧信息面板"}
           >
             {rightOpen ? <PanelRightClose className="size-3.5" /> : <PanelRightOpen className="size-3.5" />}
             <span className="hidden sm:inline">信息</span>
+            {!rightOpen && hasAnyRightDot ? (
+              <span className="absolute top-1 right-1 size-2 rounded-full bg-red-500" />
+            ) : null}
           </Button>
         </div>
       </header>
@@ -466,10 +590,12 @@ function CtfChallengeDetailContent({
                   taskStatus={task.status}
                   canManage={agg.can_manage && ctfMode}
                   initialSessionId={initialSessionId}
+                  initialStreamView={initialStreamView}
                   onJumpToIntelNode={
                     agg.mode === "solve"
                       ? (nodeId) => {
                           setIntelNodeId(nodeId ?? null);
+                          setIntelMode("intel");
                           openRightTab("intel");
                           if (typeof window !== "undefined") {
                             const u = new URL(window.location.href);
@@ -483,15 +609,19 @@ function CtfChallengeDetailContent({
                   }
                 />
               ) : null}
-              {agg.can_manage && execSub === "overview" ? <EmbeddedOverviewTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "graph" ? <GraphTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "broadcast" ? <BroadcastTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "assets" ? <AssetsTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "coverage" ? (
-                <CoverageGraphTab taskId={taskId} coverageEnabled={task.coverage_enabled} />
+              {agg.can_manage && execSub === "overview" ? (
+                <ChallengeOverviewDashboard
+                  taskId={taskId}
+                  agg={agg}
+                  flagReview={flagReviewLatest}
+                  onOpenSessions={() => setExecSub("runs")}
+                  onOpenFindings={() => setExecSub("findings")}
+                  onOpenReport={() => setExecSub("report")}
+                  onOpenBrief={() => openRightTab("overview")}
+                  onOpenIntel={() => openRightTab("intel")}
+                />
               ) : null}
-              {agg.can_manage && execSub === "intercept" ? <InterceptTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "report" ? <ReportTab taskId={taskId} /> : null}
             </div>
           </div>
@@ -503,16 +633,22 @@ function CtfChallengeDetailContent({
             <Tabs value={rightTab} onValueChange={setRightTab} className="flex h-full min-h-0 flex-1 flex-col gap-0 overflow-hidden">
               <div className="shrink-0 border-b bg-muted/20 px-2 py-1.5">
                 <TabsList className="h-7 w-full justify-start bg-transparent p-0">
-                  <TabsTrigger value="overview" className="h-7 px-2 text-xs">
+                  <TabsTrigger value="overview" className="relative h-7 px-2 text-xs">
                     题面
+                    {hasPendingFlag ? (
+                      <span className="ml-1 size-1.5 rounded-full bg-red-500" title="有候选 Flag 待人工验证" />
+                    ) : null}
                   </TabsTrigger>
                   <TabsTrigger value="files" className="h-7 px-2 text-xs">
                     <Paperclip className="mr-1 size-3" />
                     附件
                   </TabsTrigger>
                   {agg.mode === "solve" ? (
-                    <TabsTrigger value="intel" className="h-7 px-2 text-xs">
+                    <TabsTrigger value="intel" className="relative h-7 px-2 text-xs">
                       情报
+                      {intelUnread ? (
+                        <span className="ml-1 size-1.5 rounded-full bg-red-500" title="情报图/探索链路有更新" />
+                      ) : null}
                     </TabsTrigger>
                   ) : null}
                   {agg.can_manage && ctfMode ? (
@@ -523,13 +659,23 @@ function CtfChallengeDetailContent({
                   ) : null}
                   <TabsTrigger value="copilot" className="h-7 px-2 text-xs">
                     <Sparkles className="mr-1 size-3" />
-                    副驾
+                    助手
                   </TabsTrigger>
                 </TabsList>
               </div>
 
               <TabsContent value="overview" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3.5">
                 <div className="flex flex-col gap-3">
+                  <FlagReviewCard
+                    taskId={taskId}
+                    latest={flagReviewLatest}
+                    history={flagReviewHistory}
+                    canManage={agg.can_manage && ctfMode}
+                    onDecided={() => {
+                      void loadFlagReview();
+                      void load();
+                    }}
+                  />
                   {task.goal ? (
                     <p className="rounded-md border bg-muted/25 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
                       {task.goal}
@@ -791,22 +937,53 @@ function CtfChallengeDetailContent({
               {agg.mode === "solve" ? (
                 <TabsContent value="intel" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3.5">
                   {rightTab === "intel" ? (
-                    <IntelGraphWorkbench
-                      taskId={taskId}
-                      compact
-                      focusNodeId={intelNodeId}
-                      onSelectNodeChange={(nid) => {
-                        setIntelNodeId(nid);
-                        if (typeof window !== "undefined") {
-                          const u = new URL(window.location.href);
-                          u.searchParams.set("tab", "intel");
-                          if (nid) u.searchParams.set("node", nid);
-                          else u.searchParams.delete("node");
-                          window.history.replaceState(null, "", u.toString());
-                        }
-                      }}
-                      onJumpToExecution={() => setExecSub("runs")}
-                    />
+                    <div className="flex flex-col gap-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground text-xs">
+                          {intelMode === "intel" ? "交互情报图（支持批注与证伪）" : "底层探索链路树"}
+                        </span>
+                        <div className="inline-flex rounded-md border p-0.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={intelMode === "intel" ? "secondary" : "ghost"}
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() => setIntelMode("intel")}
+                          >
+                            情报图
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={intelMode === "chain" ? "secondary" : "ghost"}
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() => setIntelMode("chain")}
+                          >
+                            探索链路
+                          </Button>
+                        </div>
+                      </div>
+                      {intelMode === "intel" ? (
+                        <IntelGraphWorkbench
+                          taskId={taskId}
+                          compact
+                          focusNodeId={intelNodeId}
+                          onSelectNodeChange={(nid) => {
+                            setIntelNodeId(nid);
+                            if (typeof window !== "undefined") {
+                              const u = new URL(window.location.href);
+                              u.searchParams.set("tab", "intel");
+                              if (nid) u.searchParams.set("node", nid);
+                              else u.searchParams.delete("node");
+                              window.history.replaceState(null, "", u.toString());
+                            }
+                          }}
+                          onJumpToExecution={() => setExecSub("runs")}
+                        />
+                      ) : (
+                        <GraphTab taskId={taskId} />
+                      )}
+                    </div>
                   ) : null}
                 </TabsContent>
               ) : null}
@@ -869,7 +1046,7 @@ function CtfChallengeDetailContent({
           </TabsContent>
         ) : null}
               <TabsContent value="copilot" className="mt-0 flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-                <AssistantPanelBody onClose={() => setRightOpen(false)} />
+                <AssistantPanelBody title="助手" onClose={() => setRightOpen(false)} />
               </TabsContent>
             </Tabs>
           </aside>
@@ -1133,51 +1310,6 @@ function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function EmbeddedOverviewTab({ taskId }: { taskId: string }) {
-  const [task, setTask] = React.useState<Task | null>(null);
-  const [stats, setStats] = React.useState<Stats | null>(null);
-  const [intents, setIntents] = React.useState<TaskNode[]>([]);
-
-  const reload = React.useCallback(async () => {
-    try {
-      const [t, s, ints] = await Promise.all([api.task(taskId), api.stats(taskId), api.intents(taskId)]);
-      setTask(t);
-      setStats(s);
-      setIntents(ints);
-    } catch {
-      // 忽略瞬时拉取失败，保持当前可见状态
-    }
-  }, [taskId]);
-
-  React.useEffect(() => {
-    void reload();
-  }, [reload]);
-
-  const rerunIntent = React.useCallback(
-    async (intentId: string) => {
-      await api.rerunIntent(taskId, intentId);
-      await reload();
-    },
-    [taskId, reload],
-  );
-
-  const rerunBlocked = React.useCallback(async () => {
-    await api.rerunBlocked(taskId);
-    await reload();
-  }, [taskId, reload]);
-
-  return (
-    <OverviewTab
-      taskId={taskId}
-      task={task}
-      stats={stats}
-      intents={intents}
-      onRerunIntent={rerunIntent}
-      onRerunBlocked={rerunBlocked}
-    />
-  );
 }
 
 function errorText(e: unknown): string {

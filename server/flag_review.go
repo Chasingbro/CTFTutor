@@ -61,7 +61,30 @@ func (s *Server) registerFlagReviewRoutes(mux *http.ServeMux) {
 	if s.engine != nil {
 		s.engine.SetFlagCapture(s.scanActivityFlagCandidate, s.registerCapturedFlagCandidate)
 	}
+	mux.HandleFunc("GET /api/tasks/{id}/flag-review", s.getTaskFlagReview)
 	mux.HandleFunc("POST /api/tasks/{id}/flag-review/{reviewId}", s.decideTaskFlagReview)
+}
+
+// GET /api/tasks/{id}/flag-review — 返回任务最新候选 flag 复核与历史记录（带明文供人工平台提交）。
+func (s *Server) getTaskFlagReview(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	task, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	taskID := mustParseInt64(task.ID)
+	if !s.flagReviewAccessOwner(r, taskID) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"latest":  nil,
+			"history": []flagReviewView{},
+		})
+		return
+	}
+	latest, history := s.flagReviewDTOs(task)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"latest":  latest,
+		"history": history,
+	})
 }
 
 // flagReviewDTOs 返回最新一条复核与更早的历史（新记录在前）；没有记录时
