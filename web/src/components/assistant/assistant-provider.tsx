@@ -261,13 +261,18 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
     // 终结记录只应拦截「已结束实例上晚到的提案」，不应封死重新打开的实例。
     closedInstanceIdsRef.current.delete(adapter.target.instanceId);
     setRegistrations((prev) => {
+      const existing = prev.find((r) => r.adapter.target.instanceId === adapter.target.instanceId);
+      if (existing && existing.adapter === adapter && existing.layer === layer) return prev;
       const rest = prev.filter((r) => r.adapter.target.instanceId !== adapter.target.instanceId);
       return [...rest, { adapter, layer }];
     });
   }, []);
 
   const unregister = React.useCallback((instanceId: string) => {
-    setRegistrations((prev) => prev.filter((r) => r.adapter.target.instanceId !== instanceId));
+    setRegistrations((prev) => {
+      const next = prev.filter((r) => r.adapter.target.instanceId !== instanceId);
+      return next.length === prev.length ? prev : next;
+    });
   }, []);
 
   const endInstance = React.useCallback((instanceId: string) => {

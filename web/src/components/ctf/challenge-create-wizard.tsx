@@ -4,7 +4,11 @@ import * as React from "react";
 
 import { useRouter } from "next/navigation";
 
-import { Check, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Loader2, Sparkles } from "lucide-react";
+
+import { CHALLENGE_NEW_INSTANCE_ID } from "@/components/assistant/adapters/challenge-adapter";
+import { useAssistant } from "@/components/assistant/assistant-provider";
+import { AssistantPanelBody } from "@/components/assistant/assistant-sidebar";
 
 import {
   applyDefaultConnection,
@@ -211,20 +215,18 @@ export function ChallengeCreateWizard({
     dispatch({ type: "step", step: 2 });
   }
 
-  async function openAssistant() {
-    if (blocked) return;
-    setBusy("save");
-    setError("");
-    try {
-      const draft = await persistInput();
-      dispatch({ type: "load", draft });
-      router.push(`/ctf/assistant?draft=${encodeURIComponent(draft.id)}`);
-    } catch (err) {
-      await reloadAfterConflict(err);
-      setError(errorText(err, "保存草稿失败，请重试"));
-    } finally {
-      setBusy("");
-    }
+  const { focusTarget, closeAssistant } = useAssistant();
+  const [inlineAssistantOpen, setInlineAssistantOpen] = React.useState(false);
+
+  function toggleInlineAssistant() {
+    setInlineAssistantOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        closeAssistant();
+        focusTarget(draftId ?? CHALLENGE_NEW_INSTANCE_ID);
+      }
+      return next;
+    });
   }
 
   async function leaveStep0() {
@@ -406,13 +408,28 @@ export function ChallengeCreateWizard({
               从 CTF 平台导入
             </TabsTrigger>
           </TabsList>
-          <TabsContent value="manual">
+          <TabsContent value="manual" className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-muted-foreground text-sm">手动填写：直接用下方表单，保存时会创建草稿。</p>
-              <Button disabled={blocked || stepLocked} onClick={() => void openAssistant()} size="sm" variant="outline">
-                打开建题助手
+              <p className="text-muted-foreground text-sm">手动填写：直接用下方表单，或展开建题助手粘贴题面/截图自动整理回填。</p>
+              <Button
+                disabled={blocked || stepLocked}
+                onClick={toggleInlineAssistant}
+                size="sm"
+                variant={inlineAssistantOpen ? "secondary" : "outline"}
+              >
+                <Sparkles className="size-3.5" />
+                {inlineAssistantOpen ? "收起建题助手" : "打开建题助手"}
               </Button>
             </div>
+            {inlineAssistantOpen ? (
+              <div className="h-[460px] overflow-hidden rounded-xl border bg-background shadow-xs">
+                <AssistantPanelBody
+                  title="建题助手"
+                  embedded
+                  onClose={() => setInlineAssistantOpen(false)}
+                />
+              </div>
+            ) : null}
           </TabsContent>
           <TabsContent value="platform" className="flex flex-col gap-2">
             <ChallengePlatformSource

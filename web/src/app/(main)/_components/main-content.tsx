@@ -1,23 +1,17 @@
 "use client";
 
-import { type ReactNode, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 
+import { useAssistant } from "@/components/assistant/assistant-provider";
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
-import { SidebarTrigger } from "@/components/ui/sidebar";
-import { useCurrentUser } from "@/hooks/use-current-user";
-import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 
-import { AccountSwitcher } from "./sidebar/account-switcher";
-import { LayoutControls } from "./sidebar/layout-controls";
-import { SearchDialog } from "./sidebar/search-dialog";
-import { ThemeSwitcher } from "./sidebar/theme-switcher";
+import { SettingsHubShell, isSettingsHubPath } from "./settings-hub-shell";
 
-// 任务详情页保持原样：它自带头部/Tabs 与内边距，这里不再叠加全局头部和 padding。
+// 题目详情页与旧任务详情页采用全高 Codex 三栏布局，不叠加通用外层头部与 padding。
 function isFullBleed(pathname: string) {
   const p = (() => {
     try {
@@ -26,85 +20,105 @@ function isFullBleed(pathname: string) {
       return pathname;
     }
   })();
-  // 静态导出开了 trailingSlash，列表页自身的 pathname 是 "/function/tasks/"，
-  // 先去掉尾斜杠再判前缀，否则列表页会被误判成详情页而丢掉全局头部。
   const normalized = p.replace(/\/+$/, "");
-  return normalized.startsWith("/function/tasks/");
+  return (
+    normalized === "/ctf/challenges/detail" ||
+    normalized.startsWith("/function/tasks/")
+  );
 }
 
+const PAGE_TITLES: Record<string, string> = {
+  "/ctf/challenges": "题库与任务",
+  "/ctf/challenges/new": "新建题目",
+  "/ctf/assistant": "建题助手",
+  "/ctf/platform": "平台接入",
+  "/ctf/agent-hub": "全部设置 · 智能体",
+  "/ctf/evaluations": "全部设置 · 评测中心",
+  "/system/llm": "LLM 配置",
+  "/system/settings": "全部设置 · 系统配置",
+  "/system/agents": "全部设置 · Agent 编排",
+  "/system/mcp": "全部设置 · MCP 服务",
+  "/system/skills": "全部设置 · 技能",
+  "/system/tools": "全部设置 · 工具链",
+  "/system/notify": "全部设置 · 通知推送",
+  "/system/intercept": "全部设置 · 拦截规则",
+  "/system/intercept/approvals": "全部设置 · 审批记录",
+  "/system/logs": "全部设置 · 运行日志",
+  "/system/self-check": "全部设置 · 服务自检",
+};
+
 export function MainContent({ children }: { children: ReactNode }) {
-  const currentUser = useCurrentUser();
   const pathname = usePathname();
   const router = useRouter();
-  const [version, setVersion] = useState("");
-
-  useEffect(() => {
-    api
-      .health()
-      .then((h) => setVersion((h.version ?? "").replace(/^v(?=\d)/, "")))
-      .catch(() => setVersion(""));
-  }, []);
+  const { open: sidebarOpen, isMobile } = useSidebar();
+  const { open: assistantOpen, openAssistant, closeAssistant } = useAssistant();
+  const normalized = pathname.replace(/\/+$/, "");
 
   if (isFullBleed(pathname)) {
-    return <>{children}</>;
+    return <div className="flex h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</div>;
   }
 
+  const pageTitle = PAGE_TITLES[normalized] ?? "";
+  const inSettingsHub = isSettingsHubPath(normalized);
+
   return (
-    <>
-      <header
-        className={cn(
-          "flex h-12 shrink-0 items-center gap-2 border-b bg-background/80 backdrop-blur-md transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12",
-          "[html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit]",
-        )}
-      >
-        <div className="flex w-full items-center justify-between px-4 lg:px-6">
-          <div className="flex items-center gap-1 lg:gap-2">
-            <SidebarTrigger className="-ml-1" />
-            <div className="flex items-center gap-0.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-7"
-                title="返回上一个页面"
-                aria-label="返回上一个页面"
-                onClick={() => router.back()}
-              >
-                <ArrowLeft className="size-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-7"
-                title="前进到下一个页面"
-                aria-label="前进到下一个页面"
-                onClick={() => router.forward()}
-              >
-                <ArrowRight className="size-4" />
-              </Button>
-            </div>
-            <Separator
-              orientation="vertical"
-              className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"
-            />
-            <SearchDialog />
+    <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
+      {/* 极简去后台感顶栏：仅承载侧栏展开（收起时）、当前页极简标题与右侧副驾面板开关 */}
+      <header className="sticky top-0 z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b bg-background/85 px-4 backdrop-blur-md">
+        <div className="flex min-w-0 items-center gap-2">
+          {!sidebarOpen || isMobile ? (
+            <SidebarTrigger className="size-7 text-muted-foreground hover:text-foreground" />
+          ) : null}
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-7 text-muted-foreground hover:text-foreground"
+              onClick={() => router.back()}
+              title="返回上一个面板"
+              aria-label="返回上一个面板"
+            >
+              <ChevronLeft className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-7 text-muted-foreground hover:text-foreground"
+              onClick={() => router.forward()}
+              title="前进到下一个面板"
+              aria-label="前进到下一个面板"
+            >
+              <ChevronRight className="size-4" />
+            </Button>
           </div>
-          <div className="flex items-center gap-1.5">
-            {version && (
-              <span className="hidden rounded-full border bg-muted/50 px-2.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums sm:inline-flex">
-                v{version}
-              </span>
-            )}
-            <LayoutControls />
-            <ThemeSwitcher />
-            <AccountSwitcher users={[currentUser]} />
-          </div>
+          {pageTitle ? (
+            <span className="truncate font-medium text-sm tracking-tight text-foreground/90">{pageTitle}</span>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            variant={assistantOpen ? "secondary" : "ghost"}
+            size="icon"
+            className="size-7 text-muted-foreground hover:text-foreground"
+            onClick={() => (assistantOpen ? closeAssistant() : openAssistant())}
+            title={assistantOpen ? "收起右侧填表副驾" : "打开右侧填表副驾"}
+            aria-label={assistantOpen ? "收起右侧填表副驾" : "打开右侧填表副驾"}
+          >
+            {assistantOpen ? <PanelRightClose className="size-4" /> : <PanelRightOpen className="size-4" />}
+          </Button>
         </div>
       </header>
-      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
-        {children}
-      </div>
-    </>
+
+      {inSettingsHub ? (
+        <SettingsHubShell>{children}</SettingsHubShell>
+      ) : (
+        <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
+          {children}
+        </div>
+      )}
+    </div>
   );
 }

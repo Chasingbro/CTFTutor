@@ -3,18 +3,22 @@
 import * as React from "react";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
 import {
   Check,
+  ChevronLeft,
   ChevronRight,
   Loader2,
   Lock,
+  PanelRightClose,
+  PanelRightOpen,
   Paperclip,
   Play,
   RefreshCw,
   Rocket,
   Settings,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -28,6 +32,7 @@ import { GraphTab } from "@/app/(main)/function/tasks/detail/_tabs/graph-tab";
 import { InterceptTab } from "@/app/(main)/function/tasks/detail/_tabs/intercept-tab";
 import { OverviewTab } from "@/app/(main)/function/tasks/detail/_tabs/overview-tab";
 import { ReportTab } from "@/app/(main)/function/tasks/detail/_tabs/report-tab";
+import { AssistantPanelBody } from "@/components/assistant/assistant-sidebar";
 import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
 import { SolveRunSection } from "@/components/ctf/solve-run-section";
 import { StatusBadge } from "@/components/status-badge";
@@ -38,6 +43,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import { statusMeta } from "@/lib/status";
@@ -70,15 +76,15 @@ export default function CtfChallengeDetailPage() {
 
 // 静态导出（output: export）不支持动态路由，与 findings 详情页一致改用 ?id=。
 // key 让同一路由换 id 时整体重挂载：授权勾选、checkpoint 选择等一次性状态不会串题。
-const TAB_VALUES = new Set(["overview", "execution", "intel", "files", "settings"]);
+const RIGHT_TAB_VALUES = new Set(["overview", "intel", "files", "settings", "copilot"]);
 const EXEC_SUB_TABS = [
-  { value: "runs", label: "派发与实时会话" },
+  { value: "runs", label: "实时会话" },
   { value: "overview", label: "任务总览" },
   { value: "graph", label: "探索链路" },
   { value: "broadcast", label: "播报板" },
   { value: "findings", label: "发现" },
   { value: "assets", label: "测试资产" },
-  { value: "coverage", label: "资产覆盖图" },
+  { value: "coverage", label: "覆盖图" },
   { value: "intercept", label: "拦截审批" },
   { value: "report", label: "报告" },
 ] as const;
@@ -95,7 +101,8 @@ function CtfChallengeDetailRoute() {
     <CtfChallengeDetailContent
       key={taskId}
       taskId={taskId}
-      initialTab={TAB_VALUES.has(tab) ? tab : "overview"}
+      initialTab={RIGHT_TAB_VALUES.has(tab) ? tab : "overview"}
+      initialRightOpen={RIGHT_TAB_VALUES.has(tab) ? true : undefined}
       initialSessionId={runParam}
       initialIntelNodeId={nodeParam || null}
       initialExecSub={EXEC_SUB_VALUES.has(subParam) ? subParam : "runs"}
@@ -106,16 +113,20 @@ function CtfChallengeDetailRoute() {
 function CtfChallengeDetailContent({
   taskId,
   initialTab,
+  initialRightOpen,
   initialSessionId,
   initialIntelNodeId,
   initialExecSub,
 }: {
   taskId: string;
   initialTab: string;
+  initialRightOpen?: boolean;
   initialSessionId: string;
   initialIntelNodeId: string | null;
   initialExecSub: string;
 }) {
+  const router = useRouter();
+  const { open: leftSidebarOpen, isMobile } = useSidebar();
   const [agg, setAgg] = React.useState<CtfChallengeAggregate | null>(null);
   const [files, setFiles] = React.useState<CtfChallengeFile[]>([]);
   const [score, setScore] = React.useState<CtfScoreResponse | null>(null);
@@ -130,7 +141,12 @@ function CtfChallengeDetailContent({
   const [selectedCp, setSelectedCp] = React.useState("");
   const [flagInput, setFlagInput] = React.useState("");
   const [confirmL4, setConfirmL4] = React.useState(false);
-  const [tab, setTab] = React.useState(initialTab);
+  const [rightTab, setRightTab] = React.useState(initialTab);
+  const [rightOpen, setRightOpen] = React.useState(() => {
+    if (initialRightOpen !== undefined) return initialRightOpen;
+    if (typeof window !== "undefined") return window.innerWidth >= 1280;
+    return true;
+  });
   const [execSub, setExecSub] = React.useState(initialExecSub);
   const [intelNodeId, setIntelNodeId] = React.useState<string | null>(initialIntelNodeId);
 
@@ -296,65 +312,232 @@ function CtfChallengeDetailContent({
   const terminal = task.status === "done" || task.status === "failed" || task.status === "timeout";
   const ctfMode = agg.mode === "solve" || agg.mode === "coach";
 
+  const openRightTab = (next: string) => {
+    setRightTab(next);
+    setRightOpen(true);
+  };
+
   return (
-    <div className="flex flex-col gap-6 p-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="font-semibold text-2xl">{task.name || task.description}</h1>
-          <p className="mt-1 text-muted-foreground text-sm">{task.goal}</p>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <StatusBadge domain="mode" value={agg.mode} />
-            <Badge variant="outline">{challenge.category || "未分类"}</Badge>
-            {challenge.difficulty ? <StatusBadge domain="difficulty" value={challenge.difficulty} /> : null}
-            <StatusBadge domain="task" value={task.status} dot />
-            <span className="text-muted-foreground text-xs">
-              验证：{verifyMode === "auto" ? "自动" : "人工"}
-              {challenge.hint_mode ? ` · ${challenge.hint_mode}` : ""}
-              {dispatched ? ` · 已派发于 ${challenge.dispatched_at}` : " · 未派发"}
-            </span>
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {/* 极简 Codex 顶部上下文条：后退前进 + 题名 + 状态 + 刷新 + 右侧信息/副驾面板开关 */}
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b bg-background/90 px-3 backdrop-blur-md">
+        <div className="flex min-w-0 items-center gap-2">
+          {!leftSidebarOpen || isMobile ? (
+            <SidebarTrigger className="size-7 shrink-0 text-muted-foreground hover:text-foreground" />
+          ) : null}
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-7 text-muted-foreground hover:text-foreground"
+              onClick={() => router.back()}
+              title="返回上一个面板"
+              aria-label="返回上一个面板"
+            >
+              <ChevronLeft className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-7 text-muted-foreground hover:text-foreground"
+              onClick={() => router.forward()}
+              title="前进到下一个面板"
+              aria-label="前进到下一个面板"
+            >
+              <ChevronRight className="size-4" />
+            </Button>
           </div>
+          <h1 className="truncate font-semibold text-sm tracking-tight" title={task.name || task.description}>
+            {task.name || task.description}
+          </h1>
+          <StatusBadge domain="task" value={task.status} dot />
+          <Badge variant="outline" className="hidden h-5 px-1.5 text-[11px] font-normal sm:inline-flex">
+            {challenge.category || "未分类"}
+          </Badge>
+          <span className="hidden truncate text-muted-foreground text-xs md:inline">
+            · {agg.mode === "coach" ? "指导" : "解题"}
+            {dispatched ? " · 已派发" : " · 未派发"}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-7 text-muted-foreground hover:text-foreground"
+            onClick={() => void load()}
+            title="刷新题目状态"
+            aria-label="刷新题目状态"
+          >
+            <RefreshCw className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant={rightOpen && rightTab === "copilot" ? "secondary" : "ghost"}
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => {
+              if (rightOpen && rightTab === "copilot") setRightOpen(false);
+              else openRightTab("copilot");
+            }}
+            title="右侧填表副驾"
+          >
+            <Sparkles className="size-3.5" />
+            <span className="hidden sm:inline">副驾</span>
+          </Button>
+          <Button
+            type="button"
+            variant={rightOpen ? "secondary" : "ghost"}
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => setRightOpen((v) => !v)}
+            title={rightOpen ? "收起右侧信息面板" : "展开右侧信息面板"}
+            aria-label={rightOpen ? "收起右侧信息面板" : "展开右侧信息面板"}
+          >
+            {rightOpen ? <PanelRightClose className="size-3.5" /> : <PanelRightOpen className="size-3.5" />}
+            <span className="hidden sm:inline">信息</span>
+          </Button>
         </div>
       </header>
 
-      {error ? (
-        <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-2 text-destructive text-sm">
-          <span>{error}</span>
-          <div className="flex gap-2">
-            <Button size="sm" variant="outline" onClick={() => void load()}>
-              重试
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setError("")}>
-              忽略
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      {notice ? (
-        <div className="rounded-md border border-primary/30 bg-primary/10 px-4 py-3 text-sm">{notice}</div>
-      ) : null}
-
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="overview">概览</TabsTrigger>
-          <TabsTrigger value="execution">执行</TabsTrigger>
-          {agg.mode === "solve" ? <TabsTrigger value="intel">情报链</TabsTrigger> : null}
-          <TabsTrigger value="files">
-            <Paperclip className="mr-1 size-3.5" />
-            工具与附件
-          </TabsTrigger>
-          {agg.can_manage && ctfMode ? (
-            <TabsTrigger value="settings">
-              <Settings className="mr-1 size-3.5" />
-              题目设置
-            </TabsTrigger>
+      {/* 主体双栏：左主区聚焦执行流，右可折叠 Side Panel 承载题面/附件/情报/设置/副驾 */}
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {/* 主区：当前题目执行流 */}
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {agg.can_manage ? (
+            <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b bg-muted/20 px-3 py-1.5">
+              {EXEC_SUB_TABS.map((sub) => (
+                <Button
+                  key={sub.value}
+                  size="sm"
+                  variant={execSub === sub.value ? "secondary" : "ghost"}
+                  className="h-6 shrink-0 px-2 text-xs"
+                  onClick={() => {
+                    setExecSub(sub.value);
+                    if (typeof window !== "undefined") {
+                      const u = new URL(window.location.href);
+                      u.searchParams.set("sub", sub.value);
+                      window.history.replaceState(null, "", u.toString());
+                    }
+                  }}
+                >
+                  {sub.label}
+                </Button>
+              ))}
+            </div>
           ) : null}
-        </TabsList>
 
-        <TabsContent value="overview" className="flex flex-col gap-4">
-          <PlatformSummaryCard taskId={taskId} canManage={agg.can_manage && ctfMode} />
-          <AgentHubDispatchCard taskId={taskId} visible={agg.can_manage && ctfMode} />
-          <section className="grid gap-4 md:grid-cols-2">
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
+            <div className="mx-auto flex max-w-5xl flex-col gap-3">
+              {error ? (
+                <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive text-xs">
+                  <span>{error}</span>
+                  <div className="flex gap-1.5">
+                    <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => void load()}>
+                      重试
+                    </Button>
+                    <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => setError("")}>
+                      忽略
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+
+              {notice ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-xs">
+                  <span>{notice}</span>
+                  <button
+                    type="button"
+                    className="text-muted-foreground hover:text-foreground"
+                    onClick={() => setNotice("")}
+                    aria-label="关闭提示"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              ) : null}
+
+              {!agg.can_manage || execSub === "runs" ? (
+                <SolveRunSection
+                  taskID={taskId}
+                  taskStatus={task.status}
+                  canManage={agg.can_manage && ctfMode}
+                  initialSessionId={initialSessionId}
+                  onJumpToIntelNode={
+                    agg.mode === "solve"
+                      ? (nodeId) => {
+                          setIntelNodeId(nodeId ?? null);
+                          openRightTab("intel");
+                          if (typeof window !== "undefined") {
+                            const u = new URL(window.location.href);
+                            u.searchParams.set("tab", "intel");
+                            if (nodeId) u.searchParams.set("node", nodeId);
+                            else u.searchParams.delete("node");
+                            window.history.replaceState(null, "", u.toString());
+                          }
+                        }
+                      : undefined
+                  }
+                />
+              ) : null}
+              {agg.can_manage && execSub === "overview" ? <EmbeddedOverviewTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "graph" ? <GraphTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "broadcast" ? <BroadcastTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "assets" ? <AssetsTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "coverage" ? (
+                <CoverageGraphTab taskId={taskId} coverageEnabled={task.coverage_enabled} />
+              ) : null}
+              {agg.can_manage && execSub === "intercept" ? <InterceptTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "report" ? <ReportTab taskId={taskId} /> : null}
+            </div>
+          </div>
+        </section>
+
+        {/* 右侧可折叠信息面板：题面 / 附件 / 情报 / 设置 / 填表副驾 */}
+        {rightOpen ? (
+          <aside className="flex min-h-0 w-[380px] shrink-0 flex-col border-l bg-background xl:w-[420px]">
+            <Tabs value={rightTab} onValueChange={setRightTab} className="flex min-h-0 flex-1 flex-col gap-0">
+              <div className="shrink-0 border-b bg-muted/20 px-2 py-1.5">
+                <TabsList className="h-7 w-full justify-start bg-transparent p-0">
+                  <TabsTrigger value="overview" className="h-7 px-2 text-xs">
+                    题面
+                  </TabsTrigger>
+                  <TabsTrigger value="files" className="h-7 px-2 text-xs">
+                    <Paperclip className="mr-1 size-3" />
+                    附件
+                  </TabsTrigger>
+                  {agg.mode === "solve" ? (
+                    <TabsTrigger value="intel" className="h-7 px-2 text-xs">
+                      情报
+                    </TabsTrigger>
+                  ) : null}
+                  {agg.can_manage && ctfMode ? (
+                    <TabsTrigger value="settings" className="h-7 px-2 text-xs">
+                      <Settings className="mr-1 size-3" />
+                      设置
+                    </TabsTrigger>
+                  ) : null}
+                  <TabsTrigger value="copilot" className="h-7 px-2 text-xs">
+                    <Sparkles className="mr-1 size-3" />
+                    副驾
+                  </TabsTrigger>
+                </TabsList>
+              </div>
+
+              <TabsContent value="overview" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3.5">
+                <div className="flex flex-col gap-3">
+                  {task.goal ? (
+                    <p className="rounded-md border bg-muted/25 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
+                      {task.goal}
+                    </p>
+                  ) : null}
+                  <PlatformSummaryCard taskId={taskId} canManage={agg.can_manage && ctfMode} />
+                  <AgentHubDispatchCard taskId={taskId} visible={agg.can_manage && ctfMode} />
+                  <section className="flex flex-col gap-3">
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -406,7 +589,7 @@ function CtfChallengeDetailContent({
                   </Button>
                   {/* 编辑入口放到「题目设置」tab：已派发的题仍可补 flag / checkpoint。 */}
                   {agg.can_manage && ctfMode ? (
-                    <Button variant="outline" onClick={() => setTab("settings")}>
+                    <Button variant="outline" onClick={() => openRightTab("settings")}>
                       <Settings className="size-4" /> 题目设置
                     </Button>
                   ) : null}
@@ -602,96 +785,32 @@ function CtfChallengeDetailContent({
               </CardContent>
             </Card>
           ) : null}
-        </TabsContent>
+                </div>
+              </TabsContent>
 
-        <TabsContent value="execution" className="flex flex-col gap-4">
-          {/* 第二行二级 Tab 栏：将原任务视图所有页面内嵌在「执行」下方，按需挂载不留残留 SSE。 */}
-          {tab === "execution" ? (
-            <>
-              {agg.can_manage ? (
-                <div className="flex flex-wrap items-center gap-1 rounded-lg border bg-muted/30 p-1">
-                  {EXEC_SUB_TABS.map((sub) => (
-                    <Button
-                      key={sub.value}
-                      size="sm"
-                      variant={execSub === sub.value ? "default" : "ghost"}
-                      className="h-7 px-2.5 text-xs"
-                      onClick={() => {
-                        setExecSub(sub.value);
+              {agg.mode === "solve" ? (
+                <TabsContent value="intel" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3.5">
+                  {rightTab === "intel" ? (
+                    <IntelGraphWorkbench
+                      taskId={taskId}
+                      focusNodeId={intelNodeId}
+                      onSelectNodeChange={(nid) => {
+                        setIntelNodeId(nid);
                         if (typeof window !== "undefined") {
                           const u = new URL(window.location.href);
-                          u.searchParams.set("tab", "execution");
-                          u.searchParams.set("sub", sub.value);
+                          u.searchParams.set("tab", "intel");
+                          if (nid) u.searchParams.set("node", nid);
+                          else u.searchParams.delete("node");
                           window.history.replaceState(null, "", u.toString());
                         }
                       }}
-                    >
-                      {sub.label}
-                    </Button>
-                  ))}
-                </div>
+                      onJumpToExecution={() => setExecSub("runs")}
+                    />
+                  ) : null}
+                </TabsContent>
               ) : null}
 
-              {!agg.can_manage || execSub === "runs" ? (
-                <SolveRunSection
-                  taskID={taskId}
-                  taskStatus={task.status}
-                  canManage={agg.can_manage && ctfMode}
-                  initialSessionId={initialSessionId}
-                  onJumpToIntelNode={
-                    agg.mode === "solve"
-                      ? (nodeId) => {
-                          setIntelNodeId(nodeId ?? null);
-                          setTab("intel");
-                          if (typeof window !== "undefined") {
-                            const u = new URL(window.location.href);
-                            u.searchParams.set("tab", "intel");
-                            if (nodeId) u.searchParams.set("node", nodeId);
-                            else u.searchParams.delete("node");
-                            window.history.replaceState(null, "", u.toString());
-                          }
-                        }
-                      : undefined
-                  }
-                />
-              ) : null}
-              {agg.can_manage && execSub === "overview" ? <EmbeddedOverviewTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "graph" ? <GraphTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "broadcast" ? <BroadcastTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "assets" ? <AssetsTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "coverage" ? (
-                <CoverageGraphTab taskId={taskId} coverageEnabled={task.coverage_enabled} />
-              ) : null}
-              {agg.can_manage && execSub === "intercept" ? <InterceptTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "report" ? <ReportTab taskId={taskId} /> : null}
-            </>
-          ) : null}
-        </TabsContent>
-
-        {agg.mode === "solve" ? (
-          <TabsContent value="intel" className="flex flex-col gap-4">
-            {tab === "intel" ? (
-              <IntelGraphWorkbench
-                taskId={taskId}
-                focusNodeId={intelNodeId}
-                onSelectNodeChange={(nid) => {
-                  setIntelNodeId(nid);
-                  if (typeof window !== "undefined") {
-                    const u = new URL(window.location.href);
-                    u.searchParams.set("tab", "intel");
-                    if (nid) u.searchParams.set("node", nid);
-                    else u.searchParams.delete("node");
-                    window.history.replaceState(null, "", u.toString());
-                  }
-                }}
-                onJumpToExecution={() => setTab("execution")}
-              />
-            ) : null}
-          </TabsContent>
-        ) : null}
-
-        <TabsContent value="files" className="flex flex-col gap-4">
+              <TabsContent value="files" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3.5">
           <Card>
             <CardHeader>
               <CardTitle className="text-base">附件</CardTitle>
@@ -739,16 +858,22 @@ function CtfChallengeDetailContent({
           </Card>
         </TabsContent>
         {agg.can_manage && ctfMode ? (
-          <TabsContent value="settings" className="flex flex-col gap-4">
+          <TabsContent value="settings" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3.5">
             <ChallengeSettingsPanel
               taskId={taskId}
               agg={agg}
               onSaved={() => void load()}
-              onOpenOverview={() => setTab("overview")}
+              onOpenOverview={() => openRightTab("overview")}
             />
           </TabsContent>
         ) : null}
-      </Tabs>
+              <TabsContent value="copilot" className="mt-0 min-h-0 flex-1 overflow-hidden">
+                <AssistantPanelBody onClose={() => setRightOpen(false)} />
+              </TabsContent>
+            </Tabs>
+          </aside>
+        ) : null}
+      </div>
     </div>
   );
 }

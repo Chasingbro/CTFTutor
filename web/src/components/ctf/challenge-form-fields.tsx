@@ -2,23 +2,19 @@
 
 import * as React from "react";
 
-import { Sparkles } from "lucide-react";
-
 import {
   CHALLENGE_NEW_INSTANCE_ID,
   challengeFormTarget,
   createChallengeAdapter,
 } from "@/components/assistant/adapters/challenge-adapter";
-import { useAssistant, useRegisterFormAdapter } from "@/components/assistant/assistant-provider";
+import { useRegisterFormAdapter } from "@/components/assistant/assistant-provider";
 import type { FormAdapter } from "@/components/assistant/form-contract";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type {
-  ChallengeDraftCheckpointInput,
   ChallengeDraftFieldOrigin,
   ChallengeDraftFieldRule,
   ChallengeDraftInput,
@@ -35,10 +31,10 @@ const ORIGIN_LABEL: Record<ChallengeDraftFieldOrigin, string> = {
 };
 
 function OriginBadge({ origin }: { origin: ChallengeDraftFieldOrigin | undefined }) {
-  const value = origin ?? "unknown";
+  if (!origin || origin === "unknown") return null;
   return (
-    <Badge variant={value === "unknown" ? "outline" : "secondary"} className="ml-1">
-      {ORIGIN_LABEL[value]}
+    <Badge variant="secondary" className="ml-1">
+      {ORIGIN_LABEL[origin]}
     </Badge>
   );
 }
@@ -86,19 +82,16 @@ export function ChallengeFormFields({
   onProbeValidity,
   instanceId,
   revision = 0,
-  onRequestAssistantFocus,
 }: ChallengeFormFieldsProps) {
-  const [probeText, setProbeText] = React.useState<Record<number, string>>({});
-  const [probeError, setProbeError] = React.useState<Record<number, string>>({});
-
   const resolvedInstanceId = instanceId ?? CHALLENGE_NEW_INSTANCE_ID;
   // 受控快照 ref：adapter 的读取与回填都经过它；props 更新时同步。
   const snapshotRef = React.useRef({ input, revision, recordId: resolvedInstanceId });
   snapshotRef.current = { input, revision, recordId: resolvedInstanceId };
+  const onChangeRef = React.useRef(onChange);
+  onChangeRef.current = onChange;
   // 回填次数：revision 尾号随本地回填推进，让 checkPatch 的冲突检测有快速信号。
   const localAppliesRef = React.useRef(0);
   const lastCommittedInputRef = React.useRef(input);
-  const { openAssistant, focusTarget } = useAssistant();
 
   // props.input 变化可能来自用户输入（onChange 回流）或外部加载（draft load）。
   // 用户输入回流时保持回填尾号；外部加载（整对象替换，含 source/origins 变化）时清零。
@@ -135,69 +128,23 @@ export function ChallengeFormFields({
         for (const key of ["name", "description", "goal", "category", "difficulty", "connection_info"] as const) {
           if (next.input[key] !== prev[key]) patch[key] = next.input[key];
         }
-        if (Object.keys(patch).length > 0) onChange(patch);
+        if (Object.keys(patch).length > 0) onChangeRef.current(patch);
       },
     );
-  }, [resolvedInstanceId, instanceId, onChange]);
+  }, [resolvedInstanceId, instanceId]);
 
   useRegisterFormAdapter(adapter, 0);
-
-  const openAssistantForThisForm = React.useCallback(() => {
-    focusTarget(resolvedInstanceId);
-    openAssistant(resolvedInstanceId);
-    onRequestAssistantFocus?.(resolvedInstanceId);
-  }, [focusTarget, openAssistant, onRequestAssistantFocus, resolvedInstanceId]);
 
   const field = (key: string): ChallengeDraftFieldOrigin | undefined => origins[key];
   const rule = (key: string) => rules.find((r) => r.field === key);
   const requiredMark = (key: string) => (rule(key)?.required ? <span className="text-destructive"> *</span> : null);
 
   React.useEffect(() => {
-    const rows = Object.keys(probeError)
-      .filter((key) => probeError[Number(key)])
-      .map(Number)
-      .sort((a, b) => a - b);
-    onProbeValidity?.(rows);
-  }, [probeError, onProbeValidity]);
-
-  function patchCheckpoint(index: number, next: Partial<ChallengeDraftCheckpointInput>) {
-    onChange({
-      checkpoints: input.checkpoints.map((cp, i) => (i === index ? { ...cp, ...next } : cp)),
-    });
-  }
-
-  function changeProbe(index: number, text: string) {
-    setProbeText((prev) => ({ ...prev, [index]: text }));
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      setProbeError((prev) => ({ ...prev, [index]: "probe 不是合法 JSON" }));
-      return;
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      setProbeError((prev) => ({ ...prev, [index]: "probe 必须是 JSON 对象" }));
-      return;
-    }
-    setProbeError((prev) => ({ ...prev, [index]: "" }));
-    patchCheckpoint(index, { probe: parsed as Record<string, unknown> });
-  }
-
-  function removeCheckpoint(index: number) {
-    onChange({ checkpoints: input.checkpoints.filter((_, i) => i !== index) });
-    // 删行会让后续下标前移，原文缓存随之作废。
-    setProbeText({});
-    setProbeError({});
-  }
+    onProbeValidity?.([]);
+  }, [onProbeValidity]);
 
   return (
     <div className="grid gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-muted-foreground text-xs">粘贴题面/截图给侧栏助手，提案经你逐字段确认后只回填到本表单。</p>
-        <Button type="button" size="sm" variant="outline" onClick={openAssistantForThisForm}>
-          <Sparkles />让 AI 帮填
-        </Button>
-      </div>
       <div className="grid gap-1.5">
         <Label htmlFor="cc-name">
           题目名称
@@ -330,7 +277,7 @@ export function ChallengeFormFields({
         {input.mode === "solve" ? (
           <div className="grid gap-1.5">
             <Label>
-              checkpoint 验证方式
+              flag 验证方式
               <OriginBadge origin={field("verify_mode")} />
             </Label>
             <Select
@@ -342,73 +289,18 @@ export function ChallengeFormFields({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="manual">人工提交（平台手动验证 flag）</SelectItem>
-                <SelectItem value="auto">自动提交（worker 用 submit_flag 验证）</SelectItem>
+                <SelectItem value="manual">手动提交和验证</SelectItem>
+                <SelectItem value="auto">AI 自动提交和验证（需平台支持 submit_flag）</SelectItem>
               </SelectContent>
             </Select>
+            {input.verify_mode === "auto" ? (
+              <p className="text-muted-foreground text-xs">
+                AI 解出 flag 后将通过绑定平台的 submit_flag 自动提交并验证，请确保目标平台已配置 submit_flag。
+              </p>
+            ) : null}
           </div>
         ) : null}
         <FieldError message={errors.verify_mode} />
-      </div>
-
-      <div className="grid gap-2">
-        <div className="flex items-center justify-between">
-          <Label>
-            checkpoints
-            <OriginBadge origin={field("checkpoints")} />
-          </Label>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={disabled}
-            onClick={() => onChange({ checkpoints: [...input.checkpoints, { id: "", title: "", probe: {} }] })}
-          >
-            添加 checkpoint
-          </Button>
-        </div>
-        <FieldError message={errors.checkpoints} />
-        {input.checkpoints.length === 0 ? (
-          <p className="text-muted-foreground text-xs">未配置 checkpoint 时只有 flag 判定；可稍后在题目详情补充。</p>
-        ) : null}
-        {input.checkpoints.map((cp, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: checkpoint 行没有稳定 id（id 本身是可编辑字段），行内输入按位置绑定。
-          <div key={`${index}-${cp.id}`} className="grid gap-2 rounded border p-2">
-            <div className="grid grid-cols-2 gap-2">
-              <Input
-                value={cp.id}
-                disabled={disabled}
-                placeholder="checkpoint id（如 step-1）"
-                onChange={(e) => patchCheckpoint(index, { id: e.target.value })}
-              />
-              <Input
-                value={cp.title}
-                disabled={disabled}
-                placeholder="标题（学员可读）"
-                onChange={(e) => patchCheckpoint(index, { title: e.target.value })}
-              />
-            </div>
-            <Textarea
-              rows={3}
-              className="font-mono text-xs"
-              value={probeText[index] ?? JSON.stringify(cp.probe, null, 2)}
-              disabled={disabled}
-              placeholder='{"type":"file_exists","path":"flag.txt"}'
-              onChange={(e) => changeProbe(index, e.target.value)}
-            />
-            {probeError[index] ? <p className="text-destructive text-xs">{probeError[index]}</p> : null}
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="w-fit"
-              disabled={disabled}
-              onClick={() => removeCheckpoint(index)}
-            >
-              删除
-            </Button>
-          </div>
-        ))}
       </div>
     </div>
   );

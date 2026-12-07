@@ -28,13 +28,16 @@ import {
   Undo2Icon,
   XIcon,
 } from "lucide-react";
+import { usePathname } from "next/navigation";
 import { createPortal } from "react-dom";
 
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { useIsLg } from "@/hooks/use-lg";
+import { api } from "@/lib/api";
 import {
   clampLogText,
   formatToolDuration,
@@ -43,6 +46,7 @@ import {
   type ToolActivityCard,
   type ToolCallStatus,
 } from "@/lib/sidebar-assistant";
+import type { LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { useAssistant } from "./assistant-provider";
@@ -268,7 +272,17 @@ function ToolActivityCardView({ card, runActive }: { card: ToolActivityCard; run
   );
 }
 
-function SidebarBody({ onClose, inDrawer }: { onClose: () => void; inDrawer: boolean }) {
+function SidebarBody({
+  onClose,
+  inDrawer,
+  title = "填表副驾",
+  embedded = false,
+}: {
+  onClose: () => void;
+  inDrawer: boolean;
+  title?: string;
+  embedded?: boolean;
+}) {
   const {
     activeTarget,
     focusedInstanceId,
@@ -296,10 +310,27 @@ function SidebarBody({ onClose, inDrawer }: { onClose: () => void; inDrawer: boo
   } = useAssistant();
   const [draft, setDraft] = React.useState("");
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const [llmProfiles, setLlmProfiles] = React.useState<LLMProfile[]>([]);
+  const [selectedProfileId, setSelectedProfileId] = React.useState<number>(0);
   const fileInput = React.useRef<HTMLInputElement>(null);
   const fileInputId = React.useId();
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const busy = runStatus === "queued" || runStatus === "running";
+
+  React.useEffect(() => {
+    let alive = true;
+    api
+      .llmProfiles()
+      .then((list) => {
+        if (alive) setLlmProfiles(list);
+      })
+      .catch(() => {
+        // 无权限或未配置 LLM 时保持默认模型选项
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
   // 提案按 target 绑定：只展示当前激活目标的提案；跨页提案留在内存，
   // 用户切回目标页面、实例重新注册后自动出现（SFA-P2-05）。
   const targetProposals = pendingProposals.filter(
@@ -322,7 +353,7 @@ function SidebarBody({ onClose, inDrawer }: { onClose: () => void; inDrawer: boo
     const text = draft.trim();
     if (!text || busy) return;
     setDraft("");
-    void sendMessage(text);
+    void sendMessage(text, selectedProfileId);
   }
 
   return (
@@ -330,14 +361,14 @@ function SidebarBody({ onClose, inDrawer }: { onClose: () => void; inDrawer: boo
       <div className="flex items-center gap-2 border-b px-3 py-2.5">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-sm font-semibold">填表副驾</span>
+            <span className="truncate text-sm font-semibold">{title}</span>
           </div>
           <p className="text-muted-foreground truncate text-xs">
             {activeTarget ? `目标：${activeTarget.label}` : "当前没有聚焦的表单"}
           </p>
         </div>
-        <Button variant="ghost" size="icon" onClick={onClose} aria-label="关闭填表副驾">
-          {inDrawer ? <XIcon /> : <PanelRightCloseIcon />}
+        <Button variant="ghost" size="icon" onClick={onClose} aria-label={`关闭${title}`}>
+          {inDrawer || embedded ? <XIcon /> : <PanelRightCloseIcon />}
         </Button>
       </div>
 
@@ -540,8 +571,25 @@ function SidebarBody({ onClose, inDrawer }: { onClose: () => void; inDrawer: boo
             onClick={() => fileInput.current?.click()}
           >
             {uploading ? <Loader2 className="animate-spin" /> : null}
-            图片
+            粘贴/图片
           </Button>
+          <Select
+            value={String(selectedProfileId)}
+            disabled={busy}
+            onValueChange={(v) => setSelectedProfileId(Number(v) || 0)}
+          >
+            <SelectTrigger className="h-8 max-w-44 text-xs" aria-label="选择 LLM 模型">
+              <SelectValue placeholder="默认模型" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">默认模型</SelectItem>
+              {llmProfiles.map((p) => (
+                <SelectItem key={p.id} value={String(p.id)}>
+                  {p.name || p.model}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           {busy ? (
             <Button
               variant="outline"
@@ -593,7 +641,21 @@ function SidebarBody({ onClose, inDrawer }: { onClose: () => void; inDrawer: boo
   );
 }
 
+/** 可嵌入右侧 Side Panel 或页内对话框的助手主体。 */
+export function AssistantPanelBody({
+  onClose,
+  title,
+  embedded = false,
+}: {
+  onClose?: () => void;
+  title?: string;
+  embedded?: boolean;
+}) {
+  return <SidebarBody onClose={onClose ?? (() => {})} inDrawer={false} title={title} embedded={embedded} />;
+}
+
 export function AssistantSidebar() {
+  const pathname = usePathname();
   const { open, openAssistant, closeAssistant } = useAssistant();
   const isDesktop = useIsLg();
   const modalOpen = useModalOpen();
@@ -603,6 +665,11 @@ export function AssistantSidebar() {
   const resizingRef = React.useRef(false);
 
   React.useEffect(() => setMounted(true), []);
+
+  // 题目详情页已将「填表副驾」整合进页面自带的右侧 Side Panel；
+  // 仅当有 Radix 模态框打开且副驾展开时，才在桌面端以 portal 浮出保证模态共存。
+  const normalizedPath = (pathname ?? "").replace(/\/+$/, "");
+  const inChallengeDetail = normalizedPath === "/ctf/challenges/detail";
 
   // 拖宽：从侧栏左缘向左拖；钳制在 MIN/MAX 内并持久化。
   function startResize(e: React.PointerEvent) {
@@ -624,6 +691,7 @@ export function AssistantSidebar() {
   }
 
   if (!mounted) return null;
+  if (inChallengeDetail && !modalOpen) return null;
 
   // 窄屏：Sheet 抽屉（portal，z-50，天然在弹层体系内）。
   if (!isDesktop) {
@@ -640,44 +708,31 @@ export function AssistantSidebar() {
     );
   }
 
-  // 桌面：portal 固定右缘列，z-[60] 高于 Radix Dialog/Sheet overlay（z-50）。
-  // 模态打开时侧栏浮在遮罩上方、保持 pointer-events-auto 可交互；
-  // aria-hidden/inert 由 useStripAriaHiddenWhileModalOpen 持续剥离。
-  // 不挂 onKeyDown：Escape 必须穿透给当前打开的模态，侧栏只随 open 状态收起。
+  // 桌面：仅在展开时以右侧固定列呈现（收起态不再悬浮孤岛按钮，由顶栏/右侧面板统一触发）。
+  if (!open) return null;
+
   return createPortal(
-    open ? (
-      <div
-        data-slot="assistant-sidebar"
-        data-assistant-sidebar="true"
-        data-modal-open={modalOpen || undefined}
-        className={cn(
-          "pointer-events-auto fixed inset-y-0 right-0 z-[60] flex border-l bg-background transition-[opacity]",
-          modalOpen && "opacity-90",
-        )}
-        style={{ width }}
-      >
-        <hr
-          aria-orientation="vertical"
-          aria-label="调整侧栏宽度"
-          data-slot="assistant-sidebar-resize-handle"
-          onPointerDown={startResize}
-          className="hover:bg-primary/10 focus-visible:bg-primary/20 absolute inset-y-0 left-0 m-0 w-1.5 cursor-col-resize touch-none select-none border-none bg-transparent"
-        />
-        <div className="min-w-0 flex-1">
-          <SidebarBody onClose={closeAssistant} inDrawer={false} />
-        </div>
+    <div
+      data-slot="assistant-sidebar"
+      data-assistant-sidebar="true"
+      data-modal-open={modalOpen || undefined}
+      className={cn(
+        "pointer-events-auto fixed inset-y-0 right-0 z-[60] flex border-l bg-background transition-[opacity]",
+        modalOpen && "opacity-90",
+      )}
+      style={{ width }}
+    >
+      <hr
+        aria-orientation="vertical"
+        aria-label="调整侧栏宽度"
+        data-slot="assistant-sidebar-resize-handle"
+        onPointerDown={startResize}
+        className="hover:bg-primary/10 focus-visible:bg-primary/20 absolute inset-y-0 left-0 m-0 w-1.5 cursor-col-resize touch-none select-none border-none bg-transparent"
+      />
+      <div className="min-w-0 flex-1">
+        <SidebarBody onClose={closeAssistant} inDrawer={false} />
       </div>
-    ) : (
-      <Button
-        variant="outline"
-        size="icon"
-        aria-label="打开填表副驾"
-        onClick={() => openAssistant()}
-        className="pointer-events-auto fixed top-3 right-3 z-[60]"
-      >
-        <PanelRightOpenIcon />
-      </Button>
-    ),
+    </div>,
     document.body,
   );
 }

@@ -4,13 +4,15 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { Activity, Bot, Flag, GitBranch, Loader2, Play, RefreshCw, Rocket, Search, X } from "lucide-react";
+import { Activity, Bot, Flag, Folder, FolderPlus, GitBranch, Loader2, Play, RefreshCw, Rocket, Search, Tag, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { DeleteTaskDialog } from "@/components/delete-task-dialog";
 import { StatusBadge } from "@/components/status-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -19,7 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { api } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
-import type { DeleteTaskOptions, Task, TaskStatus } from "@/lib/types";
+import type { DeleteTaskOptions, Task, TaskCategory, TaskStatus } from "@/lib/types";
 import { useAgentHubStore } from "@/stores/agent-hub/agent-hub-store";
 
 import { ImportChallengesDialog } from "./import-challenges-dialog";
@@ -55,6 +57,13 @@ const STATUS_RANK = new Map(STATUS_OPTIONS.map((option, index) => [option.value,
 export default function CtfChallengesPage() {
   const openDrawer = useAgentHubStore((s) => s.openDrawer);
   const [tasks, setTasks] = React.useState<Task[]>([]);
+  const [taskGroups, setTaskGroups] = React.useState<TaskCategory[]>([]);
+  const [groupFilter, setGroupFilter] = React.useState<string>(ALL);
+  const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set());
+  const [batchGroupTarget, setBatchGroupTarget] = React.useState<string>("");
+  const [batchBusy, setBatchBusy] = React.useState(false);
+  const [creatingGroup, setCreatingGroup] = React.useState(false);
+  const [newGroupName, setNewGroupName] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
 
@@ -72,8 +81,19 @@ export default function CtfChallengesPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await api.tasks();
-      setTasks(includePentest ? res.tasks : res.tasks.filter((t) => t.mode === "solve" || t.mode === "coach"));
+      const [res, cats] = await Promise.all([
+        api.tasks(),
+        api.taskCategories().catch(() => [] as TaskCategory[]),
+      ]);
+      const nextTasks = includePentest ? res.tasks : res.tasks.filter((t) => t.mode === "solve" || t.mode === "coach");
+      setTasks(nextTasks);
+      setTaskGroups(cats);
+      const validIds = new Set(nextTasks.map((t) => t.id));
+      setSelectedIds((prev) => {
+        const next = new Set<string>();
+        for (const id of prev) if (validIds.has(id)) next.add(id);
+        return next;
+      });
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -83,7 +103,51 @@ export default function CtfChallengesPage() {
 
   React.useEffect(() => {
     void load();
+    const onChanged = () => void load();
+    window.addEventListener("ctftutor:tasks-changed", onChanged);
+    return () => window.removeEventListener("ctftutor:tasks-changed", onChanged);
   }, [load]);
+
+  const handleCreateGroup = async () => {
+    const name = newGroupName.trim();
+    if (!name) return;
+    setBatchBusy(true);
+    try {
+      const created = await api.createTaskCategory(name);
+      setNewGroupName("");
+      setCreatingGroup(false);
+      setBatchGroupTarget(String(created.id));
+      toast.success(`已创建题单「${created.name}」`);
+      await load();
+      window.dispatchEvent(new Event("ctftutor:tasks-changed"));
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleApplyBatchGroup = async () => {
+    if (selectedIds.size === 0 || !batchGroupTarget) return;
+    setBatchBusy(true);
+    try {
+      const ids = Array.from(selectedIds);
+      const catId = batchGroupTarget === NONE ? undefined : Number(batchGroupTarget);
+      await api.updateTasksCategory(ids, catId);
+      toast.success(
+        catId === undefined
+          ? `已将 ${ids.length} 道题目移出题单分组`
+          : `已将 ${ids.length} 道题目归入题单「${taskGroups.find((g) => g.id === catId)?.name ?? `#${catId}`}」`,
+      );
+      setSelectedIds(new Set());
+      await load();
+      window.dispatchEvent(new Event("ctftutor:tasks-changed"));
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const deleteTask = React.useCallback(
     async (id: string, options: DeleteTaskOptions) => {
@@ -152,13 +216,20 @@ export default function CtfChallengesPage() {
           .toLowerCase();
         if (!haystack.includes(needle)) return false;
       }
+      if (groupFilter !== ALL) {
+        if (groupFilter === NONE) {
+          if (task.category_id) return false;
+        } else if (String(task.category_id ?? "") !== groupFilter) {
+          return false;
+        }
+      }
       if (categoryFilter !== ALL && (task.challenge_category || NONE) !== categoryFilter) return false;
       if (difficultyFilter !== ALL && (task.challenge_difficulty || NONE) !== difficultyFilter) return false;
       if (modeFilter !== ALL && (task.mode ?? "solve") !== modeFilter) return false;
       if (statusFilter !== ALL && task.status !== statusFilter) return false;
       return true;
     });
-  }, [tasks, query, categoryFilter, difficultyFilter, modeFilter, statusFilter]);
+  }, [tasks, query, groupFilter, categoryFilter, difficultyFilter, modeFilter, statusFilter]);
 
   const sorted = React.useMemo(() => {
     const list = [...filtered];
@@ -178,10 +249,31 @@ export default function CtfChallengesPage() {
 
   const hasFilters =
     query.trim() !== "" ||
+    groupFilter !== ALL ||
     categoryFilter !== ALL ||
     difficultyFilter !== ALL ||
     modeFilter !== ALL ||
     statusFilter !== ALL;
+
+  const allVisibleSelected = sorted.length > 0 && sorted.every((t) => selectedIds.has(t.id));
+  const toggleSelectAllVisible = (checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const t of sorted) {
+        if (checked) next.add(t.id);
+        else next.delete(t.id);
+      }
+      return next;
+    });
+  };
+  const toggleSelectOne = (id: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
 
   const stats = React.useMemo(() => {
     let running = 0;
@@ -299,6 +391,120 @@ export default function CtfChallengesPage() {
         </div>
       </div>
 
+      {/* 题单分组标签栏：按题单筛选 + 快速新建题单 */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="inline-flex items-center gap-1 text-muted-foreground text-xs">
+          <Folder className="size-3.5" /> 题单分组：
+        </span>
+        <Button
+          size="sm"
+          variant={groupFilter === ALL ? "default" : "outline"}
+          className="h-7 px-2.5 text-xs"
+          onClick={() => setGroupFilter(ALL)}
+        >
+          全部题单
+        </Button>
+        {taskGroups.map((g) => (
+          <Button
+            key={g.id}
+            size="sm"
+            variant={groupFilter === String(g.id) ? "default" : "outline"}
+            className="h-7 gap-1 px-2.5 text-xs"
+            onClick={() => setGroupFilter(String(g.id))}
+          >
+            <Tag className="size-3" />
+            {g.name}
+          </Button>
+        ))}
+        <Button
+          size="sm"
+          variant={groupFilter === NONE ? "default" : "outline"}
+          className="h-7 px-2.5 text-xs"
+          onClick={() => setGroupFilter(NONE)}
+        >
+          未分组
+        </Button>
+        {creatingGroup ? (
+          <div className="inline-flex items-center gap-1">
+            <Input
+              autoFocus
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleCreateGroup();
+                if (e.key === "Escape") {
+                  setCreatingGroup(false);
+                  setNewGroupName("");
+                }
+              }}
+              placeholder="新题单名…"
+              className="h-7 w-36 text-xs"
+              disabled={batchBusy}
+            />
+            <Button size="sm" className="h-7 px-2 text-xs" disabled={!newGroupName.trim() || batchBusy} onClick={() => void handleCreateGroup()}>
+              创建
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-7"
+              onClick={() => {
+                setCreatingGroup(false);
+                setNewGroupName("");
+              }}
+            >
+              <X className="size-3.5" />
+            </Button>
+          </div>
+        ) : (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => setCreatingGroup(true)}
+          >
+            <FolderPlus className="size-3.5" /> 新建题单
+          </Button>
+        )}
+      </div>
+
+      {/* 批量分组操作条（勾选题目后显示） */}
+      {selectedIds.size > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+          <span className="font-medium">已选 {selectedIds.size} 道题目</span>
+          <Select value={batchGroupTarget} onValueChange={setBatchGroupTarget}>
+            <SelectTrigger className="h-7 w-44 bg-background text-xs">
+              <SelectValue placeholder="选择目标题单分组…" />
+            </SelectTrigger>
+            <SelectContent>
+              {taskGroups.map((g) => (
+                <SelectItem key={g.id} value={String(g.id)}>
+                  {g.name}
+                </SelectItem>
+              ))}
+              <SelectItem value={NONE}>移出题单（设为未分组）</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button
+            size="sm"
+            className="h-7 px-2.5 text-xs"
+            disabled={!batchGroupTarget || batchBusy}
+            onClick={() => void handleApplyBatchGroup()}
+          >
+            {batchBusy ? <Loader2 className="size-3 animate-spin" /> : null}
+            批量应用分组
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-xs"
+            onClick={() => setSelectedIds(new Set())}
+          >
+            取消选择
+          </Button>
+        </div>
+      ) : null}
+
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:max-w-xs">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -379,6 +585,7 @@ export default function CtfChallengesPage() {
             variant="ghost"
             onClick={() => {
               setQuery("");
+              setGroupFilter(ALL);
               setCategoryFilter(ALL);
               setDifficultyFilter(ALL);
               setModeFilter(ALL);
@@ -395,6 +602,13 @@ export default function CtfChallengesPage() {
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead className="w-10">
+                  <Checkbox
+                    checked={allVisibleSelected}
+                    onCheckedChange={(v) => toggleSelectAllVisible(v === true)}
+                    aria-label="全选当前筛选题目"
+                  />
+                </TableHead>
                 <SortableHead
                   field="name"
                   label="题目"
@@ -467,10 +681,25 @@ export default function CtfChallengesPage() {
                 const intelHref = `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=intel`;
                 return (
                 <TableRow key={task.id}>
+                  <TableCell className="w-10">
+                    <Checkbox
+                      checked={selectedIds.has(task.id)}
+                      onCheckedChange={(v) => toggleSelectOne(task.id, v === true)}
+                      aria-label={`选择 ${taskLabel(task)}`}
+                    />
+                  </TableCell>
                   <TableCell className="min-w-64">
-                    <Link className="font-medium hover:underline" href={detailHref}>
-                      {taskLabel(task)}
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Link className="font-medium hover:underline" href={detailHref}>
+                        {taskLabel(task)}
+                      </Link>
+                      {task.category_name ? (
+                        <Badge variant="secondary" className="h-5 gap-1 px-1.5 text-[10px] font-normal">
+                          <Tag className="size-2.5" />
+                          {task.category_name}
+                        </Badge>
+                      ) : null}
+                    </div>
                     {task.challenge_connection ? (
                       <div className="font-mono text-muted-foreground text-xs">{task.challenge_connection}</div>
                     ) : null}
