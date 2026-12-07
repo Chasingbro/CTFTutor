@@ -64,14 +64,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
 
   return (
     <AssistantProvider>
-      <SidebarProvider
-        defaultOpen={defaultOpen}
-        style={
-          {
-            "--sidebar-width": "calc(var(--spacing) * 64)",
-          } as React.CSSProperties
-        }
-      >
+      <SidebarProvider defaultOpen={defaultOpen}>
         <AppSidebar variant={variant} collapsible={collapsible} />
         <SidebarInset
           className={cn(

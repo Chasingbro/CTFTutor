@@ -2,7 +2,19 @@
 
 import * as React from "react";
 
-import { Cpu, Flag, Gauge, Loader2, Play, Plug, Square, Trophy, Zap } from "lucide-react";
+import {
+  Cpu,
+  Gauge,
+  GitBranch,
+  History,
+  Loader2,
+  Play,
+  Plug,
+  Sparkles,
+  Square,
+  Trophy,
+  Zap,
+} from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -45,7 +57,23 @@ interface BranchView {
   stop_reason?: string;
   summary?: string;
   solved: boolean;
+  reflection_count?: number;
+  snapshot_count?: number;
+  backtrack_count?: number;
   budget: BudgetStateView;
+}
+
+interface TreeNodeView {
+  id: string;
+  parent_id?: string;
+  branch_id: string;
+  round: number;
+  score: number;
+  summary: string;
+  status: "active" | "dead_end" | "backtracked" | "solved" | string;
+  tried_paths?: string[];
+  visits: number;
+  created_at: string;
 }
 
 interface EngineEventView {
@@ -62,7 +90,10 @@ interface RaceSnapshotView {
   run_id?: string;
   running: boolean;
   started_at?: string;
+  enable_reflection?: boolean;
+  enable_tree_search?: boolean;
   branches: BranchView[];
+  tree_nodes?: TreeNodeView[];
   events: EngineEventView[];
   result?: {
     solved: boolean;
@@ -105,6 +136,8 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
   const [maxToolCalls, setMaxToolCalls] = React.useState("40");
   const [maxWallMin, setMaxWallMin] = React.useState("15");
   const [maxStalls, setMaxStalls] = React.useState("5");
+  const [enableReflection, setEnableReflection] = React.useState(true);
+  const [enableTreeSearch, setEnableTreeSearch] = React.useState(true);
 
   const [snap, setSnap] = React.useState<RaceSnapshotView | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -170,6 +203,8 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
         max_tool_calls: Number(maxToolCalls) || 40,
         max_wall_seconds: (Number(maxWallMin) || 15) * 60,
         max_consecutive_stalls: Number(maxStalls) || 5,
+        enable_reflection: enableReflection,
+        enable_tree_search: enableTreeSearch,
       });
       setSnap(next);
     } catch (e) {
@@ -321,6 +356,32 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
               />
             </div>
           </div>
+
+          {/* 二期增强开关：CRAKEN 自反思检索 + Tree-Search 快照回溯 */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={enableReflection ? "default" : "outline"}
+              disabled={snap?.running}
+              onClick={() => setEnableReflection((v) => !v)}
+              className="h-7 gap-1.5 px-2.5 text-xs"
+            >
+              <Sparkles className="size-3.5" />
+              CRAKEN 自反思检索：{enableReflection ? "开启" : "关闭"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={enableTreeSearch ? "default" : "outline"}
+              disabled={snap?.running}
+              onClick={() => setEnableTreeSearch((v) => !v)}
+              className="h-7 gap-1.5 px-2.5 text-xs"
+            >
+              <GitBranch className="size-3.5" />
+              Tree-Search 快照回溯：{enableTreeSearch ? "开启" : "关闭"}
+            </Button>
+          </div>
         </CardContent>
       </Card>
 
@@ -400,6 +461,27 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
                     <Progress value={pct(b.budget.tool_calls, b.budget.max_tool_calls)} className="h-1.5" />
                   </div>
 
+                  {/* 二期反思/快照/回溯计数 */}
+                  {(b.reflection_count ?? 0) > 0 || (b.snapshot_count ?? 0) > 0 || (b.backtrack_count ?? 0) > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      {(b.reflection_count ?? 0) > 0 ? (
+                        <Badge variant="secondary" className="gap-1 px-1.5 py-0 text-[10px]">
+                          <Sparkles className="size-2.5" /> 反思 {b.reflection_count}
+                        </Badge>
+                      ) : null}
+                      {(b.snapshot_count ?? 0) > 0 ? (
+                        <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[10px]">
+                          <GitBranch className="size-2.5" /> 快照 {b.snapshot_count}
+                        </Badge>
+                      ) : null}
+                      {(b.backtrack_count ?? 0) > 0 ? (
+                        <Badge variant="outline" className="gap-1 border-amber-500/40 px-1.5 py-0 text-[10px] text-amber-600 dark:text-amber-400">
+                          <History className="size-2.5" /> 回溯 {b.backtrack_count}
+                        </Badge>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   {b.summary ? (
                     <p className="line-clamp-3 text-[11px] text-muted-foreground">{b.summary}</p>
                   ) : null}
@@ -407,11 +489,70 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
               ))}
             </div>
 
+            {/* Tree-Search 探索快照树 */}
+            {snap.tree_nodes && snap.tree_nodes.length > 0 ? (
+              <div className="rounded-md border bg-muted/10 p-2.5">
+                <div className="mb-2 flex items-center justify-between text-xs font-medium">
+                  <span className="flex items-center gap-1.5">
+                    <GitBranch className="size-3.5 text-primary" /> Tree-Search 状态快照树（{snap.tree_nodes.length} 节点）
+                  </span>
+                </div>
+                <div className="grid max-h-44 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                  {snap.tree_nodes.map((node) => (
+                    <div
+                      key={node.id}
+                      className={cn(
+                        "flex flex-col gap-1 rounded border px-2 py-1.5 text-[11px]",
+                        node.status === "solved" && "border-emerald-500/50 bg-emerald-500/5",
+                        node.status === "dead_end" && "border-destructive/40 bg-destructive/5 opacity-80",
+                        node.status === "backtracked" && "border-amber-500/50 bg-amber-500/5",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {node.id}
+                          {node.parent_id ? ` ← ${node.parent_id}` : ""} · R{node.round}
+                        </span>
+                        <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                          {node.status === "solved"
+                            ? "命中"
+                            : node.status === "dead_end"
+                              ? "死胡同"
+                              : node.status === "backtracked"
+                                ? "已回溯"
+                                : "活跃"}
+                        </Badge>
+                      </div>
+                      <p className="line-clamp-2 text-foreground/90">{node.summary}</p>
+                      {node.tried_paths && node.tried_paths.length > 0 ? (
+                        <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                          已排除 {node.tried_paths.length} 条失败路径
+                        </span>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
             {snap.events.length > 0 ? (
               <div className="max-h-48 overflow-y-auto rounded-md border bg-muted/20 p-2 font-mono text-[11px]">
                 {snap.events.slice(-20).map((ev, i) => (
                   <div key={`${ev.timestamp}-${i}`} className="flex items-start gap-2 py-0.5">
-                    <span className="shrink-0 text-muted-foreground">[{ev.type}]</span>
+                    <span
+                      className={cn(
+                        "shrink-0",
+                        ev.type === "reflection_hint"
+                          ? "text-violet-500"
+                          : ev.type === "backtrack"
+                            ? "text-amber-500"
+                            : ev.type === "snapshot"
+                              ? "text-sky-500"
+                              : "text-muted-foreground",
+                      )}
+                    >
+                      [{ev.type}]
+                    </span>
                     {ev.solver_id ? <span className="shrink-0 text-primary">{ev.solver_id}</span> : null}
                     <span className="min-w-0 flex-1 break-words">{ev.summary || ev.stop_reason || "—"}</span>
                   </div>

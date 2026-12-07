@@ -47,15 +47,18 @@ const (
 type EventType string
 
 const (
-	EventStarted       EventType = "started"
-	EventStep          EventType = "step"
-	EventTool          EventType = "tool"
-	EventProgress      EventType = "progress"
-	EventBudgetWarn    EventType = "budget_warn"
-	EventBudgetStop    EventType = "budget_stop"
-	EventFlagCandidate EventType = "flag_candidate"
-	EventSolved        EventType = "solved"
-	EventFinished      EventType = "finished"
+	EventStarted        EventType = "started"
+	EventStep           EventType = "step"
+	EventTool           EventType = "tool"
+	EventProgress       EventType = "progress"
+	EventBudgetWarn     EventType = "budget_warn"
+	EventBudgetStop     EventType = "budget_stop"
+	EventReflectionHint EventType = "reflection_hint"
+	EventSnapshot       EventType = "snapshot"
+	EventBacktrack      EventType = "backtrack"
+	EventFlagCandidate  EventType = "flag_candidate"
+	EventSolved         EventType = "solved"
+	EventFinished       EventType = "finished"
 )
 
 // Event 是所有 Solver 向平台发出的统一结构化事件。

@@ -20,41 +20,51 @@ import (
 var engineFlagCandidateRe = regexp.MustCompile(`(?i)\b(?:flag|ctf|dasctf|nssctf|hgame|moectf|sctf|hitcon|ictf|picoctf)\{[^}\s]{2,160}\}`)
 
 type activeEngineRace struct {
-	mu       sync.RWMutex
-	runID    string
-	taskID   int64
-	running  bool
-	started  time.Time
-	cancel   context.CancelFunc
-	branches map[string]*engineBranchView
-	order    []string
-	events   []engine.Event
-	result   *engine.RaceResult
-	errText  string
+	mu               sync.RWMutex
+	runID            string
+	taskID           int64
+	running          bool
+	started          time.Time
+	cancel           context.CancelFunc
+	enableReflection bool
+	enableTreeSearch bool
+	tree             *engine.SearchTree
+	hints            *engine.SkillHintProvider
+	branches         map[string]*engineBranchView
+	order            []string
+	events           []engine.Event
+	result           *engine.RaceResult
+	errText          string
 }
 
 type engineBranchView struct {
-	BranchID   string             `json:"branch_id"`
-	SolverID   string             `json:"solver_id"`
-	SolverKind engine.SolverKind  `json:"solver_kind"`
-	Strategy   engine.Strategy    `json:"strategy,omitempty"`
-	Status     string             `json:"status"` // running | solved | race_lost | stopped | error
-	StopReason engine.StopReason  `json:"stop_reason,omitempty"`
-	Summary    string             `json:"summary,omitempty"`
-	Solved     bool               `json:"solved"`
-	Budget     engine.BudgetState `json:"budget"`
+	BranchID        string             `json:"branch_id"`
+	SolverID        string             `json:"solver_id"`
+	SolverKind      engine.SolverKind  `json:"solver_kind"`
+	Strategy        engine.Strategy    `json:"strategy,omitempty"`
+	Status          string             `json:"status"` // running | solved | race_lost | stopped | error
+	StopReason      engine.StopReason  `json:"stop_reason,omitempty"`
+	Summary         string             `json:"summary,omitempty"`
+	Solved          bool               `json:"solved"`
+	ReflectionCount int                `json:"reflection_count"`
+	SnapshotCount   int                `json:"snapshot_count"`
+	BacktrackCount  int                `json:"backtrack_count"`
+	Budget          engine.BudgetState `json:"budget"`
 }
 
 type engineRaceSnapshot struct {
-	HasRun   bool                `json:"has_run"`
-	RunID    string              `json:"run_id,omitempty"`
-	TaskID   int64               `json:"task_id,omitempty"`
-	Running  bool                `json:"running"`
-	Started  string              `json:"started_at,omitempty"`
-	Branches []engineBranchView  `json:"branches"`
-	Events   []engine.Event      `json:"events"`
-	Result   *engine.RaceResult  `json:"result,omitempty"`
-	Error    string              `json:"error,omitempty"`
+	HasRun           bool                  `json:"has_run"`
+	RunID            string                `json:"run_id,omitempty"`
+	TaskID           int64                 `json:"task_id,omitempty"`
+	Running          bool                  `json:"running"`
+	Started          string                `json:"started_at,omitempty"`
+	EnableReflection bool                  `json:"enable_reflection"`
+	EnableTreeSearch bool                  `json:"enable_tree_search"`
+	Branches         []engineBranchView    `json:"branches"`
+	TreeNodes        []engine.TreeNodeView `json:"tree_nodes"`
+	Events           []engine.Event        `json:"events"`
+	Result           *engine.RaceResult    `json:"result,omitempty"`
+	Error            string                `json:"error,omitempty"`
 }
 
 func (r *activeEngineRace) applyEvent(ev engine.Event) {
@@ -86,6 +96,12 @@ func (r *activeEngineRace) applyEvent(ev engine.Event) {
 		b.Summary = ev.Summary
 	}
 	switch ev.Type {
+	case engine.EventReflectionHint:
+		b.ReflectionCount++
+	case engine.EventSnapshot:
+		b.SnapshotCount++
+	case engine.EventBacktrack:
+		b.BacktrackCount++
 	case engine.EventSolved:
 		b.Solved = true
 		b.Status = "solved"
@@ -122,16 +138,25 @@ func (r *activeEngineRace) snapshot() engineRaceSnapshot {
 		cp := *r.result
 		resCopy = &cp
 	}
+	var treeNodes []engine.TreeNodeView
+	if r.tree != nil {
+		treeNodes = r.tree.TreeViews()
+	} else {
+		treeNodes = []engine.TreeNodeView{}
+	}
 	return engineRaceSnapshot{
-		HasRun:   true,
-		RunID:    r.runID,
-		TaskID:   r.taskID,
-		Running:  r.running,
-		Started:  r.started.Format(time.RFC3339),
-		Branches: branches,
-		Events:   events,
-		Result:   resCopy,
-		Error:    r.errText,
+		HasRun:           true,
+		RunID:            r.runID,
+		TaskID:           r.taskID,
+		Running:          r.running,
+		Started:          r.started.Format(time.RFC3339),
+		EnableReflection: r.enableReflection,
+		EnableTreeSearch: r.enableTreeSearch,
+		Branches:         branches,
+		TreeNodes:        treeNodes,
+		Events:           events,
+		Result:           resCopy,
+		Error:            r.errText,
 	}
 }
 
@@ -178,6 +203,32 @@ func (b *builtinStrategySolver) Kind() engine.SolverKind   { return engine.Solve
 func (b *builtinStrategySolver) ID() string                { return "builtin-" + string(b.strategy) }
 func (b *builtinStrategySolver) Strategy() engine.Strategy { return b.strategy }
 
+func looksLikeDeadEnd(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if len([]rune(lower)) <= 40 {
+		return true
+	}
+	markers := []string{
+		"无新思路", "没有新思路", "无法继续", "走不通", "陷入死胡同", "无法突破", "暂时卡住",
+		"dead end", "no further", "stuck", "cannot proceed", "out of ideas",
+	}
+	for _, m := range markers {
+		if strings.Contains(lower, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneMessages(src []llm.Message) []llm.Message {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]llm.Message, len(src))
+	copy(out, src)
+	return out
+}
+
 func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, sink engine.EventSink) (engine.RunResult, error) {
 	rt := &taskLLMRuntime{s: b.s, taskID: b.task.ID, agentKey: "worker"}
 	sysPrompt := strings.TrimSpace(b.spec.SystemHint) + "\n" +
@@ -188,6 +239,18 @@ func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, 
 	initial := fmt.Sprintf("题目：%s\n赛道：%s\n连接/靶机：%s\n题面：\n%s",
 		req.Title, req.Category, req.ConnectionInfo, req.Description)
 	history = append(history, llm.UserText(initial))
+
+	tree, _ := req.Snapshotter.(*engine.SearchTree)
+	hintProvider, _ := req.Hints.(*engine.SkillHintProvider)
+	var currentNodeID string
+	if tree != nil {
+		currentNodeID = tree.SaveCheckpoint(req.BranchID, "", 0, 1.0, "初始题面状态", cloneMessages(history))
+		sink.Emit(engine.Event{
+			Type:    engine.EventSnapshot,
+			Summary: fmt.Sprintf("初始化探索根节点 %s", currentNodeID),
+			Meta:    map[string]any{"node_id": currentNodeID, "round": 0},
+		})
+	}
 
 	maxRounds := 6
 	if req.Budget.MaxToolCalls > 0 && req.Budget.MaxToolCalls < maxRounds {
@@ -232,16 +295,32 @@ func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, 
 				Summary: "提交候选 flag 交由确定性探针裁决",
 			})
 			if ctx.Err() != nil {
+				if tree != nil && currentNodeID != "" {
+					tree.MarkSolved(currentNodeID)
+				}
 				return engine.RunResult{Summary: lastSummary}, nil
 			}
 		}
 
+		deadEnd := looksLikeDeadEnd(text)
+		history = append(history, msg)
+
 		// 判断是否取得实质新进展
-		if len(text) > 40 {
+		if !deadEnd {
 			sink.Emit(engine.Event{
 				Type:    engine.EventProgress,
 				Summary: fmt.Sprintf("第 %d 轮产出分析结论", round),
 			})
+			if tree != nil {
+				score := 1.0 + float64(round)*0.25
+				nextNode := tree.SaveCheckpoint(req.BranchID, currentNodeID, round, score, lastSummary, cloneMessages(history))
+				currentNodeID = nextNode
+				sink.Emit(engine.Event{
+					Type:    engine.EventSnapshot,
+					Summary: fmt.Sprintf("第 %d 轮进展快照 %s", round, nextNode),
+					Meta:    map[string]any{"node_id": nextNode, "round": round},
+				})
+			}
 		} else if req.Governor != nil {
 			req.Governor.RecordNoProgress()
 		}
@@ -250,8 +329,75 @@ func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, 
 			return engine.RunResult{Summary: lastSummary}, ctx.Err()
 		}
 
-		history = append(history, msg)
-		history = append(history, llm.UserText("基于上述结论，给出下一步最具体的验证或利用方案；如已无新思路请明确说明。"))
+		// 二期增强：在卡壳/死胡同或阶段性反思节点，触发 CRAKEN 自反思技能检索与 Tree-Search 回溯
+		stalls := 0
+		if req.Governor != nil {
+			stalls = req.Governor.Snapshot().ConsecutiveStalls
+		}
+		needReflect := deadEnd || stalls >= 2 || (round == 3 && hintProvider != nil && hintProvider.ReflectionCount(req.BranchID) == 0)
+		var reflectedHint string
+		if needReflect && req.Hints != nil {
+			query := req.Title + " " + req.Description + " " + text
+			if hintProvider != nil {
+				matches, hintText, herr := hintProvider.SuggestForBranch(ctx, req.BranchID, b.strategy, query)
+				if herr == nil && hintText != "" {
+					reflectedHint = hintText
+					sources := make([]string, 0, len(matches))
+					for _, m := range matches {
+						sources = append(sources, fmt.Sprintf("%s/%s(%.1f)", m.SkillName, m.Heading, m.Score))
+					}
+					sink.Emit(engine.Event{
+						Type:    engine.EventReflectionHint,
+						Summary: fmt.Sprintf("CRAKEN 注入技巧：%s", strings.Join(sources, " · ")),
+						Meta:    map[string]any{"sources": sources, "matches": matches},
+					})
+				}
+			} else {
+				if hintText, herr := req.Hints.SuggestHint(ctx, req.TaskID, b.strategy, query); herr == nil && hintText != "" {
+					reflectedHint = hintText
+					sink.Emit(engine.Event{
+						Type:    engine.EventReflectionHint,
+						Summary: "CRAKEN 注入自反思攻防提示",
+					})
+				}
+			}
+		}
+
+		if tree != nil && (deadEnd || stalls >= 2) {
+			if currentNodeID != "" {
+				tree.MarkDeadEnd(currentNodeID, lastSummary)
+			}
+			if target, ok := tree.SelectBacktrackTarget(req.BranchID); ok {
+				if saved, ok := target.Payload.([]llm.Message); ok && len(saved) > 0 {
+					history = cloneMessages(saved)
+				}
+				currentNodeID = target.ID
+				sink.Emit(engine.Event{
+					Type:    engine.EventBacktrack,
+					Summary: fmt.Sprintf("Tree-Search 回溯至 %s（第 %d 轮，已排除 %d 条死胡同）", target.ID, target.Round, len(target.TriedPaths)),
+					Meta:    map[string]any{"target_node_id": target.ID, "tried_paths": target.TriedPaths},
+				})
+				var nextPrompt strings.Builder
+				fmt.Fprintf(&nextPrompt, "当前分支已回溯至检查点 %s（第 %d 轮）。", target.ID, target.Round)
+				if len(target.TriedPaths) > 0 {
+					nextPrompt.WriteString("\n以下路径已验证走不通，请避免重复：\n- ")
+					nextPrompt.WriteString(strings.Join(target.TriedPaths, "\n- "))
+				}
+				if reflectedHint != "" {
+					nextPrompt.WriteString("\n\n")
+					nextPrompt.WriteString(reflectedHint)
+				}
+				nextPrompt.WriteString("\n\n请从该检查点切换全新攻击路径继续推进。")
+				history = append(history, llm.UserText(nextPrompt.String()))
+				continue
+			}
+		}
+
+		nextStep := "基于上述结论，给出下一步最具体的验证或利用方案；如已无新思路请明确说明。"
+		if reflectedHint != "" {
+			nextStep = reflectedHint + "\n\n请结合以上检索到的攻防技巧，给出下一步最具体的验证或利用方案。"
+		}
+		history = append(history, llm.UserText(nextStep))
 	}
 
 	return engine.RunResult{Summary: lastSummary, StopReason: engine.StopCompleted}, nil
@@ -307,6 +453,8 @@ type startEngineRaceReq struct {
 	MaxToolCalls         int      `json:"max_tool_calls"`
 	MaxWallSeconds       int      `json:"max_wall_seconds"`
 	MaxConsecutiveStalls int      `json:"max_consecutive_stalls"`
+	EnableReflection     *bool    `json:"enable_reflection,omitempty"`
+	EnableTreeSearch     *bool    `json:"enable_tree_search,omitempty"`
 }
 
 // POST /api/tasks/{id}/engine/race — 启动统一单跑或并发赛马（上限 3 路）。
@@ -402,15 +550,37 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	enableReflection := true
+	if req.EnableReflection != nil {
+		enableReflection = *req.EnableReflection
+	}
+	enableTreeSearch := true
+	if req.EnableTreeSearch != nil {
+		enableTreeSearch = *req.EnableTreeSearch
+	}
+
+	var hints *engine.SkillHintProvider
+	if enableReflection {
+		hints = engine.NewSkillHintProvider(s.skillDir)
+	}
+	var tree *engine.SearchTree
+	if enableTreeSearch {
+		tree = engine.NewSearchTree(engine.DefaultMaxBacktracks)
+	}
+
 	runCtx, cancel := context.WithCancel(s.ctx)
 	runID := fmt.Sprintf("race-%d-%d", taskID, time.Now().UnixMilli())
 	active := &activeEngineRace{
-		runID:    runID,
-		taskID:   taskID,
-		running:  true,
-		started:  time.Now(),
-		cancel:   cancel,
-		branches: make(map[string]*engineBranchView),
+		runID:            runID,
+		taskID:           taskID,
+		running:          true,
+		started:          time.Now(),
+		cancel:           cancel,
+		enableReflection: enableReflection,
+		enableTreeSearch: enableTreeSearch,
+		tree:             tree,
+		hints:            hints,
+		branches:         make(map[string]*engineBranchView),
 	}
 	s.engineRaces[taskID] = active
 	s.engineRacesMu.Unlock()
@@ -420,6 +590,15 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 	if card, _, _, err := s.m.pg.TaskChallengeMeta(taskID); err == nil {
 		category = card.Category
 		connInfo = card.ConnectionInfo
+	}
+
+	var hintProvider engine.HintProvider
+	if hints != nil {
+		hintProvider = hints
+	}
+	var snapshotter engine.StateSnapshotter
+	if tree != nil {
+		snapshotter = tree
 	}
 
 	orch := engine.NewOrchestrator()
@@ -435,6 +614,8 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 			Solvers:        solvers,
 			BranchBudget:   budget,
 			Verifier:       &probeFlagVerifier{s: s, task: task},
+			Hints:          hintProvider,
+			Snapshotter:    snapshotter,
 			OnEvent:        active.applyEvent,
 		})
 		active.mu.Lock()
@@ -466,10 +647,13 @@ func (s *Server) getTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 	s.engineRacesMu.Unlock()
 	if active == nil {
 		writeJSON(w, http.StatusOK, engineRaceSnapshot{
-			HasRun:   false,
-			TaskID:   taskID,
-			Branches: []engineBranchView{},
-			Events:   []engine.Event{},
+			HasRun:           false,
+			TaskID:           taskID,
+			EnableReflection: true,
+			EnableTreeSearch: true,
+			Branches:         []engineBranchView{},
+			TreeNodes:        []engine.TreeNodeView{},
+			Events:           []engine.Event{},
 		})
 		return
 	}

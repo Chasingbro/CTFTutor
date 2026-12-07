@@ -1394,6 +1394,8 @@ export const api = {
       max_tool_calls: number;
       max_wall_seconds: number;
       max_consecutive_stalls: number;
+      enable_reflection?: boolean;
+      enable_tree_search?: boolean;
     },
   ) => post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race`, body),
   getEngineRace: (taskId: string | number) =>
