@@ -17,7 +17,9 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { buildDiagnosticDigest } from "@/lib/diagnostic-digest";
 import { Markdown } from "@/components/markdown";
+import { DiagnosticCopyButton } from "@/components/diagnostic-copy-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -356,14 +358,15 @@ function ToolBlock({
   getDetail,
   showWorker,
   focused = false,
+  diagnostic,
 }: {
   group: Extract<Group, { type: "tool" }>;
   getDetail: (seq: number) => Promise<string>;
   showWorker?: boolean;
   focused?: boolean;
+  diagnostic?: () => string;
 }) {
   const [open, setOpen] = React.useState(focused);
-  const targetRef = React.useRef<HTMLElement>(null);
   const [detail, setDetail] = React.useState<string | null>(null);
   // what we last loaded, keyed by the underlying step seqs. When the tool result
   // arrives after we expanded mid-run (command only), this key changes and the
@@ -413,63 +416,29 @@ function ToolBlock({
     };
   }, [open, detailKey, use, result, getDetail, toolName]);
 
-  const scrolledRef = React.useRef(false);
   React.useEffect(() => {
-    scrolledRef.current = false;
     if (focused) setOpen(true);
   }, [focused]);
-  React.useEffect(() => {
-    if (!focused || !open || detail === null || scrolledRef.current) return;
-    const el = targetRef.current;
-    const viewport = el?.closest('[data-slot="scroll-area-viewport"]');
-    if (!el || !viewport) return;
-    scrolledRef.current = true;
-    const center = () => {
-      const rect = el.getBoundingClientRect();
-      const bounds = viewport.getBoundingClientRect();
-      viewport.scrollTop += rect.top + rect.height / 2 - bounds.top - bounds.height / 2;
-    };
-    // User bubbles load their full text lazily. Allow their initial layout to
-    // settle, but stop anchoring immediately if the user interacts or after 2s.
-    const observer = new ResizeObserver(center);
-    observer.observe(el.parentElement ?? el);
-    observer.observe(viewport);
-    const stop = () => observer.disconnect();
-    viewport.addEventListener("wheel", stop, { passive: true, once: true });
-    viewport.addEventListener("touchstart", stop, { passive: true, once: true });
-    viewport.addEventListener("pointerdown", stop, { once: true });
-    const frame = requestAnimationFrame(center);
-    const timer = setTimeout(stop, 2000);
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-      stop();
-      viewport.removeEventListener("wheel", stop);
-      viewport.removeEventListener("touchstart", stop);
-      viewport.removeEventListener("pointerdown", stop);
-    };
-  }, [focused, open, detail]);
 
   function toggle() {
     setOpen((o) => !o);
   }
 
   return (
-    <section
-      ref={targetRef}
-      aria-label={focused ? `定位的工具调用 #${use?.seq}` : undefined}
-      className={focused ? "rounded-lg border-2 border-primary bg-primary/5 p-3 text-xs" : "text-xs"}
-    >
-      <button type="button" onClick={toggle} className="flex w-full items-start gap-2 py-1 text-left hover:bg-muted/40">
-        <span className="mt-0.5 text-muted-foreground">
-          {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-        </span>
-        <ToolIcon className={"mt-0.5 size-3.5 shrink-0 " + (running ? "text-sky-600 dark:text-sky-400" : statusTone)} />
-        {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
-        <span className="shrink-0 font-medium text-sky-600 dark:text-sky-400">{toolName}</span>
-        {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
-        <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
-      </button>
+    <section className="text-xs">
+      <div className="flex items-start gap-1">
+        <button type="button" onClick={toggle} className="flex min-w-0 flex-1 items-start gap-2 py-1 text-left hover:bg-muted/40">
+          <span className="mt-0.5 text-muted-foreground">
+            {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+          </span>
+          <ToolIcon className={"mt-0.5 size-3.5 shrink-0 " + (running ? "text-sky-600 dark:text-sky-400" : statusTone)} />
+          {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
+          <span className="shrink-0 font-medium text-sky-600 dark:text-sky-400">{toolName}</span>
+          {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
+          <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
+        </button>
+        {!running && !ok && diagnostic ? <DiagnosticCopyButton build={diagnostic} className="shrink-0" /> : null}
+      </div>
       {open && (
         <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
           {detail ?? "加载中…"}
@@ -636,7 +605,15 @@ function UserRow({ step, intent, getDetail }: { step: Activity; intent?: boolean
 // AnswerBlock renders the agent's FINAL answer (kind="result") in full — never
 // collapsed. The summary is a truncated first line, so the full text is pulled
 // from the detail and shown inline.
-function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: number) => Promise<string> }) {
+function AnswerBlock({
+  step,
+  getDetail,
+  diagnostic,
+}: {
+  step: Activity;
+  getDetail: (seq: number) => Promise<string>;
+  diagnostic?: () => string;
+}) {
   const [ref, inView] = useInView();
   const [full, setFull] = React.useState<string | null>(null);
   React.useEffect(() => {
@@ -667,9 +644,84 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
           <Markdown text={full ?? step.summary} />
         )}
       </div>
-      <ActivityTime ts={step.ts} />
+      <div className="flex items-center gap-2">
+        <ActivityTime ts={step.ts} />
+        {step.is_error && diagnostic ? <DiagnosticCopyButton build={diagnostic} /> : null}
+      </div>
     </div>
   );
+}
+
+// 只在显式定位时高亮并滚动一次；流式更新不得抢用户滚动。
+function FocusAnchor({ focused, seq, children }: { focused: boolean; seq?: number; children: React.ReactNode }) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const doneRef = React.useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 焦点变化要允许重新锚定一次。
+  React.useEffect(() => {
+    doneRef.current = false;
+  }, [focused, seq]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: seq 只作触发条件——同组内换定位目标时也要重新滚动。
+  React.useEffect(() => {
+    if (!focused || doneRef.current) return;
+    const element = ref.current;
+    const viewport = element?.closest('[data-slot="scroll-area-viewport"]');
+    if (!element || !viewport) return;
+    doneRef.current = true;
+    const center = () => {
+      const rect = element.getBoundingClientRect();
+      const bounds = viewport.getBoundingClientRect();
+      viewport.scrollTop += rect.top + rect.height / 2 - bounds.top - bounds.height / 2;
+    };
+    const observer = new ResizeObserver(center);
+    observer.observe(element);
+    observer.observe(viewport);
+    const stop = () => observer.disconnect();
+    viewport.addEventListener("wheel", stop, { passive: true, once: true });
+    viewport.addEventListener("touchstart", stop, { passive: true, once: true });
+    viewport.addEventListener("pointerdown", stop, { once: true });
+    const frame = requestAnimationFrame(center);
+    const timer = setTimeout(stop, 2000);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      stop();
+      viewport.removeEventListener("wheel", stop);
+      viewport.removeEventListener("touchstart", stop);
+      viewport.removeEventListener("pointerdown", stop);
+    };
+  }, [focused, seq]);
+
+  return (
+    <div
+      ref={ref}
+      data-log-focus-seq={focused ? seq : undefined}
+      aria-label={focused ? `定位到日志记录 #${seq ?? "-"}` : undefined}
+      className={focused ? "rounded-lg border-2 border-primary bg-primary/5 p-1" : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
+function groupSeq(group: Group): number | undefined {
+  switch (group.type) {
+    case "tool":
+      return group.use?.seq ?? group.result?.seq;
+    case "msg":
+      return group.steps[0]?.seq;
+    case "round":
+      return group.key;
+    default:
+      return group.step.seq;
+  }
+}
+
+function isGroupFocused(group: Group, seq: number | undefined): boolean {
+  if (seq == null) return false;
+  if (group.type === "tool") return group.use?.seq === seq || group.result?.seq === seq;
+  if (group.type === "msg") return group.steps.some((step) => step.seq === seq);
+  if (group.type === "round") return group.key === seq;
+  return group.step.seq === seq;
 }
 
 // ExecView renders an agent execution replay (planner / worker / main agent) in
@@ -696,33 +748,66 @@ function ExecView({
     (seq: number) => (fetchDetail ? fetchDetail(seq) : api.activityDetail(seq, taskId).then((r) => r.detail ?? "")),
     [fetchDetail, taskId],
   );
+  const diagnosticFor = React.useCallback(
+    (stage: string, worker: string | undefined, records: Activity[]) => {
+      const head = records[records.length - 1];
+      return () =>
+        buildDiagnosticDigest({
+          context: { taskId: taskId ?? "", worker, seq: head?.seq, ts: head?.ts, stage },
+          records,
+        });
+    },
+    [taskId],
+  );
   return (
     <div className="flex flex-col">
-      {groupSteps(activity, !!chat).map((g) =>
-        g.type === "round" ? (
-          <div key={"r" + g.key} className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            {g.label}
-            <span className="h-px flex-1 bg-border" />
-          </div>
-        ) : g.type === "user" ? (
-          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} />
-        ) : g.type === "answer" ? (
-          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />
-        ) : g.type === "tool" ? (
-          <ToolBlock
-            key={"t" + g.key}
-            group={g}
-            getDetail={getDetail}
-            showWorker={showWorker}
-            focused={focusedSeq != null && g.use?.seq === focusedSeq}
-          />
-        ) : g.type === "intercept" ? (
-          <InterceptCard key={"ic" + g.key} step={g.step} getDetail={getDetail} />
-        ) : (
-          <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />
-        ),
-      )}
+      {groupSteps(activity, !!chat).map((group) => {
+        const focused = isGroupFocused(group, focusedSeq);
+        const seq = groupSeq(group);
+        let element: React.ReactNode;
+        if (group.type === "round") {
+          element = (
+            <div className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
+              <span className="h-px flex-1 bg-border" />
+              {group.label}
+              <span className="h-px flex-1 bg-border" />
+            </div>
+          );
+        } else if (group.type === "user") {
+          element = <UserRow step={group.step} intent={group.intent} getDetail={getDetail} />;
+        } else if (group.type === "answer") {
+          element = (
+            <AnswerBlock
+              step={group.step}
+              getDetail={getDetail}
+              diagnostic={diagnosticFor("总结", group.step.worker, [group.step])}
+            />
+          );
+        } else if (group.type === "tool") {
+          element = (
+            <ToolBlock
+              group={group}
+              getDetail={getDetail}
+              showWorker={showWorker}
+              focused={focused}
+              diagnostic={diagnosticFor(
+                "工具结果",
+                group.result?.worker ?? group.worker,
+                group.result ? [group.use, group.result].filter((step): step is Activity => !!step) : [],
+              )}
+            />
+          );
+        } else if (group.type === "intercept") {
+          element = <InterceptCard step={group.step} getDetail={getDetail} />;
+        } else {
+          element = <MessageBlock group={group} getDetail={getDetail} showWorker={showWorker} />;
+        }
+        return (
+          <FocusAnchor key={group.key} focused={focused} seq={seq}>
+            {element}
+          </FocusAnchor>
+        );
+      })}
     </div>
   );
 }

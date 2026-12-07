@@ -262,11 +262,8 @@ func (s *Server) platformWriteupMarkdown(taskID int64) (string, error) {
 		return "", fmt.Errorf("任务未完成，不能导出 writeup")
 	}
 	card, mode, _, _ := s.m.pg.TaskChallengeMeta(taskID)
-	if mode == "" {
-		mode = "pentest"
-	}
-	if mode == "pentest" {
-		return "", fmt.Errorf("渗透任务不生成 writeup")
+	if !validTaskMode(mode) {
+		return "", fmt.Errorf("该任务不生成 Writeup")
 	}
 	in := report.WriteupInput{Title: task.Name, Category: card.Category, Goal: task.Goal, GeneratedAt: time.Now()}
 	if in.Title == "" {

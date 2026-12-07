@@ -13,10 +13,18 @@ type WriteupInput struct {
 	Title       string
 	Category    string
 	Goal        string
-	Flag        string // 已通过探针校验的 flag；空表示未拿到
+	Flag        string // 已通过本地确定性探针校验的 flag；空表示未拿到
 	Build       []WriteupStep
 	Failures    []WriteupStep
 	GeneratedAt time.Time
+	// CandidateFlag 是尚待人工平台确认的候选 flag；空表示没有候选。
+	CandidateFlag string
+	// VerificationStatus 取 pending / accepted / rejected；空表示未进入人工验证。
+	VerificationStatus string
+	// VerificationFeedback 是人工回填的验证结论。
+	VerificationFeedback string
+	// FlagSource 记录候选 flag 的来源（如 ai / 人工）。
+	FlagSource string
 }
 
 // WriteupStep 是思路链上的一步：intent → fact → finding 的投影。
@@ -27,24 +35,20 @@ type WriteupStep struct {
 	Result  string `json:"result,omitempty"`
 }
 
-// RenderWriteup 生成解题模式的 writeup：思路链 + 关键命令 + flag + 失败分支。
+// RenderWriteup 生成解题模式的 writeup：题目信息 + 思路链 + 关键命令与证据 +
+// 候选 flag 与验证状态 + 失败分支。
 func RenderWriteup(in WriteupInput) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Writeup — %s\n\n", nz(in.Title, "未命名题目"))
+
+	fmt.Fprintf(&b, "## 题目信息\n\n")
 	if in.Category != "" {
 		fmt.Fprintf(&b, "- **赛道**：%s\n", in.Category)
 	}
 	fmt.Fprintf(&b, "- **目标**：%s\n", nz(in.Goal, "（未指定）"))
 	fmt.Fprintf(&b, "- **生成时间**：%s\n\n", stamp(in.GeneratedAt))
 
-	fmt.Fprintf(&b, "## 结果\n\n")
-	if in.Flag != "" {
-		fmt.Fprintf(&b, "**flag**：`%s`（已通过确定性探针校验）\n\n", in.Flag)
-	} else {
-		fmt.Fprintf(&b, "本题未拿到 flag。以下记录已确认的进展与失败分支。\n\n")
-	}
-
-	fmt.Fprintf(&b, "## 思路链\n\n")
+	fmt.Fprintf(&b, "## 解题思路\n\n### 思路链\n\n")
 	if len(in.Build) == 0 {
 		fmt.Fprintf(&b, "_（无记录）_\n\n")
 	}
@@ -58,6 +62,29 @@ func RenderWriteup(in WriteupInput) string {
 		}
 	}
 
+	fmt.Fprintf(&b, "\n## 关键命令与证据\n\n")
+	cmds := 0
+	for _, step := range in.Build {
+		if step.Command == "" && step.Result == "" {
+			continue
+		}
+		cmds++
+		if step.Command != "" {
+			fmt.Fprintf(&b, "%d. `%s`\n", cmds, strings.TrimSpace(step.Command))
+		} else {
+			fmt.Fprintf(&b, "%d. （%s）\n", cmds, kindLabel(step.Kind))
+		}
+		if step.Result != "" {
+			fmt.Fprintf(&b, "   → %s\n", strings.TrimSpace(step.Result))
+		}
+	}
+	if cmds == 0 {
+		fmt.Fprintf(&b, "_（无关键命令记录）_\n")
+	}
+
+	fmt.Fprintf(&b, "\n## 候选 flag 与验证状态\n\n")
+	writeupFlagState(&b, in)
+
 	fmt.Fprintf(&b, "\n## 失败分支\n\n")
 	if len(in.Failures) == 0 {
 		fmt.Fprintf(&b, "_（未记录失败分支）_\n")
@@ -70,6 +97,45 @@ func RenderWriteup(in WriteupInput) string {
 		fmt.Fprintf(&b, "\n")
 	}
 	return b.String()
+}
+
+// writeupFlagState 只渲染显式传入的 flag；本地探针结论与人工平台结论分开表述。
+func writeupFlagState(b *strings.Builder, in WriteupInput) {
+	if in.Flag == "" && in.CandidateFlag == "" {
+		fmt.Fprintf(b, "本题未拿到 flag，也没有待人工验证的候选 flag。以下记录已确认的进展与失败分支。\n")
+		return
+	}
+	if in.Flag != "" {
+		fmt.Fprintf(b, "**flag**：`%s` — 已通过确定性探针校验（本地 probe 判定，不代表人工平台通过）\n", in.Flag)
+	}
+	if in.CandidateFlag == "" {
+		return
+	}
+	if in.Flag != "" {
+		fmt.Fprintf(b, "\n")
+	}
+	fmt.Fprintf(b, "**候选 flag**：`%s`\n", in.CandidateFlag)
+	fmt.Fprintf(b, "- 验证状态：%s\n", verificationLine(in.VerificationStatus))
+	if in.FlagSource != "" {
+		fmt.Fprintf(b, "- flag 来源：%s\n", in.FlagSource)
+	}
+	if fb := strings.TrimSpace(in.VerificationFeedback); fb != "" {
+		fmt.Fprintf(b, "- 人工反馈：%s\n", fb)
+	}
+}
+
+func verificationLine(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "":
+		return "未进入人工验证（等待人工提交平台验证）"
+	case "pending":
+		return "pending — 等待人工提交平台验证"
+	case "accepted":
+		return "accepted — 人工回填通过（非平台 API 查证）"
+	case "rejected":
+		return "rejected — 人工反馈未通过，仍未通过"
+	}
+	return fmt.Sprintf("%s — 状态无法识别，按未验证处理（等待人工提交平台验证）", strings.TrimSpace(status))
 }
 
 func kindLabel(kind string) string {

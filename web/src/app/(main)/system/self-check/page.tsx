@@ -1,202 +1,248 @@
 "use client";
 
-import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  RefreshCw,
-  Sparkles,
-  XCircle,
-} from "lucide-react";
-import Link from "next/link";
 import * as React from "react";
+
+import { ActivityIcon, RefreshCwIcon, ShieldCheckIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { RuntimeSettingsForm } from "@/components/system/runtime-settings-form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
-import type { SelfCheckItem, SystemSelfCheckResponse } from "@/lib/types";
+import {
+  formatUptime,
+  groupSelfCheckServices,
+  overallSelfCheckLabel,
+  selfCheckStatusLabel,
+  selfCheckTone,
+} from "@/lib/self-check";
+import type { SelfCheckProbeResult, SelfCheckResponse, SelfCheckService } from "@/lib/types";
 
-function statusIcon(item: SelfCheckItem) {
-  if (item.optional && item.status === "ok") return <Sparkles className="size-4 text-muted-foreground" />;
-  if (item.status === "ok") return <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />;
-  if (item.status === "warn") return <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400" />;
-  return <XCircle className="size-4 text-rose-600 dark:text-rose-400" />;
+function toneClass(status: SelfCheckService["status"]): string {
+  const tone = selfCheckTone(status);
+  if (tone === "ok") return "border-emerald-500/40 bg-emerald-500/10 text-emerald-600";
+  if (tone === "warn") return "border-amber-500/40 bg-amber-500/10 text-amber-600";
+  if (tone === "danger") return "border-red-500/40 bg-red-500/10 text-red-600";
+  return "border-border bg-muted text-muted-foreground";
 }
 
-function statusBadge(status: SelfCheckItem["status"], optional?: boolean) {
-  if (optional && status === "ok") {
-    return <Badge variant="secondary">可选 · 按需启用</Badge>;
-  }
-  if (status === "ok") {
-    return (
-      <Badge className="bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300">就绪</Badge>
-    );
-  }
-  if (status === "warn") {
-    return (
-      <Badge className="bg-amber-500/15 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300">注意 / 降级</Badge>
-    );
-  }
-  return <Badge variant="destructive">阻塞</Badge>;
+function ServiceRow({ svc }: { svc: SelfCheckService }) {
+  return (
+    <div className="flex flex-col gap-1 rounded-md border p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium">{svc.label}</span>
+        <Badge variant="outline" className={toneClass(svc.status)}>
+          {selfCheckStatusLabel(svc.status)}
+        </Badge>
+      </div>
+      <div className="text-muted-foreground text-xs">
+        {svc.kind}
+        {svc.interval_seconds ? ` · 周期 ${svc.interval_seconds}s` : ""}
+        {svc.last_beat ? ` · 心跳 ${svc.last_beat}` : ""}
+      </div>
+      {svc.detail && <p className="text-sm">{svc.detail}</p>}
+      {svc.last_error && <p className="text-xs text-red-600">{svc.last_error}</p>}
+      {(svc.last_failure || svc.failure_count > 0) && (
+        <p className="text-muted-foreground text-xs">
+          {svc.failure_count > 0 && <span>历史失败 {svc.failure_count} 次</span>}
+          {svc.last_failure_at && <span>{svc.failure_count > 0 ? " · " : ""}{svc.last_failure_at}</span>}
+          {svc.last_failure && <span className="block break-all">{svc.last_failure}</span>}
+        </p>
+      )}
+    </div>
+  );
 }
 
-export default function SystemSelfCheckPage() {
-  const [data, setData] = React.useState<SystemSelfCheckResponse | null>(null);
-  const [loading, setLoading] = React.useState(true);
+function servicesWithUnknownKind(
+  services: SelfCheckService[],
+  background: SelfCheckService[],
+  dependencies: SelfCheckService[],
+): SelfCheckService[] {
+  const known = new Set([...background, ...dependencies].map((svc) => svc.key));
+  return services.filter((svc) => !known.has(svc.key));
+}
+
+export default function SelfCheckPage() {
+  const [data, setData] = React.useState<SelfCheckResponse | null>(null);
   const [error, setError] = React.useState("");
-  const [openGuides, setOpenGuides] = React.useState<Record<string, boolean>>({});
+  const [loading, setLoading] = React.useState(false);
+  const [probes, setProbes] = React.useState<Record<string, { ok: boolean; elapsed_ms: number; message: string }>>({});
+  const [probeBusy, setProbeBusy] = React.useState("");
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(() => {
     setLoading(true);
-    setError("");
-    try {
-      const res = await api.systemSelfCheck();
-      setData(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "服务自检请求失败");
-    } finally {
-      setLoading(false);
-    }
+    return api
+      .selfCheck()
+      .then((next) => {
+        setData(next);
+        setError("");
+      })
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setLoading(false));
   }, []);
 
   React.useEffect(() => {
     void load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 10_000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
-  const counts = data?.counts ?? { ok: 0, warn: 0, error: 0, optional: 0 };
+  const runDocker = async () => {
+    setProbeBusy("docker");
+    try {
+      const result = await api.probeSelfCheck("docker");
+      setProbes((prev) => ({ ...prev, docker: { ok: result.ok, elapsed_ms: result.elapsed_ms, message: result.message } }));
+    } catch (cause) {
+      setProbes((prev) => ({ ...prev, docker: { ok: false, elapsed_ms: 0, message: "请求失败" } }));
+      toast.error("Docker 探测失败：" + (cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setProbeBusy("");
+    }
+  };
+
+  const runLLM = async () => {
+    setProbeBusy("llm");
+    const start = Date.now();
+    try {
+      const cfg = await api.getLLM();
+      const result = await api.testLLM(
+        cfg.provider, cfg.model, cfg.base_url, "", cfg.proxy ?? "",
+        cfg.thinking_type ?? "", cfg.reasoning_effort ?? "",
+      );
+      const elapsed = result.latency_ms ?? (Date.now() - start);
+      setProbes((prev) => ({ ...prev, llm: { ok: result.ok, elapsed_ms: elapsed, message: result.ok ? `模型 ${cfg.model} 回复正常` : (result.error || "不可用") } }));
+      if (result.ok) toast.success(`LLM 可用 · ${elapsed}ms`);
+      else toast.error(result.error || "LLM 不可用");
+    } catch (cause) {
+      setProbes((prev) => ({ ...prev, llm: { ok: false, elapsed_ms: Date.now() - start, message: "请求失败" } }));
+      toast.error("LLM 探测失败：" + (cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setProbeBusy("");
+    }
+  };
+
+  const runSearch = async () => {
+    setProbeBusy("search");
+    const start = Date.now();
+    try {
+      const result = await api.testWebSearch({});
+      const elapsed = Date.now() - start;
+      setProbes((prev) => ({ ...prev, search: { ok: result.ok, elapsed_ms: elapsed, message: result.ok ? `${result.count ?? 0} 条结果` : (result.error || "不可用") } }));
+      if (result.ok) toast.success(`搜索可用 · ${result.count ?? 0} 条`);
+      else toast.error(result.error || "搜索不可用");
+    } catch (cause) {
+      setProbes((prev) => ({ ...prev, search: { ok: false, elapsed_ms: Date.now() - start, message: "请求失败" } }));
+      toast.error("搜索探测失败：" + (cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setProbeBusy("");
+    }
+  };
+
+  const services = data?.services ?? [];
+  const groups = groupSelfCheckServices(services);
+  const unknownServices = servicesWithUnknownKind(services, groups.background, groups.dependencies);
 
   return (
-    <div className="flex flex-col gap-5 p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-1 flex-col gap-4 md:gap-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-2 font-semibold text-2xl tracking-tight">
-            <Activity className="size-6 text-primary" /> 服务自检
+          <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
+            <ShieldCheckIcon className="size-5" /> 服务自检
           </h1>
-          <p className="mt-1 text-muted-foreground text-sm">
-            一次性检查数据库、LLM 引擎、Agent 平台与 CLI、可选高级服务与 Skills 是否就绪，快速定位任务跑不起来的原因。
+          <p className="text-muted-foreground text-sm">
+            {data ? `整体 ${overallSelfCheckLabel(data.overall)} · 运行 ${formatUptime(data.uptime_seconds)} · 任务 ${data.counts?.known ? `${data.counts.active_tasks} 运行 / ${data.counts.queued_tasks} 排队` : "计数未知"} · ${data.collected_at || "时间未知"}` : "正在采集服务状态"}
           </p>
         </div>
-        <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
-          <RefreshCw className={`mr-1.5 size-4 ${loading ? "animate-spin" : ""}`} />
-          重新检测
+        <Button variant="outline" onClick={() => void load()} disabled={loading}>
+          <RefreshCwIcon className={loading ? "animate-spin" : ""} /> 刷新
         </Button>
       </div>
 
-      {error ? (
-        <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-destructive text-sm">
-          {error}
-        </div>
-      ) : null}
+      {error && <div className="rounded-md border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-600">采集失败：{error}（显示上次成功数据）</div>}
 
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle className="text-base">总体运行状态</CardTitle>
-              <CardDescription>
-                {data?.checked_at ? `最近检测时间：${new Date(data.checked_at).toLocaleString()}` : "正在检测中…"}
-              </CardDescription>
-            </div>
-            {data ? statusBadge(data.overall) : null}
-          </div>
-        </CardHeader>
-        <CardContent className="flex flex-wrap gap-6 text-sm">
-          <div>
-            核心就绪：<strong className="text-emerald-600 dark:text-emerald-400">{counts.ok}</strong>
-          </div>
-          <div>
-            可选未启用：<strong className="text-muted-foreground">{counts.optional ?? 0}</strong>
-          </div>
-          <div>
-            注意 / 降级：<strong className="text-amber-600 dark:text-amber-400">{counts.warn}</strong>
-          </div>
-          <div>
-            阻塞：<strong className="text-rose-600 dark:text-rose-400">{counts.error}</strong>
-          </div>
-        </CardContent>
-      </Card>
-
-      <div className="grid gap-4 md:grid-cols-2">
-        {(data?.items ?? []).map((item) => {
-          const guideOpen = Boolean(openGuides[item.id]);
-          return (
-            <Card key={item.id}>
-              <CardHeader className="pb-2">
-                <div className="flex items-start justify-between gap-2">
-                  <CardTitle className="flex items-center gap-2 text-sm">
-                    {statusIcon(item)}
-                    {item.name}
-                  </CardTitle>
-                  {statusBadge(item.status, item.optional)}
-                </div>
-                <CardDescription className="text-foreground text-xs">{item.summary}</CardDescription>
+      <Tabs defaultValue="overview">
+        <TabsList>
+          <TabsTrigger value="overview">概览</TabsTrigger>
+          <TabsTrigger value="config">运行配置</TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview" className="mt-4 flex flex-col gap-4">
+          <div className="grid gap-4 md:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base"><ActivityIcon className="size-4" /> 后台服务</CardTitle>
+                <CardDescription>定时循环超过 3 个周期无心跳会显示“心跳超时”。</CardDescription>
               </CardHeader>
-              <CardContent className="flex flex-col gap-2.5 pt-0 text-xs">
-                {item.detail ? <p className="leading-relaxed text-muted-foreground">{item.detail}</p> : null}
-
-                {item.setup_guide ? (
-                  <div className="rounded-md border bg-muted/25 p-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setOpenGuides((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
-                      className="flex w-full items-center justify-between font-medium text-foreground text-xs"
-                    >
-                      <span>{item.setup_guide.title}</span>
-                      {guideOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-                    </button>
-                    {guideOpen ? (
-                      <div className="mt-2 space-y-2 text-[11px] text-muted-foreground">
-                        <ol className="space-y-1 leading-relaxed">
-                          {item.setup_guide.steps.map((step) => (
-                            <li key={step}>{step}</li>
-                          ))}
-                        </ol>
-                        {item.setup_guide.command ? (
-                          <div className="flex items-start justify-between gap-2 rounded bg-background/80 p-2 font-mono text-[10px] text-foreground">
-                            <code className="break-all">{item.setup_guide.command}</code>
-                            <Button
-                              type="button"
-                              size="icon"
-                              variant="ghost"
-                              className="size-6 shrink-0"
-                              title="复制命令"
-                              onClick={() => {
-                                void navigator.clipboard.writeText(item.setup_guide?.command ?? "");
-                                toast.success("已复制命令模板");
-                              }}
-                            >
-                              <Copy className="size-3" />
-                            </Button>
-                          </div>
-                        ) : null}
-                        {item.setup_guide.doc_path ? (
-                          <p className="font-mono text-[10px]">参考文档：{item.setup_guide.doc_path}</p>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {item.action_url && item.action_label ? (
-                  <div>
-                    <Button asChild size="sm" variant="outline" className="h-7 text-xs">
-                      <Link href={item.action_url}>
-                        {item.action_label} <ArrowRight className="ml-1 size-3" />
-                      </Link>
-                    </Button>
-                  </div>
-                ) : null}
+              <CardContent className="flex flex-col gap-2">
+                {groups.background.map((svc) => <ServiceRow key={svc.key} svc={svc} />)}
+                {groups.background.length === 0 && <p className="text-muted-foreground text-sm">暂无已注册后台服务。</p>}
               </CardContent>
             </Card>
-          );
-        })}
-      </div>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">依赖与执行</CardTitle>
+                <CardDescription>DB、LLM、代理与隔离后端只读状态。</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-2">
+                {groups.dependencies.map((svc) => <ServiceRow key={svc.key} svc={svc} />)}
+                {unknownServices.length > 0 && (
+                  <>
+                    <p className="text-xs text-amber-600">存在未知服务类型，已按依赖展示。</p>
+                    {unknownServices.map((svc) => <ServiceRow key={svc.key} svc={svc} />)}
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">部署配置（只读）</CardTitle>
+              <CardDescription>密钥只显示存在性；DSN 密码已脱敏。</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-2 md:grid-cols-2">
+              {(data?.deployment ?? []).map((item) => (
+                <div key={item.key} className="rounded border p-2 text-sm">
+                  <div className="text-muted-foreground text-xs">{item.label}</div>
+                  <div className="break-all">{item.value || "未提供"}</div>
+                  {item.note && <div className="text-muted-foreground text-xs">{item.note}</div>}
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">手动探测</CardTitle>
+              <CardDescription>会向外部服务发真实请求；只在需要时点击。</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" onClick={() => void runDocker()} disabled={probeBusy !== ""}>Docker daemon</Button>
+              <Button variant="outline" onClick={() => void runLLM()} disabled={probeBusy !== ""}>LLM 连通性</Button>
+              <Button variant="outline" onClick={() => void runSearch()} disabled={probeBusy !== ""}>网络搜索</Button>
+              {Object.entries(probes).length > 0 && (
+                <div className="flex w-full flex-col gap-1">
+                  {Object.entries(probes).map(([kind, r]) => (
+                    <span key={kind} className="text-xs">
+                      <span className={r.ok ? "text-emerald-600" : "text-red-600"}>{r.ok ? "可用" : "不可用"}</span>
+                      {" · "}{kind} · {r.elapsed_ms}ms · {r.message}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {probeBusy && <span className="text-muted-foreground text-xs">探测中…</span>}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="config" className="mt-4">
+          <RuntimeSettingsForm showHeading={false} />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

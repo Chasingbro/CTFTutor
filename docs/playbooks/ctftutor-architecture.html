@@ -5404,14 +5404,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="fine" x="892.5" y="212" class="t-backend" font-size="7" text-anchor="middle">coach 转 dry-run</text>
         </g>
 
-        <g id="node-traffic" data-node-id="traffic" data-node-label="流量录制代理" tabindex="0" role="button" aria-label="聚焦流量录制代理，:8788 · HTTP 出站, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel=":8788 · HTTP 出站" data-node-tag="ScopeGuard" data-node-context="架构组件">
-          <title>流量录制代理 · :8788 · HTTP 出站 · 架构组件 · ScopeGuard</title>
+        <g id="node-traffic" data-node-id="traffic" data-node-label="出站代理" tabindex="0" role="button" aria-label="聚焦出站代理，:8788 · HTTP 出站, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel=":8788 · HTTP 出站" data-node-tag="ScopeGuard" data-node-context="架构组件">
+          <title>出站代理 · :8788 · HTTP 出站 · 架构组件 · ScopeGuard</title>
           <rect x="830" y="340" width="125" height="64" rx="8" class="c-mask"/>
           <rect x="830" y="340" width="125" height="64" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(836 346) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="892.5" y="370" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">流量录制代理</text>
+          <text data-node-label="" data-detail-anchor="" x="892.5" y="370" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">出站代理</text>
         <text data-detail="context" x="892.5" y="386" class="t-muted" font-size="9" text-anchor="middle">:8788 · HTTP 出站</text>
         <text data-detail="fine" x="892.5" y="396" class="t-backend" font-size="7" text-anchor="middle">ScopeGuard</text>
         </g>
@@ -5789,7 +5789,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <h3>双模式与归属</h3>
         </div>
         <ul>
-          <li>tasks.mode = pentest / solve / coach；存量任务默认 pentest</li>
+          <li>tasks.mode 支持 solve / coach，默认 solve</li>
           <li>coach 下执行类工具转 dry-run，读类与写图类照常</li>
           <li>owner_id + 角色逐接口过滤，越权统一返回 404</li>
         </ul>
@@ -5827,7 +5827,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <ul>
           <li>题库导入两段式：preview 只解析，commit 才写库</li>
           <li>PostgreSQL 每次启动幂等重跑 schema.sql</li>
-          <li>probe_results / traffic 快照 / activity 共同构成复盘证据</li>
+          <li>复盘使用探针结果、checkpoint 裁决和任务活动记录</li>
         </ul>
       </div>
     </div>

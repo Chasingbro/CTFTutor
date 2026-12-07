@@ -13,8 +13,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { api } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
-import { statusMeta } from "@/lib/status";
-import type { Finding, FindingStatus } from "@/lib/types";
+import { isWritableFindingStatus, statusMeta, WRITABLE_FINDING_STATUSES, type WritableFindingStatus } from "@/lib/status";
+import type { Finding } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type FindingSortField = "time";
@@ -28,18 +28,6 @@ function findingLabel(finding: Finding): string {
   return "未分类";
 }
 
-const FINDING_STATUSES: FindingStatus[] = [
-  "pending",
-  "in_progress",
-  "confirmed",
-  "resolved",
-  "fixed",
-  "false_positive",
-  "ignored",
-  "duplicate",
-  "risk_accepted",
-];
-
 function Row({
   f,
   contextTaskId,
@@ -47,7 +35,7 @@ function Row({
 }: {
   f: Finding;
   contextTaskId: string;
-  onStatus: (f: Finding, next: FindingStatus) => void;
+  onStatus: (f: Finding, next: WritableFindingStatus) => void;
 }) {
   const [open, setOpen] = React.useState(false);
   return (
@@ -74,7 +62,6 @@ function Row({
             <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
           </div>
         </button>
-        <Badge variant="outline">流量证据 {f.traffic_count ?? 0} 条</Badge>
         {f.assets && f.assets.length > 0 && (
           <div className="hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">
             {f.assets.slice(0, 2).map((a) => (
@@ -90,13 +77,13 @@ function Row({
           </div>
         )}
         {f.finding_id && !f.inherited ? (
-          <Select value={f.status} onValueChange={(v) => onStatus(f, v as FindingStatus)}>
+          <Select value={f.status} onValueChange={(v) => { if (isWritableFindingStatus(v)) onStatus(f, v); }}>
             <SelectTrigger size="sm" className="h-7 w-28 shrink-0 border-none px-1 shadow-none focus-visible:ring-0">
               <StatusBadge domain="finding" value={f.status} dot />
             </SelectTrigger>
             <SelectContent position="popper" align="end">
               <SelectGroup>
-                {FINDING_STATUSES.map((st) => (
+                {WRITABLE_FINDING_STATUSES.map((st) => (
                   <SelectItem key={st} value={st}>
                     {statusMeta("finding", st).label}
                   </SelectItem>
@@ -166,7 +153,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
     };
   }, [taskId]);
 
-  const onStatus = React.useCallback(async (f: Finding, next: FindingStatus) => {
+  const onStatus = React.useCallback(async (f: Finding, next: WritableFindingStatus) => {
     if (f.inherited || !f.finding_id || next === f.status) return;
     const prev = f.status;
     setFindings((cur) => cur.map((x) => (x.id === f.id ? { ...x, status: next } : x)));

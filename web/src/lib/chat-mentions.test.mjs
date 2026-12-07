@@ -10,7 +10,9 @@ test("mention trigger supports Chinese and cursor placement without hijacking em
 });
 
 test("categories, Chinese aliases, IP and keyword search", () => {
-  assert.equal(mentionSearch("").categories.length, 9);
+  assert.equal(mentionSearch("").categories.length, 8);
+  assert.equal(mentionSearch("企业").kind, "");
+  assert.ok(!mentionSearch("").categories.some((entry) => entry.kind === "company"));
   assert.equal(mentionSearch("漏").categories[0].kind, "finding");
   assert.equal(mentionSearch("漏洞").kind, "finding");
   assert.equal(mentionSearch("漏洞SQL注入").query, "SQL注入");

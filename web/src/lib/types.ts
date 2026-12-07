@@ -35,8 +35,7 @@ export interface Task {
   active_llm_profile_id?: number; // profile used by the next LLM call
   llm_failover_state?: "default" | "ready" | "chain_exhausted" | string;
   llm_failover_reason?: string;
-  /** CTF 扩展（计划书 §12.4）：pentest / solve / coach；缺省按 pentest 展示。 */
-  mode?: "pentest" | "solve" | "coach";
+  mode?: "solve" | "coach";
   /** challenge_card.category（web/pwn/rev/crypto/misc/forensics）。 */
   challenge_category?: string;
   /** challenge_card.difficulty（easy/medium/hard）。 */
@@ -48,7 +47,6 @@ export interface Task {
   active_session?: TaskAgentSessionSummary;
   source_task_ids?: string[]; // directly related tasks inherited as read-only context
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
-  company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // 资产覆盖度功能开关(创建时定,默认开)；false=不计算/不展示覆盖度
 }
 
@@ -66,14 +64,12 @@ export interface TaskTemplate {
   description: string;
   goal: string;
   category_id?: number | null; // 预设分类；null/缺省=无
-  intercept_rules?: AssetInterceptRuleInput[]; // 预设的任务级拦截/允许规则
   created_at: string;
   updated_at: string;
 }
 
 export interface DeleteTaskOptions {
   delete_assets: boolean;
-  delete_traffic: boolean;
   delete_files: boolean;
   delete_findings: boolean;
   delete_llm_records: boolean;
@@ -83,7 +79,6 @@ export interface DeleteTaskResult {
   deleted: string;
   assets_deleted: number;
   assets_detached: number;
-  traffic_deleted: number;
   files_deleted: boolean;
   findings_deleted: number;
   llm_records_deleted: number;
@@ -160,7 +155,6 @@ export interface ArchiveBatchItem {
 
 // ---- Asset graph (global, shared across tasks) ----
 export type AssetType =
-  | "company"
   | "domain"
   | "ip"
   | "port"
@@ -180,7 +174,6 @@ export interface AssetNode {
   name: string;
   key: string; // nkey
   value?: string;
-  company_id?: string; // 归属公司资产 id；空=未归属
   state: NodeState;
   confidence: number; // 0..1
   attrs?: Record<string, unknown>;
@@ -233,14 +226,12 @@ export type NewAssetType = "root_domain" | "ip" | "subdomain" | "app" | "service
 export interface Asset {
   id: number;
   type: NewAssetType;
-  company_id?: number;
   task_ids: number[];
   domain?: string;
   root_domain?: string;
   ip?: string;
   c_segment?: string;
   port?: number;
-  icp?: string;
   bound_domains?: string[];
   open_ports?: { port: number; service?: string }[];
   record_type?: string;
@@ -249,7 +240,6 @@ export interface Asset {
   app_name?: string;
   category?: string;
   app_description?: string;
-  app_icp?: string;
   url?: string;
   service_type?: string;
   service_name?: string;
@@ -295,16 +285,15 @@ export interface TaskAssetScopeMutation {
 }
 
 // ---- Asset coverage graph (per task) ----
-// 力导向「资产覆盖图」的一个节点。key 唯一：资产="a:<id>"、公司="c:<id>"、
+// 力导向「资产覆盖图」的一个节点。key 唯一：资产="a:<id>"、
 // 无资产行的根域名="r:<domain>"。in_scope=false 的是仅用于连线的灰色上下文节点。
 export interface CoverageGraphNode {
   key: string;
-  kind: "company" | "root_domain" | "subdomain" | "ip" | "service" | "app" | "endpoint";
+  kind: "root_domain" | "subdomain" | "ip" | "service" | "app" | "endpoint";
   label: string;
   tested: boolean;
   in_scope: boolean;
   asset_id?: number;
-  company_id?: number;
   domain?: string;
   root_domain?: string;
   ip?: string;
@@ -365,53 +354,18 @@ export interface WorkspaceFile {
 export interface TaskScopeRow {
   id: number;
   task_id: number;
-  kind: "company" | "root_domain" | "subdomain" | "ip" | "cidr" | "icp" | "keyword";
-  company_id?: number;
-  company_name?: string; // 后端 JOIN companies 解析，仅 kind=company 有值
+  kind: "root_domain" | "subdomain" | "ip" | "cidr";
   domain?: string;
   net?: string;
-  value?: string;
   source: "auto" | "agent" | "manual";
   reason?: string;
 }
 
-export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";
+export type TaskAssetScopeKind = "domain" | "ip" | "cidr";
 
-// 新增企业时提交的结构化资产范围规则。
-export interface CompanyScopeRule {
-  kind: CompanyScopeKind;
+export interface TaskAssetScopeRule {
+  kind: TaskAssetScopeKind;
   value: string;
-}
-
-// 资产范围写入的结果。errors 是本次提交里不合法的行；warnings 是与本次提交无关、
-// 但会让归属结果不符合预期的既有数据问题（如 ip 字段存了主机名的资产）。
-export interface CompanyScopeMutation {
-  added: number;
-  skipped: number;
-  invalid: number;
-  errors?: string[];
-  warnings?: string[];
-}
-
-// 公司资产范围规则的一条（归属唯一真值来源）。
-export interface ScopeRow {
-  id: number;
-  company_id: number;
-  kind: CompanyScopeKind;
-  domain?: string; // kind=domain 时有值
-  net?: string; // kind=ip|cidr 时有值
-  value?: string; // kind=icp|keyword 时可能由后端直接返回
-  raw: string; // 原始用户输入，用于显示和回填
-  reason?: string;
-}
-
-// 企业：type=company 的资产节点 + 图标 + 资产计数 + 资产范围规则。
-export interface Company {
-  id: number;
-  name: string;
-  logo?: string; // 远程图标 URL；空则前端用名称首字母
-  asset_count: number;
-  scope?: ScopeRow[];
 }
 
 // ---- Exploration graph (per task) ----
@@ -661,10 +615,6 @@ export interface FindingAsset {
 }
 
 export interface Finding {
-  traffic_count?: number;
-  evidence_version?: number;
-  report_evidence_version?: number;
-  report_stale?: boolean;
   id: string;
   finding_id?: string; // 独立 findings 表的行 id,状态更新的句柄(任务内旧节点可能缺失)
   vulnclass: string;
@@ -683,108 +633,6 @@ export interface Finding {
   assets?: FindingAsset[];
   ts: string;
 }
-
-// FindingsPage 是发现列表的服务端分页响应。
-export interface FindingsPage {
-  items: Finding[];
-  total: number;
-  page: number;
-  page_size: number;
-}
-
-export interface FindingGroup {
-  task_id: string | number | null;
-  task_name?: string; // 可选任务名称;空/缺省=未命名
-  task_description: string;
-  task_status: string;
-  count: number;
-  critical: number;
-  high: number;
-  medium: number;
-  low: number;
-  last_found_at: string;
-}
-
-export interface FindingGroupsPage {
-  items: FindingGroup[];
-  total: number;
-  finding_total: number;
-  page: number;
-  page_size: number;
-}
-
-export interface FindingDeepenResponse {
-  task_id: string;
-  intent_id: string;
-  state: IntentState;
-  queued: boolean;
-}
-
-// FindingStats 是发现全表聚合(统计卡 + 漏洞类型下拉),服务端计算,不受分页影响。
-export interface FindingStats {
-  total: number;
-  pending: number;
-  critical: number;
-  high: number;
-  medium: number;
-  low: number;
-  vulnclasses: string[];
-  tasks: FindingTaskOption[];
-}
-
-// FindingTaskOption 是发现页「按任务」筛选下拉的一项:有漏洞的任务(描述为空表示任务已删除,
-// 前端回退展示 id)及其漏洞条数。
-export interface FindingTaskOption {
-  id: string | number;
-  name?: string; // 可选任务名称;空/缺省=未命名
-  description: string;
-  count: number;
-}
-
-// FindingQuery 是发现列表分页/筛选/排序参数。
-export interface FindingQuery {
-  page: number;
-  pageSize: number;
-  severity?: "all" | Severity;
-  status?: "all" | FindingStatus;
-  vulnclass?: string;
-  task?: string; // 任务 id;"all"/空 = 不按任务筛选
-  query?: string;
-  sort?: "severity" | "time";
-  // 资产树节点 key;选中一个节点 = 选中它的整棵子树。空 = 不按资产筛选。
-  assetScope?: string;
-}
-
-// ---- Findings by asset (资产视图) ----
-export type FindingAssetKind = "company" | "root_domain" | "subdomain" | "ip" | "service" | "app" | "endpoint" | "none";
-
-// FindingAssetNode 是资产树的一个节点。key 形如 a:<id>(资产)、c:<id>(企业)、
-// r:<domain>(库里没有资产行的根域名)、__none__(未关联资产)。
-export interface FindingAssetNode {
-  key: string;
-  parent?: string;
-  kind: FindingAssetKind;
-  label: string;
-  asset_id?: number;
-  company_id?: number;
-  self: number; // 直接挂在该资产上的发现数
-  total: number; // 含子孙、按发现去重
-  critical: number;
-  high: number;
-  medium: number;
-  low: number;
-  last_found_at: string;
-}
-
-export interface FindingAssetTree {
-  nodes: FindingAssetNode[];
-  finding_total: number;
-  truncated: boolean;
-  dropped_kinds?: string[];
-}
-
-// FINDING_UNASSIGNED_ASSET 与后端 db.FindingUnassignedAsset 对应。
-export const FINDING_UNASSIGNED_ASSET = "__none__";
 
 // ---- Activity / sessions ----
 export type ActivityKind =
@@ -885,28 +733,6 @@ export interface AgentTrigger {
 }
 
 // ---- Conversations (chat page) ----
-export interface ActiveFindingRetest {
-  id: number;
-  finding_id: string;
-  conversation_id: number;
-  status: "pending" | "running";
-}
-
-export interface FindingRetest {
-  id: number;
-  finding_id: number;
-  conversation_id: number | null;
-  status: "pending" | "running" | "completed" | "failed" | "stopped";
-  verdict: "" | "reproduced" | "fixed" | "inconclusive";
-  notes: string;
-  summary: string;
-  evidence: string;
-  error: string;
-  created_at: string;
-  started_at: string | null;
-  finished_at: string | null;
-}
-
 export interface Conversation {
   id: number;
   running?: boolean; // live server state, returned with the conversation list
@@ -1045,44 +871,8 @@ export interface Audit {
   attributions?: Record<string, number>;
 }
 
-// ---- Traffic ----
-export interface TrafficExchange {
-  id: string;
-  ts: string;
-  host: string;
-  method: string;
-  url: string;
-  status: number;
-  content_type: string;
-  resp_len: number;
-}
-
-export interface TrafficResp {
-  enabled: boolean;
-  proxy?: string;
-  count?: number; // global total (unfiltered)
-  total?: number; // rows matching the current filter (for pagination)
-  page?: number;
-  size?: number;
-  exchanges?: TrafficExchange[];
-}
-
-// Full raw request/response of one exchange (lazy-loaded on row select).
-export interface TrafficDetail {
-  req: string;
-  resp: string;
-}
-
-// One distinct recorded host with its exchange count (target picker).
-export interface TrafficHost {
-  host: string;
-  count: number;
-}
-
 // ---- App settings (runtime toggles) ----
 export interface Settings {
-  traffic_capture: boolean;
-  agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭；不影响人工绑定
   llm_record: boolean; // LLM 录制开关（默认关）；关闭时不记录任何 LLM 调用
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
@@ -1115,13 +905,11 @@ export interface Settings {
   // worker/主 agent/对话)由 noa 接管上下文压缩,取代内置 compaction;每 run 读一次,对
   // 之后启动的 run 生效。
   noa_compaction?: boolean;
-  // ---- 漏洞 IM 推送（渠道本身是独立资源，见 /api/notify/*，这里只有三项全局配置）----
-  notify_enabled?: boolean; // 推送总开关，默认开；用于维护期一键止血
-  notify_public_base_url?: string; // 漏洞详情回链的外部访问地址；空=消息不带回链
-  notify_digest_interval_min?: number; // 汇总模式周期（分钟），默认 30
+  // ---- 复习提醒（渠道本身是独立资源，见 /api/notify/*）----
+  notify_enabled?: boolean; // 提醒总开关，默认开；用于维护期一键止血
 }
 
-// ---- 漏洞 IM 推送 ----
+// ---- 复习提醒渠道 ----
 
 // NotificationFilter 是渠道的过滤条件，字段全部可选，缺省即不过滤。
 // 后端对所有字段都不加校验：配置畸形时按「命中」处理（宁可多推不可漏推）。
@@ -1162,36 +950,10 @@ export interface NotificationKind {
 export interface NotificationMeta {
   kinds: NotificationKind[];
   enabled: boolean;
-  public_base_url: string;
-  digest_interval_min: string;
-  defaults: { digest_interval_min: number };
   stats: {
     channels: number;
     channels_on: number;
-    pending: number;
-    failed: number;
-    sent_today: number;
-    backlog_age_ms: number;
   };
-}
-
-// NotificationDelivery 是一条投递记录，用于投递历史与失败重发。
-export interface NotificationDelivery {
-  id: number;
-  finding_id: string;
-  event_kind: string; // finding_created | finding_status_changed
-  channel_id: number;
-  channel_name: string;
-  channel_kind: string;
-  state: "pending" | "sending" | "sent" | "failed" | "skipped";
-  attempts: number;
-  last_error: string;
-  batch_id?: number;
-  created_at: string;
-  sent_at?: string;
-  next_attempt_at: string;
-  title: string;
-  severity: string;
 }
 
 // ---- LLM config ----
@@ -1443,40 +1205,6 @@ export interface InterceptRule {
   updated_at: string;
 }
 
-// ---- Asset Intercept Rules（资产拦截：全局黑名单） ----
-export type AssetInterceptKind =
-  | "exact_domain"
-  | "exact_ip"
-  | "exact_url"
-  | "fuzzy_domain"
-  | "fuzzy_ip"
-  | "fuzzy_url"
-  | "cidr";
-
-// action 仅用于任务级规则：block=拦截(禁止测试) allow=允许(白名单)。
-export type AssetInterceptAction = "block" | "allow";
-
-// 任务级资产拦截/允许规则的录入项（创建任务、任务详情编辑使用）。
-export interface AssetInterceptRuleInput {
-  action: AssetInterceptAction;
-  kind: AssetInterceptKind;
-  pattern: string;
-  note: string;
-  enabled: boolean;
-}
-
-export interface AssetInterceptRule {
-  id: number;
-  enabled: boolean;
-  action?: AssetInterceptAction; // 全局规则不带此字段（恒为拦截）；任务级规则区分 block/allow
-  kind: AssetInterceptKind;
-  pattern: string;
-  note: string;
-  builtin: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface InterceptPending {
   decision_source?: "rule" | "model" | "unknown" | "";
   id: number;
@@ -1530,24 +1258,6 @@ export interface InterceptApprovalRow extends InterceptPending {
   conv_title: string; // "" if no linked conversation
   conv_agent_key: string; // "" if no linked conversation
   rule_name: string; // "" if rule was deleted
-}
-
-// ── 资产同步 (ScopeSentry 数据源) ──────────────────────────────────────────────
-export interface SSProject {
-  id: string; // MongoDB ObjectID — used as filter.project
-  name: string;
-  logo?: string;
-  AssetCount?: number;
-  tag?: string;
-}
-
-export interface SSTask {
-  id: string;
-  name: string; // used as filter.task
-  status?: number;
-  progress?: number;
-  creatTime?: string;
-  endTime?: string;
 }
 
 // ConvTokenSummary — one conversation's token total (+ profile/date) for merging
@@ -1682,43 +1392,6 @@ export interface InterceptDetail extends InterceptApprovalRow {
   audit: InterceptAudit | null;
 }
 
-export type TrafficEvidenceRole = "baseline" | "proof" | "verification" | "supporting";
-export interface TrafficEvidenceRef {
-  traffic_id: string;
-  role?: TrafficEvidenceRole;
-  note?: string;
-}
-export interface TrafficEvidenceSnapshot {
-  id: string;
-  source_traffic_id: string;
-  captured_at: number;
-  url: string;
-  method: string;
-  status: number;
-  content_type: string;
-  req_head?: string;
-  resp_head?: string;
-  req_hash: string;
-  resp_hash: string;
-  req_len: number;
-  resp_len: number;
-}
-export interface FindingTrafficBinding {
-  id: string;
-  finding_id: string;
-  snapshot_id: string;
-  role: TrafficEvidenceRole;
-  note: string;
-  position: number;
-  created_at: string;
-  snapshot: TrafficEvidenceSnapshot;
-}
-export interface FindingTraffic {
-  finding_id: string;
-  version: number;
-  report_version: number;
-  bindings: FindingTrafficBinding[];
-}
 export interface EvidenceBodyPreview {
   content: string;
   offset: number;
@@ -1727,12 +1400,6 @@ export interface EvidenceBodyPreview {
   truncated: boolean;
   binary: boolean;
 }
-export interface FindingTrafficDetail {
-  binding: FindingTrafficBinding;
-  request: EvidenceBodyPreview;
-  response: EvidenceBodyPreview;
-}
-
 // Original execution selected from an approval, never submitted to the reviewer.
 export interface InterceptExecution {
   conversation_id: number | null;
@@ -1859,7 +1526,7 @@ export interface CtfScopeRow {
 export interface CtfChallengeAggregate {
   task: Task;
   challenge: CtfChallengeCard;
-  mode: "pentest" | "solve" | "coach";
+  mode: "solve" | "coach";
   can_manage: boolean;
   has_flag: boolean;
   scope: CtfScopeRow[];
@@ -2217,4 +1884,61 @@ export interface ChallengeDraftImage {
   size_bytes: number;
   width: number;
   height: number;
+}
+
+// ---- 服务自检 ----
+export type SelfCheckStatus =
+  | "starting" | "ok" | "stale" | "error" | "completed"
+  | "disabled" | "not_started" | "not_configured" | "degraded";
+
+export type SelfCheckKind = "interval" | "resident" | "oneshot" | "dependency" | "ondemand";
+
+export interface SelfCheckService {
+  key: string;
+  label: string;
+  kind: SelfCheckKind;
+  status: SelfCheckStatus;
+  interval_seconds?: number;
+  started_at?: string;
+  last_beat?: string;
+  last_error?: string;
+  detail?: string;
+  // 历史失败账目：后端 failure_count 无 omitempty，0 也回传。
+  last_failure?: string;
+  last_failure_at?: string;
+  failure_count: number;
+}
+
+export interface SelfCheckConfigItem {
+  key: string;
+  label: string;
+  value: string;
+  note?: string;
+}
+
+export interface SelfCheckCounts {
+  active_tasks: number;
+  queued_tasks: number;
+  known: boolean;
+}
+
+export interface SelfCheckResponse {
+  collected_at: string;
+  started_at: string;
+  overall: "healthy" | "degraded" | "blocked";
+  version: string;
+  go_version: string;
+  instance_id: string;
+  uptime_seconds: number;
+  services: SelfCheckService[];
+  deployment: SelfCheckConfigItem[];
+  counts: SelfCheckCounts;
+}
+
+export interface SelfCheckProbeResult {
+  kind: "docker";
+  ok: boolean;
+  elapsed_ms: number;
+  message: string;
+  checked_at: string;
 }

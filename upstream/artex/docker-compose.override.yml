@@ -1,6 +1,0 @@
-# 本地源码构建覆盖：把 artex 服务指向本地构建的镜像，而非上游 autumn27/artex。
-# docker compose 会自动叠加本文件，无需额外 -f 参数。
-services:
-  artex:
-    image: artex:local
-    pull_policy: never

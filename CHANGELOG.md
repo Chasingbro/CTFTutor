@@ -8,6 +8,10 @@
 
 ### 变更
 
+- **服务自检（2026-12-04，[计划](docs/plans/2026-12-04-self-check-impl.md)）**：新增 owner-only“服务自检”页与 API；后台循环显式心跳（调度/评测/提醒/VPN/归档/MCP），DB/LLM/代理/隔离后端状态，历史失败计数；部署配置只读且 DB/代理脱敏；热配置复用现有 settings API；Docker/LLM/搜索手动探测，错误统一脱敏；侧边栏与搜索按 JWT role 过滤 owner-only 入口。不新增 DB 表，不重建冻结镜像。headless Edge 实测 owner 导航有入口、trainee 无入口且 API 403，三类手动探测与热配置持久化通过，证据见 [浏览器验收](docs/checkpoints/2026-12-06-self-check-browser.md)。
+
+- **阶段工具镜像与文档收口（2026-12-04）**：Dockerfile 增加 `ctf-toolbox-slim`（默认）与 `ctf-toolbox`（完整）双 target，compose/`scripts/start.sh` 支持 `CTF_IMAGE_VARIANT` 切换；阶段冻结 `ctf-toolbox-slim:stage-20261204`（4.82GB）与完整版。删除已失效的流量证据文档与 4 个架构图生成 JSON，压缩 `docs/index.md`，后续应用开发统一走 `./dev.sh`。镜像证据见 [阶段快照](docs/checkpoints/2026-12-04-tool-image-stage.md)。
+
 - **构建收尾（2026-11-19）**：新增 `.gitattributes`，固定 shell/Dockerfile 为 LF、Windows 批处理为 CRLF，修复 Windows 新检出导致容器入口 shebang 失效的问题；`core.autocrlf=true` 检出与 Linux 容器入口实跑通过。去上游验收镜像及数据库已本机备份并核验，验收容器清理时保留共享数据和数据库卷。
 
 - **去上游 P3：文档与契约收口（2026-11-19，[计划书](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)）**：AGENTS.md 补 `docker compose build/up` 验收路径、「与上游的关系」改为已完全脱钩（无镜像、无发布、无构建期网络依赖，norma 固化为 `third_party/` 本地副本）；部署手册新增镜像备份与迁移（`docker save`/`load`，数据另行导出）；`skills/ctf-rev` 的逆向工具口径改为 Ghidra / rizin 为主、IDA 仅宿主机人工使用；docs 索引状态同步。文档门禁与体积预算（AGENTS.md 8185B ≤8KB）均通过。
@@ -16,6 +20,8 @@
 - **去上游计划 §12 四决策拍板（2026-11-18，按计划书内建议）**：`predicate` 作者权限收紧为 owner-only（P0-T7 走鉴权单测）；`third_party/norma/examples/` 保留；GitHub 远端仓库名保持 `CTFTutor` 不改（module path 用小写 `ctftutor`）；与 PlatformAdapterFramework 轮的排序约束解除。详见 [计划书 §12](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)。
 
 ### 移除
+
+- **渗透遗产拆除（2026-12-03，[实施计划](docs/plans/2026-12-03-pentest-demolition-impl.md)）**：删除企业范围、全局/任务资产拦截、全局漏洞发现与报告、流量证据/录制、漏洞通知队列、复测、侦察技能及退役 agent/工具注册；任务内发现改为必须携带任务上下文并校验来源任务权限，删除任务 API 不再接受或返回流量清理字段。数据库启动迁移硬删退役表与触发器，旧 `pentest` 任务转为失败停用的 `solve`、写入永久退役标记、移除旧授权，统一准入与入队路径均拒绝其恢复执行；旧存档恢复保留退役标记。既有 CTF 任务、范围与复习通知频道保留。首次升级前须备份数据库和 `data/`，镜像回滚不会恢复已删除数据。
 
 - **去上游 P1：拆除一键更新（2026-11-19，[计划书](docs/plans/2026-11-16-de-upstream-self-hosted-image.md)）**：删除 `selfupdate` 包与 `/api/update/*` 四条路由、main 的换装自举与 Settle 计数、前端「版本与更新」卡片与顶栏「新版本」角标、`admin_rbac_test.go` 的换装测试桩；`start.sh`/`start.bat` 去掉退出码 75 语义，保留 SIGTERM 转发与崩溃退避重启。程序更新改为重建镜像重建容器（`docker compose build && docker compose up -d`），数据库靠启动幂等迁移。验收证据见计划书 §5.4。
 - **清理上游与本轮残留，释放磁盘约 14.2GB**（精简与收口轮，[计划书](docs/plans/2026-11-18-lean-and-doc-consolidation.md)）：删除 artex compose 栈（容器 `artex-artex-1`/`artex-postgres-1` + 卷 `artex_pgdata`）、五份 `autumn27/*` 镜像与 `artex:local` 族三份、DVWA 两容器（镜像保留）、三个临时 e2e/uiverify/fixture 容器、封存 `ctftutor` 容器与 7 个无引用匿名卷、`.superpowers/sdd/`（4.8GB）、`dist/` `screenshots/` `.archify/`；`data/pg-backup-2026-11-12-pre-cleanup.sql` gzip 归档至 `data/archives/`（50.8MB→12.9MB，约 2026-12-18 删）。正式测试与 `scripts/` 零触碰；当前开发库 `ctftutor-postgres` 与构建缓存卷保留；收尾协议固化为 [收尾清理手册](docs/playbooks/end-of-round-cleanup.md)。

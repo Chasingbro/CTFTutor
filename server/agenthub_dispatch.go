@@ -161,7 +161,19 @@ func (s *Server) ahDispatchValidate(sess db.AgentSession, reply string) *dispatc
 		r := s.judgeFlagCandidate(sess, task, cps, cand)
 		if r.Matched {
 			r.CandidatesTried = i + 1
+			if _, _, regErr := s.registerFlagCandidate(task, db.FlagReviewSourceDispatch, cand, nil); regErr != nil &&
+				!errors.Is(regErr, db.ErrFlagReviewPending) {
+				log.Printf("[flag-review] task %d 登记派题候选失败: %v", taskID, regErr)
+			}
 			return r
+		}
+	}
+	// 回复里已写出的具体候选即使本地探针没命中，也要登记给人验证：外部 agent
+	// 的结论只作候选来源，平台结论才是终局。登记会暂停本题自动解题。
+	if len(candidates) > 0 {
+		if _, _, regErr := s.registerFlagCandidate(task, db.FlagReviewSourceDispatch, candidates[0], nil); regErr != nil &&
+			!errors.Is(regErr, db.ErrFlagReviewPending) {
+			log.Printf("[flag-review] task %d 登记派题候选失败: %v", taskID, regErr)
 		}
 	}
 	return res
@@ -242,6 +254,11 @@ func (s *Server) ahDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if mode != challengeModeSolve {
 		writeErr(w, 400, "只允许派发 solve 模式的题")
+		return
+	}
+	// 候选 flag 待人工平台验证：自动解题（含外部派题）一律不再新派发。
+	if pending, err := s.m.pg.PendingTaskFlagReview(req.TaskID); err == nil && pending != nil {
+		writeErr(w, 409, "本题有候选 flag 待人工平台验证，自动解题已暂停；回填结论后才可重新派发")
 		return
 	}
 	conn, err := s.m.pg.AgentConnectionByID(req.ConnectionID)
@@ -423,13 +440,17 @@ func redactToolEvents(events []agenthub.ToolEvent) []agenthub.ToolEvent {
 }
 
 var (
-	tokenPattern = regexp.MustCompile(`(?i)(bearer\s+)[0-9a-f]{32,}`)
+	tokenPattern = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/-]{16,}`)
 	flagPattern  = regexp.MustCompile(`(?i)flag\{[^}\s]{1,200}\}`)
 )
 
-// redactToolText 对任意工具文本做凭据/flag 兜底打码。
+// redactToolText 对任意工具文本做凭据/flag 兜底打码。credentialPatterns 与门禁
+// 共用同一份形态表：门禁拒绝的密钥类别，落库/日志也必须同样打码。
 func redactToolText(s string) string {
 	s = tokenPattern.ReplaceAllString(s, "${1}"+redactedToolInput)
+	for _, p := range credentialPatterns {
+		s = p.re.ReplaceAllString(s, redactedToolInput)
+	}
 	return flagPattern.ReplaceAllString(s, "flag{"+strings.Trim(redactedToolInput, "[]")+"}")
 }
 
@@ -534,6 +555,16 @@ func (s *Server) reconcileCLISessionCompletion(sess db.AgentSession, run cliRun)
 	if !s.verifyCLICompletionEvidence(sess) {
 		return false
 	}
+	// CLI 结算路径也登记会话已带出的候选：submit_flag 命中若只写了会话证据
+	// （旧版本或登记失败），这里补登记；同一候选幂等，人的验证队列不因进程退出而漏。
+	if sess.TaskID != nil && strings.TrimSpace(sess.FlagCandidate) != "" {
+		if task, err := s.ahTaskForProbe(*sess.TaskID); err == nil && task != nil {
+			if _, _, regErr := s.registerFlagCandidate(task, db.FlagReviewSourceSubmitFlag, sess.FlagCandidate, nil); regErr != nil &&
+				!errors.Is(regErr, db.ErrFlagReviewPending) {
+				log.Printf("[flag-review] 会话 %d 结算时登记候选失败: %v", sess.ID, regErr)
+			}
+		}
+	}
 	// 证据成立也要按租约守卫落 done：丢失租约的旧运行不能再宣布完成。
 	// 会话已在 submit_flag 命中时落 done 的，视为同一终态，继续尝试任务结算。
 	won, err := s.m.pg.CloseAgentRun(sess.ID, run.Owner, run.Epoch, "done", "evidence_verified")
@@ -626,6 +657,9 @@ func (s *Server) startCLIProcess(sessID int64, conn db.AgentConnection, prompt s
 			return cerr
 		}
 		cleanup = clean
+		// 与 pi 一致：stderr 单独落文件，避免并进 stdout 被 stream-json 解析吞掉，
+		// 启动失败时终态只剩一句「进程异常退出」而无从排障。
+		stderrPath = filepath.Join(workdir, "client-stderr.log")
 		if !hasArg(argv, "--mcp-config") {
 			argv = append(argv, "--mcp-config", cfgPath)
 		}
@@ -822,6 +856,11 @@ func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.A
 		writeErr(w, 500, "读取 checkpoint 失败: "+err.Error())
 		return
 	}
+	// 与远程派题同一道闸门：待人工验证期间不启动新的 CLI 运行。
+	if pending, err := s.m.pg.PendingTaskFlagReview(taskID); err == nil && pending != nil {
+		writeErr(w, 409, "本题有候选 flag 待人工平台验证，自动解题已暂停；回填结论后才可重新派发")
+		return
+	}
 	// Windows 本机连接器（已过上面的闸门）：只登记会话与启动授权，进程在 Windows
 	// 主机创建，平台侧不解析 command、不 spawn 本地进程（U5/KTD6）。
 	if conn.ExecutionLocation == "windows_connector" {
@@ -872,6 +911,11 @@ func (s *Server) ahDispatchCLI(w http.ResponseWriter, r *http.Request, conn db.A
 	if err != nil {
 		if errors.Is(err, db.ErrTaskBusy) {
 			writeErr(w, http.StatusConflict, "任务已有进行中的执行，请等待结束或取消后再派发")
+			return
+		}
+		// 准入层闸门兜住上面检查之后才登记的候选：同样按等待人工结论返回 409。
+		if errors.Is(err, db.ErrFlagReviewPending) {
+			writeErr(w, http.StatusConflict, "本题有候选 flag 待人工平台验证，自动解题已暂停；回填结论后才可重新派发")
 			return
 		}
 		writeErr(w, 500, "创建会话失败: "+err.Error())

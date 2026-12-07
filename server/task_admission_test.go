@@ -84,6 +84,65 @@ func TestAdmitAlreadyRunningTaskDoesNotQueueAfterLimitDecrease(t *testing.T) {
 	}
 }
 
+func TestAdmissionRejectsPermanentlyRetiredTask(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer m.Close()
+
+	task, err := m.CreateTask("retired history", "must never execute again", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	if _, err := m.pg.Exec(`UPDATE tasks SET execution_retired_at=now(), paused=true WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ApplyTaskAdmission(task.ID, "created", "running", false, "resume", false); err == nil {
+		t.Fatal("permanently retired task must not pass the unified admission gate")
+	}
+	var status string
+	var paused bool
+	if err := m.pg.QueryRow(`SELECT status, paused FROM tasks WHERE id=$1`, task.ID).Scan(&status, &paused); err != nil {
+		t.Fatal(err)
+	}
+	if status != "created" || !paused {
+		t.Fatalf("rejected admission changed lifecycle: status=%q paused=%t", status, paused)
+	}
+}
+
+func TestEnqueueRejectsPermanentlyRetiredTask(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer m.Close()
+
+	task, err := m.CreateTask("retired queue history", "must never enter the queue", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	if _, err := m.pg.Exec(`UPDATE tasks SET execution_retired_at=now(), paused=true WHERE id=$1`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.EnqueueTask(task.ID, "resume"); err == nil {
+		t.Fatal("permanently retired task must not enter the persistent queue")
+	}
+	if task.Queued || task.QueuedAt != 0 || task.QueueMode != "" {
+		t.Fatalf("retired in-memory queue state changed: %+v", task)
+	}
+	stored, err := m.pg.GetTask(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored == nil || stored.Queued || stored.QueuedAt != nil || stored.QueueMode != "" {
+		t.Fatalf("retired stored queue state changed: %+v", stored)
+	}
+}
+
 func TestAdmissionDoesNotOverwriteConcurrentTerminalStatus(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {

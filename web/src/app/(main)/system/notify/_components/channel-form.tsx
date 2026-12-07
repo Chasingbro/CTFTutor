@@ -7,10 +7,9 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import type { NotificationFilter } from "@/lib/types";
 
 // asText / inputType 是本文件内的取值辅助（与控件渲染强相关），不放在 channel-fields。
-import { type FieldDef, type FieldKind, SEVERITY_OPTIONS } from "./channel-fields";
+import type { FieldDef, FieldKind } from "./channel-fields";
 
 // asText 把任意配置值渲染成输入框可用的字符串。
 // config 来自 JSON，值可能是 string / number / boolean / array / null，
@@ -133,21 +132,4 @@ export function ConfigField({
       {hint}
     </div>
   );
-}
-
-// FilterSummary 把过滤条件摘要成一行，让卡片不用展开就能看出这个渠道推什么。
-export function FilterSummary({ filter }: { filter: NotificationFilter }) {
-  const parts: string[] = [];
-  if (filter.min_severity) {
-    parts.push(SEVERITY_OPTIONS.find((o) => o.value === filter.min_severity)?.label ?? filter.min_severity);
-  }
-  if (filter.vulnclass_include?.length) parts.push(`类型含 ${filter.vulnclass_include.length} 词`);
-  if (filter.vulnclass_exclude?.length) parts.push(`排除 ${filter.vulnclass_exclude.length} 词`);
-  if (filter.task_ids?.length) parts.push(`${filter.task_ids.length} 个任务`);
-  if (filter.asset_ids?.length) parts.push(`${filter.asset_ids.length} 个资产`);
-  if (filter.on_status_change) parts.push("含状态变更");
-  if (parts.length === 0) {
-    return <p className="text-muted-foreground text-sm">全部漏洞</p>;
-  }
-  return <p className="text-muted-foreground text-sm">{parts.join(" · ")}</p>;
 }

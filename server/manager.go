@@ -14,10 +14,8 @@ import (
 	"sync"
 	"time"
 
-	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Chasingbro/ctftutor/agent"
 	pgdb "github.com/Chasingbro/ctftutor/db"
-	"github.com/Chasingbro/ctftutor/enrich"
 	"github.com/Chasingbro/ctftutor/guard"
 	"github.com/Chasingbro/ctftutor/intercept"
 	"github.com/Chasingbro/ctftutor/traffic"
@@ -52,7 +50,6 @@ type Task struct {
 	LLMFailoverState   string  `json:"llm_failover_state,omitempty"`
 	LLMFailoverReason  string  `json:"llm_failover_reason,omitempty"`
 	SourceTaskIDs      []int64 `json:"source_task_ids,omitempty"`
-	CompanyIDs         []int64 `json:"company_ids,omitempty"`
 	Status             string  `json:"status"` // persisted lifecycle status (done/failed/timeout 为终态；空/其它则由运行态推导)
 	// 任务级超时(见 docs/任务级超时与收尾设计.md)。DeadlineAt/FirstRunAt 为 unix 秒,0=未设/未运行。
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
@@ -89,7 +86,6 @@ type taskLifecycleState struct {
 	FirstRunAt    int64
 	DeadlineAt    int64
 	SourceTaskIDs []int64
-	CompanyIDs    []int64
 	CategoryID    *int64
 	CategoryName  string
 }
@@ -116,7 +112,6 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		FirstRunAt:    t.FirstRunAt,
 		DeadlineAt:    t.DeadlineAt,
 		SourceTaskIDs: append([]int64(nil), t.SourceTaskIDs...),
-		CompanyIDs:    append([]int64(nil), t.CompanyIDs...),
 		CategoryID:    cloneInt64Ptr(t.CategoryID),
 		CategoryName:  t.CategoryName,
 	}
@@ -140,7 +135,6 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.FirstRunAt = state.FirstRunAt
 	t.DeadlineAt = state.DeadlineAt
 	t.SourceTaskIDs = append(t.SourceTaskIDs[:0], state.SourceTaskIDs...)
-	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
 	t.lifecycleMu.Unlock()
@@ -195,7 +189,6 @@ func (t *Task) setLLMState(profileID, activeID *int64, profileIDs []int64, revis
 // exploration graph. All options default to false for backward compatibility.
 type DeleteTaskOptions struct {
 	DeleteAssets     bool `json:"delete_assets"`
-	DeleteTraffic    bool `json:"delete_traffic"`
 	DeleteFiles      bool `json:"delete_files"`
 	DeleteFindings   bool `json:"delete_findings"`
 	DeleteLLMRecords bool `json:"delete_llm_records"`
@@ -206,7 +199,6 @@ type DeleteTaskResult struct {
 	Deleted           string `json:"deleted"`
 	AssetsDeleted     int64  `json:"assets_deleted"`
 	AssetsDetached    int64  `json:"assets_detached"`
-	TrafficDeleted    int64  `json:"traffic_deleted"`
 	FilesDeleted      bool   `json:"files_deleted"`
 	FindingsDeleted   int64  `json:"findings_deleted"`
 	LLMRecordsDeleted int64  `json:"llm_records_deleted"`
@@ -219,11 +211,9 @@ type Manager struct {
 	dir         string
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore
-	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
-	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
+	traffic     *traffic.Traffic       // process-wide egress proxy (may be nil; no capture store)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 
-	companyMu sync.Mutex // serializes task/company-scope commits with live handle registration
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
@@ -249,13 +239,12 @@ type Manager struct {
 
 // Settings keys the UI toggles at runtime.
 const (
-	settingTrafficCapture      = "traffic_capture"
-	settingAgentTrafficBinding = "agent_traffic_binding"
-	settingWebSearchOn         = "web_search_enabled"
-	settingWebSearchBackend    = "web_search_backend"
-	settingBraveKey            = "brave_search_api_key"
-	settingTavilyKey           = "tavily_search_api_key"
-	settingWebSearchProxy      = "web_search_proxy"
+	settingTrafficCapture   = "traffic_capture"
+	settingWebSearchOn      = "web_search_enabled"
+	settingWebSearchBackend = "web_search_backend"
+	settingBraveKey         = "brave_search_api_key"
+	settingTavilyKey        = "tavily_search_api_key"
+	settingWebSearchProxy   = "web_search_proxy"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -336,11 +325,9 @@ func (m *Manager) SetWorkers(n int) error {
 	return m.pg.SetSetting(settingWorkers, strconv.Itoa(n))
 }
 
-// Enrich returns the asset auto-completion engine (may be nil if init failed).
-func (m *Manager) Enrich() *enrich.Engine { return m.enrich }
-
 // NewManager connects to PostgreSQL and, if proxyAddr is non-empty, starts the
-// traffic-recording proxy. PostgreSQL is required (it is the single data source).
+// egress proxy. HTTP capture recording is retired, so this never opens the legacy
+// traffic SQLite index. PostgreSQL is required (it is the single data source).
 func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Resolve the data dir to an ABSOLUTE path up front. Every data path derives
 	// from it — notably the MITM CA cert, whose path is injected into worker shells
@@ -363,10 +350,6 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := pg.RecoverFindingRetests(); err != nil {
-		pg.Close()
-		return nil, fmt.Errorf("recover finding retests: %w", err)
-	}
 	if err := pg.EnsureLLMRecordsTable(); err != nil {
 		log.Printf("[llmrec] create table: %v", err)
 	}
@@ -375,40 +358,21 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg)}
 	if proxyAddr != "" {
-		tr, err := traffic.Open(filepath.Join(dir, "traffic"), proxyAddr)
+		tr, err := traffic.OpenProxy(filepath.Join(dir, "traffic"), proxyAddr)
 		if err != nil {
 			log.Printf("[traffic] disabled: %v", err)
 		} else {
-			err = tr.RecoverHostDeleteStages(func(_ int64, taskID int64) (bool, error) {
-				if taskID <= 0 {
-					return false, errors.New("归档流量暂存日志缺少任务 ID")
-				}
-				task, taskErr := pg.GetTask(taskID)
-				if taskErr != nil {
-					return false, taskErr
-				}
-				// Archived/permanently deleted tasks are hidden from GetTask. A
-				// restored task is visible and needs the staged traffic put back.
-				return task == nil, nil
-			})
-			if err != nil {
-				_ = tr.Close()
-				_ = pg.Close()
-				return nil, fmt.Errorf("recover traffic delete staging: %w", err)
-			}
-		}
-		if tr != nil {
 			m.traffic = tr
 			go func() {
-				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
+				log.Printf("[traffic] egress proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil {
 					log.Printf("[traffic] proxy stopped: %v", err)
 				}
 			}()
 		}
 	}
-	// Asset auto-completion engine (§5): HTTP probes routed through the recording
-	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
+	// Traffic-capture switch (default off). It gates whether ProxyAddr/ProxyCACert
+	// steer agents through the egress proxy above; it no longer starts recording.
 	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
 	// LLM 录制开关（默认关）。录制器每次调用时读取此标志。
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
@@ -439,7 +403,6 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			log.Printf("[proxy] 全局代理 %q 无效，已忽略: %v", m.globalProxy, err)
 		}
 	}
-	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
 	m.syncBrowserMCPProxy()
@@ -452,23 +415,6 @@ func (m *Manager) TrafficEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.trafficOn
-}
-
-// SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
-// rebuild the agents (applyLLM) afterwards so the new proxy/tools/prompt take hold.
-func (m *Manager) SetTrafficEnabled(on bool) error {
-	if err := m.pg.SetBool(settingTrafficCapture, on); err != nil {
-		return err
-	}
-	m.mu.Lock()
-	m.trafficOn = on
-	m.mu.Unlock()
-	// Inject (on) or strip (off) the recording proxy + CA on the browser MCP so
-	// Playwright routes through the MITM. Must run after the flag flip above, since
-	// ProxyAddr/ProxyCACert honor it. putSettings rebuilds agents next (applyLLM),
-	// which re-spawns the MCP with the new args/env.
-	m.syncBrowserMCPProxy()
-	return nil
 }
 
 // LLMRecordEnabled reports whether LLM request/response recording is on
@@ -722,17 +668,6 @@ func encodeJSON(v any) json.RawMessage {
 	return b
 }
 
-// HostTools are runtime host-provided tools added to EVERY agent's base list (via
-// ToolAugment); the tools table then filters them per-agent binding. Currently the
-// traffic tools, gated by the global capture switch: empty when capture is off, so
-// no agent gets traffic_search/traffic_get regardless of binding.
-func (m *Manager) HostTools() []actool.CoreTool {
-	if m.traffic == nil || !m.TrafficEnabled() {
-		return nil
-	}
-	return m.traffic.Tools()
-}
-
 func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
 func (m *Manager) PG() *pgdb.DB              { return m.pg }
 func (m *Manager) Traffic() *traffic.Traffic { return m.traffic }
@@ -803,9 +738,6 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.traffic != nil {
-		m.traffic.Close()
-	}
 	return m.pg.Close()
 }
 
@@ -842,7 +774,6 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		LLMChainRevision: pt.LLMChainRevision,
 		LLMFailoverState: pt.LLMFailoverState, LLMFailoverReason: pt.LLMFailoverReason,
 		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
-		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		CoverageEnabled: pt.CoverageEnabled,
 		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
@@ -889,10 +820,6 @@ func (m *Manager) CreateTask(description, goal string, llmProfileID *int64, time
 }
 
 func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.TaskCreateOptions) (*Task, error) {
-	if len(opts.CompanyIDs) > 0 {
-		m.companyMu.Lock()
-		defer m.companyMu.Unlock()
-	}
 	pt, err := m.pg.CreateTaskWithOptions(description, goal, opts)
 	if err != nil {
 		return nil, err
@@ -1022,33 +949,6 @@ func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *int64) (map[str
 		})
 	}
 	return updated, category, nil
-}
-
-// DeleteCompanyWithAssets keeps the database cascade and live task handles in
-// one manager-level critical section. This closes the gap where a task could
-// commit its company scope immediately before registration and miss the
-// post-delete in-memory sweep.
-func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, error) {
-	m.companyMu.Lock()
-	defer m.companyMu.Unlock()
-	assetsDeleted, err := m.pg.Companies().DeleteCompanyWithAssets(id, deleteAssets)
-	if err != nil {
-		return 0, err
-	}
-	m.mu.Lock()
-	for _, task := range m.tasks {
-		task.updateLifecycle(func(state *taskLifecycleState) {
-			companyIDs := make([]int64, 0, len(state.CompanyIDs))
-			for _, companyID := range state.CompanyIDs {
-				if companyID != id {
-					companyIDs = append(companyIDs, companyID)
-				}
-			}
-			state.CompanyIDs = companyIDs
-		})
-	}
-	m.mu.Unlock()
-	return assetsDeleted, nil
 }
 
 // ReplaceTaskLLMProfiles resets a task's ordered provider chain and mirrors the
@@ -1196,10 +1096,14 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
 	        ELSE deadline_at
 	    END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6
+	WHERE id=$1 AND deleted_at IS NULL AND status=$6 AND execution_retired_at IS NULL
 	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
+		var retired bool
+		if queryErr := m.pg.QueryRow(`SELECT execution_retired_at IS NOT NULL FROM tasks WHERE id=$1`, n).Scan(&retired); queryErr == nil && retired {
+			return fmt.Errorf("task %s is permanently retired and cannot execute", id)
+		}
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
 	}
 	if err != nil {
@@ -1291,7 +1195,7 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 		        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
 		        ELSE 'resume'
 		    END
-		WHERE id=$1 AND deleted_at IS NULL
+		WHERE id=$1 AND deleted_at IS NULL AND execution_retired_at IS NULL
 		RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for enqueue", id)
@@ -1441,6 +1345,9 @@ func (m *Manager) SetTaskStatusGuardedUnlessLive(id string, liveSessionIDs []int
 
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
+// The DB write is authoritative: when the terminal gate refuses it (candidate flag
+// awaiting the human verdict) the handle keeps its old status and ErrTaskStatusGated
+// is returned, so memory can never claim a state the database rejected.
 func (m *Manager) SetTaskStatus(id, status string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
@@ -1448,8 +1355,12 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	if err != nil {
 		return err
 	}
-	if err := m.pg.SetStatus(n, status); err != nil {
+	applied, err := m.pg.SetStatusAffected(n, status)
+	if err != nil {
 		return err
+	}
+	if !applied {
+		return fmt.Errorf("%w: task %s -> %s", pgdb.ErrTaskStatusGated, id, status)
 	}
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
@@ -1470,11 +1381,94 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	return nil
 }
 
-// DeleteTask removes a task and optionally its related global data. Traffic has
-// no task-id column, so related exchanges are resolved by exact hosts from the
-// task's asset rows. Files are staged before the database operation; traffic is
-// staged while PostgreSQL excludes asset/anchor writers. Both are restored on a
-// database failure and purged only after its commit.
+// RefreshTaskLifecycle re-reads the lifecycle columns from PostgreSQL and mirrors
+// them onto the in-memory handle. Callers that already committed a lifecycle
+// change inside a larger DB transaction (flag review acceptance writes
+// score/done atomically) use this instead of a second write.
+func (m *Manager) RefreshTaskLifecycle(id string) error {
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	var status, queueMode string
+	var paused, queued bool
+	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
+	err = m.pg.QueryRow(`SELECT status, paused, queued, queued_at, COALESCE(queue_mode,''),
+		completed_at, first_run_at, deadline_at
+		FROM tasks WHERE id=$1 AND deleted_at IS NULL`, n).
+		Scan(&status, &paused, &queued, &queuedAt, &queueMode, &completedAt, &firstRunAt, &deadlineAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("task %s not found", id)
+	}
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = status
+			state.Paused = paused
+			state.Queued = queued
+			state.QueueMode = queueMode
+			state.QueuedAt = 0
+			if queuedAt.Valid {
+				state.QueuedAt = queuedAt.Time.UnixNano()
+			}
+			state.CompletedAt = 0
+			if completedAt.Valid {
+				state.CompletedAt = completedAt.Time.Unix()
+			}
+			state.FirstRunAt = 0
+			if firstRunAt.Valid {
+				state.FirstRunAt = firstRunAt.Time.Unix()
+			}
+			state.DeadlineAt = 0
+			if deadlineAt.Valid {
+				state.DeadlineAt = deadlineAt.Time.Unix()
+			}
+		})
+	}
+	return nil
+}
+
+// ResetTaskRunClock clears this run's timeout clock (first_run_at/deadline_at) in
+// PostgreSQL and on the live handle. Used when a task is parked for a human flag
+// verdict: the wait must not consume its budget, so the next real run stamps a
+// fresh full timeout. Terminal rows are left alone.
+func (m *Manager) ResetTaskRunClock(id string) error {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	var firstRunAt, deadlineAt sql.NullTime
+	err = m.pg.QueryRow(`UPDATE tasks SET first_run_at=NULL, deadline_at=NULL
+		WHERE id=$1 AND deleted_at IS NULL AND status NOT IN ('done','failed','timeout')
+		RETURNING first_run_at, deadline_at`, n).Scan(&firstRunAt, &deadlineAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // terminal or gone: nothing to reset
+	}
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.FirstRunAt = 0
+			state.DeadlineAt = 0
+		})
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// DeleteTask removes a task and optionally its related global data. Files
+// are staged before the database operation, restored on a database failure and
+// purged only after its commit.
 func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResult, error) {
 	result := DeleteTaskResult{Deleted: id}
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1499,27 +1493,11 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 		result.FilesDeleted = fileStage.deleted
 	}
 
-	var trafficStage *traffic.HostDeleteStage
-	var prepare func(pgdb.TaskDeletePreparation) error
-	if opts.DeleteTraffic && m.traffic != nil {
-		prepare = func(p pgdb.TaskDeletePreparation) error {
-			if len(p.TrafficHosts) == 0 {
-				return nil
-			}
-			trafficStage, err = m.traffic.StageDeleteHostsExact(p.TrafficHosts)
-			if err != nil {
-				return err
-			}
-			result.TrafficDeleted = trafficStage.Deleted()
-			return nil
-		}
-	}
-
 	dbResult, err := m.pg.DeleteTaskCascadePrepared(
-		n, opts.DeleteAssets, opts.DeleteFindings, opts.DeleteLLMRecords, prepare,
+		n, opts.DeleteAssets, opts.DeleteFindings, opts.DeleteLLMRecords, nil,
 	)
 	if err != nil {
-		return result, rollbackTaskDelete(err, trafficStage, fileStage)
+		return result, rollbackTaskDelete(err, fileStage)
 	}
 	result.AssetsDeleted = dbResult.AssetsDeleted
 	result.AssetsDetached = dbResult.AssetsDetached
@@ -1531,11 +1509,6 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 	// typed so the HTTP layer can still tear down the task runtime instead of
 	// incorrectly reviving a task whose database row is already gone.
 	var finalizeErrs []error
-	if trafficStage != nil {
-		if err := trafficStage.Commit(); err != nil {
-			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize traffic deletion: %w", err))
-		}
-	}
 	if fileStage != nil {
 		if err := fileStage.commit(); err != nil {
 			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize task file deletion: %w", err))
@@ -1558,15 +1531,9 @@ func (e *taskDeleteCommittedError) Error() string {
 
 func (e *taskDeleteCommittedError) Unwrap() error { return e.err }
 
-func rollbackTaskDelete(cause error, trafficStage *traffic.HostDeleteStage, fileStage *taskFileDeleteStage) error {
+func rollbackTaskDelete(cause error, fileStage *taskFileDeleteStage) error {
 	errs := []error{cause}
-	// Reverse the preparation order. Both restorations are attempted even if the
-	// first one fails, and errors.Join preserves the original PostgreSQL error.
-	if trafficStage != nil {
-		if err := trafficStage.Rollback(); err != nil {
-			errs = append(errs, fmt.Errorf("restore traffic after task delete failure: %w", err))
-		}
-	}
+	// Restore the staged files; errors.Join preserves the original PostgreSQL error.
 	if fileStage != nil {
 		if err := fileStage.rollback(); err != nil {
 			errs = append(errs, fmt.Errorf("restore task files after task delete failure: %w", err))

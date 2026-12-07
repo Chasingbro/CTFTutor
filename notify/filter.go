@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// Filter 是 notification_channels.filter 这一 JSONB 列的契约：渠道实例的过滤条件。
+// Filter 是 review_notification_channels.filter 这一 JSONB 列的契约：渠道实例的过滤条件（兼容保留）。
 // 所有字段都可选，缺省即「不过滤」——这正是畸形配置的兜底语义，见 ParseFilter。
 type Filter struct {
 	// MinSeverity 是最低级别门槛（low/medium/high/critical），空=不设门槛。

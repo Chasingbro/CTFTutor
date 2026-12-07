@@ -26,15 +26,13 @@ func TestRegisterTaskAssetScopesCreatesAssetsAndPersistsTextScope(t *testing.T) 
 		{Kind: "domain", Value: domain},
 		{Kind: "ip", Value: ip},
 		{Kind: "cidr", Value: "198.51.100.0/24"},
-		{Kind: "icp", Value: " 京 ICP 备 12345678 号-1 "},
-		{Kind: "keyword", Value: " Acme   Security "},
 	}
 
 	first, err := d.Assets().RegisterTaskAssetScopes(task.ID, inputs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Requested != 5 || first.AssetsLinked != 2 || first.AssetsExisting != 0 || first.ScopesAdded != 5 || first.ScopesExisting != 0 {
+	if first.Requested != 3 || first.AssetsLinked != 2 || first.AssetsExisting != 0 || first.ScopesAdded != 3 || first.ScopesExisting != 0 {
 		t.Fatalf("unexpected first mutation: %+v", first)
 	}
 	assets, err := d.Assets().QueryByTask(task.ID, "", 10, 0)
@@ -50,22 +48,22 @@ func TestRegisterTaskAssetScopesCreatesAssetsAndPersistsTextScope(t *testing.T) 
 	}
 	t.Cleanup(func() { _, _ = d.Assets().DeleteByIDs(assetIDs) })
 	scopes, err := d.Assets().ListTaskScope(task.ID)
-	if err != nil || len(scopes) != 5 {
+	if err != nil || len(scopes) != 3 {
 		t.Fatalf("task scope=%+v err=%v", scopes, err)
 	}
-	values := map[string]string{}
+	kinds := map[string]bool{}
 	for _, scope := range scopes {
-		values[scope.Kind] = scope.Value
+		kinds[scope.Kind] = true
 	}
-	if values["icp"] != NormalizeICP(inputs[3].Value) || values["keyword"] != normalizeKeyword(inputs[4].Value) {
-		t.Fatalf("text scope not normalized: %+v", values)
+	if !kinds["root_domain"] || !kinds["ip"] || !kinds["cidr"] {
+		t.Fatalf("unexpected scope kinds: %+v", kinds)
 	}
 
 	second, err := d.Assets().RegisterTaskAssetScopes(task.ID, inputs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.AssetsExisting != 2 || second.AssetsLinked != 0 || second.ScopesExisting != 5 || second.ScopesAdded != 0 {
+	if second.AssetsExisting != 2 || second.AssetsLinked != 0 || second.ScopesExisting != 3 || second.ScopesAdded != 0 {
 		t.Fatalf("unexpected idempotent mutation: %+v", second)
 	}
 

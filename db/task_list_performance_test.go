@@ -26,15 +26,9 @@ func TestListTasksBulkHydratesTaskContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(source.ID) })
-	companyID, _, err := d.Companies().UpsertCompany(fmt.Sprintf("Bulk List Company %d", stamp), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Companies().DeleteCompany(companyID) })
 	child, err := d.CreateTaskWithOptions("bulk-list-child", "goal", TaskCreateOptions{
 		LLMProfileIDs: []int64{profileID},
 		SourceTaskIDs: []int64{source.ID},
-		CompanyIDs:    []int64{companyID},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -61,9 +55,6 @@ func TestListTasksBulkHydratesTaskContext(t *testing.T) {
 	}
 	if len(got.SourceTaskIDs) != 1 || got.SourceTaskIDs[0] != source.ID {
 		t.Fatalf("source task context was not bulk hydrated: %v", got.SourceTaskIDs)
-	}
-	if len(got.CompanyIDs) != 1 || got.CompanyIDs[0] != companyID {
-		t.Fatalf("company context was not bulk hydrated: %v", got.CompanyIDs)
 	}
 }
 

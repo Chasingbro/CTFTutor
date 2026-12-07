@@ -1,7 +1,7 @@
-// Package notify 实现漏洞发现的 IM / 邮件推送渠道适配层。
+// Package notify 实现复习提醒的 IM / 邮件渠道适配层。
 //
 // 分层：本包是**叶子包**，只依赖标准库。它不认识数据库、不认识 server。渠道配置
-// 以 map[string]any 传入（对应 notification_channels.config 这一 JSONB 列），
+// 以 map[string]any 传入（对应 review_notification_channels.config 这一 JSONB 列），
 // 待推送内容以 Message 传入。这样拆开的好处是：签名计算、UTF-8 截断、过滤匹配这些
 // 真正容易出错的地方可以脱离 PostgreSQL 单测，宿主只需在 server 侧做编排。
 //
@@ -10,8 +10,8 @@
 // 不允许把 webhook URL 之类的东西缓存进实现自身的字段。
 package notify
 
-// 渠道类型标识。取值同时是 notification_channels.kind 的合法集合，由 server 侧
-// 白名单校验（与 findings.status 同理，不用 DB CHECK，方便后续加渠道）。
+// 渠道类型标识。取值同时是 review_notification_channels.kind 的合法集合，由 server 侧
+// 白名单校验（不用 DB CHECK，方便后续加渠道）。
 const (
 	KindDingTalk = "dingtalk" // 钉钉自定义机器人
 	KindFeishu   = "feishu"   // 飞书(含 Lark)自定义机器人

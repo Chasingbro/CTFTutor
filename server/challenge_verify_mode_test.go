@@ -7,6 +7,19 @@ import (
 	"github.com/Chasingbro/ctftutor/db"
 )
 
+func TestValidTaskModeRejectsRetiredMode(t *testing.T) {
+	for _, mode := range []string{"solve", "coach"} {
+		if !validTaskMode(mode) {
+			t.Errorf("valid task mode %q was rejected", mode)
+		}
+	}
+	for _, mode := range []string{"pentest", "", "unknown"} {
+		if validTaskMode(mode) {
+			t.Errorf("unsupported task mode %q was accepted", mode)
+		}
+	}
+}
+
 // 验证方式只有 manual / auto 两种取值；auto 仅 solve 模式允许，
 // 其余模式一律退回 manual（显式传 auto 报错）。
 func TestNormalizeVerifyMode(t *testing.T) {

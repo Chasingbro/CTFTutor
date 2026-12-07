@@ -44,14 +44,19 @@ func evalBarrierHook(stage string, batchID, attemptID int64) {
 }
 
 type evaluationCreateReq struct {
-	Title                 string  `json:"title"`
-	ConnectionID          int64   `json:"connection_id"`
-	TaskIDs               []int64 `json:"task_ids"`
-	MaxConcurrency        int     `json:"max_concurrency"`
-	MaxAttempts           int     `json:"max_attempts"`
-	AttemptTimeoutSeconds int     `json:"attempt_timeout_seconds"`
-	BatchSeconds          int     `json:"batch_seconds"`
-	RequestID             string  `json:"request_id"`
+	Title                 string       `json:"title"`
+	ConnectionID          int64        `json:"connection_id"`
+	TaskIDs               []int64      `json:"task_ids"`
+	MaxConcurrency        int          `json:"max_concurrency"`
+	MaxAttempts           int          `json:"max_attempts"`
+	AttemptTimeoutSeconds int          `json:"attempt_timeout_seconds"`
+	BatchSeconds          int          `json:"batch_seconds"`
+	RequestID             string       `json:"request_id"`
+	Strategy              string       `json:"strategy"`
+	PlannerProfileID      int64        `json:"planner_profile_id"`
+	WorkerProfileID       int64        `json:"worker_profile_id"`
+	WorkerLimit           int          `json:"worker_limit"`
+	Budget                db.RunBudget `json:"budget"`
 }
 
 // buildEvaluationSnapshot 把模板题冻结成不可变题项；不合格模板返回原因。
@@ -149,20 +154,125 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "batch_seconds 必须是 1–604800")
 		return
 	}
+	strategy := strings.TrimSpace(req.Strategy)
+	if strategy == "" {
+		strategy = executor.StrategyDirectCLI
+	}
+	if !executor.ValidStrategy(strategy) {
+		writeJSON(w, 400, map[string]any{
+			"error": "策略必须是 planner_worker 或 direct_cli", "code": "strategy_invalid",
+		})
+		return
+	}
+	var (
+		runtimeKind  string
+		workerLimit  int
+		roleSnapshot []byte
+		budgetJSON   []byte
+		planner      db.RoleProfileSnapshot
+		worker       db.RoleProfileSnapshot
+	)
+	if strategy == executor.StrategyPlannerWorker {
+		// 协作前置与 solveRunDispatch 同源：显式角色、worker 上限与预算缺一不可，
+		// 拒绝路径在建批次前返回，不留半冻结的批次行。
+		if req.WorkerLimit <= 0 || req.WorkerLimit > maxCollaborativeWorkerLimit {
+			writeJSON(w, 400, map[string]any{
+				"error": fmt.Sprintf("worker 数必须在 1..%d 之间", maxCollaborativeWorkerLimit),
+				"code":  "worker_limit_invalid",
+			})
+			return
+		}
+		if req.Budget.MaxRequests < 0 || req.Budget.MaxTokens < 0 || req.Budget.MaxOutputTokens < 0 {
+			writeJSON(w, 400, map[string]any{"error": "预算不能为负", "code": "budget_invalid"})
+			return
+		}
+		if req.Budget.MaxRequests <= 0 && req.Budget.MaxTokens <= 0 {
+			writeJSON(w, 400, map[string]any{
+				"error": "协作评测必须声明调用次数或 token 上限", "code": "budget_missing",
+			})
+			return
+		}
+		if req.PlannerProfileID <= 0 || req.WorkerProfileID <= 0 {
+			writeJSON(w, 400, map[string]any{
+				"error": "planner 与 worker 都必须显式选择模型 profile", "code": "profile_missing",
+			})
+			return
+		}
+		p, err := s.solveRoleSnapshot(req.PlannerProfileID)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": "planner profile 不可用", "code": "profile_unavailable"})
+			return
+		}
+		planner = p
+		wk, err := s.solveRoleSnapshot(req.WorkerProfileID)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": "worker profile 不可用", "code": "profile_unavailable"})
+			return
+		}
+		worker = wk
+		roleSnapshot, err = json.Marshal(map[string]db.RoleProfileSnapshot{"planner": planner, "worker": worker})
+		if err != nil {
+			writeErr(w, 500, "角色快照无法序列化")
+			return
+		}
+		budgetJSON, err = json.Marshal(req.Budget)
+		if err != nil {
+			writeErr(w, 400, "预算声明无法序列化")
+			return
+		}
+		workerLimit = req.WorkerLimit
+		runtimeKind = executor.KindBuiltinWorker
+	}
 	conn, err := s.m.pg.AgentConnectionByID(req.ConnectionID)
 	if err != nil || conn.Status == "disabled" {
 		writeErr(w, 400, "连接不可用")
 		return
 	}
-	// 固定评测拒绝 Windows 本机连接：无人值守批次不覆盖宿主执行风险（R14）。
-	if windowsConnectorConn(conn) {
-		writeErr(w, 400, "固定评测不支持 Windows 本机连接，请改用人工派题")
-		return
-	}
-	runtime := cli.RuntimeKindFor(conn.AdapterKind)
-	if !cli.EvaluableRuntime(runtime) {
-		writeErr(w, 400, "无人值守只接受已适配协议的客户端（claude-cli / pi-cli）")
-		return
+	v, _ := viewerFrom(r)
+	if strategy == executor.StrategyPlannerWorker {
+		// 隔离连接闸门与 solveRunDispatch 一致：越权/未授权/执行器失联/后端未登记
+		// 都在建批前拒绝，不让批次带着不可兑现的协作声明落库。
+		if !db.IsIsolatedExecutionLocation(conn.ExecutionLocation) {
+			writeJSON(w, 400, map[string]any{
+				"error": "协作评测要求隔离执行连接（container / linux_vm）", "code": "connection_not_isolated",
+			})
+			return
+		}
+		if status, code, msg := IsolatedDispatchGate(conn, v.ID); status != 0 {
+			writeJSON(w, status, map[string]any{"error": msg, "code": code})
+			return
+		}
+		if conn.ConnectorID == nil {
+			writeJSON(w, 409, map[string]any{
+				"error": "隔离执行连接未绑定执行器", "code": "connector_unbound",
+			})
+			return
+		}
+		dev, err := s.m.pg.AgentConnectorByID(*conn.ConnectorID)
+		if err != nil || dev == nil || dev.Status != "active" {
+			writeJSON(w, 400, map[string]any{
+				"error": "执行器已撤销或不存在，请重新配对", "code": "connector_revoked",
+			})
+			return
+		}
+		if _, ready := s.isolatedProfile(conn.ExecutionLocation); !ready {
+			writeJSON(w, 503, map[string]any{
+				"error": "该隔离后端未登记或未就绪，不能派发", "code": "isolated_backend_unavailable",
+				"execution_location": conn.ExecutionLocation,
+			})
+			return
+		}
+	} else {
+		// 固定评测拒绝 Windows 本机连接：无人值守批次不覆盖宿主执行风险（R14）。
+		if windowsConnectorConn(conn) {
+			writeErr(w, 400, "固定评测不支持 Windows 本机连接，请改用人工派题")
+			return
+		}
+		runtimeKind = cli.RuntimeKindFor(conn.AdapterKind)
+		if !cli.EvaluableRuntime(runtimeKind) {
+			writeErr(w, 400, "无人值守只接受已适配协议的客户端（claude-cli / pi-cli）")
+			return
+		}
 	}
 	snaps := make([]db.EvaluationItemSnapshot, 0, len(req.TaskIDs))
 	for _, id := range req.TaskIDs {
@@ -177,12 +287,12 @@ func (s *Server) createEvaluation(w http.ResponseWriter, r *http.Request) {
 		}
 		snaps = append(snaps, snap)
 	}
-	v, _ := viewerFrom(r)
 	batchID, err := s.m.pg.CreateEvaluationBatch(db.CreateEvaluationBatchReq{
-		OwnerID: v.ID, Title: strings.TrimSpace(req.Title), ConnectionID: conn.ID, RuntimeKind: runtime,
+		OwnerID: v.ID, Title: strings.TrimSpace(req.Title), ConnectionID: conn.ID, RuntimeKind: runtimeKind,
 		MaxConcurrency: req.MaxConcurrency, MaxAttempts: req.MaxAttempts,
 		AttemptTimeoutSeconds: req.AttemptTimeoutSeconds, BatchSeconds: req.BatchSeconds,
-		RequestID: strings.TrimSpace(req.RequestID), Items: snaps,
+		RequestID: strings.TrimSpace(req.RequestID), Strategy: strategy, WorkerLimit: workerLimit,
+		RoleSnapshot: json.RawMessage(roleSnapshot), Budget: json.RawMessage(budgetJSON), Items: snaps,
 	})
 	if err != nil {
 		writeErr(w, 500, "创建批次失败: "+err.Error())
@@ -324,7 +434,7 @@ func (s *Server) cancelRunningAttempts(batchID int64) {
 	defer unlock()
 	attempts, err := s.m.pg.RunningAttemptsForBatch(batchID)
 	if err != nil {
-		log.Printf("[evaluation] 读取在途尝试失败: %v", err)
+		log.Printf("[evaluation] 读取在途尝试失败: %s", redactSelfCheckError(err.Error()))
 		return
 	}
 	for _, a := range attempts {
@@ -347,7 +457,9 @@ func (s *Server) cancelRunningAttempts(batchID int64) {
 
 // evaluationLoop 周期性推进本实例持有租约的批次。
 func (s *Server) evaluationLoop() {
+	s.selfCheck.Register(selfCheckSpec{Key: "evaluation", Label: "评测循环", Kind: selfCheckInterval, Interval: evaluationTickInterval})
 	if s.m == nil || s.m.pg == nil {
+		s.selfCheck.Disable("evaluation", "数据库未连接")
 		return
 	}
 	ticker := time.NewTicker(evaluationTickInterval)
@@ -357,19 +469,27 @@ func (s *Server) evaluationLoop() {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
-			s.tickEvaluations()
+			if err := s.tickEvaluations(); err != nil {
+				s.selfCheck.Fail("evaluation", err)
+				// 自检面板只留最近一次失败；日志留时间序列，便于回溯。错误原文可能带 DSN 或
+				// 凭据，写日志前与写 registry 走同一套脱敏。
+				log.Printf("[self-check] evaluation tick failed: %s", redactSelfCheckError(err.Error()))
+			} else {
+				s.selfCheck.Beat("evaluation")
+			}
 		}
 	}
 }
 
-func (s *Server) tickEvaluations() {
+func (s *Server) tickEvaluations() error {
 	batches, err := s.m.pg.ListOwnedRunningBatches(s.instanceID)
 	if err != nil {
-		return
+		return err
 	}
 	for _, batch := range batches {
 		s.advanceEvaluation(batch)
 	}
+	return nil
 }
 
 // advanceEvaluation 推进一个批次：续租 → 对账在途 → 按并发补派 → 收敛终态。
@@ -406,7 +526,7 @@ func (s *Server) advanceEvaluation(batch db.EvaluationBatch) {
 	for len(running) < batch.MaxConcurrency && pending > 0 {
 		started, err := s.startEvaluationAttempt(batch)
 		if err != nil {
-			log.Printf("[evaluation] 批次 %d 启动尝试失败: %v", batch.ID, err)
+			log.Printf("[evaluation] 批次 %d 启动尝试失败: %s", batch.ID, redactSelfCheckError(err.Error()))
 			return
 		}
 		if !started {
@@ -491,6 +611,13 @@ func (s *Server) reconcileAttempt(attempt db.EvaluationAttempt) {
 // 失败）→ 二次检查 → spawn。进程出现之前尝试已经指向本任务/会话，任何一步失败
 // 都按取消/错误完整结算，不留无法定位的活跃运行。
 func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) {
+	// 派发第一道闸：不在白名单的策略绝不进入 claim，更不会走到宿主 CLI 或
+	// 执行器启动路径。建批接口已拒绝非法策略，这里防的是库内被改写的批次。
+	if !evaluationStrategySupported(batch.Strategy) {
+		log.Printf("[evaluation] 批次 %d 策略 %q 不受支持，已阻断", batch.ID, batch.Strategy)
+		s.blockBatch(batch.ID, "strategy_unsupported")
+		return false, nil
+	}
 	attempt, item, err := s.m.pg.ClaimEvaluationAttempt(batch.ID)
 	if err != nil {
 		if errors.Is(err, db.ErrBatchNotRunnable) {
@@ -516,10 +643,14 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "windows_connector_unsupported")
 		return false, nil
 	}
-	taskID, err := s.createAttemptTask(snap, batch.OwnerID)
+	taskID, err := s.createAttemptTask(snap, batch.OwnerID, conn.LLMProfileID)
 	if err != nil {
 		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "task_create_failed")
 		return true, nil
+	}
+	// 协作批次在此分流：planner_worker 走隔离执行器 + 平台 planner，绝不 spawn 宿主 CLI。
+	if batch.Strategy == executor.StrategyPlannerWorker {
+		return s.startEvaluationPlannerAttempt(batch, conn, attempt, item, snap, taskID)
 	}
 	res, err := s.AdmitSolveRun(AdmitSolveRunRequest{
 		ConnID: conn.ID, TaskID: taskID, Kind: "cli", RuntimeKind: batch.RuntimeKind,
@@ -535,7 +666,7 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 	run := cliRun{SessionID: sessID, Owner: s.instanceID, Epoch: 1}
 	evalBarrierHook(evalBarrierBeforeAttach, batch.ID, attempt.ID)
 	if err := s.m.pg.AttachAttemptTask(attempt.ID, taskID, sessID); err != nil {
-		log.Printf("[evaluation] 尝试 %d 挂接任务/会话失败: %v", attempt.ID, err)
+		log.Printf("[evaluation] 尝试 %d 挂接任务/会话失败: %s", attempt.ID, redactSelfCheckError(err.Error()))
 		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "attach_failed")
 		return true, nil
 	}
@@ -570,7 +701,7 @@ func (s *Server) startEvaluationAttempt(batch db.EvaluationBatch) (bool, error) 
 			s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "windows_connector_unsupported")
 			return true, nil
 		}
-		log.Printf("[evaluation] 尝试 %d 启动前检查失败: %v", attempt.ID, checkErr)
+		log.Printf("[evaluation] 尝试 %d 启动前检查失败: %s", attempt.ID, redactSelfCheckError(checkErr.Error()))
 		s.settleEvaluationRun(taskID, sessID, attempt.ID, item.ID, run, "failed", "error", "precheck_failed")
 		return true, nil
 	}
@@ -611,16 +742,16 @@ func (s *Server) evaluationAttemptRunnable(batchID, attemptID int64) error {
 func (s *Server) settleEvaluationRun(taskID, sessID, attemptID, itemID int64, run cliRun, runStatus, attemptStatus, reason string) {
 	if sessID > 0 {
 		if _, err := s.m.pg.CloseAgentRun(sessID, run.Owner, run.Epoch, runStatus, reason); err != nil {
-			log.Printf("[evaluation] 会话 %d 结算失败: %v", sessID, err)
+			log.Printf("[evaluation] 会话 %d 结算失败: %s", sessID, redactSelfCheckError(err.Error()))
 		}
 	}
 	if taskID > 0 {
 		if err := s.m.SetTaskStatus(strconv.FormatInt(taskID, 10), "failed"); err != nil {
-			log.Printf("[evaluation] 任务 %d 结算失败: %v", taskID, err)
+			log.Printf("[evaluation] 任务 %d 结算失败: %s", taskID, redactSelfCheckError(err.Error()))
 		}
 	}
 	if _, err := s.m.pg.FinishEvaluationAttempt(attemptID, attemptStatus, reason); err != nil {
-		log.Printf("[evaluation] 尝试 %d 结算失败: %v", attemptID, err)
+		log.Printf("[evaluation] 尝试 %d 结算失败: %s", attemptID, redactSelfCheckError(err.Error()))
 	}
 	_ = s.m.pg.FinishEvaluationItem(itemID, attemptStatus)
 }
@@ -631,7 +762,9 @@ func (s *Server) blockBatch(batchID int64, reason string) {
 
 // createAttemptTask 用冻结快照建独立任务：新题面/checkpoint/scope，
 // 不复制探索图、probe 结果、flag、平台账本或旧会话。
-func (s *Server) createAttemptTask(snap db.EvaluationItemSnapshot, ownerID *int64) (int64, error) {
+// solverProfileID 记录这次尝试用哪个 LLM profile 解题（可空）：retro 的独立性门禁
+// 靠它判断 reviewer 是否与解题方同源，缺了就永远无法证明独立。
+func (s *Server) createAttemptTask(snap db.EvaluationItemSnapshot, ownerID, solverProfileID *int64) (int64, error) {
 	tx, err := s.m.pg.Begin()
 	if err != nil {
 		return 0, err
@@ -654,8 +787,10 @@ func (s *Server) createAttemptTask(snap db.EvaluationItemSnapshot, ownerID *int6
 	if ownerID != nil {
 		owner = *ownerID
 	}
-	if _, err := tx.Exec(`UPDATE tasks SET challenge_card=$2::jsonb, mode=$3, owner_id=NULLIF($4,0)
-		WHERE id=$1`, task.ID, cardJSON, snap.Mode, owner); err != nil {
+	if _, err := tx.Exec(`UPDATE tasks SET challenge_card=$2::jsonb, mode=$3, owner_id=NULLIF($4,0),
+		llm_profile_id=COALESCE($5, llm_profile_id),
+		active_llm_profile_id=COALESCE($5, active_llm_profile_id)
+		WHERE id=$1`, task.ID, cardJSON, snap.Mode, owner, solverProfileID); err != nil {
 		return 0, err
 	}
 	for i, cp := range snap.Checkpoints {
@@ -690,11 +825,8 @@ func evaluationScopeValue(sc db.TaskScope) string {
 		return sc.Domain
 	case "ip", "cidr":
 		return sc.Net
-	case "company":
-		return sc.CompanyName
-	default:
-		return sc.Value
 	}
+	return ""
 }
 
 // registerEvaluationRoutes 挂在 /api 鉴权 mux 上。
@@ -705,6 +837,10 @@ func (s *Server) registerEvaluationRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ctf/evaluations/{id}/start", s.startEvaluation)
 	mux.HandleFunc("POST /api/ctf/evaluations/{id}/cancel", s.cancelEvaluation)
 	mux.HandleFunc("POST /api/ctf/evaluations/{id}/continue", s.continueEvaluation)
+	mux.HandleFunc("POST /api/ctf/evaluations/preflight", s.preflightEvaluation)
+	mux.HandleFunc("GET /api/ctf/evaluations/{id}/metrics", s.evaluationMetrics)
+	mux.HandleFunc("GET /api/ctf/evaluations/compare", s.compareEvaluations)
+	mux.HandleFunc("POST /api/ctf/evaluations/{id}/retro", s.retroEvaluation)
 }
 
 // POST /api/ctf/evaluations/{id}/start — 用户显式启动：取得调度租约后才派发。

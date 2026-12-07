@@ -361,6 +361,15 @@ func (s *Server) runProbe(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// 人工提交且本地探针通过的候选登记为待平台验证：本地通过不等于平台通过。
+	if run.Pass && checkpointProbeType(*target) == probe.TypeFlagMatch {
+		if value := strings.TrimSpace(override.Value); value != "" {
+			if _, _, regErr := s.registerFlagCandidate(task, db.FlagReviewSourceManualProbe, value, nil); regErr != nil &&
+				!errors.Is(regErr, db.ErrFlagReviewPending) {
+				log.Printf("[flag-review] task %s 登记人工候选失败: %v", task.ID, regErr)
+			}
+		}
+	}
 	out := map[string]any{
 		"probe_id": probeID, "pass": run.Pass, "observed": run.Observed,
 		"elapsed_ms": run.ElapsedMs, "error": run.Error,
@@ -786,7 +795,7 @@ func (s *Server) taskIsCoachMode(taskID int64) bool {
 }
 
 // taskIsCTFMode 报告任务是否属于 CTF 模式（solve / coach）。用于 B5 的
-// 「flag 类 finding 必须过探针」；渗透模式不受影响。
+// 「flag 类 finding 必须过探针」。
 func (s *Server) taskIsCTFMode(taskID int64) bool {
 	if s.m == nil || s.m.pg == nil {
 		return false
@@ -814,33 +823,25 @@ func (s *Server) installTrafficScopeGuard() {
 	tr.SetVPNRouteResolver(s.vpnRouteForHost)
 }
 
-// hostAllowedForCTF 汇总所有 CTF 任务（mode != pentest）的 task_scope，
-// 命中任一即放行。没有 CTF 任务时保持原行为（返回 true 由 scopeAddon 的
-// nil 判定处理，这里只在有 CTF 任务时才收紧）。
 func (s *Server) hostAllowedForCTF(host string) bool {
 	if s.m == nil || s.m.pg == nil || s.m.Assets() == nil {
-		return true
+		return probe.AllowedTarget(host, nil)
 	}
 	tasks, err := s.m.pg.ListTasks()
 	if err != nil {
-		return true
+		return probe.AllowedTarget(host, nil)
 	}
-	allow := []string{}
-	hasCTF := false
+	var allow []string
 	for _, task := range tasks {
 		_, mode, _, err := s.m.pg.TaskChallengeMeta(task.ID)
-		if err != nil || mode == "" || mode == "pentest" {
+		if err != nil || !validTaskMode(mode) {
 			continue
 		}
-		hasCTF = true
 		rows, err := s.m.Assets().ListTaskScope(task.ID)
 		if err != nil {
 			continue
 		}
 		allow = append(allow, taskScopeAllowValues(rows)...)
-	}
-	if !hasCTF {
-		return true
 	}
 	return probe.AllowedTarget(host, allow)
 }

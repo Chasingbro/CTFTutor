@@ -162,9 +162,6 @@ func TestWithPlanningGuardImmutableIsolation(t *testing.T) {
 	if _, err := d.Assets().AddAgentScopeGuarded(task.ID, "ip", "127.0.0.1", "stale", "agent", store1.CheckPlanningGuard); !errors.Is(err, ErrRunStopped) {
 		t.Fatalf("stale store1 AddAgentScopeGuarded must fail with ErrRunStopped, got %v", err)
 	}
-	if _, _, _, _, _, err := d.Companies().UpsertCompanyAndAddScopeGuarded("stale-co-"+suffix, "", []string{"127.0.0.1"}, "stale", store1.CheckPlanningGuard); !errors.Is(err, ErrRunStopped) {
-		t.Fatalf("stale store1 UpsertCompanyAndAddScopeGuarded must fail with ErrRunStopped, got %v", err)
-	}
 
 	// 新运行 store2 与未污染的 baseStore 均正常工作。
 	if _, err := store2.AddIntentWithLineage(map[string]any{"summary": "run2-live"}, 5, nil, nil, "planner"); err != nil {

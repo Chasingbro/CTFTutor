@@ -72,19 +72,30 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 // goroutine so we never spawn many stdio servers (npx) at once, and never blocks
 // startup. Best-effort: a failure leaves the cache empty to retry next start.
 func (s *Server) discoverEmptyMCPsOnStartup() {
+	s.selfCheck.Register(selfCheckSpec{Key: "mcp_discovery", Label: "MCP 启动发现", Kind: selfCheckOneShot})
 	servers, err := s.m.pg.ListMCP()
 	if err != nil {
-		log.Printf("[mcp] 启动自动发现: 读取列表失败: %v", err)
+		s.selfCheck.Fail("mcp_discovery", err)
+		log.Printf("[mcp] 启动自动发现: 读取列表失败: %s", redactSelfCheckError(err.Error()))
 		return
 	}
+	failed := 0
+	scanned := 0
 	for _, m := range servers {
 		if !m.Enabled || len(m.Tools) > 0 {
 			continue
 		}
+		scanned++
 		ctx, cancel := context.WithTimeout(s.ctx, 90*time.Second)
 		if err := s.discoverAndCacheMCP(ctx, m); err != nil {
-			log.Printf("[mcp] 启动自动发现 %s 失败: %v", m.Name, err)
+			failed++
+			log.Printf("[mcp] 启动自动发现 %s 失败: %s", m.Name, redactSelfCheckError(err.Error()))
 		}
 		cancel()
+	}
+	if failed > 0 {
+		s.selfCheck.Degrade("mcp_discovery", fmt.Sprintf("扫描 %d 个 MCP，失败 %d 个", scanned, failed))
+	} else {
+		s.selfCheck.Complete("mcp_discovery", fmt.Sprintf("扫描 %d 个 MCP，全部完成", scanned))
 	}
 }

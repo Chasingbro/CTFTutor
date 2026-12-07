@@ -136,18 +136,14 @@ func TestTaskArchiveDatabaseRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var companyID, llmProfileID int64
-	if err := d.QueryRow(`INSERT INTO companies(name,nkey) VALUES($1,$2) RETURNING id`,
-		fmt.Sprintf("archive-company-%d", task.ID), fmt.Sprintf("archive-company-%d", task.ID)).Scan(&companyID); err != nil {
-		t.Fatal(err)
-	}
+	var llmProfileID int64
 	if err := d.QueryRow(`INSERT INTO llm_profiles(name,format,model) VALUES($1,'openai','archive-model') RETURNING id`,
 		fmt.Sprintf("archive-chain-%d", task.ID)).Scan(&llmProfileID); err != nil {
 		t.Fatal(err)
 	}
 	exhaustedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	chainCreatedAt := exhaustedAt.Add(-time.Hour)
-	if _, err := d.Exec(`UPDATE tasks SET company_id=$2,llm_profile_id=$3,active_llm_profile_id=$3 WHERE id=$1`, task.ID, companyID, llmProfileID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET llm_profile_id=$2,active_llm_profile_id=$2 WHERE id=$1`, task.ID, llmProfileID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`INSERT INTO task_llm_profiles(task_id,profile_id,position,status,last_error,exhausted_at,created_at,updated_at)
@@ -161,7 +157,6 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 		_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
 		_ = d.DeleteTask(task.ID)
 		_, _ = d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, llmProfileID)
-		_, _ = d.Exec(`DELETE FROM companies WHERE id=$1`, companyID)
 	}()
 	if err := d.SetPaused(task.ID, true); err != nil {
 		t.Fatal(err)
@@ -253,9 +248,6 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 		t.Fatalf("archive token summary missing: %#v", stats)
 	}
 	assertArchiveGlobalStats(t, d, profileName, skillName, toolName, vulnclass)
-	if _, err := d.Exec(`DELETE FROM companies WHERE id=$1`, companyID); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := d.QueueTaskArchiveRestore(archive.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -263,20 +255,11 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if err != nil || claimed == nil || claimed.State != Restoring {
 		t.Fatalf("restore claim = %+v, %v", claimed, err)
 	}
-	warnings, err := d.RestoreTaskArchiveWithLLMRecords(
+	_, err = d.RestoreTaskArchiveWithLLMRecords(
 		archive.ID, snapshot, int64((10 * time.Minute).Seconds()), bytes.NewReader(llmRecords.Bytes()),
 	)
 	if err != nil {
 		t.Fatal(err)
-	}
-	warningFound := false
-	for _, warning := range warnings {
-		if strings.Contains(warning, fmt.Sprintf("任务企业 %d 已删除", companyID)) {
-			warningFound = true
-		}
-	}
-	if !warningFound {
-		t.Fatalf("missing deleted company warning: %v", warnings)
 	}
 	live, err := d.GetTask(task.ID)
 	if err != nil || live == nil {
@@ -305,15 +288,8 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if restoredRawRequest != strings.Repeat("request", 1024) || restoredRawResponse != strings.Repeat("response", 1024) {
 		t.Fatal("restored streamed LLM record body was truncated")
 	}
-	var restoredCompanyID *int64
 	var restoredStatus, restoredError string
 	var restoredExhaustedAt, restoredCreatedAt time.Time
-	if err := d.QueryRow(`SELECT company_id FROM tasks WHERE id=$1`, task.ID).Scan(&restoredCompanyID); err != nil {
-		t.Fatal(err)
-	}
-	if restoredCompanyID != nil {
-		t.Fatalf("deleted legacy company restored as %v", *restoredCompanyID)
-	}
 	if err := d.QueryRow(`SELECT status,COALESCE(last_error,''),exhausted_at,created_at FROM task_llm_profiles WHERE task_id=$1 AND profile_id=$2`,
 		task.ID, llmProfileID).Scan(&restoredStatus, &restoredError, &restoredExhaustedAt, &restoredCreatedAt); err != nil {
 		t.Fatal(err)
@@ -464,5 +440,46 @@ func assertArchiveGlobalStats(t *testing.T, d *DB, profileName, skillName, toolN
 	}
 	if !foundClass {
 		t.Fatalf("archive finding class %q missing", vulnclass)
+	}
+}
+
+// TestNormalizeArchivedTaskRow 验证退役 pentest 快照行被改写为不可自动执行的
+// 历史记录（纯逻辑，不依赖 PG）。
+func TestNormalizeArchivedTaskRow(t *testing.T) {
+	row := map[string]any{"mode": "pentest", "paused": false, "status": "open"}
+	if !normalizeArchivedTaskRow(row) {
+		t.Fatal("pentest row not detected")
+	}
+	if row["mode"] != "solve" {
+		t.Fatalf("mode = %v, want solve", row["mode"])
+	}
+	if retired, _ := row["execution_retired_at"].(string); retired == "" {
+		t.Fatal("retired pentest archive must keep a permanent execution-retirement marker")
+	}
+	if row["paused"] != true {
+		t.Fatalf("paused = %v, want true (no auto-start eligibility)", row["paused"])
+	}
+	if row["status"] != "failed" {
+		t.Fatalf("non-terminal status must land on failed, got %v", row["status"])
+	}
+
+	for _, status := range []string{"done", "failed", "timeout"} {
+		row := map[string]any{"mode": "pentest", "paused": false, "status": status}
+		if !normalizeArchivedTaskRow(row) {
+			t.Fatal("pentest row not detected")
+		}
+		if row["status"] != status {
+			t.Fatalf("original terminal status %q must be kept, got %v", status, row["status"])
+		}
+	}
+
+	for _, mode := range []string{"solve", "coach", ""} {
+		row := map[string]any{"mode": mode, "paused": false}
+		if normalizeArchivedTaskRow(row) {
+			t.Fatalf("mode %q must not be rewritten", mode)
+		}
+		if row["paused"] != false {
+			t.Fatalf("solve/coach rows must keep paused, got %v", row["paused"])
+		}
 	}
 }

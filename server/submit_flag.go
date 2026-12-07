@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
@@ -94,6 +95,12 @@ func (s *Server) submitFlagTool(task *Task) actool.CoreTool {
 			if candidate != "" {
 				if redactErr := s.redactTranscriptValue(task.ExpID, candidate); redactErr != nil {
 					logf("transcript redact failed task=%s: %v", task.ID, redactErr)
+				}
+				// 候选登记必须在工具结束后做：登记会暂停本题自动解题，提前做会把
+				// 本次还没跑完的 checkpoint 一起取消。
+				if _, _, regErr := s.registerFlagCandidate(task, db.FlagReviewSourceSubmitFlag, candidate, nil); regErr != nil &&
+					!errors.Is(regErr, db.ErrFlagReviewPending) {
+					logf("flag review register failed task=%s: %v", task.ID, regErr)
 				}
 			}
 			return res, nil

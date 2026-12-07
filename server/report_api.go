@@ -14,19 +14,20 @@ import (
 
 // GET /api/tasks/{id}/writeup — 解题模式的 writeup（计划书 §7.7）。
 func (s *Server) taskWriteup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	task, ok := s.taskForRequest(w, r)
 	if !ok {
 		return
 	}
 	taskID := mustParseInt64(task.ID)
 	card, mode, _, _ := s.m.pg.TaskChallengeMeta(taskID)
-	if mode == "" {
-		mode = "pentest"
-	}
-	if mode == "pentest" {
-		writeErr(w, 409, "该任务是渗透测试模式，不生成 writeup")
+	if !validTaskMode(mode) {
+		writeErr(w, 409, "该任务不生成 Writeup")
 		return
 	}
+	// 候选 / 已验证 flag / 人工反馈只对 owner 或任务归属人可见；指派 coach
+	// 仍可读 writeup，但响应与 markdown 都不带这些字段（含历史与复核反馈事实）。
+	privileged := s.flagReviewAccessOwner(r, taskID)
 	in := report.WriteupInput{
 		Title: task.Name, Category: card.Category, Goal: task.Goal,
 		GeneratedAt: time.Now(),
@@ -44,11 +45,15 @@ func (s *Server) taskWriteup(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, n := range nodes {
 				var payload struct {
-					Text    string `json:"text"`
-					Summary string `json:"summary"`
-					PoC     string `json:"poc"`
+					Text       string `json:"text"`
+					Summary    string `json:"summary"`
+					PoC        string `json:"poc"`
+					FlagReview string `json:"flag_review"`
 				}
 				_ = json.Unmarshal(n.Payload, &payload)
+				if payload.FlagReview != "" && !privileged {
+					continue
+				}
 				text := payload.Text
 				if text == "" {
 					text = payload.Summary
@@ -63,11 +68,25 @@ func (s *Server) taskWriteup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// flag 只取自通过探针校验的 checkpoint，绝不回显未验证的候选值。
-	if p, err := s.flagFromVerifiedProbe(task, taskID, card); err == nil {
+	if p, err := s.flagFromVerifiedProbe(task, taskID, card); err == nil && privileged {
 		in.Flag = p
 	}
+	// 人工平台验证状态来自复核账本：这是报告里的候选来源，不能由 GET 产生副作用。
+	latest, history := s.flagReviewDTOs(task)
+	if !privileged {
+		latest, history = nil, []flagReviewView{}
+	}
+	if latest != nil {
+		in.CandidateFlag = latest.Candidate
+		in.VerificationStatus = latest.State
+		in.VerificationFeedback = latest.Feedback
+		in.FlagSource = latest.Source
+	}
 	out := report.RenderWriteup(in)
-	writeJSON(w, 200, map[string]any{"markdown": out, "mode": mode})
+	writeJSON(w, 200, map[string]any{
+		"markdown": out, "mode": mode,
+		"flag_review": latest, "flag_review_history": history,
+	})
 }
 
 // flagFromVerifiedProbe 从最近一次通过的 flag_match 探针里取候选值。探针历史

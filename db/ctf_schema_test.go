@@ -1,7 +1,10 @@
 package db
 
 import (
+	"database/sql"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,14 +50,176 @@ func TestCoachAgentAndUserSchema(t *testing.T) {
 		_, _ = d.Exec(`DELETE FROM assets WHERE type='attachment' AND domain='unit-test-attachment'`)
 	})
 
-	// tasks.mode 默认 pentest：存量任务绝不能被误判为 CTF 题。
+	// tasks.mode 默认 solve；渗透模式已退役，pentest 必须被 CHECK 拒绝。
 	var def string
 	if err := d.QueryRow(`SELECT column_default FROM information_schema.columns
         WHERE table_name='tasks' AND column_name='mode'`).Scan(&def); err != nil {
 		t.Fatalf("tasks.mode missing: %v", err)
 	}
-	if def != "'pentest'::text" {
-		t.Fatalf("tasks.mode default = %q, want 'pentest'", def)
+	if def != "'solve'::text" {
+		t.Fatalf("tasks.mode default = %q, want 'solve'", def)
+	}
+}
+
+// TestTasksModeRejectsPentest 验证退役后的 mode 约束：只接受 solve/coach。
+func TestTasksModeRejectsPentest(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("mode guard unit", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Skipf("create task unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+
+	if _, err := d.Exec(`UPDATE tasks SET mode='pentest' WHERE id=$1`, task.ID); err == nil {
+		t.Fatal("tasks_mode_check must reject pentest after retirement")
+	}
+	if _, err := d.Exec(`UPDATE tasks SET mode='coach' WHERE id=$1`, task.ID); err != nil {
+		t.Fatalf("coach must remain allowed: %v", err)
+	}
+}
+
+func TestDemolitionSchemaFreshAndLegacyUpgrade(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("CTF_PG_DSN"))
+	name := strings.ToLower(testDBName(dsn))
+	if dsn == "" || (!strings.Contains(name, "test") && !strings.Contains(name, "e2e")) {
+		t.Skip("requires an explicit CTF_PG_DSN for a test database")
+	}
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal("cannot open test database")
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal("cannot start transaction on test database")
+	}
+	defer tx.Rollback()
+	exec := func(query string) {
+		t.Helper()
+		if _, err := tx.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	schema := "ctf_demolition_" + uniqueSuffix()
+	exec("CREATE SCHEMA " + schema)
+	exec("SET LOCAL search_path TO " + schema)
+	exec(schemaSQL)
+	var defaultMode string
+	if err := tx.QueryRow(`SELECT column_default FROM information_schema.columns
+		WHERE table_schema=current_schema() AND table_name='tasks' AND column_name='mode'`).Scan(&defaultMode); err != nil || defaultMode != "'solve'::text" {
+		t.Fatalf("fresh schema: tasks.mode default=%q err=%v", defaultMode, err)
+	}
+	exec("CREATE SCHEMA " + schema + "_neighbor")
+	exec("CREATE TABLE " + schema + "_neighbor.llm_profiles (thinking_type text)")
+	exec(`ALTER TABLE llm_profiles DROP COLUMN thinking_type;
+		INSERT INTO llm_profiles (name, format, model, reasoning_effort)
+		VALUES ('legacy profile fixture','openai','fixture-model','off');
+		ALTER TABLE tasks DROP CONSTRAINT tasks_mode_check;
+		ALTER TABLE tasks ADD CONSTRAINT tasks_mode_check CHECK (mode IN ('pentest','solve','coach'));
+		ALTER TABLE tasks ALTER COLUMN mode SET DEFAULT 'pentest';
+		CREATE TABLE companies (id bigint PRIMARY KEY);
+		CREATE TABLE company_scope (company_id bigint REFERENCES companies(id));
+		ALTER TABLE assets ADD COLUMN company_id bigint REFERENCES companies(id);
+		ALTER TABLE assets ADD COLUMN icp text;
+		ALTER TABLE assets ADD COLUMN app_icp text;
+		ALTER TABLE tasks ADD COLUMN company_id bigint REFERENCES companies(id);
+		ALTER TABLE task_scope ADD COLUMN company_id bigint REFERENCES companies(id);
+		ALTER TABLE task_scope ADD COLUMN value text;
+		ALTER TABLE task_scope DROP CONSTRAINT task_scope_kind_check;
+		ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
+			CHECK (kind IN ('root_domain','subdomain','ip','cidr','icp','keyword'));
+		INSERT INTO companies VALUES (1);
+		INSERT INTO company_scope VALUES (1);
+		INSERT INTO agents (key, name, role, builtin)
+		VALUES ('pentest','retired fixture','assistant',true), ('reporter','custom fixture','assistant',false);
+		INSERT INTO agent_triggers (agent_key) VALUES ('pentest'), ('reporter');
+		INSERT INTO tools (key, system, agents)
+		VALUES ('traffic_search',true,'["pentest"]'),
+		       ('traffic_get',false,'["pentest","reporter"]');
+		CREATE TABLE asset_intercept_rules (id bigint PRIMARY KEY, enabled boolean, kind text,
+			pattern text, note text, builtin boolean, created_at timestamptz, updated_at timestamptz);
+		CREATE TABLE task_intercept_rules (id bigint PRIMARY KEY,
+			task_id bigint REFERENCES tasks(id) ON DELETE CASCADE, enabled boolean, action text,
+			kind text, pattern text, note text, created_at timestamptz, updated_at timestamptz);
+		ALTER TABLE task_templates ADD COLUMN intercept_rules jsonb NOT NULL DEFAULT '[]';
+		CREATE TABLE finding_retests (id bigint PRIMARY KEY);
+		CREATE FUNCTION stop_deleted_conversation_retest() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			DELETE FROM finding_retests WHERE id = OLD.id;
+			RETURN OLD;
+		END; $$;
+		CREATE TRIGGER trg_conversation_retest_delete BEFORE DELETE ON conversations
+		FOR EACH ROW EXECUTE FUNCTION stop_deleted_conversation_retest();
+		CREATE TABLE traffic_evidence_snapshots (id bigint PRIMARY KEY);
+		CREATE TABLE finding_traffic_bindings (snapshot_id bigint REFERENCES traffic_evidence_snapshots(id));
+		CREATE TABLE notification_channels (LIKE review_notification_channels INCLUDING DEFAULTS INCLUDING CONSTRAINTS);
+		CREATE TABLE notification_events (id bigint PRIMARY KEY);
+		CREATE TABLE notification_deliveries (event_id bigint REFERENCES notification_events(id));
+		INSERT INTO notification_channels (id, name, kind, enabled, config)
+		VALUES (71,'synthetic review channel','email',false,'{"label":"fixture"}');
+		INSERT INTO explorations (id, goal) VALUES (101,'retain history'), (102,'retain CTF');
+		INSERT INTO tasks (id, exploration_id, description, goal, mode, status, queued, queue_mode, company_id)
+		VALUES (101,101,'historical task','retain history','pentest','running',true,'resume',1),
+		       (102,102,'CTF task','retain CTF','coach','created',false,'',1);
+		INSERT INTO task_scope (task_id, kind, domain, source)
+		VALUES (101,'subdomain','old.example.test','manual'), (102,'subdomain','ctf.example.test','manual');
+		DROP INDEX IF EXISTS uq_task_scope_v2;
+		INSERT INTO task_scope (task_id, kind, domain, source)
+		VALUES (102,'subdomain','ctf.example.test','auto');
+		INSERT INTO task_scope (task_id, kind, value, source)
+		VALUES (102,'icp','京icp备123号','manual'), (102,'keyword','acme','manual');
+		INSERT INTO asset_intercept_rules (id, enabled, kind, pattern)
+		VALUES (31,true,'fuzzy_domain','.gov.cn');
+		INSERT INTO task_intercept_rules (id, task_id, enabled, action, kind, pattern)
+		VALUES (41,102,true,'block','fuzzy_domain','.edu');`)
+
+	for range 2 {
+		exec(schemaSQL)
+		var ok bool
+		err := tx.QueryRow(`SELECT
+			to_regclass('companies') IS NULL AND to_regclass('company_scope') IS NULL
+			AND EXISTS (SELECT 1 FROM llm_profiles WHERE name='legacy profile fixture'
+				AND thinking_type='disabled' AND reasoning_effort='')
+			AND NOT EXISTS (SELECT 1 FROM agents WHERE key='pentest')
+			AND NOT EXISTS (SELECT 1 FROM agent_triggers WHERE agent_key='pentest')
+			AND NOT EXISTS (SELECT 1 FROM tools WHERE key='traffic_search')
+			AND EXISTS (SELECT 1 FROM agents WHERE key='reporter' AND NOT builtin)
+			AND EXISTS (SELECT 1 FROM agent_triggers WHERE agent_key='reporter')
+			AND EXISTS (SELECT 1 FROM tools WHERE key='traffic_get' AND NOT system AND agents='["reporter"]'::jsonb)
+			AND to_regclass('asset_intercept_rules') IS NULL
+			AND to_regclass('task_intercept_rules') IS NULL
+			AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
+				AND table_name='task_templates' AND column_name='intercept_rules')
+			AND to_regclass('intercept_rules') IS NOT NULL
+			AND to_regclass('intercept_pending') IS NOT NULL
+			AND to_regclass('finding_retests') IS NULL
+			AND to_regprocedure('stop_deleted_conversation_retest()') IS NULL
+			AND NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='conversations'::regclass
+				AND tgname='trg_conversation_retest_delete')
+			AND to_regclass('finding_traffic_bindings') IS NULL
+			AND to_regclass('traffic_evidence_snapshots') IS NULL
+			AND to_regclass('notification_channels') IS NULL
+			AND to_regclass('notification_events') IS NULL
+			AND to_regclass('notification_deliveries') IS NULL
+			AND (SELECT count(*) = 1 FROM review_notification_channels
+				WHERE id=71 AND name='synthetic review channel' AND kind='email'
+				AND NOT enabled AND config='{"label":"fixture"}'::jsonb)
+			AND (SELECT mode='solve' AND status='failed' AND paused AND NOT queued AND queued_at IS NULL
+				AND queue_mode='' AND completed_at IS NOT NULL AND execution_retired_at IS NOT NULL
+				AND description='historical task' FROM tasks WHERE id=101)
+			AND NOT EXISTS (SELECT 1 FROM task_scope WHERE task_id=101)
+			AND NOT EXISTS (SELECT 1 FROM task_scope WHERE task_id=102 AND kind IN ('icp','keyword'))
+			AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
+				AND table_name='task_scope' AND column_name IN ('value','company_id'))
+			AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
+				AND table_name='assets' AND column_name IN ('icp','app_icp'))
+			AND (SELECT mode='coach' AND status='created' AND NOT paused AND NOT queued FROM tasks WHERE id=102)
+			AND (SELECT count(*) = 1 FROM task_scope WHERE task_id=102 AND domain='ctf.example.test')`).Scan(&ok)
+		if err != nil || !ok {
+			t.Fatalf("legacy upgrade did not preserve history/CTF scope or did not retire asset-rule tables: ok=%t err=%v", ok, err)
+		}
 	}
 }
 

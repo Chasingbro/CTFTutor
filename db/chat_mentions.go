@@ -34,7 +34,7 @@ type chatMentionCursor struct {
 
 func ValidChatMentionKind(kind string) bool {
 	switch kind {
-	case "finding", "company", "asset", "endpoint", "ip", "app", "root_domain", "subdomain", "service":
+	case "finding", "asset", "endpoint", "ip", "app", "root_domain", "subdomain", "service":
 		return true
 	}
 	return false
@@ -73,11 +73,6 @@ SELECT kind, id, left(label, 160), left(description, 240) FROM (
   FROM findings WHERE ($1='' OR $1='finding') AND
     ($2='' OR id::text=$2 OR concat_ws(' ',name,vulnclass,summary) ILIKE $3)
     AND ($4::bigint=0 OR (id::text=$2)<$6 OR ((id::text=$2)=$6 AND (id<$4 OR (id=$4 AND 'finding'>$5))))
-  ORDER BY (id::text=$2) DESC, id DESC LIMIT 21)
- UNION ALL
- (SELECT 'company', id, name, nkey FROM companies
-  WHERE ($1='' OR $1='company') AND ($2='' OR id::text=$2 OR name ILIKE $3 OR nkey ILIKE $3)
-    AND ($4::bigint=0 OR (id::text=$2)<$6 OR ((id::text=$2)=$6 AND (id<$4 OR (id=$4 AND 'company'>$5))))
   ORDER BY (id::text=$2) DESC, id DESC LIMIT 21)
  UNION ALL
  (SELECT type, id,

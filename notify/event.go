@@ -1,12 +1,7 @@
 package notify
 
-// Snapshot 是 notification_events.snapshot 这一 JSONB 列的契约。写方是 db 层的
-// 漏洞落库事务，读方是 server 层的投递引擎与过滤匹配。定义放在本包是因为它是
-// 「通知领域」的载荷：db 只负责序列化，不理解字段含义。
-//
-// 为什么冗余存漏洞字段而不在渲染时回查：漏洞事后会被改名、改级别、改状态，
-// 而推送内容应当反映**事发当时**的结论——回查会得到「事后被改成 low」的
-// 危险误导。另外 fan-out 与渲染因此不必 JOIN findings/tasks/assets 三张表。
+// Snapshot 是渠道过滤匹配使用的载荷契约（保留自旧推送模型，用于兼容已配置的
+// 过滤条件）。漏洞事件与投递队列已拆除，复习提醒发送不读取本结构。
 type Snapshot struct {
 	// 事件类型：finding_created / finding_status_changed
 	Kind      string  `json:"kind"`

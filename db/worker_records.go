@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -393,7 +391,7 @@ func (d *DB) RecordWorkerFinding(ctx context.Context, req WorkerFindingRequest) 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// 与 evidence.Store 写路径同一把事务咨询锁，避免与人工/证据事务交错。
+	// 与归档事务同一把事务咨询锁，避免与人工/归档写路径交错。
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, findingEvidenceLockKey); err != nil {
 		return nil, err
 	}
@@ -417,7 +415,7 @@ func (d *DB) RecordWorkerFinding(ctx context.Context, req WorkerFindingRequest) 
 		Summary: req.Summary, Evidence: req.Evidence, Worker: fmt.Sprintf("worker-slot-%d", req.WorkerSlot),
 		AssetIDs: req.AssetIDs,
 	}
-	recorded, err := RecordFindingTx(ctx, tx, in, nil)
+	recorded, err := RecordFindingTx(ctx, tx, in)
 	if err != nil {
 		return nil, err
 	}
@@ -446,13 +444,10 @@ type WorkerAssetInput struct {
 	OpenPorts      []PortService
 	RecordType     string
 	RecordValue    []string
-	ICP            string
 	AppName        string
 	BundleID       string
 	Category       string
 	AppDescription string
-	AppICP         string
-	CompanyID      int64
 	URL            string
 	ServiceName    string
 	Port           int
@@ -484,48 +479,17 @@ type WorkerAssetsRequest struct {
 	Assets      []WorkerAssetInput
 }
 
-// workerAssetCandidates 取资产闸门的匹配候选（与 insert_assets 同形）。
-func workerAssetCandidates(a WorkerAssetInput) (domains, ips, urls []string) {
-	add := func(dst *[]string, s string) {
-		if s = strings.TrimSpace(s); s != "" {
-			*dst = append(*dst, s)
-		}
-	}
-	add(&domains, a.Domain)
-	for _, d := range a.BoundDomains {
-		add(&domains, d)
-	}
-	add(&ips, a.IP)
-	add(&urls, a.URL)
-	if a.URL != "" {
-		if u, err := url.Parse(a.URL); err == nil {
-			if h := u.Hostname(); h != "" {
-				if net.ParseIP(h) != nil {
-					add(&ips, h)
-				} else {
-					add(&domains, h)
-				}
-			}
-		}
-	}
-	return domains, ips, urls
-}
-
 // upsertWorkerAsset 按类型登记一个资产，复用既有 upsert 语义（幂等合并）。
 func upsertWorkerAsset(as *AssetStore, taskID int64, a WorkerAssetInput) (int64, error) {
 	switch strings.TrimSpace(a.Type) {
 	case "root_domain":
-		return as.UpsertRootDomain(UpsertRootDomainReq{Domain: a.Domain, ICP: a.ICP, TaskID: taskID})
+		return as.UpsertRootDomain(UpsertRootDomainReq{Domain: a.Domain, TaskID: taskID})
 	case "ip":
 		return as.UpsertIP(UpsertIPReq{IP: a.IP, BoundDomains: a.BoundDomains, OpenPorts: a.OpenPorts, TaskID: taskID})
 	case "subdomain":
-		return as.UpsertSubdomain(UpsertSubdomainReq{Domain: a.Domain, RecordType: a.RecordType, RecordValue: a.RecordValue, ICP: a.ICP, TaskID: taskID})
+		return as.UpsertSubdomain(UpsertSubdomainReq{Domain: a.Domain, RecordType: a.RecordType, RecordValue: a.RecordValue, TaskID: taskID})
 	case "app":
-		var companyID *int64
-		if a.CompanyID > 0 {
-			companyID = &a.CompanyID
-		}
-		return as.UpsertApp(UpsertAppReq{Name: a.AppName, BundleID: a.BundleID, Category: a.Category, Description: a.AppDescription, ICP: a.AppICP, CompanyID: companyID, TaskID: taskID})
+		return as.UpsertApp(UpsertAppReq{Name: a.AppName, BundleID: a.BundleID, Category: a.Category, Description: a.AppDescription, TaskID: taskID})
 	case "service":
 		if a.URL != "" {
 			return as.UpsertHTTPService(UpsertHTTPServiceReq{URL: a.URL, Technologies: a.Technologies, StatusCode: a.StatusCode,
@@ -539,27 +503,16 @@ func upsertWorkerAsset(as *AssetStore, taskID int64, a WorkerAssetInput) (int64,
 	}
 }
 
-// RecordWorkerAssets 幂等回写本题观测资产：复用同一资产写入约定（upsert + 任务关联
-// + 闸门判定），但**不写 task_scope**——观测到资产不等于获得出站授权。
+// RecordWorkerAssets 幂等回写本题观测资产：复用同一资产写入约定（upsert + 任务关联），
+// 但**不写 task_scope**——观测到资产不等于获得出站授权。
 func (d *DB) RecordWorkerAssets(ctx context.Context, req WorkerAssetsRequest) ([]WorkerAssetResult, error) {
 	if len(req.Assets) == 0 {
 		return nil, fmt.Errorf("%w: assets 不能为空", ErrWorkerInputInvalid)
 	}
-	// 闸门规则只影响「是否允许登记」，与幂等键无关，可在事务外读取。
 	fence, err := d.WorkerFence(ctx, req.SessionID, req.Epoch, req.IntentID, req.WorkerSlot, req.Generation)
 	if err != nil {
 		return nil, err
 	}
-	blockRules, err := d.ListAssetInterceptRules()
-	if err != nil {
-		return nil, err
-	}
-	taskBlock, taskAllow, err := d.Assets().TaskInterceptRulesSplit(fence.TaskID)
-	if err != nil {
-		return nil, err
-	}
-	blockRules = append(blockRules, taskBlock...)
-
 	sha := workerRequestSHA(map[string]any{"intent_id": req.IntentID, "assets": req.Assets})
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
@@ -579,19 +532,11 @@ func (d *DB) RecordWorkerAssets(ctx context.Context, req WorkerAssetsRequest) ([
 		}
 		return out, tx.Commit()
 	}
-	// 资产写入解析企业归属，需与 scope mutation 串行（与 AssetStore 事务路径同锁）。
-	if err := lockCompanyScopeMutation(tx); err != nil {
-		return nil, err
-	}
-	scoped := &AssetStore{db: d, company: d.Companies(), tx: tx}
+	scoped := &AssetStore{db: d, tx: tx}
 	sourceNode := req.IntentID
 	summary := fmt.Sprintf("Worker 意图 #%d 通过 record_assets 登记", req.IntentID)
 	out := make([]WorkerAssetResult, 0, len(req.Assets))
 	for i, asset := range req.Assets {
-		domains, ips, urls := workerAssetCandidates(asset)
-		if decision := EvaluateAssetGate(blockRules, taskAllow, domains, ips, urls); !decision.Allowed {
-			return nil, fmt.Errorf("%w: 资产 %d %s", ErrWorkerInputInvalid, i, decision.Reason)
-		}
 		id, err := upsertWorkerAsset(scoped, fence.TaskID, asset)
 		if err != nil {
 			return nil, err
@@ -1065,31 +1010,21 @@ WHERE a.id > $2 ORDER BY a.id LIMIT $3`, fence.TaskID, cursor, limit+1)
 	return page, nil
 }
 
-// WorkerEvidenceRef 是一条证据引用（快照元数据，不含流量正文）。
-type WorkerEvidenceRef struct {
-	BindingID  int64  `json:"binding_id"`
-	SnapshotID string `json:"snapshot_id"`
-	Role       string `json:"role,omitempty"`
-	Note       string `json:"note,omitempty"`
-	Position   int    `json:"position"`
-}
-
-// WorkerFindingDetail 是 get_finding 的投影：本题摘要 + 证据引用，不含证据正文、
+// WorkerFindingDetail 是 get_finding 的投影：本题摘要，不含证据正文、
 // 文件路径或凭据。
 type WorkerFindingDetail struct {
-	FindingID       int64               `json:"finding_id"`
-	NodeID          int64               `json:"finding_node_id,omitempty"`
-	VulnClass       string              `json:"vulnclass,omitempty"`
-	Name            string              `json:"name,omitempty"`
-	Severity        string              `json:"severity,omitempty"`
-	Summary         string              `json:"summary,omitempty"`
-	State           string              `json:"state,omitempty"`
-	Status          string              `json:"status,omitempty"`
-	FlagMatched     bool                `json:"flag_matched,omitempty"`
-	AssetIDs        []int64             `json:"asset_ids,omitempty"`
-	CreatedAt       time.Time           `json:"created_at"`
-	Evidence        []WorkerEvidenceRef `json:"evidence_refs,omitempty"`
-	UntrustedNotice string              `json:"untrusted_notice"`
+	FindingID       int64     `json:"finding_id"`
+	NodeID          int64     `json:"finding_node_id,omitempty"`
+	VulnClass       string    `json:"vulnclass,omitempty"`
+	Name            string    `json:"name,omitempty"`
+	Severity        string    `json:"severity,omitempty"`
+	Summary         string    `json:"summary,omitempty"`
+	State           string    `json:"state,omitempty"`
+	Status          string    `json:"status,omitempty"`
+	FlagMatched     bool      `json:"flag_matched,omitempty"`
+	AssetIDs        []int64   `json:"asset_ids,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UntrustedNotice string    `json:"untrusted_notice"`
 }
 
 // WorkerFinding 返回本题一条 finding 的摘要与证据引用。finding 不属于本题时
@@ -1126,18 +1061,5 @@ func (d *DB) WorkerFinding(ctx context.Context, sessionID, epoch, findingID int6
 		_ = json.Unmarshal(assetIDs, &out.AssetIDs)
 	}
 	out.Summary, _ = truncateWorkerText(out.Summary, workerBodyLimitBytes)
-	rows, err := d.QueryContext(ctx, `SELECT id, snapshot_id, COALESCE(role,''), COALESCE(note,''), position
-		FROM finding_traffic_bindings WHERE finding_id=$1 ORDER BY position, id`, findingID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var ref WorkerEvidenceRef
-		if err := rows.Scan(&ref.BindingID, &ref.SnapshotID, &ref.Role, &ref.Note, &ref.Position); err != nil {
-			return nil, err
-		}
-		out.Evidence = append(out.Evidence, ref)
-	}
-	return out, rows.Err()
+	return out, nil
 }

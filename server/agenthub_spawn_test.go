@@ -64,6 +64,10 @@ func TestWriteAgentMCPConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// CLI 以运行工作目录为 cwd；相对路径会在子进程里按另一基准解析。
+	if !filepath.IsAbs(path) {
+		t.Fatalf("MCP 配置路径必须是绝对路径: %s", path)
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

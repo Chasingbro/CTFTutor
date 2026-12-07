@@ -41,8 +41,8 @@ func main() {
 func run() int {
 	var (
 		addr    = flag.String("addr", ":8787", "HTTP listen address")
-		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
-		proxy   = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "local data directory (default: data/ next to the executable)")
+		proxy   = flag.String("proxy", "127.0.0.1:8788", "outbound proxy listen address (empty to disable)")
 	)
 	flag.Parse()
 

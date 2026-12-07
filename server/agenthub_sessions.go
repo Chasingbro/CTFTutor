@@ -232,6 +232,20 @@ func (s *Server) ahSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "会话已取消，不能再发消息")
 		return
 	}
+	// 派题会话是自动解题的外部通路：候选 flag 待人工平台验证期间，登记前就存在的
+	// 旧会话也不得续发一轮（否则会真的再调外部模型解题）。纯 chat 会话没有任务，
+	// 不受影响。闸门放在任何外部调用与回合落库之前。
+	if sess.TaskID != nil && *sess.TaskID > 0 {
+		pending, err := s.m.pg.PendingTaskFlagReview(*sess.TaskID)
+		if err != nil {
+			writeErr(w, 500, "读取候选 flag 验证状态失败: "+err.Error())
+			return
+		}
+		if pending != nil {
+			writeErr(w, 409, "本题有候选 flag 待人工平台验证，自动解题已暂停；回填结论后才可继续")
+			return
+		}
+	}
 	var req struct {
 		Text string `json:"text"`
 	}

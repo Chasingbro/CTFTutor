@@ -8,6 +8,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ArchiveIcon, ArrowLeftIcon, ArrowRightIcon, BrainIcon, CheckIcon, CircleAlertIcon, PauseIcon, PlayIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { DiagnosticCopyButton } from "@/components/diagnostic-copy-button";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -37,8 +38,20 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
-import type { LLMProfile, Task } from "@/lib/types";
+import { blockedEvidenceFromActivities, buildDiagnosticDigest } from "@/lib/diagnostic-digest";
+import type { BlockedEvidenceCache, ProgressLogTarget, ProgressPollState } from "@/lib/task-progress";
+import {
+  applyBlockedEvidence,
+  applyTaskPoll,
+  EMPTY_BLOCKED_EVIDENCE,
+  EMPTY_PROGRESS_POLL,
+  planBlockedEvidence,
+  projectProgress,
+} from "@/lib/task-progress";
+import type { LLMProfile, Task, TaskNode } from "@/lib/types";
 
+import { TaskRetroEntry } from "./_components/task-retro-entry";
+import { TaskStageProgress } from "./_components/task-stage-progress";
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
 import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
@@ -47,7 +60,6 @@ import { GraphTab } from "./_tabs/graph-tab";
 import { InterceptTab } from "./_tabs/intercept-tab";
 import { OverviewTab } from "./_tabs/overview-tab";
 import { ReportTab } from "./_tabs/report-tab";
-import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
 
 const TABS = [
@@ -56,12 +68,14 @@ const TABS = [
   { value: "graph", label: "探索链路" },
   { value: "broadcast", label: "播报板" },
   { value: "findings", label: "发现" },
-  { value: "retests", label: "复测" },
   { value: "assets", label: "测试资产" },
   { value: "coverage", label: "资产覆盖图" },
   { value: "intercept", label: "拦截审批" },
   { value: "report", label: "报告" },
 ];
+
+// 稳定的空意图列表：避免每次渲染都构造新数组，让首屏进度与总览少做无意义的重渲染。
+const NO_INTENTS: TaskNode[] = [];
 
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
@@ -206,13 +220,30 @@ function TaskDetailInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
-  const [task, setTask] = React.useState<Task | null>(null);
-  const [paused, setPaused] = React.useState(false);
-  const [loaded, setLoaded] = React.useState(false);
+  const [poll, setPoll] = React.useState<ProgressPollState>(EMPTY_PROGRESS_POLL);
+  // 暂停按钮的乐观值；下一次成功同步到达后让位给服务端事实。
+  const [pauseOverride, setPauseOverride] = React.useState<{ at: number; value: boolean } | null>(null);
   const [tab, setTab] = React.useState("sessions");
+  const [logTarget, setLogTarget] = React.useState<{ target: ProgressLogTarget; requestId: number } | null>(null);
+  const logRequestRef = React.useRef(0);
+  const openLog = React.useCallback((target: ProgressLogTarget) => {
+    logRequestRef.current += 1;
+    setLogTarget({ target, requestId: logRequestRef.current });
+    setTab("sessions");
+  }, []);
+  const [blockedEvidence, setBlockedEvidence] = React.useState<BlockedEvidenceCache>(EMPTY_BLOCKED_EVIDENCE);
+  const evidenceRef = React.useRef<BlockedEvidenceCache>(EMPTY_BLOCKED_EVIDENCE);
+  const evidenceRequests = React.useRef(new Set<string>());
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
+
+  // 任务切换后，旧任务的迟到响应不得写进新任务的快照。
+  const activeIdRef = React.useRef(id);
+  React.useEffect(() => {
+    activeIdRef.current = id;
+    setLogTarget(null);
+  }, [id]);
 
   React.useEffect(() => {
     api
@@ -240,33 +271,33 @@ function TaskDetailInner() {
     };
   }, [id]);
 
-  const taskLoadInFlight = React.useRef<string | null>(null);
+  // task / stats / intents 同源合并成一份快照：任一失败即整次同步失败，
+  // 用最后一份成功快照 + stale 标注，不用半份数据伪造新鲜。
+  const pollInFlight = React.useRef<string | null>(null);
   const load = React.useCallback(() => {
-    if (taskLoadInFlight.current === id) return;
-    taskLoadInFlight.current = id;
-    Promise.all([api.task(id), api.stats(id).catch(() => null)])
-      .then(([task, s]) => {
-        if (taskLoadInFlight.current !== id) return;
-        const base = { ...task };
-        const at = s?.active_task;
-        if (at) {
-          base.in_flight = at.in_flight;
-          base.goals_total = at.goals_total;
-          base.goals_met = at.goals_met;
-          base.engine_mode = s?.engine_mode ?? at.engine_mode;
-          base.paused = at.paused;
-        }
-        setTask(base);
-        setPaused(at?.paused ?? base.paused ?? false);
+    const requested = id;
+    if (!requested || pollInFlight.current === requested) return;
+    pollInFlight.current = requested;
+    Promise.all([api.task(requested), api.stats(requested), api.intents(requested)])
+      .then(([taskResp, statsResp, intentsResp]) => {
+        setPoll((prev) =>
+          applyTaskPoll(prev, activeIdRef.current, {
+            taskId: taskResp.id || requested,
+            at: Date.now(),
+            task: taskResp,
+            stats: statsResp,
+            intents: intentsResp,
+          }),
+        );
       })
-      .catch(() => {
-        // Keep the last rendered task state during a transient poll failure.
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        setPoll((prev) =>
+          applyTaskPoll(prev, activeIdRef.current, { taskId: requested, at: Date.now(), error: message }),
+        );
       })
       .finally(() => {
-        if (taskLoadInFlight.current === id) {
-          taskLoadInFlight.current = null;
-          setLoaded(true);
-        }
+        if (pollInFlight.current === requested) pollInFlight.current = null;
       });
   }, [id]);
   React.useEffect(() => {
@@ -275,12 +306,106 @@ function TaskDetailInner() {
     return () => clearInterval(timer);
   }, [load]);
 
+  const snapshot = poll.snapshot && poll.snapshot.taskId === id ? poll.snapshot : null;
+  const task = snapshot?.task ?? null;
+  const stats = snapshot?.stats ?? null;
+  const intents = snapshot?.intents ?? NO_INTENTS;
+  const loaded = poll.attemptedTaskId === id;
+  // 同步状态只属于它所属的任务：切换任务后、本任务首次同步完成前一律按「等待」显示。
+  const health = poll.attemptedTaskId === id ? poll.health : { lastOkAt: null, stale: false, unknown: false };
+  const pausedByPoll = task?.paused ?? false;
+  const paused =
+    pauseOverride && (health.lastOkAt === null || pauseOverride.at >= health.lastOkAt)
+      ? pauseOverride.value
+      : pausedByPoll;
+  const progress = React.useMemo(
+    () => (snapshot ? projectProgress(snapshot, { pendingApprovals: interceptPendingCount, blockedEvidence }) : null),
+    [snapshot, interceptPendingCount, blockedEvidence],
+  );
+
+  React.useEffect(() => {
+    if (!snapshot) {
+      evidenceRef.current = EMPTY_BLOCKED_EVIDENCE;
+      setBlockedEvidence(EMPTY_BLOCKED_EVIDENCE);
+      return;
+    }
+    // 证据按快照取回时间判定新鲜度：新一次同步到达后重取 blocked 意图自己的最新 result。
+    const plan = planBlockedEvidence(
+      evidenceRef.current,
+      snapshot.taskId,
+      snapshot.intents,
+      Date.now(),
+      snapshot.fetchedAt,
+    );
+    evidenceRef.current = plan.cache;
+    setBlockedEvidence(plan.cache);
+    const requestedTask = snapshot.taskId;
+    for (const request of plan.requests) {
+      const key = `${requestedTask}:${request.intentId}:${request.episode}`;
+      if (evidenceRequests.current.has(key)) continue;
+      evidenceRequests.current.add(key);
+      api
+        .activityHistory(requestedTask, `intent:${request.intentId}`, 0, 200)
+        .then((page) => {
+          evidenceRef.current = applyBlockedEvidence(
+            evidenceRef.current,
+            requestedTask,
+            request.intentId,
+            request.episode,
+            Date.now(),
+            { status: "ready", evidence: blockedEvidenceFromActivities(page.items) },
+          );
+        })
+        .catch(() => {
+          evidenceRef.current = applyBlockedEvidence(
+            evidenceRef.current,
+            requestedTask,
+            request.intentId,
+            request.episode,
+            Date.now(),
+            { status: "failed", error: "读取失败" },
+          );
+        })
+        .finally(() => {
+          evidenceRequests.current.delete(key);
+          setBlockedEvidence(evidenceRef.current);
+        });
+    }
+  }, [snapshot]);
+
+  const patchIntents = React.useCallback(
+    (match: (intent: TaskNode) => boolean) => {
+      setPoll((prev) => {
+        if (!prev.snapshot || prev.snapshot.taskId !== id) return prev;
+        return {
+          ...prev,
+          snapshot: {
+            ...prev.snapshot,
+            intents: prev.snapshot.intents.map((intent) => (match(intent) ? { ...intent, state: "open" } : intent)),
+          },
+        };
+      });
+    },
+    [id],
+  );
+  const rerunIntent = React.useCallback(
+    async (intentId: string) => {
+      await api.rerunIntent(id, intentId);
+      patchIntents((intent) => intent.id === intentId);
+    },
+    [id, patchIntents],
+  );
+  const rerunBlocked = React.useCallback(async () => {
+    await api.rerunBlocked(id);
+    patchIntents((intent) => intent.state === "blocked");
+  }, [id, patchIntents]);
+
   async function togglePause() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;
     const next = !paused;
     try {
       await api.controlTask(id, next ? "pause" : "resume");
-      setPaused(next);
+      setPauseOverride({ at: Date.now(), value: next });
       toast.success(next ? "已暂停探索" : "已恢复探索");
     } catch (e) {
       toast.error("操作失败：" + (e as Error).message);
@@ -301,10 +426,23 @@ function TaskDetailInner() {
   }
 
   if (!task) {
+    let emptyMessage = "加载中…";
+    if (!id) emptyMessage = "缺少任务 ID";
+    else if (loaded) emptyMessage = `任务 ${id} 读取失败（可能已删除、归档，或本次同步失败）`;
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? `任务 ${id} 已被删除、归档或不存在` : "加载中…"}</p>
-        {loaded && (
+        <p className="text-muted-foreground">{emptyMessage}</p>
+        {loaded && id ? (
+          <DiagnosticCopyButton
+            build={() =>
+              buildDiagnosticDigest({
+                context: { taskId: id, status: "任务读取失败", error: health.error ?? emptyMessage },
+              })
+            }
+            label="复制诊断"
+          />
+        ) : null}
+        {(!id || loaded) && (
           <Button asChild variant="outline">
             <Link href="/function/tasks">
               <ArrowLeftIcon /> 返回任务列表
@@ -441,13 +579,36 @@ function TaskDetailInner() {
         </div>
       </header>
 
+      {/* 首屏实时进度：非 sticky，切 tab 常驻；移动端横向滚动而不是撑满屏幕。 */}
+      <div className="px-4 pt-3 lg:px-6">
+        <TaskStageProgress progress={progress} health={health} onOpenLog={openLog} />
+      </div>
+
+      {/* 任务复盘入口：只读运行选择与调用观测，不发起任务；详情单项与列表勾选共用同一页。 */}
+      <div className="px-4 pt-3 lg:px-6">
+        <TaskRetroEntry taskId={id} fromReportId={searchParams.get("report") ?? ""} />
+      </div>
+
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} />
+          <SessionsTab
+            taskId={id}
+            focusTarget={logTarget}
+            onFocusHandled={(requestId) =>
+              setLogTarget((current) => (current?.requestId === requestId ? null : current))
+            }
+          />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
-          <OverviewTab taskId={id} />
+          <OverviewTab
+            taskId={id}
+            task={task}
+            stats={stats}
+            intents={intents}
+            onRerunIntent={rerunIntent}
+            onRerunBlocked={rerunBlocked}
+          />
         </TabsContent>
         <TabsContent value="graph" className="mt-0">
           <GraphTab taskId={id} />
@@ -457,9 +618,6 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="findings" className="mt-0">
           <FindingsTab taskId={id} />
-        </TabsContent>
-        <TabsContent value="retests" className="mt-0">
-          <RetestsTab key={id} taskId={id} />
         </TabsContent>
         <TabsContent value="assets" className="mt-0">
           <AssetsTab taskId={id} />

@@ -24,8 +24,9 @@ func (s *Server) getChallengeCard(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "读取题目元数据失败: "+err.Error())
 		return
 	}
-	if mode == "" {
-		mode = "pentest"
+	if !validTaskMode(mode) {
+		writeErr(w, 409, "任务模式不可用")
+		return
 	}
 	cps, err := s.m.pg.ListCheckpoints(taskID)
 	if err != nil {
@@ -156,7 +157,7 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Mode != "" && !validTaskMode(req.Mode) {
-		writeErr(w, 400, "mode 只能是 pentest / solve / coach")
+		writeErr(w, 400, "mode 只能是 solve / coach")
 		return
 	}
 	if req.Checkpoints != nil && checkpointsContainPredicate(*req.Checkpoints) && !s.ensurePredicateAuthor(w, r) {
@@ -167,8 +168,9 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "读取题目元数据失败: "+err.Error())
 		return
 	}
-	if oldMode == "" {
-		oldMode = "pentest"
+	if !validTaskMode(oldMode) {
+		writeErr(w, 409, "任务模式不可用")
+		return
 	}
 	newMode := oldMode
 	if req.Mode != "" {
@@ -178,10 +180,6 @@ func (s *Server) setChallengeCard(w http.ResponseWriter, r *http.Request) {
 	// spec §5.6：模式只允许在「未派发且从未运行」时修改。
 	if newMode != oldMode && (dispatched || task.FirstRunAt != 0) {
 		writeErr(w, 409, "已派发或已运行的任务不能切换模式")
-		return
-	}
-	if oldMode == "pentest" && (req.ChallengeCard != nil || strings.TrimSpace(req.Flag) != "") {
-		writeErr(w, 400, "渗透任务不能设置 challenge_card 或 flag")
 		return
 	}
 	// spec §5.6：靶机地址建题后不可修改——换地址等于换目标，

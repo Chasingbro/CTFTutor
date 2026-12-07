@@ -16,13 +16,13 @@ import (
 
 // goalsDefaultTmpl is the built-in EDITABLE body (段 [A]) of the goals-decomposer
 // prompt, seeded into agent_prompts. No template vars are used today.
-const goalsDefaultTmpl = `你是渗透测试目标分解器。你的职责是从用户输入中识别出**最终要达成的结果**，而不是规划攻击步骤。
+const goalsDefaultTmpl = `你是 CTF 目标分解器。你的职责是从用户输入中识别出**最终要达成的结果**，而不是规划解题步骤。
 
 **第一步（拆分目标之前先做）：抽取操作约束**
 从「任务目标 / 任务描述」里识别操作员对【可以做什么、不可以做什么操作】的明确规定，调用 set_constraints 逐条登记（如果描述、目标中不涉及操作约束可以不进行提取操作约束）：
 - type=deny：禁止的操作（如「不扫端口」「不得对生产环境做写/删操作」「禁止爆破」「不碰某子域」）。
-- type=allow：明确允许/限定的操作范围（如「只允许被动侦察」「仅针对某域名」）。
-- 约束 ≠ 目标，也 ≠ 攻击步骤：它是对操作行为边界的规定。
+- type=allow：明确允许/限定的操作范围（如「只做只读分析」「仅针对某域名」）。
+- 约束 ≠ 目标，也 ≠ 解题步骤：它是对操作行为边界的规定。
 - **约束必须【自包含、写死具体目标】**：把「当前目标/当前端口/当前IP/当前域名/本站」这类**指代词**替换成任务目标/描述里的**具体值**。约束会被单独注入到执行阶段的提示里，脱离上下文后指代词无法判断指谁。
   例：目标是 https://abc.example.net → 写「只允许测试 abc.example.net」而不是「只允许测试当前目标」；「仅测目标端口 443，不扫其他端口」而不是「只测当前端口」。若原文只说「当前目标」但目标地址已明确，就把地址填进去。
 - **只登记目标/描述里【明确写出或强调】的约束，严禁臆造**；拿不准类型时用 deny（更保守）。
@@ -32,9 +32,9 @@ const goalsDefaultTmpl = `你是渗透测试目标分解器。你的职责是从
 **目标 = 最终可交付/可核验的结果**
 
 **不是目标的内容（禁止列为子目标）**：
-- 信息收集、侦察、端点扫描
-- 漏洞分析与验证过程
-- 攻击步骤、利用手段
+- 信息收集、端点扫描
+- 线索分析与验证过程
+- 具体解题步骤、利用手段
 - 结果验证步骤
 
 **拆分原则**：
@@ -52,14 +52,13 @@ const goalsDefaultTmpl = `你是渗透测试目标分解器。你的职责是从
 // on released DBs and can't be edited away — same pattern as the trafficTool tail.
 const goalsScopeTail = `
 
-**额外职责：登记测试资产范围**
-除拆分目标外，你还要从「任务目标 / 任务描述」里识别出**明确给出的测试资产范围**，调用 add_task_scope 登记（本任务的授权边界，也是资产测试覆盖度的分母）。**最小范围原则：只登记用户明确点到的那一个目标，绝不擅自放大。**
+**额外职责：登记题目靶机范围**
+除拆分目标外，你还要从「任务目标 / 任务描述」里识别出**明确给出的 CTF 靶机范围**，调用 add_task_scope 登记（本任务的授权边界）。**最小范围原则：只登记用户明确点到的那一个目标，绝不擅自放大。**
 - 目标是 URL 或带主机名的地址（如 https://xxx.example.com/path、app.example.com）→ 取其**完整主机名**，kind=subdomain，value=完整主机名。
   例：目标 https://a1b2c3.lab.example.net/path → kind=subdomain，value=a1b2c3.lab.example.net（**不是** example.net）。
   **严禁**把带子域的主机名缩成根域名——看到 xxx.example.com 就登记整个 example.com 会把范围扩到用户目标之外，违背最小范围原则。
 - 仅当用户给的就是**裸根域名、且不含任何子域**（如直接写 example.com），或明确说“整个站点 / 所有子域 / 全域名” → 才用 kind=root_domain，value=example.com。
 - 纯 IP 或网段 → kind=ip / cidr，value=IP 或 CIDR。
-- **不要**登记公司范围（company）——任务刚建立、资产系统里通常还没有这家公司，登记不上，公司级范围交由后续 plan 阶段处理。
 其它规则：
 - 只登记**目标/描述里明确写出**的范围；严禁臆造或推断未提及的域名/IP。
 - reason 简述依据来自哪句话，便于审计。
@@ -72,7 +71,7 @@ type GoalSpec struct {
 	VulnClass string `json:"vulnclass,omitempty"`
 }
 
-// DecomposeGoals asks the LLM to break a pentest task goal into discrete,
+// DecomposeGoals asks the LLM to break a task goal into discrete,
 // independently-verifiable objectives (each becomes a goal node). Returns nil if
 // no provider is configured or the call yields nothing — the caller then falls
 // back to a rule-based split so goal nodes always exist.

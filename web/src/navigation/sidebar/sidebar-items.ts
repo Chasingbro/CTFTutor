@@ -1,4 +1,4 @@
-import { Activity, Bot, Flag, Gauge, type LucideIcon, Network, Plug, Settings2, Sparkles } from "lucide-react";
+import { Bot, Flag, Gauge, type LucideIcon, Network, Plug, Settings2, Sparkles } from "lucide-react";
 
 export type NavBadge = "new" | "soon";
 
@@ -10,6 +10,7 @@ export interface NavSubItem {
   badge?: NavBadge;
   disabled?: boolean;
   newTab?: boolean;
+  ownerOnly?: boolean;
 }
 
 interface NavItemBase {
@@ -19,6 +20,7 @@ interface NavItemBase {
   badge?: NavBadge;
   disabled?: boolean;
   newTab?: boolean;
+  ownerOnly?: boolean;
 }
 
 export interface NavMainLinkItem extends NavItemBase {
@@ -49,7 +51,6 @@ export const sidebarItems: NavGroup[] = [
       { id: "ctf-knowledge", title: "知识库", url: "/ctf/knowledge", icon: Network },
       { id: "ctf-evaluations", title: "评测中心", url: "/ctf/evaluations", icon: Gauge },
       { id: "ctf-platform", title: "平台接入", url: "/ctf/platform", icon: Plug },
-      { id: "system-self-check", title: "服务自检", url: "/system/self-check", icon: Activity },
     ],
   },
   {
@@ -68,12 +69,31 @@ export const sidebarItems: NavGroup[] = [
           { id: "tools", title: "工具链", url: "/system/tools" },
           { id: "notify", title: "通知推送", url: "/system/notify" },
           { id: "intercept", title: "拦截规则", url: "/system/intercept" },
-          { id: "asset-intercept", title: "资产拦截", url: "/system/intercept/assets" },
           { id: "approvals", title: "审批记录", url: "/system/intercept/approvals" },
           { id: "logs", title: "运行日志", url: "/system/logs" },
+          { id: "self-check", title: "服务自检", url: "/system/self-check", ownerOnly: true },
           { id: "settings", title: "系统配置", url: "/system/settings" },
         ],
       },
     ],
   },
 ];
+
+export function filterSidebarItems(groups: NavGroup[], isOwner: boolean): NavGroup[] {
+  if (isOwner) return groups;
+  const out: NavGroup[] = [];
+  for (const group of groups) {
+    const items: NavMainItem[] = [];
+    for (const item of group.items) {
+      if (item.ownerOnly) continue;
+      if ("subItems" in item && item.subItems) {
+        const subItems = item.subItems.filter((sub) => !sub.ownerOnly);
+        if (subItems.length > 0) items.push({ ...item, subItems });
+      } else {
+        items.push(item);
+      }
+    }
+    if (items.length > 0) out.push({ ...group, items });
+  }
+  return out;
+}

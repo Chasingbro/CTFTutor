@@ -577,7 +577,7 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 // (via /api/intercept/pending/{id}/decide) or the per-rule timeout elapses.
 // Returns true if the user approved.
 //
-// convID == 0 means no active conversation (background pentest task). The
+// convID == 0 means no active conversation (background task). The
 // pending record is still created (conversation_id = NULL) so the approvals
 // page shows it and the sidebar badge lights up. The worker thread blocks just
 // like in a chat session — the user must visit the approvals page to unblock it.

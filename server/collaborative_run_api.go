@@ -284,52 +284,34 @@ func (s *Server) solveRunDispatch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	env, err := s.m.pg.CreateExecutionEnvironment(db.ExecutionEnvironmentRequest{
-		SessionID:    sessID,
-		Epoch:        1,
-		UserID:       v.ID,
-		ManagerOwner: owner,
-		Backend:      backend,
-		Resources:    profile.Resources,
-		PolicyDigest: profile.PolicyDigest,
+	launched, err := s.launchCollaborativeExecution(collaborativeLaunchInput{
+		SessionID: sessID, TaskID: taskID, UserID: v.ID, Owner: owner, Backend: backend,
+		Strategy: res.Strategy, Conn: conn, Dev: *dev, Profile: profile, WorkerLimit: req.WorkerLimit,
 	})
 	if err != nil {
-		reason, status, code := isolatedEnvironmentFailure(err)
-		_, _ = s.m.pg.CloseAgentRun(sessID, owner, 1, "failed", reason)
-		writeJSON(w, status, map[string]any{"error": "环境预留失败: " + err.Error(), "code": code})
+		var lerr *collaborativeLaunchError
+		if !errors.As(err, &lerr) {
+			writeErr(w, http.StatusInternalServerError, "登记启动授权失败: "+err.Error())
+			return
+		}
+		if lerr.Stage == collabLaunchStageEnvironment {
+			_, status, code := isolatedEnvironmentFailure(lerr.Err)
+			writeJSON(w, status, map[string]any{"error": "环境预留失败: " + lerr.Err.Error(), "code": code})
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "登记启动授权失败: "+lerr.Err.Error())
 		return
 	}
-	if _, err := s.m.pg.CreateExecutorRunStart(db.ExecutorRunStartReq{
-		ConnectorID: dev.ID, ConnectionID: conn.ID, SessionID: sessID, TaskID: taskID, OwnerID: v.ID, Epoch: 1,
-	}); err != nil {
-		_ = s.m.pg.UpdateExecutionEnvironment(db.ExecutionEnvironmentUpdate{
-			ID: env.ID, UserID: v.ID, Epoch: 1, ManagerOwner: owner, State: "blocked",
-		})
-		_, _ = s.m.pg.CloseAgentRun(sessID, owner, 1, "failed", "start_record_failed")
-		writeErr(w, http.StatusInternalServerError, "登记启动授权失败: "+err.Error())
-		return
-	}
-	run := cliRun{SessionID: sessID, Owner: owner, Epoch: 1, Remote: true, Deadline: time.Now().Add(connectorRunTimeout(conn))}
-	go s.watchAgentLease(run)
-	go s.watchExecutorRunDeadline(run)
-	detail, _ := json.Marshal(map[string]any{
-		"task_id": taskID, "connection_id": conn.ID, "connector_id": dev.ID,
-		"kind": "cli", "strategy": res.Strategy, "execution_location": backend,
-		"environment_id": env.ID, "worker_limit": req.WorkerLimit,
-	})
-	_ = s.m.pg.InsertPlatformAudit("solve_run_dispatched", v.ID, "agent_session", sessID, string(detail))
 	// 激活平台 planner-only 引擎（fail-closed）：bootstrap open goal → 确认活跃 ref →
 	// RunCollaborative。激活失败明确报错并收敛已创建资源，不留无 planner 的半激活运行。
 	if err := s.activateCollaborativePlanner(taskID, card); err != nil {
 		log.Printf("[collab] task %d planner 激活失败: %v", taskID, err)
-		_ = s.m.pg.UpdateExecutionEnvironment(db.ExecutionEnvironmentUpdate{
-			ID: env.ID, UserID: v.ID, Epoch: 1, ManagerOwner: owner, State: "blocked",
-		})
+		s.blockExecutionEnvironment(launched.EnvID, v.ID, owner, 1)
 		_, _ = s.m.pg.CloseAgentRun(sessID, owner, 1, "failed", "planner_activation_failed")
 		writeErr(w, http.StatusInternalServerError, "规划引擎激活失败")
 		return
 	}
-	out["environment_id"], out["environment_state"] = env.ID, env.State
+	out["environment_id"], out["environment_state"] = launched.EnvID, launched.EnvState
 	writeJSON(w, http.StatusOK, out)
 }
 

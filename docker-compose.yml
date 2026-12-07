@@ -18,8 +18,8 @@ services:
   ctftutor:
     build:
       context: .
-      target: runtime
-    image: ctftutor:local
+      target: ${CTF_IMAGE_VARIANT:-ctf-toolbox-slim}
+    image: ${CTF_APP_IMAGE:-ctf-toolbox-slim:local}
     pull_policy: never
     depends_on:
       postgres:
@@ -32,6 +32,8 @@ services:
       CTF_LLM_MODEL: ${CTF_LLM_MODEL:-}
       CTF_LLM_BASE_URL: ${CTF_LLM_BASE_URL:-}
       CTF_LLM_PROXY: ${CTF_LLM_PROXY:-}
+      # 自检面板展示的「工具镜像」；只做事实回显，不参与调度。
+      CTF_TOOL_IMAGE: ${CTF_APP_IMAGE:-ctf-toolbox-slim:local}
     ports:
       # 宿主端口避开本机 ARTEX（8787/8788）；容器内监听不变。
       - "9787:8787"

@@ -27,6 +27,13 @@ func seedSolveProfile(t *testing.T, s *Server, format, model, apiKey string) int
 	return id
 }
 
+func TestSeedSolveProfileUniqueNames(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	for range 100 {
+		seedSolveProfile(t, s, "openai", "fixture-model", "sk-test-fixture")
+	}
+}
+
 func enableContainerProfile(s *Server) {
 	s.isolatedProfiles = func(backend string) (isolatedBackendProfile, bool) {
 		if backend != executor.BackendContainer {

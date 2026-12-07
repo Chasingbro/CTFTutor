@@ -1,5 +1,7 @@
 # ARTEX → CTF Tutor 二次改造计划书
 
+> 本文记录 2026-11-09 的改造设计。渗透测试相关章节已退出当前实施范围，后续以[拆除计划](docs/plans/2026-12-03-pentest-demolition.md)为准。
+
 > 版本 v1.1（已决策，可执行）　日期 2026-11-09
 > 上游依据：`CTF教学闭环落地路线图.html`（五层架构 / P0–P5 / hint ladder / CCI）+ ARTEX 源码结构实测
 > 变更：§16 十条审阅意见全部通过；§12 七项开放问题已决策并展开（Q1 dry-run / Q2 新建 User 表 / Q3 手工+导入 / Q4 不支持多人同题 / Q5 复用 notify / Q6 人工+自动 / Q7 共存）；§9 契约变更已批准。
@@ -123,7 +125,6 @@ ARTEX 的 `activity` 表已记录每次工具调用的 `tool`、`is_error`、`su
 | 层 | 组件 | 改动性质 | 具体动作 |
 |---|---|---|---|
 | **前端** | `web/src/app/(main)/function/tasks` | 改造 | 增加「题目」视图：题面卡片、附件下载、checkpoint 进度条 |
-| | `web/src/app/(main)/function/findings` | 改造 | 「突破」视图：显示 checkpoint 命中状态（指导模式下隐藏细节） |
 | | `web/src/app/(main)/chat` | 改造 | 教练对话：显示当前 hint 级别、剩余预算 |
 | | `web/src/app/(main)/function/assets` | 轻改 | 资产类型标签中文化（subdomain→靶机域名） |
 | | `web/src/app/(main)/system/*` | **不改** | Agent / LLM / MCP / 日志管理通用 |
@@ -721,13 +722,12 @@ func update(s *ReviewState, correct bool) {
 - **本地靶场（local / sandbox）**：默认允许，无需额外声明。
 - **赛事/练习平台靶机（declared）**：必须在任务的 task_scope 中显式登记，
   且由操作者逐题确认。禁止批量导入未经确认的目标。
-- **渗透测试模式（mode='pentest'）**：沿用原有边界，仅限本地隔离环境。
 - **一切其他外部目标**：仍严格禁止。
 
 技术保障：所有出站连接经 ScopeGuard 校验 task_scope，越界即拒绝。
 ```
 
-同时需要修改的一致性问题：现有 [AGENTS.md](file:///D:/_Project/ARTEX/AGENTS.md) 顶部「合规边界（硬规则）」段与 [README.md:481](file:///D:/_Project/ARTEX/README.md#L481) 的「ARTEX 仅供个人学习…不得用于对任何线上系统」条款，都要加上「CTF 模式下按 task_scope 白名单例外」的说明。**只增不改，不删除原有禁止条款**——原渗透测试模式的约束必须完整保留。
+同时需要修改的一致性问题：现有 [AGENTS.md](file:///D:/_Project/ARTEX/AGENTS.md) 顶部「合规边界（硬规则）」段与 [README.md:481](file:///D:/_Project/ARTEX/README.md#L481) 的「ARTEX 仅供个人学习…不得用于对任何线上系统」条款，都要加上「CTF 模式下按 task_scope 白名单例外」的说明。**只增不改，不删除原有禁止条款**。
 
 ### 9.3 AGPL-3.0 的连带义务
 
@@ -1036,21 +1036,21 @@ type Claims struct {
 
 **落点**：`server/challenge_import.go`，新增 `POST /api/challenges/import/preview` 与 `POST /api/challenges/import/commit`。
 
-### 12.4 Q7：共存的具体形态
+### 12.4 Q7：CTF 任务的共存形态
 
-原渗透测试功能与 CTF 模式**并列**，不是切换开关：
+系统只保留 CTF 解题与教学模式：
 
 ```
-tasks.mode ∈ { 'pentest', 'solve', 'coach' }
-                ↑ 新增     ↑ 新增    ↑ 新增
+tasks.mode ∈ { 'solve', 'coach' }
+                 ↑ 默认
 ```
 
-- 现有任务全部默认 `mode='pentest'`（用 `DEFAULT 'pentest'`，**不是 `'solve'`**——这点很关键，否则存量任务会被误判为 CTF 题）。
-- 前端侧边栏分两组：「渗透测试」保留原菜单，「CTF 教学」新增一组。
-- 两套模式共用双图、activity、资产库、LLM 池——**这正是共存的低成本的来源**。
-- `probe/` / `score/` / `coach/` 三个新包只在 `mode != 'pentest'` 时被调用，对原功能零影响。
+- 新任务默认 `mode='solve'`，`DEFAULT 'solve'`；历史任务保留原行，不按模式猜测改写。
+- 前端只保留 CTF 教学、题目、任务与复盘入口，不再提供另一套测试模式菜单。
+- 两种模式共用双图、activity、资产库、LLM 池与报告归档。
+- `probe/` / `score/` / `coach/` 在任务执行与复盘中按需调用。
 
-**代价**：认知负担。一个系统两套心智模型，新用户会困惑。缓解：初次进入时强制选择「我要做渗透测试 / 我要练 CTF」，记住偏好。
+**收益**：单一心智模型，避免用户误用任务授权；历史记录继续可读，但不会再进入执行队列。
 
 ---
 

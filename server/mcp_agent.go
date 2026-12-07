@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -358,14 +359,10 @@ func probeKind(raw json.RawMessage) string {
 func scopeLine(sc db.TaskScope) map[string]any {
 	out := map[string]any{"kind": sc.Kind, "reason": sc.Reason}
 	switch sc.Kind {
-	case "company":
-		out["value"] = sc.CompanyName
 	case "root_domain", "subdomain":
 		out["value"] = sc.Domain
 	case "ip", "cidr":
 		out["value"] = sc.Net
-	default:
-		out["value"] = sc.Value
 	}
 	return out
 }
@@ -473,6 +470,14 @@ func (s *Server) agentSubmitFlag(sess db.AgentSession, args json.RawMessage) (st
 		// 裁决已定，运行无需再跑：本地 CLI 杀进程树；Windows 运行必须下发停止命令
 		// 并等设备 ack（KTD6），不能只做本地 Cancel。
 		s.stopAgentRunAfterTerminal(sess, connector.RunFinalStatusDone, "flag_matched")
+	}
+	// 候选一律登记待人工平台验证，命中与否都不例外：本地探针只是辅助信号，
+	// 只有平台结论能把任务落 done。mode 过滤在登记函数内部完成。
+	if _, _, regErr := s.registerFlagCandidate(task, db.FlagReviewSourceSubmitFlag, cand, nil); regErr != nil &&
+		!errors.Is(regErr, db.ErrFlagReviewPending) {
+		log.Printf("[flag-review] 会话 %d 登记 submit_flag 候选失败: %v", sess.ID, regErr)
+	}
+	if res.Matched {
 		return `{"verdict":"matched"}`, false
 	}
 	return `{"verdict":"rejected"}`, false

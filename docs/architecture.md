@@ -3,7 +3,7 @@
 > 状态型文档：写「现在是什么」。能力 → 文件的对照表由 [../AGENTS.md](../AGENTS.md) 下沉至此，
 > 每次实现收尾同步刷新。设计依据仍是 [CTF-Tutor-计划书](../CTF-Tutor-计划书.md) 与 [plans/](plans/) 各设计稿。
 >
-> 最后更新：2026-11-25
+> 最后更新：2026-12-04
 
 ## 包职责速览
 
@@ -55,17 +55,22 @@
 | CLI 进程树终止 | `server/agenthub_process_unix.go`、`server/agenthub_process_windows.go`、`server/agenthub_spawn.go` | unix 每次 CLI 独立进程组并补杀脱组后代；Windows 保留 `taskkill /T` 整棵树语义；父进程退出、取消、超时与服务关闭都走同一收尾，Wait/OnExit 幂等 |
 | 评测挂接顺序 | `server/evaluation.go`、`db/evaluation.go` | 先登记可追踪运行再 spawn，取消/批次截止后不再启动新运行；挂接零行或启动前检查失败即完整结算，重启回收旧租约（未过期与已过期都归 interrupted） |
 | 运行租约与统一启动闸门 | `db/agent_lease.go`、`server/agenthub_dispatch.go`、`server/challenge_dispatch.go` | 一次 CLI 执行 = 一个 session；`AdmitCLIRun` 锁任务行并检查内置/CLI 互斥；owner+epoch 守卫终态/续租/证据写入；`submit_flag` 命中已 done 的会话可继续任务结算；启动即回收过期租约为 interrupted |
+| 历史任务永久退役 | `db/schema.sql`、`db/task_archives_restore.go`、`db/tasks.go`、`server/manager.go` | 退役模式迁移与旧快照恢复写入 `tasks.execution_retired_at`；统一任务准入与持久队列/Manager 入队均拒绝已标记任务，恢复存档时保留标记；普通 solve/coach 不受影响 |
 | 隔离执行环境账本（U1） | `db/execution_environments.go`、`server/execution_backend.go` | session+epoch 幂等环境预留、manager owner fencing、用户归属隐藏、资源预算与策略摘要；cleanup_failed 按 backend 熔断；仅合同与账本，尚无真实后端或派发接线，见[任务卡](../tasks/2026-11-20-isolated-execution/card.md) |
 | 隔离执行器（U2–U6a） | `cmd/ctftutor-executor/`、`executor/`、策略文件 `deploy/executor/`、平台端点 `server/isolated_run_*.go` | 受信管理器是唯一持有 Docker/Hyper-V 权限的进程；每运行一容器或一台临时 Hyper-V VM；Worker 只拿单运行能力，不拿设备 token/DSN/宿主路径；平台只登记 session+环境+一次性授权，未登记后端一律拒绝且不回退宿主；cleanup 证据前不得 closed。**可信宿主边界之外的结论仅适用于 container/linux_vm**，Windows 连接器仍是可信模式。容器客户端路径：`executor/container_worker.go` 按受信配置选 `deploy/executor/client-wrapper.mjs`（缺省仍 fixture），`executor/client_runtime.go` 固定配置目录/共享网络/模型端点；wrapper 只经回环中继转发五个固定工具；VM 客户端路径：`executor/vm_client_runtime.go` 与 `executor/vm_ssh.go` 在 U10 VM 上把受信 bundle 上传到 `/usr/local/lib/ctftutor/client.tar.gz` 并以固定 wrapper 命令运行，网络只额外放行 guest→宿主 TCP/3425（`set-run-vm-network.ps1 -ModelForwardPort 3425`），上传/解包失败即整轮销毁 |
 | 统一解题协作（planner_worker，U1–U7） | `db/collaborative_runs.go`、`db/exploration.go`、`db/worker_assignments.go`、`db/worker_records.go`、`db/run_model_calls.go`、`server/solve_run_admission.go`、`server/worker_collaboration.go`、`server/mcp_worker.go`、`server/worker_model_relay.go`、`server/collaborative_engine.go`、`server/remote_work_control.go`、`server/planner_budget.go`、`server/collaborative_run_api.go`、`worker/`、`cmd/ctftutor-worker/`、`executor/worker_transport.go`、`executor/builtin_worker_runtime.go`、`web/src/components/ctf/solve-*.tsx` | 两策略共享运行服务：`planner_worker`（平台 planner-only + 隔离 guest 完整 LLM worker）与 `direct_cli`。平台 DB 权威，guest 经 aud=mcp_worker MCP 九工具领取/回写、aud=worker_model 中继调模型（原始 key 留平台）；每次协作 planner 运行派生固定绑定 `(sessionID, planningOwner, epoch)` 不可变身份的私有 `ExplorationStore`/`Planner`/`RemoteWorkControl` 句柄，图/证据/范围写入与远程控制同事务校验发起运行规划租约（不污染共享 `Task.Store`）；领取行锁+代次+operation 幂等+取消收敛 fencing；flag/checkpoint 由外部确定性探针裁决；逐 attempt 预算预留/结算/宽限回收；guest 经 KTD6 stdio 帧管道（控制帧优先车道）无 HTTP 出站、db-free；协作 planner 禁宿主执行工具（KTD8）。验收见 [checkpoint](checkpoints/unified-planner-worker-acceptance.md) |
-| 固定评测集 | `db/evaluation.go`、`server/evaluation.go`、`web/.../ctf/evaluations/page.tsx` | `evaluation_batches/items/attempts` 三表；创建即冻结模板快照；每次尝试原子 claim 后另建 task/session，不复制历史证据；批次/单题时限、并发 1–3、尝试上限 1–2；启动/取消/继续显式操作；隔离运行取消/超时经 requestExecutorRunStop 交执行器停 guest |
+| 固定评测集 | `db/evaluation.go`、`server/evaluation.go`、`web/.../ctf/evaluations/page.tsx` | `evaluation_batches/items/attempts` 三表；创建即冻结模板快照；每次尝试原子 claim 后另建 task/session，不复制历史证据；批次/单题时限、并发 1–3、尝试上限 1–2；启动/取消/继续显式操作；隔离运行取消/超时经 requestExecutorRunStop 交执行器停 guest；批次的 `strategy/role_snapshot/budget/worker_limit` 在建批时冻结，planner_worker 尝试经公共启动段进协作环境并激活 planner |
+| Benchmark 与技能沉淀 | `db/evaluation_metrics.go`、`db/skill_proposals.go`、`server/evaluation_metrics_api.go`、`server/evaluation_retro.go`、`server/retro*.go`、`scripts/eval-corpus.mjs`、`scripts/eval-bench.mjs`、`scripts/skill-apply.mjs`、`web/src/components/ctf/evaluation-*.tsx` | 指标（解题率/耗时/token，direct_cli 显式 n/a）、preflight 模板校验、两组批次对齐对比；retro 用独立 reviewer profile（与解题 profile 相同或缺配置即拒）产出结构化 finding，确定性门禁（证据≥2/skill 存在/追加≤20 行/脱敏/越权/去重）通过后由宿主脚本备份并追加 `skills/`，自动跑「失败子集+holdout」验证，不达标回滚；提案账本 `skill_proposals` owner 404；`auto_skill_apply` 默认关 |
 | 建题字段约束 | `server/challenge_drafts.go`、`web/src/components/ctf/challenge-form-fields.tsx` | `GET /api/ctf/drafts/field-rules` 单一来源；必填标记与本地前置校验复用同一规则；未解析成功的 probe 编辑阻止预览/提交 |
 | 隔离 runner | `deploy/runner/`、`scripts/build-runner-release.sh`、`scripts/check-runner-release.mjs`、`scripts/verify-runner-release.mjs` | 单一构建入口按源码 SHA 出四镜像并写清单（源码提交、镜像 ID/标签、CLI 版本、编排摘要）；独立 compose project（internal 网络 + 精确 `host:port` 允许列表 + 单端口模型转发）；入口只复制四个声明文件，pi 登录态由 `CTF_PI_CONFIG_SEED` 显式播种。用法见 `deploy/runner/README.md` |
 | 入站 MCP server | `server/mcp_agent.go` | `POST /mcp` 手写 JSON-RPC 子集；会话级令牌（内存、24h、绑 session→task、连接禁用/会话终态即失效）；七工具：brief/scope/probe/submit_flag/report_progress/extend_env/get_attachment |
 | LLM 一句话找题 | `server/platform_suggest_challenge.go` | 真实题库清单（≤500）喂 LLM → `FilterSuggestCandidates` 白名单防幻觉 → 空结果合法；`POST /api/platform/challenges/suggest` |
 | 平台适配层框架 | `platform/tpl`、`platform/spec`、`platform/ctf2adapt`、`db/platform_adapter.go`、`server/platform_adapter_{api,client,suggest}.go`、`web/.../ctf/platform/adapter-workbench.tsx` | 数据驱动 spec + 五预设 + 证据闸门 + 生成式接入；开关 `platform.adapters_enabled`（关闭时整组路由 404） |
 | VPN 连接层 | `platform/vpn/`、`server/vpn.go`、`server/vpn_host.go`、`server/vpn_lifecycle.go`、`server/platform_vpn_api.go`、`db/platform_vpn.go`、`deploy/vpn-sidecar/` | 每账号独立 netns sidecar（wg/openvpn + SOCKS5）；host 兜底外部管理、独占激活；双层白名单、三闸门不动；refcount/idle/退避重连，事件进 `platform_runs`；接线与靶场见 deploy.md |
-| 探针/traffic VPN 选路 | `probe/netinject.go`、`server/challenge_api.go`、`traffic/traffic.go` | ctx 注入 dialer/proxy env（无 VPN 时逐字节回退）；`AllowedTarget` 仍在 dial 前裁决；traffic 按 host 选上游，scopeAddon 不动 |
+| 探针与出站代理 | `probe/netinject.go`、`server/challenge_api.go`、`traffic/traffic.go` | 保留 VPN 选路和范围裁决；代理不再录制请求或响应。不把代理选路视为任务授权 |
+| 工具调用安全 | `intercept/`、`guard/`、`server/intercept.go`、`db/intercept.go` | 保留危险命令规则与人工审批；全局/任务级资产拦截及模板规则快照已拆除 |
+| 任务内发现 | `server/server.go`、`db/findings.go` | 列表要求任务上下文；详情、溯源和修改按来源任务校验权限。保留观察与历史报告读取，不提供全局检索、报告写入或旧导出 |
+| 知识复习提醒 | `server/review_notify.go`、`server/notify_api.go` | 复习提醒使用独立渠道配置；旧漏洞通知队列已移除 |
 | Windows 连接器配对与发现 | `cmd/ctftutor-connector/`、`connector/`（client/protocol/identity/discovery）、`db/agent_connectors.go`、`server/agenthub_connectors.go`、`server/agenthub_connector_quicksetup.go` | 设备主动长轮询；短时单次配对 + 本机指纹确认，token 只存 DPAPI；发现只读 PATH/npm 元数据、不执行 cmd 包装器；`/api/agenthub/connectors/*` 走 JWT owner-only，`/api/agenthub/connector/*` 只认设备 token |
 | 连接器配置绑定与运行 | `connector/config*.go`、`connector/runner_windows.go`、`connector/mcp_relay.go`、`server/agenthub_connector_runs.go`、`db/agent_connectors.go` | profile→客户端临时副本按能力矩阵裁决；每次运行 `CREATE_SUSPENDED` 先入 Job（kill-on-close、禁 breakaway）再恢复；执行身份用连接器设备，平台按心跳续租、失联 20s 停树；输出 seq 去重、session+epoch 归属；回环 MCP 中继每运行随机密钥；**serve 领取与 `runs/*` 路由接线未完成** |
 | 连接器打包与手册 | `scripts/build-windows-connector.sh`、`docs/windows-connector.md` | `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` 交叉编译，清单记源码提交/客户端版本/exe SHA256，不含配置与凭据；操作与故障分类细节归该手册 |
@@ -137,6 +142,7 @@ exit "$rc"
 
 ## 变更历史
 
+- 2026-12-04：同步渗透遗产拆除后的当前边界：代理只保留受 ScopeGuard 约束的转发，任务内发现按来源任务鉴权，命令拦截与审批保留，全局/任务资产拦截及流量证据入口已移除；历史 `pentest` 任务永久退役。
 - 2026-11-20：新增「Windows 连接器配对与发现」「连接器配置绑定与运行」「连接器打包与手册」三行；
   标注运行领取与 `runs/*` 路由接线未完成。操作步骤归 `docs/windows-connector.md`。
 - 2026-11-19：隔离 runner 行改按发布清单描述（单一构建入口 + 清单身份 + 独立 compose project）；

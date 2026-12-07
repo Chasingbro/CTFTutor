@@ -226,19 +226,15 @@ func TestConcurrentDispatchAndCardEditKeepsDispatched(t *testing.T) {
 	}
 }
 
-func TestChallengeCardPentestRejectsFlag(t *testing.T) {
+func TestChallengeCardRejectsRetiredModeWithoutWritingFlag(t *testing.T) {
 	s, do := newCTFTestServer(t)
-	task, err := s.m.CreateTask("pentest", "goal", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.m.pg.DeleteTask(mustParseInt64(task.ID)) })
-	_ = s.m.pg.SetTaskChallengeMeta(mustParseInt64(task.ID), nil, strPtr("pentest"), int64Ptr(1))
-	code, out := do("POST", "/api/tasks/"+task.ID+"/challenge-card", map[string]any{"flag": "flag{x}"})
+	taskID := seedChallenge(t, s, seedOpts{Mode: "solve", Card: db.ChallengeCard{Category: "web"}})
+	code, out := do("POST", "/api/tasks/"+taskID+"/challenge-card", map[string]any{"mode": "pentest", "flag": "flag{x}"})
 	if code != 400 {
-		t.Fatalf("pentest flag should be 400, got %d %v", code, out)
+		t.Fatalf("retired mode should be rejected, got %d %v", code, out)
 	}
-	if card, _, _, _ := s.m.pg.TaskChallengeMeta(mustParseInt64(task.ID)); card.FlagHash != "" {
-		t.Fatalf("pentest flag must not be written: %+v", card)
+	card, mode, _, err := s.m.pg.TaskChallengeMeta(mustParseInt64(taskID))
+	if err != nil || mode != "solve" || card.FlagHash != "" {
+		t.Fatalf("rejected edit changed task metadata: mode=%q flag_set=%t err=%v", mode, card.FlagHash != "", err)
 	}
 }

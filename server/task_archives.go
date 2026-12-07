@@ -15,7 +15,6 @@ import (
 
 	"github.com/Chasingbro/ctftutor/agent"
 	pgdb "github.com/Chasingbro/ctftutor/db"
-	"github.com/Chasingbro/ctftutor/traffic"
 )
 
 const taskArchivePollInterval = 2 * time.Second
@@ -34,26 +33,29 @@ type archiveBatchItem struct {
 }
 
 func (s *Server) startTaskArchiveWorker() {
+	s.selfCheck.Register(selfCheckSpec{Key: "task_archive", Label: "任务归档 worker", Kind: selfCheckResident})
 	if s.m == nil || s.m.pg == nil {
+		s.selfCheck.Disable("task_archive", "数据库未连接")
 		return
 	}
 	if err := s.m.pg.RecoverTaskArchiveJobs(); err != nil {
-		log.Printf("[task-archive] recover jobs: %v", err)
+		log.Printf("[task-archive] recover jobs: %s", redactSelfCheckError(err.Error()))
 	}
 	recoveryFailed := false
 	if err := recoverTaskArchiveStages(s.m.dir, s.m.pg); err != nil {
-		log.Printf("[task-archive] recover file staging: %v", err)
+		log.Printf("[task-archive] recover file staging: %s", redactSelfCheckError(err.Error()))
 		recoveryFailed = true
 	}
 	if err := recoverTaskArchiveRestoreStages(s.m.dir, s.m.pg); err != nil {
-		log.Printf("[task-archive] recover restore staging: %v", err)
+		log.Printf("[task-archive] recover restore staging: %s", redactSelfCheckError(err.Error()))
 		recoveryFailed = true
 	}
 	if err := recoverTaskArchiveDeletePackages(s.m.dir, s.m.pg); err != nil {
-		log.Printf("[task-archive] recover delete packages: %v", err)
+		log.Printf("[task-archive] recover delete packages: %s", redactSelfCheckError(err.Error()))
 		recoveryFailed = true
 	}
 	if recoveryFailed {
+		s.selfCheck.Disable("task_archive", "启动恢复未完成，归档 worker 已停用")
 		log.Printf("[task-archive] worker disabled because startup recovery is incomplete")
 		return
 	}
@@ -63,8 +65,10 @@ func (s *Server) startTaskArchiveWorker() {
 		ticker := time.NewTicker(taskArchivePollInterval)
 		defer ticker.Stop()
 		for {
+			s.selfCheck.Beat("task_archive")
 			if err := s.runOneTaskArchiveJob(); err != nil {
-				log.Printf("[task-archive] worker: %v", err)
+				s.selfCheck.Fail("task_archive", err)
+				log.Printf("[task-archive] worker: %s", redactSelfCheckError(err.Error()))
 			}
 			select {
 			case <-s.ctx.Done():
@@ -172,22 +176,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	if snapshot.ExplorationID != task.ExplorationID {
 		return errors.New("任务探索记录在归档快照期间发生变化")
 	}
-	if s.m.traffic != nil && len(snapshot.Hosts) > 0 {
-		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "snapshot_traffic", 38)
-		trafficCount, err := s.m.traffic.ExportHosts(snapshot.Hosts, filepath.Join(fileStage.payload, "traffic"))
-		if err != nil {
-			return err
-		}
-		snapshot.DataCounts["traffic"] = trafficCount
-	}
 	archivePath := taskArchivePath(s.m.dir, job.ID, taskID)
-	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshots(snapshot)
-	if err != nil {
-		return err
-	}
-	if err = s.evidenceStore().CopySnapshots(s.ctx, evidenceSnapshots, filepath.Join(fileStage.payload, "evidence")); err != nil {
-		return err
-	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "compress", 50)
 	originalSize, compressedSize, checksum, err := writeTaskArchivePackage(archivePath, fileStage.payload, snapshot)
 	if err != nil {
@@ -199,35 +188,15 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 			_ = os.Remove(archivePath)
 		}
 	}()
-	var trafficStage *traffic.HostDeleteStage
-	if s.m.traffic != nil && len(snapshot.ExclusiveHosts) > 0 {
-		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "compact_traffic", 68)
-		trafficStage, err = s.m.traffic.StageDeleteHostsExactForArchive(snapshot.ExclusiveHosts, job.ID, job.TaskID)
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if !committed {
-				runErr = errors.Join(runErr, trafficStage.Rollback())
-			}
-		}()
-	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "compact_database", 78)
 	if err := s.m.pg.CompleteTaskArchive(job.ID, snapshot, archivePath, checksum, originalSize, compressedSize); err != nil {
 		return err
 	}
 	committed = true
 	removePackage = false
-	if trafficStage != nil {
-		if err := trafficStage.Commit(); err != nil {
-			warning := "归档已完成，但独占流量热存储清理失败（归档包仍可恢复）：" + err.Error()
-			log.Printf("[task-archive] task %s: %s", taskID, warning)
-			_ = s.m.pg.AppendTaskArchiveWarning(job.ID, warning)
-		}
-	}
 	if err := fileStage.commit(); err != nil {
 		warning := "归档已完成，但暂存目录清理失败：" + err.Error()
-		log.Printf("[task-archive] task %s: %s", taskID, warning)
+		log.Printf("[task-archive] task %s: %s", taskID, redactSelfCheckError(warning))
 		_ = s.m.pg.AppendTaskArchiveWarning(job.ID, warning)
 	}
 	s.engine.StopTask(taskID)
@@ -280,13 +249,7 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if snapshot.TaskID != job.TaskID || !pgdb.IsTaskArchiveFormatSupported(snapshot.FormatVersion) {
 		return pgdb.ErrTaskArchiveFormatMismatch
 	}
-	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshots(&snapshot)
-	if err != nil {
-		return err
-	}
-	return s.evidenceStore().WithInstalledSnapshots(s.ctx, evidenceSnapshots, filepath.Join(extracted, "evidence"), func() error {
-		return s.restoreTaskArchivePayload(job, &snapshot, extracted)
-	})
+	return s.restoreTaskArchivePayload(job, &snapshot, extracted)
 }
 
 func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb.TaskArchiveSnapshot, extracted string) (runErr error) {
@@ -308,12 +271,6 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 				_ = llmRecordsFile.Close()
 			}
 		}()
-	}
-	if s.m.traffic != nil {
-		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_traffic", 35)
-		if _, err := s.m.traffic.ImportArchive(filepath.Join(extracted, "traffic")); err != nil {
-			return err
-		}
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_files", 55)
 	files, err := installTaskArchiveFiles(s.m.dir, extracted, strconv.FormatInt(job.TaskID, 10), job.ID)
@@ -342,13 +299,13 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 		return err
 	}
 	for _, warning := range warnings {
-		log.Printf("[task-archive] restored task %d with warning: %s", job.TaskID, warning)
+		log.Printf("[task-archive] restored task %d with warning: %s", job.TaskID, redactSelfCheckError(warning))
 	}
 	if len(warnings) > 0 {
 		if _, err := s.m.pg.Exploration(snapshot.ExplorationID).AppendActivity(pgdb.Activity{
 			Worker: "system", Kind: "system", Summary: "任务还原完成，但部分关联已降级", Detail: strings.Join(warnings, "\n"),
 		}); err != nil {
-			log.Printf("[task-archive] persist restore warnings for task %d: %v", job.TaskID, err)
+			log.Printf("[task-archive] persist restore warnings for task %d: %s", job.TaskID, redactSelfCheckError(err.Error()))
 		}
 	}
 	databaseRestored = true
@@ -410,7 +367,7 @@ func (s *Server) deleteTaskArchive(job *pgdb.TaskArchive) error {
 	}
 	if moved {
 		if err := os.Remove(staged); err != nil && !os.IsNotExist(err) {
-			log.Printf("[task-archive] archived task %d metadata deleted; stale package cleanup failed: %v", job.TaskID, err)
+			log.Printf("[task-archive] archived task %d metadata deleted; stale package cleanup failed: %s", job.TaskID, redactSelfCheckError(err.Error()))
 		}
 	}
 	return nil

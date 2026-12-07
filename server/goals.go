@@ -129,6 +129,11 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (queued
 		return false, fmt.Errorf("task is being deleted")
 	}
 	defer s.engine.decInflight(t.ID)
+	// 候选 flag 待人工平台验证：任何准入（新建/继续/跟进）都不得启动自动解题。
+	if s.engine.flagReviewHeld(t.ID) {
+		s.engine.Pause(t.ID, flagReviewPendingCause)
+		return false, db.ErrFlagReviewPending
+	}
 	lifecycle := t.lifecycleSnapshot()
 	if requirePaused {
 		if isTerminalStatus(lifecycle.Status) {
@@ -227,6 +232,11 @@ func (s *Server) hasReadyQueuedTask(excludeID string) bool {
 }
 
 func (s *Server) startAdmittedTask(t *Task, mode string) {
+	// 兜底：任何准入分支（含 FIFO 提升）都不得在等待人工验证期间重新启动自动解题。
+	if s.engine.flagReviewHeld(t.ID) {
+		s.engine.Pause(t.ID, flagReviewPendingCause)
+		return
+	}
 	if mode == "bootstrap" {
 		if !s.engine.beginTaskOperation(t.ID) {
 			return
@@ -321,6 +331,10 @@ func (s *Server) reconcileConcurrency() {
 			break
 		}
 		task := entry.task
+		// 等待人工平台验证的排队任务不占并发槽，也不被 FIFO 提升启动。
+		if s.engine.flagReviewHeld(task.ID) {
+			continue
+		}
 		lifecycle := task.lifecycleSnapshot()
 		// Keep FIFO order, but do not consume a concurrency slot for a task
 		// whose explicit chain/global provider is unavailable. It will be retried

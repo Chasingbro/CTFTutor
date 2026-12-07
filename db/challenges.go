@@ -28,7 +28,7 @@ type ChallengeCard struct {
 	// 未验证的候选值永不落库；学员侧的接口也不回显它。
 	VerifiedFlag string `json:"verified_flag,omitempty"`
 	// HintMode 只在 coach 模式有意义：teaching / hints-only / competition。
-	// solve / pentest 一律留空，避免同一字段出现两套语义。
+	// 非 coach 模式一律留空，避免同一字段出现两套语义。
 	HintMode string `json:"hint_mode,omitempty"`
 	// VerifyMode 是 checkpoint 的验证方式：manual（平台人工提交，默认）/
 	// auto（worker 用 submit_flag 工具自动跑）。仅 solve 模式允许 auto。
@@ -99,7 +99,8 @@ func nullJSON(b []byte) any {
 // TaskChallengeMeta 读取 CTF 三列，供服务层做权限与模式判断。
 func (d *DB) TaskChallengeMeta(taskID int64) (card ChallengeCard, mode string, ownerID *int64, err error) {
 	var raw []byte
-	err = d.QueryRow(`SELECT challenge_card, COALESCE(mode,'pentest'), owner_id FROM tasks WHERE id=$1`, taskID).
+	// 渗透模式已退役：遗留空值统一按 solve 处理。
+	err = d.QueryRow(`SELECT challenge_card, COALESCE(mode,'solve'), owner_id FROM tasks WHERE id=$1`, taskID).
 		Scan(&raw, &mode, &ownerID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChallengeCard{}, "", nil, nil

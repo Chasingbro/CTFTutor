@@ -46,7 +46,6 @@ func TestTaskScopeAuthz(t *testing.T) {
 		{"goals", "GET", "/api/tasks/" + taskID + "/goals", nil},
 		{"constraints", "GET", "/api/tasks/" + taskID + "/constraints", nil},
 		{"coverage", "GET", "/api/tasks/" + taskID + "/coverage", nil},
-		{"intercept-rules", "GET", "/api/tasks/" + taskID + "/intercept-rules", nil},
 		{"delete-task", "DELETE", "/api/tasks/" + taskID, map[string]any{}},
 		{"set-active", "POST", "/api/active", map[string]any{"id": taskID}},
 		{"activity", "GET", "/api/exploration/activity?task=" + taskID, nil},
@@ -117,7 +116,6 @@ func TestTaskScopeAuthz(t *testing.T) {
 		{"goals", "/api/tasks/" + taskID + "/goals"},
 		{"constraints", "/api/tasks/" + taskID + "/constraints"},
 		{"coverage", "/api/tasks/" + taskID + "/coverage"},
-		{"intercept-rules", "/api/tasks/" + taskID + "/intercept-rules"},
 	} {
 		t.Run("owner-"+c.name, func(t *testing.T) {
 			code, out := do("GET", c.path, nil)
@@ -126,6 +124,24 @@ func TestTaskScopeAuthz(t *testing.T) {
 			}
 		})
 	}
+
+	// 任务级资产拦截/允许规则随退场计划删除：整组路由必须消失，对 owner 也是 404。
+	t.Run("retired-intercept-rules-route", func(t *testing.T) {
+		for _, c := range []struct{ method, path string }{
+			{"GET", "/api/tasks/" + taskID + "/intercept-rules"},
+			{"POST", "/api/tasks/" + taskID + "/intercept-rules"},
+			{"PUT", "/api/tasks/" + taskID + "/intercept-rules/1"},
+			{"DELETE", "/api/tasks/" + taskID + "/intercept-rules/1"},
+			{"POST", "/api/tasks/" + taskID + "/intercept-rules/1/toggle"},
+		} {
+			if code, out := do(c.method, c.path, nil); code != 404 {
+				t.Fatalf("owner %s %s: want 404 (route retired), got %d %v", c.method, c.path, code, out)
+			}
+			if code, out := doAs(t, s, tok, c.method, c.path, nil); code != 404 {
+				t.Fatalf("trainee %s %s: want 404 (route retired), got %d %v", c.method, c.path, code, out)
+			}
+		}
+	})
 }
 
 // TestTaskScopeAuthzOwnedTask 确认校验只看归属，不看角色：任务改挂到学员名下后，

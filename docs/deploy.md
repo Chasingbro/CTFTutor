@@ -19,9 +19,22 @@
 
 ## 镜像：自建，不拉上游
 
-上游 `autumn27/artex` 镜像已不可拉取。本仓库用多阶段 `Dockerfile` 自建 `ctftutor:local`：
-前端静态导出与 Go 编译都在镜像内完成，runtime 带全量 CTF 工具链
-（nmap/tshark/gdb/sleuthkit/testdisk/rizin/wabt/Playwright+chromium/pwntools/Ghidra/jadx 等）。
+上游 `autumn27/artex` 镜像已不可拉取。本仓库用多阶段 `Dockerfile` 自建两个运行时镜像：
+前端静态导出与 Go 编译都在镜像内完成。
+
+- **默认 `ctf-toolbox-slim:local`**：Web/Pwn + Playwright/Chromium + Python CTF +
+  rizin/upx + nmap/gdb/binwalk/binutils/wabt 等核心工具。
+- **完整 `ctf-toolbox:local`**：在 slim 上补 tshark、sleuthkit/testdisk、JDK、Ghidra/jadx、
+  decompyle3/volatility3 等取证与 Java 逆向工具。
+
+`CTF_IMAGE_VARIANT` 选择 target（`ctf-toolbox-slim` / `ctf-toolbox`），
+`CTF_APP_IMAGE` 选择镜像 tag；默认两者对齐到 slim。Web 管理页的镜像构建/切换尚未实现，
+当前通过 compose 或 `scripts/start.sh` 的环境变量切换。
+
+**阶段冻结（2026-12-04）**：本轮后续开发使用
+`ctf-toolbox-slim:stage-20261204`（完整版 `ctf-toolbox:stage-20261204`），
+不重建镜像；应用改动走 `./dev.sh`。镜像 ID、工具边界与验收证据见
+[checkpoints/2026-12-04-tool-image-stage.md](checkpoints/2026-12-04-tool-image-stage.md)。
 设计与版本钉死见 [去上游计划书](plans/2026-11-16-de-upstream-self-hosted-image.md) §4。
 
 ## 前置条件
@@ -37,24 +50,37 @@ for img in node:22-bookworm golang:1.26 python:3.12-slim-bookworm postgres:16-al
 done
 ```
 
-- Ghidra/jadx 从 GitHub release 下载，构建期需注入代理（Docker Desktop 用 `host.docker.internal`）：
+- Ghidra/jadx、rizin/upx、npm 与 Playwright 下载需要构建期 HTTPS 代理
+  （Docker Desktop 用 `host.docker.internal`）。apt 使用阿里云源直连，不要把 HTTP 流量也塞进代理：
 
 ```bash
 docker compose build \
-  --build-arg HTTP_PROXY=http://host.docker.internal:7897 \
   --build-arg HTTPS_PROXY=http://host.docker.internal:7897
+# 完整镜像
+CTF_IMAGE_VARIANT=ctf-toolbox CTF_APP_IMAGE=ctf-toolbox:local \
+  docker compose build --build-arg HTTPS_PROXY=http://host.docker.internal:7897
 ```
 
 ## 构建与启动
 
 ```bash
 cp .env.example .env      # 按需改 POSTGRES_PASSWORD 与 LLM 配置
-docker compose build      # 首次较久；基础镜像与代理见上
+docker compose build      # 默认 ctf-toolbox-slim；首次较久
 docker compose up -d
 curl -fsS --noproxy '*' http://127.0.0.1:9787/api/health   # 期望 {"ok":true}
 ```
 
-compose 服务名 `ctftutor`（+ `postgres`），`build.target: runtime`，`pull_policy: never`。
+完整工具链（含 tshark/Ghidra/jadx 等）：
+
+```bash
+export CTF_IMAGE_VARIANT=ctf-toolbox CTF_APP_IMAGE=ctf-toolbox:local
+docker compose build --build-arg HTTPS_PROXY=http://host.docker.internal:7897
+docker compose up -d
+```
+
+compose 服务名 `ctftutor`（+ `postgres`），`build.target` 默认
+`ctf-toolbox-slim`，可用 `CTF_IMAGE_VARIANT` 切到 `ctf-toolbox`；
+镜像 tag 用 `CTF_APP_IMAGE` 指定，`pull_policy: never`。
 容器内端口 8787/8788，宿主映射 9787/9788。
 
 ## 启动后
@@ -65,7 +91,7 @@ compose 服务名 `ctftutor`（+ `postgres`），`build.target: runtime`，`pull
 | 端口 | 用途 | 暴露范围 |
 |---|---|---|
 | 9787（宿主 → 容器 8787） | 前端 + API + SSE | 0.0.0.0 |
-| 9788（宿主 → 容器 8788） | 流量录制代理 | 仅 127.0.0.1 |
+| 9788（宿主 → 容器 8788） | 任务代理（不录制流量） | 仅 127.0.0.1 |
 
 ## 日常运维
 
@@ -95,12 +121,16 @@ Windows 检出遵循根 `.gitattributes`：shell 脚本和 Dockerfile 使用 LF�
 自建镜像没有远程 registry，离线备份/迁移用 `docker save` / `docker load`：
 
 ```bash
-docker save ctftutor:local | gzip > ctftutor-image.tar.gz   # tag 随镜像一起保存
-docker load < ctftutor-image.tar.gz                        # 目标机恢复同名 tag
+docker save ctf-toolbox-slim:local | gzip > ctf-toolbox-slim.tar.gz   # tag 随镜像一起保存
+docker load < ctf-toolbox-slim.tar.gz                                  # 目标机恢复同名 tag
 ```
 
-镜像 tar 只含程序与工具链，不含业务数据：迁移或回滚时另带 `data/`（含 `jwt.key`）
-与数据库导出（`docker exec ctftutor-postgres pg_dump -U artex artex | gzip > pg.sql.gz`）。
+完整镜像备份把标签换成 `ctf-toolbox:local`。镜像 tar 只含程序与工具链，不含业务数据：
+迁移或回滚时另带 `data/`（含 `jwt.key`）与数据库导出
+（`docker exec ctftutor-postgres pg_dump -U artex artex | gzip > pg.sql.gz`）。
+
+从仍提供旧企业管理与流量记录的版本升级时，首次启动会自动移除退役表。升级前先备份数据库和 `data/`，在独立数据库中恢复备份并验证升级；独立库未通过，不要启动新版本连接在用数据库。仅回退镜像不会恢复已删除的数据，回滚需使用升级前的备份。逐步迁移、异库演练与回滚切换见
+[生产数据库迁移与回滚计划](plans/2026-12-04-prod-db-migration.md)。
 
 ## 一键脚本 `scripts/start.sh`
 
@@ -108,7 +138,7 @@ docker load < ctftutor-image.tar.gz                        # 目标机恢复同�
 日常开发不用它，走 [../AGENTS.md](../AGENTS.md) 的 `./dev.sh`。
 
 ```bash
-./scripts/start.sh                 # 确保镜像存在 + 前台启动，默认 http://127.0.0.1:9787
+./scripts/start.sh                 # 确保 slim 镜像存在 + 前台启动，默认 http://127.0.0.1:9787
 ./scripts/start.sh -d              # 后台启动
 ./scripts/start.sh -d --port 9887  # 换 HTTP 端口（默认 9787 被占用时）
 ./scripts/start.sh --no-image      # 不建镜像：容器内编译 dist/ctftutor 挂载运行（快速迭代，无工具链）
@@ -116,7 +146,8 @@ docker load < ctftutor-image.tar.gz                        # 目标机恢复同�
 ./scripts/start.sh logs            # 跟随日志
 ./scripts/start.sh stop            # 停止，数据保留（再 start 即恢复）
 ./scripts/start.sh clean           # 销毁容器 + 数据库卷 + data/（会丢账号与题库）
-./scripts/start.sh build-only      # 只构建（默认镜像；--no-image 时产 dist/ctftutor），不启动
+./scripts/start.sh build-only      # 只构建（默认 slim；--no-image 时产 dist/ctftutor），不启动
+CTF_IMAGE_VARIANT=ctf-toolbox ./scripts/start.sh -d  # 切换完整工具链镜像
 ```
 
 首次启动后访问 `/setup` 设置管理员用户名与密码；之后 `/login` 用该账号登录。PG 默认映射到宿主机
@@ -140,7 +171,7 @@ node scripts/verify-runner-release.mjs          # 清单 vs 本机镜像 ID/标�
 docker compose -f deploy/runner/docker-compose.runner.yml up -d   # 先 export 清单里的三个镜像变量与验收库口令
 ```
 
-- 镜像身份只来自清单 `manifest-<sha>.json`，命令里不要写死标签；`ctftutor:local`、
+- 镜像身份只来自清单 `manifest-<sha>.json`，命令里不要写死标签；旧 `ctftutor:local`、
   `ctftutor-runner:local` 是上一批恢复点，不是本栈输入。
 - runner 只挂 internal 网络、不发布宿主端口，管理入口经显式回环隧道容器进入；
   数据库与出口组件同样不发布端口，出口默认拒绝，只放行清单声明的模型 `host:port`。

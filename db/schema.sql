@@ -10,7 +10,7 @@ $$ LANGUAGE plpgsql;
 
 -- 安全的 text→inet 转换：非法值返回 NULL 而不是抛 22P02。assets.ip 是自由文本
 -- (Agent / 资产 API 可能写进主机名)，裸转 a.ip::inet 会让单独一行脏数据把整条
--- 企业归属重算语句打挂。调用方用 try_inet(...) IS NULL 找出这些行并告警。
+-- 任务范围匹配语句打挂。调用方用 try_inet(...) IS NULL 跳过这些行。
 -- 不用 pg_input_is_valid 是因为那要 PG16+，这里要兼容更老的存量库。
 CREATE OR REPLACE FUNCTION try_inet(value text) RETURNS inet AS $$
 BEGIN
@@ -21,40 +21,20 @@ END;
 $$ LANGUAGE plpgsql IMMUTABLE STRICT;
 
 -- =====================================================================
--- A. 资产层：companies / assets / company_scope
+-- A. 资产层：assets（题目资产；企业归属已退役）
 -- =====================================================================
-
-CREATE TABLE IF NOT EXISTS companies (
-    id         BIGSERIAL PRIMARY KEY,
-    name       TEXT NOT NULL,
-    nkey       TEXT NOT NULL UNIQUE,
-    logo       TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_companies_nkey ON companies(nkey);
-DROP TRIGGER IF EXISTS trg_companies_upd ON companies;
-CREATE TRIGGER trg_companies_upd BEFORE UPDATE ON companies
-    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 CREATE TABLE IF NOT EXISTS assets (
     id              BIGSERIAL PRIMARY KEY,
     type            TEXT NOT NULL CHECK (type IN (
                         'root_domain','ip','subdomain','app','service','endpoint'
                     )),
-    company_id      BIGINT REFERENCES companies(id) ON DELETE SET NULL,
-    -- explicit: caller/user selected the company; scope: derived from company_scope.
-    -- Existing installations are conservatively migrated as explicit so a scope
-    -- rebuild can never erase a historical manual association.
-    company_source  TEXT NOT NULL DEFAULT 'explicit'
-                    CHECK (company_source IN ('explicit','scope')),
     task_ids        BIGINT[] NOT NULL DEFAULT '{}',
     domain          TEXT,
     root_domain     TEXT,
     ip              TEXT,
     c_segment       CIDR,
     port            INTEGER CHECK (port BETWEEN 1 AND 65535),
-    icp             TEXT,
     bound_domains   TEXT[]  NOT NULL DEFAULT '{}',
     open_ports      JSONB[] NOT NULL DEFAULT '{}',
     record_type     TEXT,
@@ -63,7 +43,6 @@ CREATE TABLE IF NOT EXISTS assets (
     app_name        TEXT,
     category        TEXT,
     app_description TEXT,
-    app_icp         TEXT,
     url             TEXT,
     service_type    TEXT CHECK (service_type IN ('http','other')),
     service_name    TEXT,
@@ -89,8 +68,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_service_http ON assets(url) WHERE type 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_service_other
     ON assets(COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE type = 'service' AND service_type = 'other';
 CREATE UNIQUE INDEX IF NOT EXISTS uq_av2_endpoint     ON assets(url, method) WHERE type = 'endpoint';
-CREATE INDEX IF NOT EXISTS idx_av2_company      ON assets(company_id)       WHERE company_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_av2_company_type ON assets(company_id, type) WHERE company_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_av2_task_ids     ON assets USING GIN(task_ids);
 CREATE INDEX IF NOT EXISTS idx_av2_domain       ON assets(domain)      WHERE domain IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_av2_root_domain  ON assets(root_domain) WHERE root_domain IS NOT NULL;
@@ -101,51 +78,17 @@ CREATE INDEX IF NOT EXISTS idx_av2_bound_domains ON assets USING GIN(bound_domai
 CREATE INDEX IF NOT EXISTS idx_av2_open_ports   ON assets USING GIN(open_ports)    WHERE type = 'ip';
 CREATE INDEX IF NOT EXISTS idx_av2_last_seen    ON assets(last_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_av2_type_seen    ON assets(type, last_seen DESC);
-ALTER TABLE assets ADD COLUMN IF NOT EXISTS company_source TEXT;
-UPDATE assets SET company_source = 'explicit' WHERE company_source IS NULL;
-ALTER TABLE assets ALTER COLUMN company_source SET DEFAULT 'explicit';
-ALTER TABLE assets ALTER COLUMN company_source SET NOT NULL;
+-- 企业归属退役：先摘 assets 的 company 索引与列（遗留行按 task_ids 关系保留）。
+DROP INDEX IF EXISTS idx_av2_company;
+DROP INDEX IF EXISTS idx_av2_company_type;
 ALTER TABLE assets DROP CONSTRAINT IF EXISTS assets_company_source_check;
-ALTER TABLE assets ADD CONSTRAINT assets_company_source_check
-    CHECK (company_source IN ('explicit','scope'));
+ALTER TABLE assets DROP COLUMN IF EXISTS company_source;
+ALTER TABLE assets DROP COLUMN IF EXISTS company_id;
+ALTER TABLE assets DROP COLUMN IF EXISTS icp;
+ALTER TABLE assets DROP COLUMN IF EXISTS app_icp;
 DROP TRIGGER IF EXISTS trg_av2_upd ON assets;
 CREATE TRIGGER trg_av2_upd BEFORE UPDATE ON assets
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-
-CREATE TABLE IF NOT EXISTS company_scope (
-    id         BIGSERIAL PRIMARY KEY,
-    company_id BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-    kind       TEXT NOT NULL CHECK (kind IN ('domain','ip','cidr','icp','keyword')),
-    domain     TEXT,
-    net        CIDR,
-    value      TEXT,
-    raw        TEXT NOT NULL,
-    reason     TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT uq_sv2_domain UNIQUE (company_id, domain),
-    CONSTRAINT uq_sv2_net    UNIQUE (company_id, net),
-    CONSTRAINT ck_company_scope_payload CHECK (
-        (kind = 'domain' AND domain IS NOT NULL AND net IS NULL AND value IS NULL)
-        OR (kind IN ('ip','cidr') AND domain IS NULL AND net IS NOT NULL AND value IS NULL)
-        OR (kind IN ('icp','keyword') AND domain IS NULL AND net IS NULL AND value IS NOT NULL)
-    )
-);
--- Existing installations need the new text payload and expanded kind check.
-ALTER TABLE company_scope ADD COLUMN IF NOT EXISTS value TEXT;
-ALTER TABLE company_scope DROP CONSTRAINT IF EXISTS company_scope_kind_check;
-ALTER TABLE company_scope ADD CONSTRAINT company_scope_kind_check
-    CHECK (kind IN ('domain','ip','cidr','icp','keyword'));
-ALTER TABLE company_scope DROP CONSTRAINT IF EXISTS ck_company_scope_payload;
-ALTER TABLE company_scope ADD CONSTRAINT ck_company_scope_payload CHECK (
-    (kind = 'domain' AND domain IS NOT NULL AND net IS NULL AND value IS NULL)
-    OR (kind IN ('ip','cidr') AND domain IS NULL AND net IS NOT NULL AND value IS NULL)
-    OR (kind IN ('icp','keyword') AND domain IS NULL AND net IS NULL AND value IS NOT NULL)
-);
-CREATE INDEX IF NOT EXISTS idx_sv2_domain  ON company_scope(domain)   WHERE kind = 'domain';
-CREATE INDEX IF NOT EXISTS idx_sv2_net     ON company_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
-CREATE UNIQUE INDEX IF NOT EXISTS uq_sv2_value ON company_scope(company_id, kind, value) WHERE kind IN ('icp','keyword');
-CREATE INDEX IF NOT EXISTS idx_sv2_icp ON company_scope(value) WHERE kind = 'icp';
-CREATE INDEX IF NOT EXISTS idx_sv2_company ON company_scope(company_id);
 
 -- =====================================================================
 -- B. 推理探索层
@@ -472,7 +415,8 @@ DO $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'llm_profiles' AND column_name = 'thinking_type'
+        WHERE table_schema = current_schema()
+          AND table_name = 'llm_profiles' AND column_name = 'thinking_type'
     ) THEN
         ALTER TABLE llm_profiles ADD COLUMN thinking_type TEXT NOT NULL DEFAULT '';
         UPDATE llm_profiles SET thinking_type = 'enabled'
@@ -528,7 +472,6 @@ CREATE TABLE IF NOT EXISTS tasks (
     llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL,
     active_llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL,
     llm_chain_revision BIGINT NOT NULL DEFAULT 0,
-    company_id     BIGINT REFERENCES companies(id) ON DELETE SET NULL,
     parent_ref     TEXT,
     timeout_seconds INTEGER NOT NULL DEFAULT 0,
     plan_heartbeat_seconds INTEGER NOT NULL DEFAULT 300,
@@ -539,6 +482,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     archived_at    TIMESTAMPTZ,
     deleted_at     TIMESTAMPTZ,
     completed_at   TIMESTAMPTZ,
+    execution_retired_at TIMESTAMPTZ,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -553,7 +497,7 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS plan_heartbeat_seconds INTEGER NOT NU
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false;
 -- 资产覆盖度功能开关;补旧库。true(默认)=计算/展示测试覆盖度、自动累积测试范围、
 -- 给 agent 开放 add_task_scope/list_untested_assets;false=全部关闭(见 task_scope.go)。
--- 存量任务默认 true 保持原行为;company 关联(task_scope kind=company)不受此开关影响。
+-- 存量任务默认 true 保持原行为。
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_enabled BOOLEAN NOT NULL DEFAULT true;
 -- queued_at makes admission FIFO reflect the actual enqueue order rather than the
 -- task creation order. queue_mode distinguishes first bootstrap from resuming an
@@ -567,6 +511,8 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS active_llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_chain_revision BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+-- 企业归属退役：移除任务的企业列（任务关系与资产关联不受影响）。
+ALTER TABLE tasks DROP COLUMN IF EXISTS company_id;
 CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category_id, created_at DESC)
     WHERE deleted_at IS NULL AND category_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_pinned ON tasks(pinned_at DESC)
@@ -627,14 +573,13 @@ CREATE TABLE IF NOT EXISTS task_templates (
     goal        TEXT NOT NULL,
     -- 预设的任务分类；分类删除时置空（与 tasks.category_id 一致，不阻断）。
     category_id     BIGINT REFERENCES task_categories(id) ON DELETE SET NULL,
-    -- 预设的任务级拦截/允许规则快照(AssetInterceptRuleInput 数组)；应用模板时灌进新任务。
-    intercept_rules JSONB NOT NULL DEFAULT '[]',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- 补旧库(已发版,加列带 IF NOT EXISTS)。
 ALTER TABLE task_templates ADD COLUMN IF NOT EXISTS category_id BIGINT REFERENCES task_categories(id) ON DELETE SET NULL;
-ALTER TABLE task_templates ADD COLUMN IF NOT EXISTS intercept_rules JSONB NOT NULL DEFAULT '[]';
+-- 任务级资产拦截规则已随退场计划删除：旧库的预设规则快照列一并清除。
+ALTER TABLE task_templates DROP COLUMN IF EXISTS intercept_rules;
 CREATE INDEX IF NOT EXISTS idx_task_templates_updated ON task_templates(updated_at DESC, id DESC);
 DROP TRIGGER IF EXISTS trg_task_templates_upd ON task_templates;
 CREATE TRIGGER trg_task_templates_upd BEFORE UPDATE ON task_templates
@@ -742,32 +687,43 @@ WHERE t.active_llm_profile_id IS NULL
 --   自动填(source='auto')：insertAssets 顶层按 worker 显式插入的资产类型加保守范围
 --     （root_domain→root_domain，subdomain/service/endpoint→subdomain(host)，ip→ip）；
 --     side-effect 派生的资产不入范围（钩子在 handler 顶层，派生在 db 层内部）。
---   agent 填(source='agent')：add_task_scope 加 company/root_domain/subdomain/ip。
+--   agent 填(source='agent')：add_task_scope 加 root_domain/subdomain/ip/cidr。
 -- 覆盖度 = 匹配 active 行的 assets（分母）中，被 fact 节点锚定过的占比（分子）。
 CREATE TABLE IF NOT EXISTS task_scope (
     id          BIGSERIAL PRIMARY KEY,
     task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    kind        TEXT NOT NULL CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword')),
-    company_id  BIGINT REFERENCES companies(id) ON DELETE CASCADE,  -- kind='company'
+    kind        TEXT NOT NULL CHECK (kind IN ('root_domain','subdomain','ip','cidr')),
     domain      TEXT,          -- root_domain / subdomain
     net         CIDR,          -- ip / cidr
-    value       TEXT,          -- icp / keyword
     source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual')),
     reason      TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
--- 旧库升级：扩展任务范围，使其与企业范围的单文本框识别能力一致。
-ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
+-- 旧库升级：企业范围退役，删除 ICP/关键词授权并收紧类型约束。
+DELETE FROM task_scope WHERE kind IN ('company','icp','keyword');
+DROP INDEX IF EXISTS idx_ts_company;
+DROP INDEX IF EXISTS uq_task_scope_v2;
+ALTER TABLE task_scope DROP COLUMN IF EXISTS company_id;
+ALTER TABLE task_scope DROP COLUMN IF EXISTS value;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
-    CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword'));
+    CHECK (kind IN ('root_domain','subdomain','ip','cidr'));
 -- 去重：同一 task 的同一条范围只存一次（自动填批量插入靠它幂等）。
+DELETE FROM task_scope dup USING task_scope keep
+WHERE dup.id > keep.id
+  AND dup.task_id = keep.task_id AND dup.kind = keep.kind
+  AND dup.domain IS NOT DISTINCT FROM keep.domain
+  AND dup.net IS NOT DISTINCT FROM keep.net;
 DROP INDEX IF EXISTS uq_task_scope;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
-    task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''));
+    task_id, kind, COALESCE(domain,''), COALESCE(net::text,''));
 CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('root_domain','subdomain');
 CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
-CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';
+
+-- 企业归属退役的收尾：依赖列已全部移除后再删表。不用 CASCADE——若仍有遗漏
+-- 依赖，让升级显式失败，而不是静默连带删除其它对象。
+DROP TABLE IF EXISTS company_scope;
+DROP TABLE IF EXISTS companies;
 
 -- =====================================================================
 -- E. Agents / 提示词模板 / 变量目录
@@ -862,13 +818,6 @@ ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS insecure BOOLEAN NOT NULL DEFAU
 DROP TRIGGER IF EXISTS trg_mcp_upd ON mcp_servers;
 CREATE TRIGGER trg_mcp_upd BEFORE UPDATE ON mcp_servers
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-
--- 默认数据源占位：ScopeSentry 资产同步 MCP（地址与认证均留空、未启用）。
--- 供「资产同步」页检测数据源是否已配置；用户在页面填入 url 与 X-API-Key 后再启用。
--- 仅在缺失时插入，绝不覆盖用户已配置/已启用的服务器（schema.sql 每次启动都会 Exec）。
-INSERT INTO mcp_servers (name, transport, url, env, enabled)
-VALUES ('ScopeSentry', 'http', NULL, '{"X-API-Key":""}', false)
-ON CONFLICT (name) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS mcp_tools_cache (
     id            BIGSERIAL PRIMARY KEY,
@@ -1036,6 +985,39 @@ CREATE TABLE IF NOT EXISTS scheduler_state (
     value TEXT NOT NULL DEFAULT ''
 );
 
+DELETE FROM agent_triggers t
+USING agents a
+WHERE t.agent_key = a.key AND a.key = 'pentest' AND a.builtin;
+UPDATE tools
+SET agents = agents - 'pentest'
+WHERE jsonb_typeof(agents) = 'array' AND agents ? 'pentest'
+  AND EXISTS (SELECT 1 FROM agents WHERE key = 'pentest' AND builtin);
+DELETE FROM agents WHERE key = 'pentest' AND builtin;
+
+WITH retired_reporter AS (
+    DELETE FROM agents
+    WHERE key = 'reporter' AND NOT builtin AND name = '报告撰写'
+      AND description = '漏洞详细报告撰写：发现漏洞时自动触发，查取证据与执行过程后写 Markdown 报告并回写。'
+      AND EXISTS (
+          SELECT 1 FROM agent_triggers
+          WHERE agent_key = 'reporter' AND on_tool_call AND tool_names = '["report_finding"]'
+      )
+    RETURNING key
+), removed_triggers AS (
+    DELETE FROM agent_triggers WHERE agent_key IN (SELECT key FROM retired_reporter)
+)
+UPDATE tools
+SET agents = agents - 'reporter'
+WHERE jsonb_typeof(agents) = 'array' AND agents ? 'reporter'
+  AND EXISTS (SELECT 1 FROM retired_reporter);
+
+DELETE FROM tools WHERE system AND key IN (
+    'traffic_search', 'traffic_get', 'traffic_blob',
+    'get_finding_traffic', 'bind_finding_traffic', 'update_finding_report',
+    'get_finding_retest_context', 'record_finding_retest_result',
+    'add_company_scope', 'list_companies'
+);
+
 -- =====================================================================
 -- K. 拦截规则
 -- =====================================================================
@@ -1117,70 +1099,17 @@ CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status, created_at DE
 -- 「按资产」视图靠 asset_ids @> '[<id>]' 反查发现,没有这个 GIN 索引就是全表扫。
 CREATE INDEX IF NOT EXISTS idx_findings_asset_ids ON findings USING GIN(asset_ids jsonb_path_ops);
 
--- 手动复测属于独立会话；结论与原漏洞处置状态分开保存。
-CREATE TABLE IF NOT EXISTS finding_retests (
-    id BIGSERIAL PRIMARY KEY,
-    finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
-    conversation_id BIGINT UNIQUE REFERENCES conversations(id) ON DELETE SET NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed','stopped')),
-    verdict TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','reproduced','fixed','inconclusive')),
-    notes TEXT NOT NULL DEFAULT '',
-    snapshot JSONB NOT NULL,
-    summary TEXT NOT NULL DEFAULT '',
-    evidence TEXT NOT NULL DEFAULT '',
-    error TEXT NOT NULL DEFAULT '',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    started_at TIMESTAMPTZ,
-    finished_at TIMESTAMPTZ
-);
-CREATE INDEX IF NOT EXISTS idx_finding_retests_history ON finding_retests(finding_id, id DESC);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_finding_retests_active ON finding_retests(finding_id)
-    WHERE status IN ('pending','running');
-
--- 删除会话保留复测记录，同时解除尚未结束的复测占用。
-CREATE OR REPLACE FUNCTION stop_deleted_conversation_retest() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    UPDATE finding_retests SET status='stopped', error='复测会话已删除', finished_at=now()
-    WHERE conversation_id=OLD.id AND status IN ('pending','running');
-    RETURN OLD;
-END;
-$$;
+-- 旧漏洞复测后端已拆除：先解绑会话删除触发器，再清理函数与表（不用 CASCADE）。
 DROP TRIGGER IF EXISTS trg_conversation_retest_delete ON conversations;
-CREATE TRIGGER trg_conversation_retest_delete BEFORE DELETE ON conversations
-    FOR EACH ROW EXECUTE FUNCTION stop_deleted_conversation_retest();
+DROP FUNCTION IF EXISTS stop_deleted_conversation_retest();
+DROP TABLE IF EXISTS finding_retests;
 
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_version BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_evidence_version BIGINT NOT NULL DEFAULT 0;
 
-CREATE TABLE IF NOT EXISTS traffic_evidence_snapshots (
-    id TEXT PRIMARY KEY,
-    source_traffic_id TEXT NOT NULL,
-    captured_at BIGINT NOT NULL,
-    url TEXT NOT NULL,
-    method TEXT NOT NULL,
-    status INTEGER NOT NULL,
-    content_type TEXT NOT NULL DEFAULT '',
-    req_head TEXT NOT NULL,
-    resp_head TEXT NOT NULL,
-    req_hash TEXT NOT NULL,
-    resp_hash TEXT NOT NULL,
-    req_len BIGINT NOT NULL,
-    resp_len BIGINT NOT NULL,
-    unreferenced_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS finding_traffic_bindings (
-    id BIGSERIAL PRIMARY KEY,
-    finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
-    snapshot_id TEXT NOT NULL REFERENCES traffic_evidence_snapshots(id),
-    role TEXT NOT NULL DEFAULT 'supporting',
-    note TEXT NOT NULL DEFAULT '',
-    position INTEGER NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE(finding_id, snapshot_id)
-);
-CREATE INDEX IF NOT EXISTS idx_finding_traffic_order ON finding_traffic_bindings(finding_id, position, id);
-CREATE INDEX IF NOT EXISTS idx_finding_traffic_snapshot ON finding_traffic_bindings(snapshot_id);
+-- 旧抓包证据后端已拆除：先删绑定表，再删快照表（不用 CASCADE，遗漏依赖应显式失败）。
+DROP TABLE IF EXISTS finding_traffic_bindings;
+DROP TABLE IF EXISTS traffic_evidence_snapshots;
 
 -- =====================================================================
 -- M. 后端日志持久化
@@ -1238,84 +1167,28 @@ ALTER TABLE side_question_sessions ADD COLUMN IF NOT EXISTS memory JSONB NOT NUL
 ALTER TABLE side_question_requests ADD COLUMN IF NOT EXISTS context_info JSONB NOT NULL DEFAULT '{}';
 
 -- =====================================================================
--- 资产拦截规则（全局黑名单）
--- 独立于 §K 命令拦截(intercept_rules)：intercept_rules 匹配工具名/入参文本，
--- 这张表匹配「目标资产」——全等/模糊的域名·IP·URL 以及 CIDR 网段。
--- 仅存规则；具体的匹配/拦截逻辑在别处实现。
--- kind 七种：
---   exact_domain / exact_ip / exact_url  —— 全等匹配
---   fuzzy_domain / fuzzy_ip / fuzzy_url  —— 模糊匹配
---   cidr                                 —— CIDR 网段
+-- 资产拦截规则已退役（退场计划：删除侦察语义的全局/任务级 ASSET 拦截）
+-- 旧库可能仍留有这两张表：直接丢弃。命令拦截(intercept_rules)与审批
+-- (intercept_pending)不受影响，仍由 §K 维护。
 -- =====================================================================
-CREATE TABLE IF NOT EXISTS asset_intercept_rules (
-    id          BIGSERIAL PRIMARY KEY,
-    enabled     BOOLEAN NOT NULL DEFAULT true,
-    kind        TEXT NOT NULL CHECK (kind IN (
-                    'exact_domain', 'exact_ip', 'exact_url',
-                    'fuzzy_domain', 'fuzzy_ip', 'fuzzy_url',
-                    'cidr')),
-    pattern     TEXT NOT NULL,
-    note        TEXT NOT NULL DEFAULT '',
-    builtin     BOOLEAN NOT NULL DEFAULT false,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_asset_intercept_enabled ON asset_intercept_rules(enabled);
-DROP TRIGGER IF EXISTS trg_asset_intercept_rules_upd ON asset_intercept_rules;
-CREATE TRIGGER trg_asset_intercept_rules_upd BEFORE UPDATE ON asset_intercept_rules
-    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+DROP TABLE IF EXISTS asset_intercept_rules;
+DROP TABLE IF EXISTS task_intercept_rules;
 
 -- =====================================================================
--- 任务级资产拦截/允许规则
--- 与全局 asset_intercept_rules 同构（kind/pattern/note/enabled），但按 task_id
--- 关联、随任务级联删除；创建任务时录入、任务详情里可编辑。
--- action: 'block'=拦截(禁止测试)  'allow'=允许(白名单)。
--- 执行判定：先按 拦截规则(全局 ∪ 任务block) 匹配，命中即禁止；未命中且该任务存在
--- 启用的 allow 规则时，须命中某条 allow 才放行，否则「不允许测试」。
--- =====================================================================
-CREATE TABLE IF NOT EXISTS task_intercept_rules (
-    id          BIGSERIAL PRIMARY KEY,
-    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    enabled     BOOLEAN NOT NULL DEFAULT true,
-    action      TEXT NOT NULL DEFAULT 'block' CHECK (action IN ('block','allow')),
-    kind        TEXT NOT NULL CHECK (kind IN (
-                    'exact_domain', 'exact_ip', 'exact_url',
-                    'fuzzy_domain', 'fuzzy_ip', 'fuzzy_url',
-                    'cidr')),
-    pattern     TEXT NOT NULL,
-    note        TEXT NOT NULL DEFAULT '',
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_task_intercept_task ON task_intercept_rules(task_id);
--- 补旧库(本会话早前建过该表、无 action 列)：加列(带 IF NOT EXISTS)。
-ALTER TABLE task_intercept_rules ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'block';
-DROP TRIGGER IF EXISTS trg_task_intercept_rules_upd ON task_intercept_rules;
-CREATE TRIGGER trg_task_intercept_rules_upd BEFORE UPDATE ON task_intercept_rules
-    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-
--- =====================================================================
--- M. 漏洞 IM 推送
+-- M. 复习提醒渠道
 --
--- 三张表刻意分开，核心是**爆炸半径**：写漏洞的那个事务(RecordFindingTx，
--- 持任务行锁)只允许做一次盲 INSERT，不读渠道表、不跑用户的过滤规则。否则
--- 一条配错的 webhook 过滤条件就能污染/中止事务，导致漏洞存不进去。
---
---   notification_channels   渠道实例配置(可变、含凭据、UI 管理)
---   notification_events     事件事实(写漏洞事务内盲插，含渲染快照)
---   notification_deliveries 投递任务(事务外 fan-out 产生，承载状态/重试/批次)
+-- 知识库到期提醒只复用通用 IM 渠道的**发送能力**，不消费任何漏洞事件或投递
+-- 队列：提醒由 server 的定时器直接对启用渠道同步发送。本表取代旧
+-- notification_channels；旧库升级时先把渠道配置迁入本表，再删除旧的三张表。
 -- =====================================================================
 
--- 渠道实例：同一 kind 可配任意多个(如「应急群」「日常群」各一个钉钉机器人)。
--- kind 取值由 server 侧白名单校验，不加 CHECK：与 findings.status 同理，
--- 后续加渠道不应要求改表结构。
-CREATE TABLE IF NOT EXISTS notification_channels (
+CREATE TABLE IF NOT EXISTS review_notification_channels (
     id           BIGSERIAL PRIMARY KEY,
     name         TEXT NOT NULL,
     -- dingtalk 钉钉 / feishu 飞书 / wecom 企业微信 / webhook 通用 / telegram / email
     kind         TEXT NOT NULL,
     enabled      BOOLEAN NOT NULL DEFAULT true,
-    -- 凭据(明文存储，UI 掩码回显；见 server 侧 maskChannelSecrets)。六种渠道字段差异极大，
+    -- 凭据(明文存储，UI 掩码回显；见 server 侧 notify.MaskConfig)。六种渠道字段差异极大，
     -- 统一 JSONB + Go 侧按 kind 严格校验，避免为每渠道加一堆 NULL 列：
     --   dingtalk {webhook,secret}
     --   feishu   {webhook,secret}
@@ -1324,75 +1197,40 @@ CREATE TABLE IF NOT EXISTS notification_channels (
     --   telegram {bot_token,chat_id,base_url}
     --   email    {host,port,username,password,from,to[],tls}
     config       JSONB NOT NULL DEFAULT '{}',
-    -- 推送时机：realtime 命中即推 / digest 进批次按全局周期汇总成一条。
+    -- 以下三列仅为兼容旧渠道配置保留：复习提醒按启用渠道即时发送，
+    -- 不使用推送模式、过滤条件或限流。
     mode         TEXT NOT NULL DEFAULT 'realtime',
-    -- 过滤条件，字段全部可选(缺省=不过滤)：
-    --   min_severity       ''|low|medium|high|critical
-    --   task_ids/asset_ids 空数组=不限；非空则须交集非空
-    --   vulnclass_include/exclude 关键词数组(大小写不敏感子串)；include 空=全收
-    --   on_status_change   bool，仅 realtime 模式有意义
     filter       JSONB NOT NULL DEFAULT '{}',
-    -- 每分钟投递上限；0=不限流。默认 20 对齐钉钉/企微官方硬限。
-    -- 超限不丢消息，只把投递推迟到下一个 tick。
     rate_per_min INTEGER NOT NULL DEFAULT 20,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-DROP TRIGGER IF EXISTS trg_notification_channels_upd ON notification_channels;
-CREATE TRIGGER trg_notification_channels_upd BEFORE UPDATE ON notification_channels
+DROP TRIGGER IF EXISTS trg_review_notification_channels_upd ON review_notification_channels;
+CREATE TRIGGER trg_review_notification_channels_upd BEFORE UPDATE ON review_notification_channels
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- 事件事实。由 RecordFindingTx / 状态变更事务**同事务**写入，保证「漏洞落库」
--- 与「推送任务存在」原子一致——不存在提交成功但没入队、消息永久丢失的窗口。
--- snapshot 刻意冗余：漏洞事后会被改名/改级别/改状态，推送内容应反映「事发当时」，
--- 且 fan-out 与渲染不必回查 findings/tasks/assets 多张表。
--- finding 删除后事件不级联删除：与 findings 表「任务删除仍独立留存」的语义一致。
-CREATE TABLE IF NOT EXISTS notification_events (
-    id         BIGSERIAL PRIMARY KEY,
-    -- finding_created | finding_status_changed
-    kind       TEXT NOT NULL,
-    finding_id BIGINT NOT NULL,
-    snapshot   JSONB NOT NULL,
-    -- fan-out 幂等标记：dispatcher 按此列取待分派事件，处理完置 true。
-    -- 用列而非删行，以便投递历史能回溯到事件。
-    fanned_out BOOLEAN NOT NULL DEFAULT false,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_notification_events_pending
-    ON notification_events(id) WHERE NOT fanned_out;
+-- 旧库升级：仅在旧渠道表仍存在时迁移。保留 id 与全部配置；不打印任何行数据。
+DO $$
+BEGIN
+    IF to_regclass(format('%I.notification_channels', current_schema())) IS NOT NULL THEN
+        INSERT INTO review_notification_channels
+            (id, name, kind, enabled, config, mode, filter, rate_per_min, created_at, updated_at)
+        SELECT id, name, kind, enabled, config, mode, filter, rate_per_min, created_at, updated_at
+        FROM notification_channels
+        ON CONFLICT (id) DO NOTHING;
+        -- 显式带 id 插入不会推进序列；对齐到 max(id)+1，避免后续插入撞主键。
+        PERFORM setval(
+            pg_get_serial_sequence('review_notification_channels', 'id'),
+            COALESCE((SELECT max(id) FROM review_notification_channels), 0) + 1,
+            false);
+    END IF;
+END $$;
 
--- 投递任务：一条事件 × 一个启用渠道 = 一行。fan-out 在事务外做，所以渠道
--- 后开不会补历史(与 agent_triggers 的「迟开 trigger 不补历史」语义一致，
--- 避免启用渠道时一次性刷屏历史积压)。
--- channel_id 级联删除：渠道配置都没了，其投递历史无意义。
-CREATE TABLE IF NOT EXISTS notification_deliveries (
-    id          BIGSERIAL PRIMARY KEY,
-    event_id    BIGINT NOT NULL REFERENCES notification_events(id) ON DELETE CASCADE,
-    channel_id  BIGINT NOT NULL REFERENCES notification_channels(id) ON DELETE CASCADE,
-    -- pending 待发 / sent 已发 / failed 重试耗尽(可手动重发) / skipped 渠道停用或批次取消
-    -- pending 待发 / sending 已被某 dispatcher 领取(租约未到期) / sent 已发 /
-    -- failed 重试耗尽或永久失败(可手动重发) / skipped 渠道停用。取值不加 CHECK，
-    -- 与 findings.status 同理，由 server 侧白名单校验。
-    state       TEXT NOT NULL DEFAULT 'pending',
-    attempts    INTEGER NOT NULL DEFAULT 0,
-    -- 兼作「下次可领取时间」与「租约到期时间」：领取时把它推到未来即构成租约，
-    -- 于是「租约未到期」与「未到重试时间」共用同一个条件表达，不需要额外的
-    -- lease_until 列。进程崩溃留下的 sending 行会因租约到期被下一轮重新领取。
-    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    last_error  TEXT NOT NULL DEFAULT '',
-    -- digest 模式同批次共享；realtime 恒为 NULL。整批渲染成一条消息后一起置 sent。
-    batch_id    BIGINT,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    sent_at     TIMESTAMPTZ
-);
-CREATE INDEX IF NOT EXISTS idx_notification_deliveries_due
-    ON notification_deliveries(next_attempt_at) WHERE state='pending';
-CREATE INDEX IF NOT EXISTS idx_notification_deliveries_history
-    ON notification_deliveries(id DESC);
-CREATE INDEX IF NOT EXISTS idx_notification_deliveries_batch
-    ON notification_deliveries(batch_id) WHERE batch_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_notification_deliveries_channel
-    ON notification_deliveries(channel_id, id DESC);
+-- 删除旧漏洞推送后端：先子表(投递)，再事件与渠道。不用 CASCADE——
+-- 若有遗漏依赖，让升级显式失败而不是静默连带删除其它对象。
+DROP TABLE IF EXISTS notification_deliveries;
+DROP TABLE IF EXISTS notification_events;
+DROP TABLE IF EXISTS notification_channels;
 
 -- =====================================================================
 -- J. CTF Tutor 扩展层（阶段 A–D）
@@ -1454,13 +1292,32 @@ ALTER TABLE assets ADD CONSTRAINT assets_role_check
     CHECK (role IN ('attack_surface','material'));
 
 -- J3. 一次解题会话的 CTF 元数据（计划书 §7.1）。
---     mode 默认 'pentest'：存量任务绝不能被误判为 CTF 题（§12.4）。
+--     mode 仅剩 solve/coach，默认 solve；渗透模式已退役（瘦身计划）。
+--     存量 pentest 行一次性迁移为 solve 并强制 paused=true / 退出队列；
+--     非终态行落为终态 failed（镜像 SetStatus 的 completed_at 盖章），
+--     使启动自恢复（server shouldRestoreRuntime 只跳过终态/排队行）无资格拉起；
+--     统一任务准入也会拒绝 execution_retired_at 非空的历史任务，不能手动重跑。
+--     只保留为历史记录；solve/coach 行与其原有终态不动。
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS challenge_card JSONB NOT NULL DEFAULT '{}';
-ALTER TABLE tasks ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'pentest';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS execution_retired_at TIMESTAMPTZ;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'solve';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS owner_id BIGINT REFERENCES users(id) ON DELETE SET NULL;
+-- 转换前先移除旧模式行的 task_scope 授权记录：全局代理 allow 聚合会读取所有
+-- solve/coach 任务（含终态），转换会让这些未参与授权的范围提升成允许名单。
+-- 只删授权行，任务/资产/附件不动。
+DELETE FROM task_scope
+WHERE task_id IN (SELECT id FROM tasks WHERE mode='pentest');
+UPDATE tasks
+SET mode='solve', paused=true, queued=false, queued_at=NULL, queue_mode='',
+    execution_retired_at=COALESCE(execution_retired_at, now()),
+    status=CASE WHEN status IN ('done','failed','timeout') THEN status ELSE 'failed' END,
+    completed_at=CASE WHEN status IN ('done','failed','timeout') THEN completed_at
+                      ELSE COALESCE(completed_at, now()) END
+WHERE mode='pentest';
+ALTER TABLE tasks ALTER COLUMN mode SET DEFAULT 'solve';
 ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_mode_check;
 ALTER TABLE tasks ADD CONSTRAINT tasks_mode_check
-    CHECK (mode IN ('pentest','solve','coach'));
+    CHECK (mode IN ('solve','coach'));
 CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner_id, created_at DESC)
     WHERE deleted_at IS NULL;
 
@@ -2744,3 +2601,188 @@ CREATE TABLE IF NOT EXISTS sidebar_images (
 );
 CREATE INDEX IF NOT EXISTS idx_sidebar_images_conversation
     ON sidebar_images(conversation_id, created_at);
+
+-- =====================================================================
+-- Q. Benchmark 技能沉淀提案（2026-12-01，M3）
+-- 设计/实施：docs/plans/2026-12-01-benchmark-harness-skill-retro-design.md
+-- 只新增提案账本；技能文件写入始终发生在宿主机脚本。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS skill_proposals (
+    id                    BIGSERIAL PRIMARY KEY,
+    owner_id              BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    batch_id              BIGINT NOT NULL REFERENCES evaluation_batches(id) ON DELETE CASCADE,
+    finding               JSONB NOT NULL DEFAULT '{}'::jsonb,
+    skill                 TEXT NOT NULL DEFAULT '',
+    patch                 TEXT NOT NULL DEFAULT '',
+    status                TEXT NOT NULL DEFAULT 'proposed'
+                          CHECK (status IN ('proposed','applied','verified','reverted','rejected')),
+    reject_reason         TEXT NOT NULL DEFAULT '',
+    verification_batch_id BIGINT REFERENCES evaluation_batches(id) ON DELETE SET NULL,
+    applied_at            TIMESTAMPTZ,
+    verified_at           TIMESTAMPTZ,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_skill_proposals_owner ON skill_proposals(owner_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_skill_proposals_batch ON skill_proposals(batch_id);
+
+-- P1-4：建批即冻结协作 worker 上限；strategy/role_snapshot/budget 见上方 U1 段。
+ALTER TABLE evaluation_batches
+    ADD COLUMN IF NOT EXISTS worker_limit INT NOT NULL DEFAULT 0;
+
+-- =====================================================================
+-- R. 任务复盘（2026-12-03，T1：运行选择与不可变报告）
+-- 设计/实施：docs/plans/2026-12-03-task-retro-skill-evidence.md §T1
+--
+-- task_retro_evidence_runs 是服务端独占的「普通文档 / 防御质检」证据库。
+-- 首版没有可信的生产运行来源，因此没有任何 HTTP 或生产代码写入它；只有
+-- db 层的夹具写入函数 SeedDocumentQAEvidenceRun。不要把它接到 tasks /
+-- agent_sessions / evaluation_attempts 等解题或进攻账本上。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_retro_evidence_runs (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    owner_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source_kind TEXT NOT NULL DEFAULT 'document_qa' CHECK (source_kind = 'document_qa'),
+    status      TEXT NOT NULL CHECK (status IN ('running','succeeded','failed','canceled')),
+    started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ended_at    TIMESTAMPTZ,
+    -- 只保存脱敏摘要（计数/结论/短摘录），不保存全量轨迹或请求参数正文。
+    summary     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    CONSTRAINT task_retro_evidence_runs_terminal_ended CHECK (
+        (status = 'running' AND ended_at IS NULL)
+        OR (status <> 'running' AND ended_at IS NOT NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_task_retro_evidence_runs_task
+    ON task_retro_evidence_runs(task_id, owner_id, ended_at DESC);
+
+-- 复盘报告只追加：重新生成写新行（新 id、新 revision），不覆盖旧行。
+-- 报告的 selections 冻结运行摘要与指纹；源证据删除/改写只影响读回时的
+-- 来源可用性标注，不改报告内容。
+CREATE TABLE IF NOT EXISTS task_retro_reports (
+    id          BIGSERIAL PRIMARY KEY,
+    owner_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    revision    INTEGER NOT NULL CHECK (revision > 0),
+    selections  JSONB NOT NULL,
+    decisions   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    patterns    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    candidates  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    skill_usage JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (owner_id, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_task_retro_reports_owner
+    ON task_retro_reports(owner_id, id DESC);
+
+CREATE OR REPLACE FUNCTION task_retro_reports_block_update() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'task_retro_reports 只追加：报告以新 revision 落新行，不能原地改写';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_task_retro_reports_immutable ON task_retro_reports;
+CREATE TRIGGER trg_task_retro_reports_immutable BEFORE UPDATE ON task_retro_reports
+    FOR EACH ROW EXECUTE FUNCTION task_retro_reports_block_update();
+
+-- =====================================================================
+-- R-续. 任务复盘 T3：只读技能目录与真实调用观测（2026-12-03）
+-- 设计/实施：docs/plans/2026-12-03-task-retro-skill-evidence.md §T3
+--
+-- 与 skill_usage 旧账本并存但不互通：旧表记录调用前的 found，无法反推成功、
+-- 版本或覆盖；本段两张表只由夹具写入函数（RecordDocumentQASkillInvocation /
+-- RecordDocumentQASkillCoverage）填充，没有 HTTP 写入口。生产采集未接线，
+-- 因此生产路径的统计只能是「未观测」，不得把旧账本或模型自报当成本表数据。
+--
+-- 只存维度（运行、调用 ID、技能、实际装载版本、结果），刻意不存参数、
+-- 提示词或轨迹正文。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_retro_skill_invocations (
+    id            BIGSERIAL PRIMARY KEY,
+    run_id        BIGINT NOT NULL REFERENCES task_retro_evidence_runs(id) ON DELETE CASCADE,
+    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    owner_id      BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    invocation_id      TEXT NOT NULL CHECK (length(invocation_id) BETWEEN 1 AND 128),
+    skill_id      TEXT NOT NULL CHECK (length(skill_id) BETWEEN 1 AND 128),
+    skill_revision TEXT NOT NULL CHECK (length(skill_revision) BETWEEN 1 AND 128),
+    status        TEXT NOT NULL CHECK (status IN ('succeeded','failed')),
+    recorded_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- 同一运行内同一调用 ID 只落一行：重复上报幂等，计数不会翻倍。
+    UNIQUE (run_id, invocation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_retro_skill_invocations_task
+    ON task_retro_skill_invocations(task_id, owner_id);
+
+-- 采集完成度记录：complete 是唯一能支持「零调用」结论的来源；
+-- 缺记录但有事件只能算 partial，两者都没有是 unobserved。
+CREATE TABLE IF NOT EXISTS task_retro_skill_coverage (
+    run_id      BIGINT PRIMARY KEY REFERENCES task_retro_evidence_runs(id) ON DELETE CASCADE,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    owner_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    coverage    TEXT NOT NULL CHECK (coverage IN ('complete','partial')),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 观测证据只追加：重复上报由唯一约束吸收，已记录的版本与结果不能原地改写。
+CREATE OR REPLACE FUNCTION task_retro_skill_invocations_block_update() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'task_retro_skill_invocations 只追加：调用结果与装载版本记录后冻结';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_task_retro_skill_invocations_immutable ON task_retro_skill_invocations;
+CREATE TRIGGER trg_task_retro_skill_invocations_immutable BEFORE UPDATE ON task_retro_skill_invocations
+    FOR EACH ROW EXECUTE FUNCTION task_retro_skill_invocations_block_update();
+
+CREATE OR REPLACE FUNCTION task_retro_skill_coverage_block_update() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'task_retro_skill_coverage 只追加：完成度记录后冻结';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_task_retro_skill_coverage_immutable ON task_retro_skill_coverage;
+CREATE TRIGGER trg_task_retro_skill_coverage_immutable BEFORE UPDATE ON task_retro_skill_coverage
+    FOR EACH ROW EXECUTE FUNCTION task_retro_skill_coverage_block_update();
+
+-- =====================================================================
+-- S. 候选 flag 人工平台验证（2026-12-04，writeup 复核）
+--
+-- 候选 flag 一律 pending，等 owner 自行去平台提交并回填结论；服务端不自动
+-- 外部提交，也不以探针通过代替人工结论。flag_enc 由 server 的 platformBox
+-- 加密，flag_hmac 只用于去重（同一候选只登记一次）。
+-- pending / rejected 期间自动解题保持暂停：终态写入与完成判定都必须先看这张表。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS task_flag_reviews (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    owner_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    flag_hmac   TEXT NOT NULL CHECK (length(flag_hmac) = 64),
+    flag_enc    TEXT NOT NULL CHECK (flag_enc <> ''),
+    source      TEXT NOT NULL CHECK (source IN ('submit_flag','manual_probe','agenthub_dispatch','worker_finding','activity_capture')),
+    activity_id BIGINT REFERENCES activity(id) ON DELETE SET NULL,
+    state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','accepted','rejected')),
+    feedback    TEXT NOT NULL DEFAULT '',
+    reviewed_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    reviewed_at TIMESTAMPTZ,
+    CONSTRAINT task_flag_reviews_reviewed CHECK (
+        (state = 'pending' AND reviewed_at IS NULL)
+        OR (state <> 'pending' AND reviewed_at IS NOT NULL)
+    ),
+    -- 同一候选只登记一次：历史日志回放与重复上报幂等，已拒绝的旧候选不会被重新激活。
+    UNIQUE (task_id, flag_hmac)
+);
+-- 同一题同一时刻只允许一个待验证候选：人一次只验一个，新候选必须等前一个结论。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_flag_reviews_pending
+    ON task_flag_reviews(task_id) WHERE state = 'pending';
+CREATE INDEX IF NOT EXISTS idx_task_flag_reviews_task
+    ON task_flag_reviews(task_id, id DESC);
+
+-- 复核审计只追加：登记/通过/拒绝各一行，记录操作者与结论；不改写历史。
+CREATE TABLE IF NOT EXISTS task_flag_review_events (
+    id         BIGSERIAL PRIMARY KEY,
+    review_id  BIGINT NOT NULL REFERENCES task_flag_reviews(id) ON DELETE CASCADE,
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    actor_id   BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    event      TEXT NOT NULL CHECK (event IN ('registered','accepted','rejected')),
+    detail     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_flag_review_events_task
+    ON task_flag_review_events(task_id, id DESC);

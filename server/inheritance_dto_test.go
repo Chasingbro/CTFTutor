@@ -1,12 +1,48 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/Chasingbro/ctftutor/db"
 )
+
+func TestDetachedFindingHasNoTaskAccess(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	s := &Server{}
+	if s.canAccessFinding(r, &db.DBFinding{}) {
+		t.Fatal("a detached finding has no task authorization")
+	}
+	if s.canAccessFinding(r, nil) {
+		t.Fatal("a missing finding has no task authorization")
+	}
+}
+
+func TestAttachedFindingAllowsOwner(t *testing.T) {
+	ctx := context.WithValue(context.Background(), ctxUserID, int64(1))
+	ctx = context.WithValue(ctx, ctxRole, db.RoleOwner)
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+	taskID := int64(1)
+	if !(&Server{}).canAccessFinding(r, &db.DBFinding{TaskID: &taskID}) {
+		t.Fatal("the owner should retain access to an attached finding")
+	}
+}
+
+func TestFindingsListRequiresTask(t *testing.T) {
+	for _, query := range []string{"", "?task=", "?task=%20%09"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/exploration/findings"+query, nil)
+		res := httptest.NewRecorder()
+		(&Server{}).findings(res, req)
+		if res.Code != http.StatusBadRequest {
+			t.Errorf("query %q: got status %d, want %d", query, res.Code, http.StatusBadRequest)
+		}
+	}
+}
 
 func TestInheritedDTOProvenance(t *testing.T) {
 	createdAt := time.Date(2026, time.August, 19, 12, 0, 0, 0, time.UTC)
@@ -113,5 +149,78 @@ func TestFindingProvenanceInTask(t *testing.T) {
 	}
 	if _, _, allowed := findingProvenanceInTask(task, nil); allowed {
 		t.Fatal("detached finding must not be readable through task context")
+	}
+}
+
+func TestFindingRoutesEnforceTaskOwnership(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	newUser := func(label string) (*db.User, string) {
+		t.Helper()
+		u, err := s.m.pg.CreateUser(db.User{
+			Username: label + "-" + serverUniqueSuffix(), DisplayName: label, Role: db.RoleTrainee,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM users WHERE id=$1`, u.ID) })
+		token, err := signJWTFor(s.jwtKey, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u, token
+	}
+	ownerUser, owner := newUser("finding-owner")
+	otherUser, other := newUser("finding-other")
+	ownerTask, err := s.m.CreateTaskWithOptions("finding owner task", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTask, err := s.m.CreateTaskWithOptions("finding other task", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.m.DeleteTask(ownerTask.ID, DeleteTaskOptions{})
+		_, _ = s.m.DeleteTask(otherTask.ID, DeleteTaskOptions{})
+	})
+	ownerTaskID := mustTaskID(t, ownerTask.ID)
+	otherTaskID := mustTaskID(t, otherTask.ID)
+	if err := s.m.pg.SetTaskOwner(ownerTaskID, ownerUser.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.SetTaskOwner(otherTaskID, otherUser.ID); err != nil {
+		t.Fatal(err)
+	}
+	findingID, err := s.m.pg.AddFinding(ownerTaskID, 0, "observation", "synthetic", db.SeverityLow, "owner-only", "", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM findings WHERE id=$1`, findingID) })
+	base := fmt.Sprintf("/api/exploration/findings/%d", findingID)
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, base, nil},
+		{http.MethodGet, base + "/lineage", nil},
+		{http.MethodPatch, base, map[string]any{"status": "confirmed"}},
+		{http.MethodDelete, base, nil},
+	} {
+		if code := doAsToken(s, other, tc.method, tc.path, tc.body); code != http.StatusNotFound {
+			t.Errorf("other user %s %s = %d, want 404", tc.method, tc.path, code)
+		}
+	}
+	if code := doAsToken(s, owner, http.MethodGet, base, nil); code != http.StatusOK {
+		t.Fatalf("owner GET finding = %d, want 200", code)
+	}
+	if code := doAsToken(s, owner, http.MethodPatch, base, map[string]any{"status": "confirmed"}); code != http.StatusOK {
+		t.Fatalf("owner PATCH finding = %d, want 200", code)
+	}
+	if code := doAsToken(s, owner, http.MethodGet, "/api/exploration/findings?task="+ownerTask.ID, nil); code != http.StatusOK {
+		t.Fatalf("owner list findings = %d, want 200", code)
+	}
+	if code := doAsToken(s, other, http.MethodGet, "/api/exploration/findings?task="+ownerTask.ID, nil); code != http.StatusNotFound {
+		t.Fatalf("other user list owner findings = %d, want 404", code)
 	}
 }

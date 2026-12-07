@@ -28,6 +28,7 @@ import {
 import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
+import { DiagnosticCopyButton } from "@/components/diagnostic-copy-button";
 import { MentionTextarea } from "@/components/mention-textarea";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
@@ -52,9 +53,12 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { api, sseUrl } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
+import { buildDiagnosticDigest } from "@/lib/diagnostic-digest";
 import { MOCK } from "@/lib/mock/enabled";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
+import { logFocusResponseApplies, resolveLogFocus, sessionIdForKey } from "@/lib/task-log-focus";
+import type { ProgressLogTarget } from "@/lib/task-progress";
 import type {
   Activity,
   ChatAttachment,
@@ -127,6 +131,16 @@ type SessionState = {
   error?: string;
 };
 type SessionStore = Record<string, SessionState>;
+
+type LogFocusState = {
+  requestId: number;
+  key: string;
+  seq: number;
+  status: "pending" | "ready" | "missing";
+  message?: string;
+  // 本轮定位已重取过 latest 页；置位后不再重取，避免断线期间无限请求。
+  latestRefreshed?: boolean;
+};
 
 function emptyState(): SessionState {
   return {
@@ -478,9 +492,36 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
   );
 }
 
-export function SessionsTab({ taskId }: { taskId: string }) {
+export function SessionsTab({
+  taskId,
+  focusTarget,
+  onFocusHandled,
+}: {
+  taskId: string;
+  focusTarget?: { target: ProgressLogTarget; requestId: number } | null;
+  onFocusHandled?: (requestId: number) => void;
+}) {
   const approvalFocus = useApprovalFocus({ taskId });
   const [selectedSessionId, setActiveId] = React.useState(MAIN_ID);
+  const [logFocus, setLogFocus] = React.useState<LogFocusState | null>(null);
+  const logFocusRef = React.useRef<LogFocusState | null>(null);
+  React.useEffect(() => {
+    logFocusRef.current = logFocus;
+  }, [logFocus]);
+  // 正在进行 latest 重取的定位请求；在途期间不重复请求，也不提前判未找到。
+  const logFocusLatestRef = React.useRef<Set<number>>(new Set());
+  const taskIdRef = React.useRef(taskId);
+  React.useEffect(() => {
+    taskIdRef.current = taskId;
+  }, [taskId]);
+  const approvalCloseRef = React.useRef(approvalFocus.close);
+  React.useEffect(() => {
+    approvalCloseRef.current = approvalFocus.close;
+  }, [approvalFocus.close]);
+  const focusHandledRef = React.useRef(onFocusHandled);
+  React.useEffect(() => {
+    focusHandledRef.current = onFocusHandled;
+  }, [onFocusHandled]);
   const focusSession = React.useMemo<Session | undefined>(() => {
     const source = approvalFocus.state?.source;
     if (!source) return undefined;
@@ -509,7 +550,50 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     if (focusSession) setLocatedSession({ taskId, session: focusSession });
   }, [taskId, focusSession]);
   const retainedSession = locatedSession?.taskId === taskId ? locatedSession.session : undefined;
-  const activeId = focusSession?.id ?? selectedSessionId;
+  const logSession = React.useMemo<Session | undefined>(() => {
+    if (!logFocus) return undefined;
+    if (logFocus.key.startsWith("main:")) {
+      const seg = Number(logFocus.key.slice(5));
+      return { ...MAIN_SESSION, id: mainSessionId(seg), seg, title: mainSessionTitle(seg), live: false };
+    }
+    if (logFocus.key === "plan") return { ...PLANNER_SESSION, live: false };
+    if (logFocus.key === "system") return SYSTEM_SESSION;
+    if (logFocus.key.startsWith("intent:")) {
+      const id = logFocus.key.slice(7);
+      return { id, role: "worker", intent_id: id, title: `Worker #${id}`, status: "done", live: false, last_activity: "" };
+    }
+    return undefined;
+  }, [logFocus]);
+  const activeId = focusSession?.id ?? logSession?.id ?? selectedSessionId;
+
+  const lastTaskRef = React.useRef(taskId);
+  React.useEffect(() => {
+    if (lastTaskRef.current === taskId) return;
+    lastTaskRef.current = taskId;
+    setLogFocus(null);
+  }, [taskId]);
+
+  React.useEffect(() => {
+    if (!focusTarget) return;
+    const key = focusTarget.target.session;
+    const sessionId = sessionIdForKey(key);
+    if (!sessionId) {
+      setLogFocus({
+        requestId: focusTarget.requestId,
+        key,
+        seq: focusTarget.target.seq,
+        status: "missing",
+        message: "未知的会话标识",
+      });
+      focusHandledRef.current?.(focusTarget.requestId);
+      return;
+    }
+    setLogFocus({ requestId: focusTarget.requestId, key, seq: focusTarget.target.seq, status: "pending" });
+    approvalCloseRef.current();
+    setActiveId(sessionId);
+    setListOpen(false);
+    focusHandledRef.current?.(focusTarget.requestId);
+  }, [focusTarget]);
   // Main-agent conversation segments (newest-first); currentSeg is the writable one.
   const [mainSegs, setMainSegs] = React.useState<{ seq: number; created_at: string }[]>([{ seq: 0, created_at: "" }]);
   const [currentSeg, setCurrentSeg] = React.useState(0);
@@ -521,6 +605,10 @@ export function SessionsTab({ taskId }: { taskId: string }) {
   const [listOpen, setListOpen] = React.useState(false);
   // Per-session lazily-loaded caches, keyed by session_key (main | plan | intent:<id>).
   const [store, setStore] = React.useState<SessionStore>({});
+  const storeRef = React.useRef(store);
+  React.useEffect(() => {
+    storeRef.current = store;
+  }, [store]);
   // Worker sessions derived from exploration intents (paged past the old 300 cap).
   const [intents, setIntents] = React.useState<TaskNode[]>([]);
   const [intentAssets, setIntentAssets] = React.useState<IntentAsset[]>([]);
@@ -750,6 +838,8 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     (key: string, viewport: () => HTMLElement | null) => {
       const st = store[key];
       if (!st || st.loadingMore || !st.hasMore || !st.earliestSeq) return;
+      // 页面切换任务后，旧任务这一页的迟到响应不得并进新任务的会话缓存。
+      const requestedTask = taskId;
       const vp = viewport();
       const prevH = vp?.scrollHeight ?? 0;
       const prevTop = vp?.scrollTop ?? 0;
@@ -757,6 +847,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
       api
         .activityHistory(taskId, key, st.earliestSeq, PAGE)
         .then((r) => {
+          if (taskIdRef.current !== requestedTask) return;
           patchStore(key, (s) => {
             const items = mergeBySeq(r.items, s.items);
             return {
@@ -773,6 +864,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
           });
         })
         .catch(() => {
+          if (taskIdRef.current !== requestedTask) return;
           patchStore(key, (s) => ({ ...s, loadingMore: false }));
         });
     },
@@ -1246,10 +1338,10 @@ export function SessionsTab({ taskId }: { taskId: string }) {
 
   const sessions = React.useMemo(() => {
     const items = [...mainSessions, { ...PLANNER_SESSION, live: plannerLive }, ...workerSessions, SYSTEM_SESSION];
-    const located = focusSession ?? retainedSession;
+    const located = focusSession ?? retainedSession ?? logSession;
     if (located && !items.some((s) => s.id === located.id)) items.push(located);
     return items;
-  }, [mainSessions, workerSessions, plannerLive, focusSession, retainedSession]);
+  }, [mainSessions, workerSessions, plannerLive, focusSession, retainedSession, logSession]);
 
   const grouped = {
     mainagent: sessions.filter((s) => s.role === "mainagent"),
@@ -1301,6 +1393,152 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     }
   }, [activeKey]);
 
+  // 目标比该会话已载入的最新记录还新（SSE 断线期间新增、latest 页尚未载入）时，
+  // 精准重取一次 latest 页再判定；同一 requestId 只重取一次，不会无限请求。
+  const refreshLatestForLog = React.useCallback(
+    (key: string, seq: number, requestId: number) => {
+      const requestedTask = taskId;
+      const stillApplies = () => {
+        if (taskIdRef.current !== requestedTask) return false;
+        const current = logFocusRef.current;
+        return !!current && current.requestId === requestId && current.key === key && current.seq === seq;
+      };
+      logFocusLatestRef.current.add(requestId);
+      api
+        .activityHistory(taskId, key, 0, PAGE)
+        .then((page) => {
+          if (!stillApplies()) return;
+          patchStore(key, (s) => {
+            const items = mergeBySeq(page.items, s.items);
+            return {
+              ...s,
+              items,
+              loaded: true,
+              loading: false,
+              hasMore: page.hasMore,
+              earliestSeq: items.length ? items[0].seq : s.earliestSeq,
+            };
+          });
+        })
+        .catch((error) => {
+          if (!stillApplies()) return;
+          setLogFocus((current) =>
+            current?.requestId === requestId
+              ? { ...current, status: "missing", message: `日志读取失败：${(error as Error).message}` }
+              : current,
+          );
+        })
+        .finally(() => {
+          logFocusLatestRef.current.delete(requestId);
+          // 重取结束后才置位：期间 store 早已并入最新页，重新判定才不会把「还在路上」当成未找到。
+          setLogFocus((current) =>
+            current?.requestId === requestId ? { ...current, latestRefreshed: true } : current,
+          );
+        });
+    },
+    [taskId, patchStore],
+  );
+
+  const loadOlderForLog = React.useCallback(
+    (key: string, seq: number, before: number, requestId: number) => {
+      const requestedTask = taskId;
+      // 响应回来时定位可能已被取消或已换到别的会话/记录：只有仍是同一任务、
+      // 同一 requestId、同一 key+seq 时才能把这一页并进当前定位。
+      const stillApplies = () => {
+        if (taskIdRef.current !== requestedTask) return false;
+        const current = logFocusRef.current;
+        const applies = logFocusResponseApplies(
+          { taskId: requestedTask, requestId },
+          current ? { taskId: requestedTask, requestId: current.requestId } : null,
+        );
+        return applies && current?.key === key && current?.seq === seq;
+      };
+      patchStore(key, (s) => ({ ...s, loadingMore: true }));
+      api
+        .activityHistory(taskId, key, before, PAGE)
+        .then((page) => {
+          if (!stillApplies()) {
+            // 过期响应整页丢弃，只归还 loading 标记，免得该会话一直卡在“加载更早”。
+            patchStore(key, (s) => ({ ...s, loadingMore: false }));
+            return;
+          }
+          const items = mergeBySeq(page.items, storeRef.current[key]?.items ?? []);
+          patchStore(key, (s) => ({
+            ...s,
+            items: mergeBySeq(page.items, s.items),
+            loadingMore: false,
+            hasMore: page.hasMore,
+            earliestSeq: items[0]?.seq ?? s.earliestSeq,
+          }));
+          const resolution = resolveLogFocus(key, seq, {
+            items,
+            hasMore: page.hasMore,
+            earliestSeq: items[0]?.seq ?? 0,
+            // 能翻到更早页说明本轮定位已重取过 latest；此后仍未出现即明确未找到。
+            latestRefreshed: true,
+          });
+          if (resolution.status === "missing") {
+            setLogFocus((current) =>
+              current?.requestId === requestId
+                ? { ...current, status: "missing", message: resolution.message }
+                : current,
+            );
+            return;
+          }
+          if (resolution.status === "need-older" && resolution.before >= before) {
+            setLogFocus((current) =>
+              current?.requestId === requestId
+                ? { ...current, status: "missing", message: "未找到对应日志（读取未推进）" }
+                : current,
+            );
+          }
+        })
+        .catch((error) => {
+          const applies = stillApplies();
+          patchStore(key, (s) => ({ ...s, loadingMore: false }));
+          if (!applies) return;
+          setLogFocus((current) =>
+            current?.requestId === requestId
+              ? { ...current, status: "missing", message: `日志读取失败：${(error as Error).message}` }
+              : current,
+          );
+        });
+    },
+    [taskId, patchStore],
+  );
+
+  React.useEffect(() => {
+    const focus = logFocus;
+    if (!focus || focus.status !== "pending") return;
+    const state = store[focus.key];
+    if (!state?.loaded) return;
+    // latest 重取在途：此时缓存必然落后，任何判定都不作数，等结果回来再判。
+    if (logFocusLatestRef.current.has(focus.requestId)) return;
+    const resolution = resolveLogFocus(focus.key, focus.seq, {
+      items: state.items,
+      hasMore: state.hasMore,
+      earliestSeq: state.earliestSeq,
+      latestRefreshed: focus.latestRefreshed === true,
+    });
+    if (resolution.status === "loaded") {
+      setLogFocus((current) => (current?.requestId === focus.requestId ? { ...current, status: "ready" } : current));
+      return;
+    }
+    if (resolution.status === "missing") {
+      setLogFocus((current) =>
+        current?.requestId === focus.requestId
+          ? { ...current, status: "missing", message: resolution.message }
+          : current,
+      );
+      return;
+    }
+    if (resolution.status === "need-latest") {
+      refreshLatestForLog(focus.key, focus.seq, focus.requestId);
+      return;
+    }
+    if (!state.loadingMore) loadOlderForLog(focus.key, focus.seq, resolution.before, focus.requestId);
+  }, [logFocus, store, loadOlderForLog, refreshLatestForLog]);
+
   const focusKey = approvalFocus.state?.source?.session;
   const loadFocusPage = React.useCallback(
     (before: number) => api.activityHistory(taskId, focusKey ?? "main", before, PAGE),
@@ -1324,8 +1562,8 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     mergeFocusPage,
   );
   React.useEffect(() => {
-    if (approvalFocus.state) atBottomRef.current = false;
-  }, [approvalFocus.state]);
+    if (approvalFocus.state || logFocus) atBottomRef.current = false;
+  }, [approvalFocus.state, logFocus]);
 
   // Main agent is the human↔orchestrator CONSOLE: only the conversation (user msgs +
   // the main agent's own replies/steps). Planner session shows planner steps; a
@@ -1347,6 +1585,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
       ts: active.last_activity || "",
       kind: "intent", // LLM-generated objective — rendered as a distinct (non-human) bubble
       summary: intentTitle,
+      detail: intentTitle,
       source_task_id: active.source_task_id,
       inherited: active.inherited,
     };
@@ -1402,6 +1641,23 @@ export function SessionsTab({ taskId }: { taskId: string }) {
   );
 
   const activeTokens = tokenForSession(activeKey);
+  // extraError 用于把会话加载之外的报错（如定位失败）一并写进摘要，
+  // 保证复制的诊断里始终带着用户正在看的那条错误。
+  const copyLoadedDigest = React.useCallback(
+    (extraError?: string) =>
+      buildDiagnosticDigest({
+        context: {
+          taskId,
+          session: activeKey,
+          intentId: active.intent_id,
+          worker: activeItems[0]?.worker,
+          status: activeState?.error ? "会话加载失败" : undefined,
+          error: extraError ?? activeState?.error,
+        },
+        records: activeItems,
+      }),
+    [taskId, activeKey, active.intent_id, activeItems, activeState?.error],
+  );
   const tokenTotal = {
     i: activeTokens.input_tokens,
     o: activeTokens.output_tokens,
@@ -1431,6 +1687,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
   }, [activity, active.live]);
 
   // ---- transcript auto-scroll (open → bottom; stick to bottom unless scrolled up) ----
+  const focusActive = Boolean(approvalFocus.state) || logFocus !== null;
   const contentRef = React.useRef<HTMLDivElement | null>(null);
   const viewport = React.useCallback(
     () => (contentRef.current?.closest('[data-slot="scroll-area-viewport"]') as HTMLElement | null) ?? null,
@@ -1452,18 +1709,18 @@ export function SessionsTab({ taskId }: { taskId: string }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: activeId intentionally scrolls a newly selected session.
   React.useLayoutEffect(() => {
     const vp = viewport();
-    if (vp && !approvalFocus.state) {
+    if (vp && !focusActive) {
       vp.scrollTop = vp.scrollHeight;
       atBottomRef.current = true;
     }
-  }, [activeId, viewport, approvalFocus.state]);
+  }, [activeId, viewport, focusActive]);
   // new activity → stick to bottom only if the user is already pinned there
   // biome-ignore lint/correctness/useExhaustiveDependencies: activity growth intentionally drives live-edge scrolling.
   React.useLayoutEffect(() => {
-    if (approvalFocus.state || !atBottomRef.current) return;
+    if (focusActive || !atBottomRef.current) return;
     const vp = viewport();
     if (vp) vp.scrollTop = vp.scrollHeight;
-  }, [activity, viewport, approvalFocus.state]);
+  }, [activity, viewport, focusActive]);
   // Lazy detail loads (AnswerBlock / ToolBlock / Markdown) grow the content AFTER the
   // activity array settles, WITHOUT changing its reference — so the layout effects
   // above never re-fire and a freshly opened session would leave its last message
@@ -1477,13 +1734,13 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     const el = contentRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      if (approvalFocus.state || !atBottomRef.current) return;
+      if (focusActive || !atBottomRef.current) return;
       const vp = viewport();
       if (vp) vp.scrollTop = vp.scrollHeight;
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [activeId, viewport, approvalFocus.state]);
+  }, [activeId, viewport, focusActive]);
 
   function stop() {
     if (stopping) return;
@@ -1692,6 +1949,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                           unread={store[keyForSession(s)]?.unread}
                           onClick={() => {
                             approvalFocus.close();
+                            setLogFocus(null);
                             setActiveId(s.id);
                             setListOpen(false); // 手机端选完即收起，把高度还给会话记录
                             setWorkerMessage("");
@@ -1830,6 +2088,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                   </span>
                 )}
                 {isMain && <span>可交互</span>}
+                <DiagnosticCopyButton build={copyLoadedDigest} className="shrink-0" />
               </div>
             </div>
             {(() => {
@@ -1863,6 +2122,39 @@ export function SessionsTab({ taskId }: { taskId: string }) {
               }}
               history={focusHistory}
             />
+            {/* 日志定位的可视状态栏：定位在跑/成功/失败都要说出来，失败时把原因
+                原样展示并提供复制；取消定位只回到普通浏览，不跳到近邻记录。 */}
+            {logFocus && (
+              <div className="flex flex-wrap items-center gap-2 border-b border-amber-400/40 bg-amber-50/40 px-4 py-2 text-xs dark:bg-amber-950/15">
+                {logFocus.status === "pending" ? (
+                  <>
+                    <Loader2Icon className="size-3.5 shrink-0 animate-spin text-amber-500" />
+                    <span>正在定位到日志 #{logFocus.seq}…</span>
+                  </>
+                ) : logFocus.status === "ready" ? (
+                  <>
+                    <CircleCheckIcon className="size-3.5 shrink-0 text-emerald-500" />
+                    <span>已定位到日志 #{logFocus.seq}（高亮显示）</span>
+                  </>
+                ) : (
+                  <>
+                    <CircleSlashIcon className="size-3.5 shrink-0 text-amber-500" />
+                    <span className="min-w-0 text-amber-700 [overflow-wrap:anywhere] dark:text-amber-400">
+                      {logFocus.message ?? "未找到对应日志"}
+                    </span>
+                    <DiagnosticCopyButton build={() => copyLoadedDigest(logFocus.message)} />
+                  </>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="ml-auto h-6 px-2 text-xs"
+                  onClick={() => setLogFocus(null)}
+                >
+                  取消定位
+                </Button>
+              </div>
+            )}
             {/* Force Radix's internal viewport wrapper (display:table, sizes to content)
             to block so wide/unbreakable steps (long commands, code, URLs) can't blow
             out the width and defeat the truncation below — the transcript wraps to
@@ -1892,6 +2184,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                     >
                       重试
                     </Button>
+                    <DiagnosticCopyButton build={copyLoadedDigest} />
                   </div>
                 ) : activity.length ? (
                   <Transcript
@@ -1899,7 +2192,13 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                     live={active.live}
                     taskId={taskId}
                     chat={isMain}
-                    focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+                    focusedSeq={
+                      focusHistory.ready
+                        ? approvalFocus.state?.source?.seq
+                        : logFocus?.status === "ready" && activeKey === logFocus.key
+                          ? logFocus.seq
+                          : undefined
+                    }
                   />
                 ) : (
                   <div className="pl-9 text-xs text-muted-foreground">

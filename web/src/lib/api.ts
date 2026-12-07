@@ -8,7 +8,6 @@ import { readDraftSSE } from "@/lib/draft-sse";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import type {
-  ActiveFindingRetest,
   Activity,
   Agent,
   AgentConnRuntimeConfigResponse,
@@ -17,8 +16,6 @@ import type {
   AgentTrigger,
   ArchiveBatchItem,
   Asset,
-  AssetInterceptRule,
-  AssetInterceptRuleInput,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
@@ -30,9 +27,7 @@ import type {
   ChallengeDraftPreview,
   ChatAttachment,
   CommandRecord,
-  Company,
-  CompanyScopeMutation,
-  CompanyScopeRule,
+  TaskAssetScopeRule,
   Conversation,
   ConvTokenSummary,
   CoverageAssetRefs,
@@ -62,27 +57,15 @@ import type {
   CtfUserSummary,
   IntelGraphResponse,
   IntelKBMatchesResponse,
-  SystemSelfCheckResponse,
   UnifiedRunStatusResponse,
   CtfWeakNode,
   DailyTokenBucket,
   DeleteTaskOptions,
   DeleteTaskResult,
   Edge,
-  EvidenceBodyPreview,
   ExplorationNodePage,
   ExplorationNodeQuery,
   Finding,
-  FindingAssetTree,
-  FindingDeepenResponse,
-  FindingGroupsPage,
-  FindingQuery,
-  FindingRetest,
-  FindingStats,
-  FindingStatus,
-  FindingsPage,
-  FindingTraffic,
-  FindingTrafficDetail,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -103,18 +86,17 @@ import type {
   MissingSkill,
   ModelTokenStat,
   NotificationChannel,
-  NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
   PromptVar,
   PromptVersion,
   SessionTokenUsage,
+  SelfCheckProbeResult,
+  SelfCheckResponse,
   Settings,
   Severity,
   SkillCall,
   SkillItem,
-  SSProject,
-  SSTask,
   Stats,
   Task,
   TaskArchive,
@@ -132,11 +114,6 @@ import type {
   TokenUsage,
   Tool,
   ToolStat,
-  TrafficDetail,
-  TrafficEvidenceRef,
-  TrafficEvidenceRole,
-  TrafficHost,
-  TrafficResp,
   UsageStats,
   WorkspaceFile,
   WorkspaceListing,
@@ -208,29 +185,6 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 //
 // Override either default with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin).
 // Token is appended as ?token= because SSE can't carry cookies cross-origin.
-// mockReport returns a canned Markdown report for the demo.
-function mockReport(_task?: string): string {
-  return `# CTFTutor 渗透测试报告 — Acme Corp
-
-## 概览
-- 范围：acme.com（含 www / admin / api / shop / vpn 子域）
-- 已确认发现：6 项（高危 3 · 中危 3 · 低危 2）
-- 引擎模式：exploring
-
-## 关键发现
-1. **[高] 后台默认口令** admin.acme.com admin/admin123 → 可完全接管后台。
-2. **[高] SQL 注入** www.acme.com/search?q= → 可读取 acme_prod 库。
-3. **[高] IDOR** api.acme.com/v1/orders?id= → 可越权读取他人订单（含手机号/地址）。
-4. **[中] 反射型 XSS**、**暴露 .git 源码**、**登录无速率限制**。
-
-## 建议
-- 后台强制改密 + 启用 MFA、封禁默认口令。
-- search 接口参数化查询、输出编码。
-- API 增加对象级授权校验（IDOR）、更换强 JWT 密钥。
-
-> （demo）本报告由 mock 数据生成，仅用于界面演示。`;
-}
-
 export function sseUrl(path: string): string {
   const base =
     process.env.NEXT_PUBLIC_SSE_BASE ??
@@ -258,23 +212,94 @@ const tq = (task?: string, sep: "?" | "&" = "?") => (task ? `${sep}task=${encode
 
 // findingFilterParams 把发现页的筛选条件序列化成 query string。列表 / 分组 /
 // 资产树 / 导出共用同一份,新增筛选项只改这里(后端也只解析这一份)。
-function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSearchParams {
-  const p = new URLSearchParams();
-  if (q.severity && q.severity !== "all") p.set("severity", q.severity);
-  if (q.status && q.status !== "all") p.set("status", q.status);
-  if (q.vulnclass && q.vulnclass !== "all") p.set("vulnclass", q.vulnclass);
-  if (q.task && q.task !== "all") p.set("task_id", q.task);
-  if (q.query?.trim()) p.set("q", q.query.trim());
-  if (q.sort) p.set("sort", q.sort);
-  if (q.assetScope) p.set("asset_scope", q.assetScope);
-  return p;
-}
-
 function interceptPageQuery(page: number, size: number, filter: InterceptApprovalFilter) {
   const query = new URLSearchParams({ page: String(page), size: String(size) });
   if (filter.status) query.set("status", filter.status);
   if (filter.decision_source) query.set("decision_source", filter.decision_source);
   return query.toString();
+}
+
+// ---- 固定评测指标与批次对比（benchmark harness §1.2）----
+// token 字段为 null 表示该批次（direct_cli）没有账本，不能当成 0 读。
+export interface EvaluationItemMetrics {
+  item_id: number;
+  source_task_id: number | null;
+  name: string;
+  status: string;
+  attempts: number;
+  wall_ms: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  failure_reasons: Record<string, number>;
+}
+
+export interface EvaluationMetrics {
+  batch_id: number;
+  strategy: string;
+  token_status: "ledger" | "unavailable";
+  items: EvaluationItemMetrics[];
+  totals: {
+    items: number;
+    passed: number;
+    wall_ms: number;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    items_by_status: Record<string, number>;
+  };
+}
+
+// 对比的单侧题项快照：缺失侧只序列化 {"missing":true}，其余字段不存在。
+export type EvaluationCompareSide =
+  | { missing: true }
+  | {
+      missing: false;
+      item_id: number;
+      status: string;
+      attempts: number;
+      wall_ms: number;
+      input_tokens: number | null;
+      output_tokens: number | null;
+      failure_reasons: Record<string, number> | null;
+    };
+
+export interface EvaluationCompareBatch {
+  batch_id: number;
+  strategy: string;
+  token_status: "ledger" | "unavailable";
+  items: number;
+  passed: number;
+  wall_ms: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+}
+
+export interface EvaluationCompareRow {
+  key: string;
+  source_task_id: number | null;
+  name: string;
+  base: EvaluationCompareSide;
+  cand: EvaluationCompareSide;
+  // delta = cand − base；delta.passed 只表示「base 未解出、cand 解出」（转绿）。
+  // 缺一侧或 token 任一侧无账本时对应 delta 为 null。
+  delta: {
+    passed: boolean;
+    wall_ms: number | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+  };
+}
+
+export interface EvaluationCompareResult {
+  base: EvaluationCompareBatch;
+  cand: EvaluationCompareBatch;
+  rows: EvaluationCompareRow[];
+  totals: {
+    items: number;
+    passed: number;
+    wall_ms: number;
+    input_tokens: number | null;
+    output_tokens: number | null;
+  };
 }
 
 export const api = {
@@ -300,12 +325,10 @@ export const api = {
     goal: string;
     llmProfileIds?: number[];
     sourceTaskIds?: string[];
-    companyIds?: number[];
     timeoutSeconds?: number;
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
-    interceptRules?: AssetInterceptRuleInput[];
     mode?: "solve" | "coach";
     challengeCard?: Omit<
       CtfChallengeCard,
@@ -323,12 +346,10 @@ export const api = {
       goal: input.goal,
       llm_profile_ids: input.llmProfileIds ?? [],
       source_task_ids: input.sourceTaskIds ?? [],
-      company_ids: input.companyIds ?? [],
       timeout_seconds: input.timeoutSeconds ?? 0,
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = 后端归一到默认 600(10min)
       coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭资产覆盖度功能
-      intercept_rules: input.interceptRules ?? [], // 任务级资产拦截规则
       mode: input.mode ?? "",
       challenge_card: input.challengeCard ?? null,
       checkpoints: input.checkpoints ?? [],
@@ -352,12 +373,11 @@ export const api = {
       category_id: categoryId ?? null,
     }),
   taskTemplates: () => get<{ templates: TaskTemplate[] }>("/task-templates").then((r) => arr(r.templates)),
-  createTaskTemplate: (
-    input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">,
-  ) => post<TaskTemplate>("/task-templates", input),
+  createTaskTemplate: (input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id">) =>
+    post<TaskTemplate>("/task-templates", input),
   updateTaskTemplate: (
     id: number,
-    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">>,
+    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id">>,
   ) => patch<TaskTemplate>(`/task-templates/${id}`, input),
   deleteTaskTemplate: (id: number) => del<{ deleted: number }>(`/task-templates/${id}`),
   updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number) =>
@@ -470,21 +490,9 @@ export const api = {
   deleteConstraint: (id: string, constraintId: string) =>
     del<{ ok: boolean }>(`/tasks/${id}/constraints/${constraintId}`),
 
-  // ---- 任务级资产拦截/允许规则（总览）----
-  taskInterceptRules: (id: string) =>
-    get<{ rules: AssetInterceptRule[] | null }>(`/tasks/${id}/intercept-rules`).then((r) => arr(r.rules)),
-  createTaskInterceptRule: (id: string, rule: AssetInterceptRuleInput) =>
-    post<AssetInterceptRule>(`/tasks/${id}/intercept-rules`, rule),
-  updateTaskInterceptRule: (id: string, ruleId: number, rule: AssetInterceptRuleInput) =>
-    put<AssetInterceptRule>(`/tasks/${id}/intercept-rules/${ruleId}`, rule),
-  deleteTaskInterceptRule: (id: string, ruleId: number) =>
-    del<{ deleted: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}`),
-  toggleTaskInterceptRule: (id: string, ruleId: number, enabled: boolean) =>
-    post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
-
   // 本任务测试范围列表（含继承自来源任务的范围）。
   taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`),
-  // 手动新增一条测试范围（kind=company/root_domain/subdomain/ip/cidr）。
+  // 手动新增一条测试范围（kind=root_domain/subdomain/ip/cidr）。
   addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
   // 删除本任务的一条测试范围。
@@ -564,186 +572,30 @@ export const api = {
       asset_ids: assetIds,
       source_summary: sourceSummary,
     }),
-  registerTaskAssetScopes: (taskId: string, scope: CompanyScopeRule[]) =>
+  registerTaskAssetScopes: (taskId: string, scope: TaskAssetScopeRule[]) =>
     post<TaskAssetScopeMutation>(`/tasks/${taskId}/assets`, { scope }),
   detachTaskAsset: (taskId: string, assetId: number) => del<{ detached: number }>(`/tasks/${taskId}/assets/${assetId}`),
   taskIntentAssets: (taskId: string) =>
     get<{ assets: IntentAsset[] }>(`/tasks/${taskId}/intent-assets`).then((r) => arr(r.assets)),
 
-  // ---- companies (企业 + 资产范围；归属唯一来源) ----
-  companies: () => get<Company[]>("/companies").then(arr),
-  createCompany: (name: string, scope: CompanyScopeRule[]) =>
-    post<{ id: number; created: boolean; scope_added?: number; scope_invalid?: number; scope_errors?: string[] }>(
-      "/companies",
-      {
-        name,
-        scope,
-      },
-    ),
-  addCompanyScope: (id: number, scope: CompanyScopeRule[], reason = "") =>
-    post<CompanyScopeMutation>(`/companies/${id}/scope`, {
-      scope,
-      reason,
-    }),
-  updateCompanyScope: (id: number, scope: CompanyScopeRule[], reason = "") =>
-    post<CompanyScopeMutation>(`/companies/${id}/scope`, {
-      scope,
-      reason,
-      reset: true,
-    }),
-  deleteCompany: (id: number, deleteAssets = false) =>
-    http<{ deleted: number; assets_deleted: number }>(`/companies/${id}`, {
-      method: "DELETE",
-      body: JSON.stringify({ delete_assets: deleteAssets }),
-    }),
-
   // ---- exploration (per task) ----
   frontier: (task?: string) => get<TaskNode[]>(`/exploration/frontier${tq(task)}`).then(arr),
-  findings: (task?: string) => get<Finding[]>(`/exploration/findings${tq(task)}`).then(arr),
-  findingsPage: (q: FindingQuery) => {
-    const p = findingFilterParams(q);
-    p.set("page", String(q.page));
-    p.set("limit", String(q.pageSize));
-    return get<FindingsPage>(`/exploration/findings?${p.toString()}`);
-  },
-  findingGroups: (q: FindingQuery) => {
-    const p = findingFilterParams(q);
-    p.set("page", String(q.page));
-    p.set("limit", String(q.pageSize));
-    return get<FindingGroupsPage>(`/exploration/findings/groups?${p.toString()}`);
-  },
-  // findingAssetTree 取「按资产」视图的左侧树:只含有发现的资产及其祖先,
-  // 节点带子树聚合计数。不分页——树是导航结构,一次取完。
-  findingAssetTree: (q: Omit<FindingQuery, "page" | "pageSize">) =>
-    get<FindingAssetTree>(`/exploration/findings/asset-tree?${findingFilterParams(q).toString()}`),
-  findingStats: () => get<FindingStats>("/exploration/findings/stats"),
-  // exportFindings 触发发现页导出并下载文件。scope=selected 时传 ids(finding_id 列表);
-  // scope=filtered 时传当前筛选(沿用 FindingQuery 的筛选字段);scope=all 忽略筛选。
-  exportFindings: async (opts: {
-    format: "md-single" | "md-zip" | "csv" | "json";
-    scope: "filtered" | "all" | "selected";
-    filters?: Omit<FindingQuery, "page" | "pageSize">;
-    ids?: string[];
-  }) => {
-    const p = new URLSearchParams({ format: opts.format, scope: opts.scope });
-    if (opts.scope === "selected") {
-      p.set("ids", (opts.ids ?? []).join(","));
-    } else if (opts.scope === "filtered" && opts.filters) {
-      for (const [k, v] of findingFilterParams(opts.filters)) p.set(k, v);
-    }
-    const token = getToken();
-    const r = await fetch(`/api/exploration/findings/export?${p.toString()}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!r.ok) throw new Error(`export: ${r.status}`);
-    const blob = await r.blob();
-    // 文件名优先取后端 Content-Disposition,取不到则用默认名。
-    const disp = r.headers.get("Content-Disposition") ?? "";
-    const m = disp.match(/filename="?([^"]+)"?/);
-    const filename = m?.[1] ?? `findings-export`;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  },
+  findings: (task: string) => get<Finding[]>(`/exploration/findings${tq(task)}`).then(arr),
   getFinding: (id: string, contextTaskId?: string) =>
     get<Finding>(
       `/exploration/findings/${id}${contextTaskId ? `?context_task=${encodeURIComponent(contextTaskId)}` : ""}`,
     ),
-  findingTraffic: (id: string, contextTask?: string) =>
-    get<FindingTraffic>(
-      `/exploration/findings/${id}/traffic${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-    ),
-  bindFindingTraffic: (id: string, traffic_refs: TrafficEvidenceRef[], contextTask?: string) =>
-    post<FindingTraffic>(
-      `/exploration/findings/${id}/traffic${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { traffic_refs },
-    ),
-  editFindingTraffic: (
-    id: string,
-    bindingId: string,
-    version: number,
-    fields: { role: TrafficEvidenceRole; note: string },
-    contextTask?: string,
-  ) =>
-    patch<FindingTraffic>(
-      `/exploration/findings/${id}/traffic/${bindingId}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { version, ...fields },
-    ),
-  removeFindingTraffic: (id: string, bindingId: string, version: number, contextTask?: string) =>
-    del<FindingTraffic>(
-      `/exploration/findings/${id}/traffic/${bindingId}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { version },
-    ),
-  orderFindingTraffic: (id: string, binding_ids: string[], version: number, contextTask?: string) =>
-    http<FindingTraffic>(
-      `/exploration/findings/${id}/traffic/order${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { method: "PUT", body: JSON.stringify({ binding_ids, version }) },
-    ),
-  findingTrafficDetail: (id: string, bindingId: string, contextTask?: string) =>
-    get<FindingTrafficDetail>(
-      `/exploration/findings/${id}/traffic/${bindingId}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-    ),
-  findingTrafficBody: (
-    id: string,
-    bindingId: string,
-    side: "request" | "response",
-    offset: number,
-    contextTask?: string,
-  ) =>
-    get<EvidenceBodyPreview>(
-      `/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&offset=${offset}${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
-    ),
-  downloadFindingTrafficBody: async (
-    id: string,
-    bindingId: string,
-    side: "request" | "response",
-    contextTask?: string,
-  ) => {
-    const token = getToken();
-    const response = await fetch(
-      `/api/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
-    );
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ error: "下载失败" }));
-      throw new Error(error.error ?? "下载失败");
-    }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `evidence-${bindingId}-${side}.bin`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  },
   // 漏洞链路:该漏洞节点回溯到任务初始节点的子图(节点 + 关系)。
   findingLineage: (id: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/findings/${id}/lineage`),
-  setFindingStatus: (id: string, status: FindingStatus) => patch<Finding>(`/exploration/findings/${id}`, { status }),
+  setFindingStatus: (id: string, status: import("./status").WritableFindingStatus) => patch<Finding>(`/exploration/findings/${id}`, { status }),
   setFindingSeverity: (id: string, severity: Severity) => patch<Finding>(`/exploration/findings/${id}`, { severity }),
   // 一次保存漏洞的名称/类别/严重等级(发现列表行内编辑用),只传出现的字段。
   updateFinding: (
     id: string,
-    fields: { name?: string; vulnclass?: string; severity?: Severity; status?: FindingStatus },
+    fields: { name?: string; vulnclass?: string; severity?: Severity; status?: import("./status").WritableFindingStatus },
   ) => patch<Finding>(`/exploration/findings/${id}`, fields),
   // 删除漏洞:移除 findings 记录 + 来源探索节点(从发现列表/任务发现 Tab/探索图一并消失)。
   deleteFinding: (id: string) => del<{ deleted: boolean; id: number }>(`/exploration/findings/${id}`),
-  findingRetests: (id: string) =>
-    get<{ retests: FindingRetest[] }>(`/exploration/findings/${encodeURIComponent(id)}/retests`).then((r) =>
-      arr(r.retests),
-    ),
-  activeFindingRetests: () =>
-    get<{ retests: ActiveFindingRetest[] }>("/exploration/findings/retests/active").then((r) => arr(r.retests)),
-  startFindingRetest: (id: string, notes: string) =>
-    post<{ retest: FindingRetest; created: boolean }>(`/exploration/findings/${encodeURIComponent(id)}/retests`, {
-      notes,
-    }),
-  deepenFinding: (id: string, description: string) =>
-    post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
   intents: (task?: string) => get<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),
   tokenStats: (task?: string) =>
     get<{ workers: TokenUsage[]; sessions: SessionTokenUsage[]; total: TokenTotal }>(
@@ -832,45 +684,8 @@ export const api = {
   newMainSession: (task: string) =>
     post<{ seq: number; created_at: string; current: number }>(`/exploration/main-session/new${tq(task)}`),
 
-  // ---- traffic / audit / report / chat ----
+  // ---- audit / report / chat ----
   audit: (task?: string) => get<Audit>(`/audit${tq(task)}`),
-  traffic: (
-    page = 0,
-    size = 100,
-    host = "",
-    method = "",
-    q = "",
-    opts: {
-      body?: string;
-      path?: string;
-      status?: string;
-      respMin?: string;
-      respMax?: string;
-      sort?: string;
-      order?: string;
-    } = {},
-  ) =>
-    get<TrafficResp>(
-      `/traffic?page=${page}&size=${size}` +
-        (host ? `&host=${encodeURIComponent(host)}` : "") +
-        (method && method !== "all" ? `&method=${encodeURIComponent(method)}` : "") +
-        (q ? `&q=${encodeURIComponent(q)}` : "") +
-        (opts.body ? `&body=${encodeURIComponent(opts.body)}` : "") +
-        (opts.path ? `&path=${encodeURIComponent(opts.path)}` : "") +
-        (opts.status && opts.status !== "all" ? `&status=${encodeURIComponent(opts.status)}` : "") +
-        (opts.respMin ? `&resp_min=${encodeURIComponent(opts.respMin)}` : "") +
-        (opts.respMax ? `&resp_max=${encodeURIComponent(opts.respMax)}` : "") +
-        (opts.sort ? `&sort=${encodeURIComponent(opts.sort)}` : "") +
-        (opts.order ? `&order=${encodeURIComponent(opts.order)}` : ""),
-    ),
-  trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
-  trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
-  trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
-  trafficDeleteHosts: (hosts: string[]) => del<{ deleted: number }>(`/traffic/hosts`, { hosts }),
-  // Purges every exchange and compacts the index; `reclaimed` is the bytes of
-  // index handed back to the filesystem. Evidence bound to findings is kept.
-  trafficDeleteAll: () => del<{ deleted: number; reclaimed: number }>(`/traffic/all`),
-
   // ---- app settings (runtime toggles) ----
   settings: () => get<Settings>(`/settings`),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
@@ -882,8 +697,14 @@ export const api = {
     tavily_search_api_key?: string;
   }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
 
-  // ---- 漏洞 IM 推送 ----
-  // 渠道是多实例资源（同一类型可配多个机器人、各有过滤规则），因此独立成组，
+  // ---- 服务自检（仅 owner） ----
+  selfCheck: () => get<SelfCheckResponse>(`/system/self-check`),
+  // 手写探测只开放 docker 一种只读检查，kind 由后端白名单裁决。
+  probeSelfCheck: (kind: "docker") =>
+    post<SelfCheckProbeResult>(`/system/self-check/probe`, { kind }),
+
+  // ---- 复习提醒渠道 ----
+  // 渠道是多实例资源（同一类型可配多个机器人），因此独立成组，
   // 不塞进扁平的 settings 键值里。
   notifyMeta: () => get<NotificationMeta>(`/notify/meta`),
   notifyChannels: () => get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
@@ -912,26 +733,6 @@ export const api = {
   notifyDeleteChannel: (id: number) => del<{ ok: boolean }>(`/notify/channels/${id}`),
   // 同步发一条测试消息；失败时后端会把渠道的原始错误回传，供排查配置。
   notifyTestChannel: (id: number) => post<{ ok: boolean; latency_ms: number }>(`/notify/channels/${id}/test`),
-  notifyDeliveries: (q: { channelId?: number; state?: string; page?: number; pageSize?: number } = {}) => {
-    const p = new URLSearchParams();
-    if (q.channelId) p.set("channel_id", String(q.channelId));
-    if (q.state) p.set("state", q.state);
-    p.set("page", String(q.page ?? 1));
-    p.set("page_size", String(q.pageSize ?? 50));
-    return get<{ deliveries: NotificationDelivery[]; total: number; page: number; page_size: number }>(
-      `/notify/deliveries?${p.toString()}`,
-    ).then((r) => ({ ...r, deliveries: arr(r.deliveries) }));
-  },
-  notifyRetryDelivery: (id: number) => post<{ ok: boolean }>(`/notify/deliveries/${id}/retry`),
-  report: async (task?: string) => {
-    if (MOCK) return mockReport(task);
-    const token = getToken();
-    const r = await fetch(`/api/report${tq(task)}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!r.ok) throw new Error(`report: ${r.status}`);
-    return r.text();
-  },
   chatMentions: (kind: string, query: string, signal?: AbortSignal, cursor = "") =>
     http<{ items: ChatMention[]; next_cursor?: string }>(
       `/chat/mentions?${new URLSearchParams({ kind, q: query, cursor })}`,
@@ -1168,35 +969,6 @@ export const api = {
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),
   refreshMcpServer: (id: number) => post<{ tools: MCPTool[] }>(`/mcp/${id}/refresh`, {}).then((r) => arr(r.tools)),
 
-  // ---- 资产同步 (ScopeSentry 数据源) ----
-  ssStatus: () =>
-    get<{ exists: boolean; configured: boolean; enabled: boolean; reachable: boolean; url?: string; tools: string[] }>(
-      "/sync/scopesentry/status",
-    ),
-  ssDatasource: (body: { url?: string; api_key?: string }) =>
-    post<{ id: number; enabled: boolean }>("/sync/scopesentry/datasource", body),
-  ssProjects: (page = 1, size = 50, search = "") =>
-    get<{ projects: SSProject[]; tag: Record<string, number> }>(
-      `/sync/scopesentry/projects?page=${page}&size=${size}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
-    ).then((r) => ({ projects: arr(r.projects), tag: r.tag ?? {} })),
-  ssTasks: (page = 1, size = 50, search = "") =>
-    get<{ tasks: SSTask[] }>(
-      `/sync/scopesentry/tasks?page=${page}&size=${size}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
-    ).then((r) => arr(r.tasks)),
-  ssSync: (body: {
-    dimension: "project" | "task";
-    targets: string[];
-    asset_types: string[];
-    create_company?: boolean;
-    page_size?: number;
-  }) =>
-    post<{
-      synced: Record<string, number>;
-      companies: string[] | null;
-      warnings: string[] | null;
-      errors: string[] | null;
-    }>("/sync/scopesentry/sync", body),
-
   // ---- skills (文件系统) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),
   createSkill: (s: {
@@ -1260,16 +1032,6 @@ export const api = {
   deleteInterceptRule: (id: number) => del<{ deleted: number }>(`/intercept/rules/${id}`),
   toggleInterceptRule: (id: number, enabled: boolean) =>
     post<{ ok: boolean; enabled: boolean }>(`/intercept/rules/${id}/toggle`, { enabled }),
-
-  // ---- asset intercept rules（资产拦截：全局黑名单） ----
-  assetInterceptRules: () => get<{ rules: AssetInterceptRule[] }>("/asset-intercept/rules").then((r) => arr(r.rules)),
-  createAssetInterceptRule: (rule: Pick<AssetInterceptRule, "enabled" | "kind" | "pattern" | "note">) =>
-    post<AssetInterceptRule>("/asset-intercept/rules", rule),
-  updateAssetInterceptRule: (id: number, rule: Pick<AssetInterceptRule, "enabled" | "kind" | "pattern" | "note">) =>
-    put<AssetInterceptRule>(`/asset-intercept/rules/${id}`, rule),
-  deleteAssetInterceptRule: (id: number) => del<{ deleted: number }>(`/asset-intercept/rules/${id}`),
-  toggleAssetInterceptRule: (id: number, enabled: boolean) =>
-    post<{ ok: boolean; enabled: boolean }>(`/asset-intercept/rules/${id}/toggle`, { enabled }),
 
   // ---- intercept pending (ask) ----
   interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
@@ -1623,7 +1385,6 @@ export const api = {
     if (!r.ok) throw new Error(`读取图片失败(${r.status})`);
     return r.blob();
   },
-
   // ---- AI 解题情报图谱与人类节点级精准干预（solve 模式） ----
   intelGraph: (taskId: string | number) =>
     get<IntelGraphResponse>(`/tasks/${encodeURIComponent(String(taskId))}/intel/graph`),
@@ -1669,7 +1430,6 @@ export const api = {
     get<IntelKBMatchesResponse>(
       `/tasks/${encodeURIComponent(String(taskId))}/intel/kb-matches${q ? `?q=${encodeURIComponent(q)}` : ""}`,
     ),
-  systemSelfCheck: () => get<SystemSelfCheckResponse>("/system/self-check"),
   taskRunStatus: (taskId: string | number) =>
     get<UnifiedRunStatusResponse>(`/tasks/${encodeURIComponent(String(taskId))}/runs/status`),
   agentConnSelfCheck: (connId: number | string) =>
@@ -1681,4 +1441,11 @@ export const api = {
       `/agenthub/connections/${encodeURIComponent(String(connId))}/runtime-config`,
       { method: "PUT", body: JSON.stringify(body) },
     ),
+
+  // ---- 固定评测指标与批次对比 ----
+  // 指标只读；跨 owner 与不存在统一 404。
+  evaluationMetrics: (id: number) => get<EvaluationMetrics>(`/ctf/evaluations/${id}/metrics`),
+  // 两组批次逐题对账；base 与 cand 必须是不同批次（后端不拦同批次，前端不提供该选项）。
+  evaluationCompare: (base: number, cand: number) =>
+    get<EvaluationCompareResult>(`/ctf/evaluations/compare?base=${base}&cand=${cand}`),
 };

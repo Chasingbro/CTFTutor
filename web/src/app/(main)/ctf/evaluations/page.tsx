@@ -6,6 +6,8 @@ import { Loader2, Play, RefreshCw, Square } from "lucide-react";
 import { toast } from "sonner";
 
 import { isWindowsConnection } from "@/components/ctf/agent-hub/connector-quick-add-state";
+import { EvaluationCompare } from "@/components/ctf/evaluation-compare";
+import { EvaluationMetricsCard } from "@/components/ctf/evaluation-metrics";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -86,6 +88,10 @@ export default function EvaluationsPage() {
   >([]);
   const [selected, setSelected] = React.useState<number | null>(null);
   const [detail, setDetail] = React.useState<BatchDetail | null>(null);
+  const [detailLoading, setDetailLoading] = React.useState(false);
+  const [detailError, setDetailError] = React.useState("");
+  const detailSeq = React.useRef(0);
+  const selectedRef = React.useRef<number | null>(null);
   const [busy, setBusy] = React.useState("");
   const [error, setError] = React.useState("");
   const [hubDisabled, setHubDisabled] = React.useState(false);
@@ -117,15 +123,6 @@ export default function EvaluationsPage() {
     }
   }, []);
 
-  const loadDetail = React.useCallback(async (id: number) => {
-    try {
-      const res = await http<BatchDetail>(`/ctf/evaluations/${id}`);
-      setDetail(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "读取批次详情失败");
-    }
-  }, []);
-
   React.useEffect(() => {
     void loadBatches();
     void http<{
@@ -135,13 +132,46 @@ export default function EvaluationsPage() {
       .catch(() => setConnections([]));
   }, [loadBatches]);
 
+  // 详情只跟随当前选中批次：请求带递增序号，只有「仍是最新且仍被选中」的响应才写入卡片。
+  const loadDetail = React.useCallback((id: number) => {
+    if (selectedRef.current !== id) return;
+    const seq = ++detailSeq.current;
+    setDetailLoading(true);
+    setDetailError("");
+    http<BatchDetail>(`/ctf/evaluations/${id}`)
+      .then((res) => {
+        if (seq !== detailSeq.current) return;
+        setDetail(res);
+        setDetailError("");
+      })
+      .catch((e) => {
+        if (seq !== detailSeq.current) return;
+        setDetail(null);
+        setDetailError(e instanceof Error ? e.message : "读取批次详情失败");
+      })
+      .finally(() => {
+        if (seq === detailSeq.current) setDetailLoading(false);
+      });
+  }, []);
+
   React.useEffect(() => {
-    if (selected !== null) void loadDetail(selected);
+    // 选择先落到 ref，再发起请求：动作回填等异步路径按 ref 判断是否还该写详情。
+    selectedRef.current = selected;
+    if (selected === null) {
+      detailSeq.current += 1;
+      setDetail(null);
+      setDetailError("");
+      setDetailLoading(false);
+      return;
+    }
+    loadDetail(selected);
   }, [selected, loadDetail]);
 
   // Windows 连接不出现在可选列表；若表单里残留该值则明确拒绝（计划 R14/AE5）。
   const evaluationConnections = connections.filter((c) => !isWindowsConnection(c));
   const windowsSelected = connections.find((c) => String(c.id) === form.connectionId && isWindowsConnection(c)) ?? null;
+  // 只渲染与当前选中批次一致的详情：切换瞬间不显示上一批次的表格与指标。
+  const currentDetail = detail !== null && detail.batch.id === selected ? detail : null;
 
   async function create() {
     const ids = form.taskIds
@@ -186,7 +216,8 @@ export default function EvaluationsPage() {
     try {
       await http(`/ctf/evaluations/${id}/${action}`, { method: "POST" });
       await loadBatches();
-      await loadDetail(id);
+      // 只刷新仍在选中的批次；期间用户切换选择时 loadDetail 内部会放弃回填。
+      if (selected === id) loadDetail(id);
     } catch (e) {
       setError(e instanceof Error ? e.message : "操作失败");
     } finally {
@@ -338,19 +369,33 @@ export default function EvaluationsPage() {
         </CardContent>
       </Card>
 
-      {detail ? (
+      {detailLoading ? (
+        <p className="flex items-center text-muted-foreground text-xs">
+          <Loader2 className="mr-2 size-3.5 animate-spin" />
+          加载批次 #{selected} 详情…
+        </p>
+      ) : null}
+
+      {detailError ? (
+        <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-2 text-destructive text-sm">
+          {detailError}
+        </div>
+      ) : null}
+
+      {currentDetail ? (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              批次 #{detail.batch.id} · {detail.batch.title || "未命名"}
+              批次 #{currentDetail.batch.id} · {currentDetail.batch.title || "未命名"}
             </CardTitle>
             <CardDescription>
-              冻结 {detail.summary.total_items} 题 · 解出 {detail.summary.passed_items} · 尝试 {detail.summary.attempts}
+              冻结 {currentDetail.summary.total_items} 题 · 解出 {currentDetail.summary.passed_items} · 尝试{" "}
+              {currentDetail.summary.attempts}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-2 text-sm">
-            {detail.items.map((item) => {
-              const attempts = detail.attempts.filter((a) => a.item_id === item.id);
+            {currentDetail.items.map((item) => {
+              const attempts = currentDetail.attempts.filter((a) => a.item_id === item.id);
               return (
                 <div key={item.id} className="rounded border px-3 py-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -377,6 +422,10 @@ export default function EvaluationsPage() {
           </CardContent>
         </Card>
       ) : null}
+
+      {currentDetail ? <EvaluationMetricsCard batchId={currentDetail.batch.id} /> : null}
+
+      <EvaluationCompare batches={batches.map((b) => ({ id: b.id, title: b.title }))} />
     </div>
   );
 }

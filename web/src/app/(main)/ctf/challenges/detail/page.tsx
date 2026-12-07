@@ -31,7 +31,6 @@ import { GraphTab } from "@/app/(main)/function/tasks/detail/_tabs/graph-tab";
 import { InterceptTab } from "@/app/(main)/function/tasks/detail/_tabs/intercept-tab";
 import { OverviewTab } from "@/app/(main)/function/tasks/detail/_tabs/overview-tab";
 import { ReportTab } from "@/app/(main)/function/tasks/detail/_tabs/report-tab";
-import { RetestsTab } from "@/app/(main)/function/tasks/detail/_tabs/retests-tab";
 import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
 import { KnowledgeGraph } from "@/components/ctf/kb-graph";
 import { KnowledgeSteps } from "@/components/ctf/kb-steps";
@@ -56,6 +55,9 @@ import type {
   CtfKBPack,
   CtfKBPackDetail,
   CtfScoreResponse,
+  Stats,
+  Task,
+  TaskNode,
 } from "@/lib/types";
 
 import { AgentHubDispatchCard } from "./agent-hub-dispatch-card";
@@ -82,7 +84,6 @@ const EXEC_SUB_TABS = [
   { value: "graph", label: "探索链路" },
   { value: "broadcast", label: "播报板" },
   { value: "findings", label: "发现" },
-  { value: "retests", label: "复测" },
   { value: "assets", label: "测试资产" },
   { value: "coverage", label: "资产覆盖图" },
   { value: "intercept", label: "拦截审批" },
@@ -751,11 +752,10 @@ function CtfChallengeDetailContent({
                   }
                 />
               ) : null}
-              {agg.can_manage && execSub === "overview" ? <OverviewTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "overview" ? <EmbeddedOverviewTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "graph" ? <GraphTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "broadcast" ? <BroadcastTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
-              {agg.can_manage && execSub === "retests" ? <RetestsTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "assets" ? <AssetsTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "coverage" ? (
                 <CoverageGraphTab taskId={taskId} coverageEnabled={task.coverage_enabled} />
@@ -1288,6 +1288,51 @@ function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function EmbeddedOverviewTab({ taskId }: { taskId: string }) {
+  const [task, setTask] = React.useState<Task | null>(null);
+  const [stats, setStats] = React.useState<Stats | null>(null);
+  const [intents, setIntents] = React.useState<TaskNode[]>([]);
+
+  const reload = React.useCallback(async () => {
+    try {
+      const [t, s, ints] = await Promise.all([api.task(taskId), api.stats(taskId), api.intents(taskId)]);
+      setTask(t);
+      setStats(s);
+      setIntents(ints);
+    } catch {
+      // 忽略瞬时拉取失败，保持当前可见状态
+    }
+  }, [taskId]);
+
+  React.useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const rerunIntent = React.useCallback(
+    async (intentId: string) => {
+      await api.rerunIntent(taskId, intentId);
+      await reload();
+    },
+    [taskId, reload],
+  );
+
+  const rerunBlocked = React.useCallback(async () => {
+    await api.rerunBlocked(taskId);
+    await reload();
+  }, [taskId, reload]);
+
+  return (
+    <OverviewTab
+      taskId={taskId}
+      task={task}
+      stats={stats}
+      intents={intents}
+      onRerunIntent={rerunIntent}
+      onRerunBlocked={rerunBlocked}
+    />
+  );
 }
 
 function errorText(e: unknown): string {

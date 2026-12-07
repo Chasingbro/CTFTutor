@@ -75,6 +75,18 @@ func (s *Server) AdmitSolveRun(req AdmitSolveRunRequest) (AdmitSolveRunResult, e
 			return AdmitSolveRunResult{}, ErrSolveAdmissionBlocked
 		}
 	}
+	// 配置校验之后、创建任何会话之前：候选 flag 待人工平台验证时不登记新运行
+	// （两个 solve 按钮、批量评测、协作/隔离派发都走这里），结论落定后再恢复。
+	// 纯校验路径（无 Manager）不触库，保持「坏配置零 IO 拒绝」的合同。
+	if s.m != nil && s.m.pg != nil {
+		pending, err := s.m.pg.PendingTaskFlagReview(req.TaskID)
+		if err != nil {
+			return AdmitSolveRunResult{}, err
+		}
+		if pending != nil {
+			return AdmitSolveRunResult{}, db.ErrFlagReviewPending
+		}
+	}
 
 	sessID, err := s.m.pg.AdmitCLIRun(db.AdmitCLIRunReq{
 		ConnID:      req.ConnID,
