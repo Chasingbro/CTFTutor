@@ -9,7 +9,7 @@ CTFTutor 是基于 ARTEX 改造的 CTF 解题与教学平台，提供题目管�
 - **解题模式（solve）**：AI 自主执行，flag 和 checkpoint 由确定性探针判定，产出 writeup。
 - **指导模式（coach）**：人类选手操作，AI 只按 L1–L4 逐级释放提示；执行类工具走 dry-run，flag 探针结果不向选手回显。
 - **确定性判题**：`probe/` 提供 file_exists、output_matches、predicate、port_open、flag_match 五类探针；flag 只比哈希，LLM 不能自证通过。
-- **教学闭环**：CCI 部分给分、T/K/R/X 卡点分类、SM-2 复习、40 个知识节点与 17 条前置边、一页四格复盘。
+- **教学闭环**：CCI 部分给分、T/K/R/X 卡点分类、SM-2 复习、39 个内置知识节点与 17 条前置边、一页四格复盘。
 - **多用户**：owner / coach / trainee 三角色；任务、附件和统计按归属过滤，越权返回 404。
 - **题目管理**：CTFd / ChallengeCard 两段式导入；web / pwn / rev / crypto / misc / forensics 六套赛道 playbook。
 - **任务记录**：题目资产、探索图、会话轨迹与操作审批。
@@ -52,24 +52,32 @@ cd ..
 
 Go 单体后端通过 `go:embed` 内嵌 Next.js 静态导出，数据存 PostgreSQL。资产图跨任务共享，探索图按任务独立，两者通过锚点关联；planner 派发意图，worker 执行并写回，探针负责判定，hint gate 控制提示阶梯，`score/` 和 `coach/` 负责评分与卡点诊断。
 
-完整的组件图和主链路见 [架构图](docs/playbooks/ctftutor-architecture.html)。
+完整的组件图和主链路见 [架构图](docs/playbooks/ctftutor-architecture.html)；包职责、能力落点与验证命令见 [docs/architecture.md](docs/architecture.md)。
 
-## 目录
+## 核心目录
 
 ```text
-cmd/        启动入口
-server/     HTTP/API、调度、鉴权、hint gate、题目导入
-agent/      planner / worker / coach 提示词与 dry-run
-probe/      五类确定性探针与 ScopeGuard
-score/      CCI 评分
-coach/      卡点诊断与 SM-2
-report/     writeup 与复盘
-db/         表结构、用户、知识节点
-web/        Next.js 前端
-skills/     六个赛道 playbook
-scripts/    一键启动与部署
-docs/       维护层文档
+cmd/          启动入口
+server/       HTTP/API、调度、鉴权、hint gate、题目导入
+agent/        planner / worker 循环与 prompt 目录
+worker/       统一解题协作：领取、回写与模型中继
+executor/     隔离执行器与内置 worker 运行时
+platform/     出站 CTF 平台适配、凭据加密与网关
+agenthub/     出站线上 agent 平台：会话、派题与模板
+connector/    Windows 连接器：配对、发现与运行
+probe/        五类确定性探针与 ScopeGuard
+traffic/      出站代理与范围裁决
+score/        CCI 评分
+coach/        卡点诊断与 SM-2
+report/       writeup 与复盘
+db/           表结构、用户、知识节点
+web/          Next.js 前端
+skills/       六个赛道 playbook
+scripts/      一键启动与部署
+docs/         维护层文档
 ```
+
+完整包职责见 [docs/architecture.md](docs/architecture.md)。
 
 ## 测试
 
@@ -80,6 +88,12 @@ node web/node_modules/typescript/bin/tsc --project web/tsconfig.json --noEmit --
 
 先确认前端依赖已安装；缺本地 TypeScript CLI 时记 blocked，不自动安装。
 Go/数据库测试按 [逐包 JSON 验证步骤](docs/architecture.md#验证命令) 执行：私下配置 `CTF_PG_DSN` 指向独立 test/e2e 库，禁止连开发库或启用开发库强制放行；逐包 `-json -count=1`，记录真实退出码与 PASS/FAIL/SKIP。不可达或全 SKIP 不算通过，不用管道截断掩盖失败。
+
+## 参与开发
+
+- 先读 [AGENTS.md](AGENTS.md)（硬规则、命令与合规边界）和 [开发上手](docs/playbooks/onboarding.md)。
+- 改文档后运行 `node scripts/check-docs.mjs`，不得新增 error。
+- 不提交 `.env`、`jwt.key`、`config.json`；测试必须指向独立 test/e2e 库。
 
 ## 合规边界
 
@@ -101,9 +115,10 @@ CTFTutor 的探针与流量出站都经过 `probe.AllowedTarget`，按 `task_sco
 | [AGENTS.md](AGENTS.md) | 工程契约、常用命令、合规边界 |
 | [CTF-Tutor-计划书.md](CTF-Tutor-计划书.md) | 改造设计与阶段划分（权威设计依据） |
 | [.context/PROJECT_STATE.md](.context/PROJECT_STATE.md) | 当前阶段、验证记录、已知边界 |
-| [docs/index.md](docs/index.md) | 部署、概念与操作手册入口 |
+| [docs/index.md](docs/index.md) | 文档导航：当前文档、计划、手册与验收证据 |
+| [docs/architecture.md](docs/architecture.md) | 包职责、能力落点、构建与验证命令 |
 | [CTF教学闭环落地路线图.html](CTF教学闭环落地路线图.html) | 上游方法论：L0–L4 / P0–P5 / hint ladder / CCI |
-| [CHANGELOG.md](CHANGELOG.md) | 上游 ARTEX 的变更历史 |
+| [CHANGELOG.md](CHANGELOG.md) | 本项目变更日志（最近 3 个版本，历史归档 changelog/） |
 
 ## 当前状态
 
