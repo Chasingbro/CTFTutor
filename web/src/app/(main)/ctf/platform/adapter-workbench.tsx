@@ -575,7 +575,10 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
           doc_url: aiDocUrl,
         }),
       });
-      const specObj = (res.raw_spec ?? res.draft ?? {}) as Record<string, unknown>;
+      const specObj = (res.draft ?? res.raw_spec ?? {}) as Record<string, unknown>;
+      if (!specObj.integration_mode) {
+        specObj.integration_mode = draft.integrationMode;
+      }
       const next = parseDraft(specObj, {
         id: draft.id ?? 0,
         key: String(specObj.key ?? draft.key),
@@ -726,7 +729,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
         }}
       >
         <DialogContent
-          className="max-h-[85vh] max-w-3xl overflow-y-auto"
+          className="max-h-[88vh] w-[75vw] max-w-3xl sm:max-w-3xl overflow-y-auto"
           onPointerDownOutside={preventDismissFromSidebar}
           onFocusOutside={preventDismissFromSidebar}
           onInteractOutside={preventDismissFromSidebar}
@@ -1043,6 +1046,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
               />
             </div>
             <Input
+              key={draft.creds.map((f) => (f.secret ? `!${f.name}` : f.name)).join(",")}
               placeholder="凭据字段名（逗号分隔）"
               defaultValue={draft.creds.map((f) => (f.secret ? `!${f.name}` : f.name)).join(",")}
               onBlur={(e) => {

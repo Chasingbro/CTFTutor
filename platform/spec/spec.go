@@ -34,6 +34,26 @@ type Spec struct {
 	CapabilitiesOps map[string]*Op    `json:"-"`
 }
 
+// MarshalJSON 把 CapabilitiesOps 与 Attachments 合并回标准 capabilities 对象，
+// 保证 json.Marshal(spec) 输出完整的、可重新 Parse 的规范 JSON。
+func (s Spec) MarshalJSON() ([]byte, error) {
+	type specAlias Spec
+	caps := make(map[string]any, len(s.CapabilitiesOps)+1)
+	for k, op := range s.CapabilitiesOps {
+		caps[k] = op
+	}
+	if s.Attachments != nil {
+		caps["attachments"] = s.Attachments
+	}
+	return json.Marshal(struct {
+		specAlias
+		Capabilities map[string]any `json:"capabilities"`
+	}{
+		specAlias:    specAlias(s),
+		Capabilities: caps,
+	})
+}
+
 // SDKSpec 描述通过平台官方 SDK / CLI 包接入的声明式配置（不存真实凭据值）。
 type SDKSpec struct {
 	Runtime     string            `json:"runtime"`                // python | node | shell | go
@@ -127,8 +147,9 @@ var AllowedVars = map[string]bool{
 }
 
 var (
-	keyRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,40}$`)
-	varNameRe = regexp.MustCompile(`^[a-z_]{1,32}$`)
+	keyRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,40}$`)
+	varNameRe       = regexp.MustCompile(`^[a-z_]{1,32}$`)
+	credFieldNameRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
 )
 
 // Parse 解析 spec。capabilities 里 attachments 的形状是 {mode,auth,op}，
@@ -268,8 +289,8 @@ func (s *Spec) Validate() []error {
 
 	fieldByName := map[string]CredentialField{}
 	for _, f := range s.Auth.CredentialFields {
-		if !varNameRe.MatchString(f.Name) {
-			add("auth.credential_fields: 字段名 %q 不合法，要求 ^[a-z_]{1,32}$", f.Name)
+		if !credFieldNameRe.MatchString(f.Name) {
+			add("auth.credential_fields: 字段名 %q 不合法，要求 ^[a-zA-Z_][a-zA-Z0-9_]{0,63}$", f.Name)
 		}
 		if _, dup := fieldByName[f.Name]; dup {
 			add("auth.credential_fields: 字段 %q 重复", f.Name)

@@ -67,9 +67,9 @@ const platformSuggestSystemPrompt = `你是 CTF 平台接入适配器的生成�
 }
 
 硬规则：
-1. 若 integration_mode="api"，省略 sdk/prompt 块；模板变量只允许 base_url、collection_id、challenge_id、challenge_id_json、file_id、flag、flag_json、page、limit、search、category、difficulty、timestamp、nonce、sign，url 必须以 {{base_url}} 开头。
+1. 若 integration_mode="api"，省略 sdk/prompt 块；模板变量只允许 base_url、collection_id、challenge_id、challenge_id_json、file_id、flag、flag_json、page、limit、search、category、difficulty、timestamp、nonce、sign，url 必须以 {{base_url}} 开头。item_map 的 key 只能使用以下中立字段名（其他平台私有字段一律不要写进 item_map）：id、name、description、category、difficulty、points、solved、is_solved、submission_type、flag_completion_mode、attachments、sub_flags（value 写平台原始键名，例如 "id":"unique_code"、"points":"total_score"、"is_solved":"is_completed"）。
 2. 若 integration_mode="sdk"，必须填写 sdk.runtime（python/node/shell/go）与 env_map/commands，capabilities 留空对象 {}。
-3. 若 integration_mode="prompt"，必须填写 prompt.system_template，capabilities 留空对象 {}。
+3. 若 integration_mode="prompt"，必须填写 prompt.system_template（精炼、结构化地保留 VPN 预检、认证头/环境变量、完整接口路径与参数、异常与重试规则、提交约束，避免原样大段拷贝导致 JSON 截断）、prompt.workflow_steps、prompt.env_vars 与 prompt.submit_instruction；capabilities 留空对象 {}；base_url 若文档中仅给出占位符请留空字符串 ""。
 4. 绝不在 credential_fields / env_vars / env_map / headers 里写任何真实 token、密码或示例密钥（凭据只写字段声明或 credential:<字段名> 占位引用）。
 5. 只输出 JSON 本体。`
 
@@ -159,8 +159,8 @@ func (s *Server) pgSuggestPlatformAdapter(w http.ResponseWriter, r *http.Request
 		writeErr(w, 422, "请至少提供自然语言说明、Markdown 文档或在线文档 URL 之一")
 		return
 	}
-	if len([]rune(req.Text)) > 4000 {
-		writeErr(w, 422, "自然语言说明超过 4000 字上限")
+	if len(req.Text) > 64*1024 {
+		writeErr(w, 422, "自然语言说明/提示词正文超过 64KB 上限，请精简后重试")
 		return
 	}
 	if len(req.Docs) > 64*1024 {
@@ -202,46 +202,208 @@ func (s *Server) pgSuggestPlatformAdapter(w http.ResponseWriter, r *http.Request
 		userMsg.WriteString(fetchedDoc)
 	}
 
-	msg, _, _, err := prov.Complete(r.Context(), llm.CompletionRequest{
-		System:    []string{platformSuggestSystemPrompt},
-		Messages:  []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock(userMsg.String())}}},
-		MaxTokens: 3000,
-	})
+	completeOnce := func(messages []llm.Message) (string, error) {
+		msg, _, _, err := prov.Complete(r.Context(), llm.CompletionRequest{
+			System:    []string{platformSuggestSystemPrompt},
+			Messages:  messages,
+			MaxTokens: 8192,
+		})
+		if err != nil {
+			return "", err
+		}
+		var sb strings.Builder
+		for _, blk := range msg.Content {
+			if blk.Type == llm.BlockText {
+				sb.WriteString(blk.Text)
+			}
+		}
+		return stripJSONFence(sb.String()), nil
+	}
+
+	userMessages := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock(userMsg.String())}}}
+	raw, err := completeOnce(userMessages)
 	if err != nil {
 		writeErr(w, 502, "LLM 调用失败: "+err.Error())
 		return
 	}
-	var sb strings.Builder
-	for _, blk := range msg.Content {
-		if blk.Type == llm.BlockText {
-			sb.WriteString(blk.Text)
+
+	parseAndValidate := func(candidate string) (*spec.Spec, []string, []string, error) {
+		d, n, perr := spec.SanitizeDraft([]byte(candidate))
+		if perr != nil {
+			return nil, n, nil, perr
+		}
+		if req.IntegrationMode == "api" || req.IntegrationMode == "sdk" || req.IntegrationMode == "prompt" {
+			d.IntegrationMode = req.IntegrationMode
+		}
+		if d.IntegrationMode == "prompt" && d.Prompt != nil {
+			if len(d.Prompt.EnvVars) > 0 && len(d.Auth.CredentialFields) == 0 {
+				d.Auth.CredentialFields = d.Prompt.EnvVars
+			}
+		}
+		verrs := d.Validate()
+		vmsgs := make([]string, 0, len(verrs))
+		for _, e := range verrs {
+			vmsgs = append(vmsgs, e.Error())
+		}
+		return d, n, vmsgs, nil
+	}
+
+	draft, notes, msgs, parseErr := parseAndValidate(raw)
+
+	// 自动自修复 1 次：若首轮 JSON 截断/解析失败或仍有校验错误，将具体错误喂回模型做紧凑修复。
+	if parseErr != nil || len(msgs) > 0 {
+		var repairPrompt strings.Builder
+		if parseErr != nil {
+			fmt.Fprintf(&repairPrompt, "你上一次输出不是合法 JSON（错误：%s）。请重新输出一个更精简、严格合法的单个 JSON 对象（不要任何 Markdown 代码块或解释；若为 prompt 模式，system_template 控制在 1200 字以内且正确转义换行与引号）。", parseErr.Error())
+		} else {
+			fmt.Fprintf(&repairPrompt, "你上一次输出的 JSON 未通过 spec 校验，错误如下：\n- %s\n请只输出修复后的完整合法 JSON 对象。", strings.Join(msgs, "\n- "))
+		}
+		repairMsgs := []llm.Message{
+			{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock(userMsg.String())}},
+			{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(truncateForRepair(raw, 4000))}},
+			{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock(repairPrompt.String())}},
+		}
+		if retryRaw, rerr := completeOnce(repairMsgs); rerr == nil {
+			if rd, rn, rmsgs, rperr := parseAndValidate(retryRaw); rperr == nil && (parseErr != nil || len(rmsgs) <= len(msgs)) {
+				draft, notes, msgs, parseErr, raw = rd, rn, rmsgs, nil, retryRaw
+				notes = append(notes, "首轮草稿已自动触发 1 次 AI 校验修复")
+			}
 		}
 	}
-	raw := stripJSONFence(sb.String())
-	draft, notes, err := spec.SanitizeDraft([]byte(raw))
-	if err != nil {
-		writeErr(w, 422, "草稿解析失败: "+err.Error())
+
+	// prompt 模式确定性兜底：若模型两轮仍未能输出合法 JSON 或 system_template 为空，
+	// 直接基于用户粘贴的提示词/文档构建 100% 合法的提示词适配器，保证绝不卡死。
+	if req.IntegrationMode == "prompt" && (parseErr != nil || draft == nil || draft.Prompt == nil || strings.TrimSpace(draft.Prompt.SystemTemplate) == "") {
+		draft, notes = buildDeterministicPromptDraft(req.Text, req.Docs, fetchedDoc)
+		verrs := draft.Validate()
+		msgs = make([]string, 0, len(verrs))
+		for _, e := range verrs {
+			msgs = append(msgs, e.Error())
+		}
+		parseErr = nil
+	}
+
+	if parseErr != nil {
+		writeErr(w, 422, "草稿解析失败: "+parseErr.Error())
 		return
 	}
-	errs := draft.Validate()
-	msgs := make([]string, 0, len(errs))
-	for _, e := range errs {
-		msgs = append(msgs, e.Error())
+	cleanRaw, merr := json.Marshal(draft)
+	if merr != nil {
+		cleanRaw = []byte(raw)
 	}
-	writeJSON(w, 200, map[string]any{"draft": draft, "raw_spec": json.RawMessage(raw), "notes": notes, "errors": msgs})
+	writeJSON(w, 200, map[string]any{"draft": draft, "raw_spec": json.RawMessage(cleanRaw), "notes": notes, "errors": msgs})
 }
 
-// stripJSONFence 去掉模型偶尔包上的 ```json 围栏。
+func truncateForRepair(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "\n...(truncated)"
+}
+
+var (
+	envTokenNameRe = regexp.MustCompile(`\b([A-Z][A-Z0-9_]{2,40}_(?:TOKEN|KEY|SECRET|API_KEY|BASE_URL|URL))\b`)
+	slugCleanRe    = regexp.MustCompile(`[^a-z0-9-]+`)
+)
+
+// buildDeterministicPromptDraft 在 LLM 无法返回合法 JSON 时，确定性地从用户粘贴的提示词/文档构建合法 prompt 适配器。
+func buildDeterministicPromptDraft(text, docs, fetched string) (*spec.Spec, []string) {
+	combined := strings.TrimSpace(text)
+	if combined == "" {
+		combined = strings.TrimSpace(docs)
+	}
+	if combined == "" {
+		combined = strings.TrimSpace(fetched)
+	}
+	label := "自定义提示词平台"
+	key := "custom-prompt-platform"
+	for _, line := range strings.Split(combined, "\n") {
+		l := strings.TrimSpace(strings.TrimLeft(line, "#>* "))
+		if l != "" && len([]rune(l)) <= 48 {
+			label = l
+			break
+		}
+	}
+	lower := strings.ToLower(combined)
+	switch {
+	case strings.Contains(lower, "tsecbench") || strings.Contains(lower, "tsec benchmark"):
+		key = "tsecbench-prompt"
+		label = "TSecBench 评测平台"
+	default:
+		slug := strings.Trim(slugCleanRe.ReplaceAllString(strings.ToLower(label), "-"), "-")
+		if len(slug) >= 2 && len(slug) <= 41 && spec.ValidKey(slug) {
+			key = slug
+		}
+	}
+
+	envSeen := map[string]bool{}
+	var envVars []spec.CredentialField
+	var primaryHeader string
+	for _, m := range envTokenNameRe.FindAllStringSubmatch(combined, -1) {
+		name := m[1]
+		if envSeen[name] {
+			continue
+		}
+		envSeen[name] = true
+		isSecret := strings.HasSuffix(name, "TOKEN") || strings.HasSuffix(name, "KEY") || strings.HasSuffix(name, "SECRET")
+		if isSecret && primaryHeader == "" {
+			primaryHeader = name
+		}
+		envVars = append(envVars, spec.CredentialField{
+			Name:   name,
+			Label:  name,
+			Secret: isSecret,
+		})
+	}
+	auth := spec.Auth{
+		Mode:             "none",
+		CredentialFields: envVars,
+	}
+	if primaryHeader != "" {
+		auth.Mode = "custom-header"
+		auth.Header = primaryHeader
+	}
+	if len(combined) > 12000 {
+		combined = combined[:12000]
+	}
+	d := &spec.Spec{
+		SpecVersion:     1,
+		Key:             key,
+		Label:           label,
+		Provenance:      "custom",
+		IntegrationMode: "prompt",
+		Auth:            auth,
+		Prompt: &spec.PromptSpec{
+			SystemTemplate:    combined,
+			EnvVars:           envVars,
+			WorkflowSteps:     []string{"执行环境与网络预检", "拉取/获取题目并按文档流程解题", "将发现的 flag 提交验证或写入候选池"},
+			SubmitInstruction: "按平台文档说明提交或写入全局候选池，等待确认审批",
+		},
+		CapabilitiesOps: map[string]*spec.Op{},
+		Unsupported:     []string{},
+		Pagination:      spec.Pagination{Mode: "none"},
+		Limits:          spec.Limits{MinIntervalMs: 500, MaxPageSize: 100},
+		Evidence:        map[string]string{},
+	}
+	return d, []string{"LLM 返回非合法 JSON，已自动按提示词文档确定性生成合法草稿（零明文凭据）"}
+}
+
+// stripJSONFence 去掉模型偶尔包上的 ```json 围栏或前后说明文字，提取最外层 JSON 对象。
 func stripJSONFence(s string) string {
 	t := strings.TrimSpace(s)
-	if !strings.HasPrefix(t, "```") {
-		return t
+	if strings.HasPrefix(t, "```") {
+		if i := strings.IndexByte(t, '\n'); i >= 0 {
+			t = t[i+1:]
+		}
+		if j := strings.LastIndex(t, "```"); j >= 0 {
+			t = t[:j]
+		}
+		t = strings.TrimSpace(t)
 	}
-	if i := strings.IndexByte(t, '\n'); i >= 0 {
-		t = t[i+1:]
+	if start := strings.IndexByte(t, '{'); start >= 0 {
+		if end := strings.LastIndexByte(t, '}'); end > start {
+			return strings.TrimSpace(t[start : end+1])
+		}
 	}
-	if j := strings.LastIndex(t, "```"); j >= 0 {
-		t = t[:j]
-	}
-	return strings.TrimSpace(t)
+	return t
 }
