@@ -33,17 +33,28 @@ type selfCheckCounts struct {
 	Known       bool  `json:"known"`
 }
 
+type selfCheckFeatureFlag struct {
+	Key         string `json:"key"`
+	SettingKey  string `json:"setting_key"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+	EnvVar      string `json:"env_var,omitempty"`
+	EnvLocked   bool   `json:"env_locked"`
+}
+
 type selfCheckResponse struct {
-	CollectedAt   string                `json:"collected_at"`
-	StartedAt     string                `json:"started_at"`
-	Overall       string                `json:"overall"`
-	Version       string                `json:"version"`
-	GoVersion     string                `json:"go_version"`
-	InstanceID    string                `json:"instance_id"`
-	UptimeSeconds int64                 `json:"uptime_seconds"`
-	Services      []selfCheckService    `json:"services"`
-	Deployment    []selfCheckConfigItem `json:"deployment"`
-	Counts        selfCheckCounts       `json:"counts"`
+	CollectedAt   string                 `json:"collected_at"`
+	StartedAt     string                 `json:"started_at"`
+	Overall       string                 `json:"overall"`
+	Version       string                 `json:"version"`
+	GoVersion     string                 `json:"go_version"`
+	InstanceID    string                 `json:"instance_id"`
+	UptimeSeconds int64                  `json:"uptime_seconds"`
+	Services      []selfCheckService     `json:"services"`
+	FeatureFlags  []selfCheckFeatureFlag `json:"feature_flags"`
+	Deployment    []selfCheckConfigItem  `json:"deployment"`
+	Counts        selfCheckCounts        `json:"counts"`
 }
 
 // selfCheckExpectedBackground 是「应当在册」的后台服务的元数据，用于在 registry
@@ -84,8 +95,89 @@ func (s *Server) collectSelfCheck(ctx context.Context) selfCheckResponse {
 		InstanceID:    s.instanceID,
 		UptimeSeconds: int64(now.Sub(s.startedAt).Seconds()),
 		Services:      services,
+		FeatureFlags:  s.selfCheckFeatureFlags(),
 		Deployment:    s.selfCheckDeployment(),
 		Counts:        s.selfCheckCounts(ctx),
+	}
+}
+
+func (s *Server) connectorAllowBypassEnabled() bool {
+	if s.m == nil || s.m.pg == nil {
+		return false
+	}
+	v, ok, err := s.m.pg.GetSetting("agent_platforms.connector_allow_bypass")
+	if err != nil || !ok {
+		return false
+	}
+	return strings.TrimSpace(v) == "1"
+}
+
+func (s *Server) selfCheckFeatureFlags() []selfCheckFeatureFlag {
+	envLocked := func(name string) bool {
+		return name != "" && strings.TrimSpace(os.Getenv(name)) != ""
+	}
+	return []selfCheckFeatureFlag{
+		{
+			Key:         "platform_enabled",
+			SettingKey:  "platform.enabled",
+			Label:       "平台接入总开关",
+			Description: "控制外部 CTF 平台账号、VPN 通道与赛题联动总入口",
+			Enabled:     s.platformEnabled(),
+			EnvVar:      "CTF_PLATFORM_ENABLED",
+			EnvLocked:   envLocked("CTF_PLATFORM_ENABLED"),
+		},
+		{
+			Key:         "platform_pull_enabled",
+			SettingKey:  "platform.pull_enabled",
+			Label:       "平台题目拉取",
+			Description: "允许从已接入的外部 CTF 平台同步题目与附件",
+			Enabled:     s.pullEnabled(),
+			EnvVar:      "CTF_PLATFORM_PULL_ENABLED",
+			EnvLocked:   envLocked("CTF_PLATFORM_PULL_ENABLED"),
+		},
+		{
+			Key:         "platform_submit_enabled",
+			SettingKey:  "platform.submit_enabled",
+			Label:       "平台 Flag 提交",
+			Description: "允许将人工确认后的 Flag 提交至外部 CTF 平台",
+			Enabled:     s.submitEnabled(),
+			EnvVar:      "CTF_PLATFORM_SUBMIT_ENABLED",
+			EnvLocked:   envLocked("CTF_PLATFORM_SUBMIT_ENABLED"),
+		},
+		{
+			Key:         "platform_adapters_enabled",
+			SettingKey:  "platform.adapters_enabled",
+			Label:       "平台适配器工作台",
+			Description: "启用 API / SDK / 提示词自定义适配器、AI 草稿解析与导入导出",
+			Enabled:     s.adaptersEnabled(),
+			EnvVar:      "CTF_PLATFORM_ADAPTERS_ENABLED",
+			EnvLocked:   envLocked("CTF_PLATFORM_ADAPTERS_ENABLED"),
+		},
+		{
+			Key:         "mcp_inbound_enabled",
+			SettingKey:  "mcp.inbound_enabled",
+			Label:       "入站 MCP 协议接入",
+			Description: "允许外部 Agent 通过 /api/platform/mcp 凭证通道接入",
+			Enabled:     s.inboundEnabled(),
+			EnvVar:      "CTF_MCP_INBOUND_ENABLED",
+			EnvLocked:   envLocked("CTF_MCP_INBOUND_ENABLED"),
+		},
+		{
+			Key:         "agent_hub_enabled",
+			SettingKey:  "agent_platforms.enabled",
+			Label:       "外接 Agent 枢纽",
+			Description: "启用外接 CLI / Agent 平台连接、会话派发与多策略混跑",
+			Enabled:     s.agentHubEnabled(),
+			EnvVar:      "CTF_AGENT_HUB_ENABLED",
+			EnvLocked:   envLocked("CTF_AGENT_HUB_ENABLED"),
+		},
+		{
+			Key:         "connector_allow_bypass",
+			SettingKey:  "agent_platforms.connector_allow_bypass",
+			Label:       "外接连接器允许跳过权限确认",
+			Description: "部署级双确认开关，仅受信任的本机实验环境建议开启",
+			Enabled:     s.connectorAllowBypassEnabled(),
+		},
 	}
 }
 

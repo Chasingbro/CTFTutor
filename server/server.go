@@ -3409,6 +3409,15 @@ func (s *Server) settingsPayload() map[string]any {
 		// reviewer_profile_id 缺失回 0，UI 据此显示「未配置」。
 		"reviewer_profile_id": reviewerProfileIDSetting(s.m.pg),
 		"auto_skill_apply":    s.m.pg.GetBool(settingAutoSkillApply, false),
+		// 后台功能开关：与 /api/system/self-check 保持单一事实源，便于前端实时查看与启停。
+		"platform_enabled":          s.platformEnabled(),
+		"platform_pull_enabled":     s.pullEnabled(),
+		"platform_submit_enabled":   s.submitEnabled(),
+		"platform_adapters_enabled": s.adaptersEnabled(),
+		"mcp_inbound_enabled":       s.inboundEnabled(),
+		"agent_hub_enabled":         s.agentHubEnabled(),
+		"connector_allow_bypass":    s.connectorAllowBypassEnabled(),
+		"feature_flags":             s.selfCheckFeatureFlags(),
 	}
 }
 
@@ -3471,6 +3480,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 现读，改完即时对之后触发的复盘生效，不需要重建 agent。
 		ReviewerProfileID *int64 `json:"reviewer_profile_id"`
 		AutoSkillApply    *bool  `json:"auto_skill_apply"`
+		// 后台功能开关：写入 settings 表 "1"/"0"，即时生效。
+		PlatformEnabled         *bool `json:"platform_enabled"`
+		PlatformPullEnabled     *bool `json:"platform_pull_enabled"`
+		PlatformSubmitEnabled   *bool `json:"platform_submit_enabled"`
+		PlatformAdaptersEnabled *bool `json:"platform_adapters_enabled"`
+		MCPInboundEnabled       *bool `json:"mcp_inbound_enabled"`
+		AgentHubEnabled         *bool `json:"agent_hub_enabled"`
+		ConnectorAllowBypass    *bool `json:"connector_allow_bypass"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -3515,6 +3532,29 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+	}
+	setFlag := func(key string, val *bool) bool {
+		if val == nil {
+			return true
+		}
+		v := "0"
+		if *val {
+			v = "1"
+		}
+		if err := s.m.pg.SetSetting(key, v); err != nil {
+			writeErr(w, 500, err.Error())
+			return false
+		}
+		return true
+	}
+	if !setFlag("platform.enabled", req.PlatformEnabled) ||
+		!setFlag("platform.pull_enabled", req.PlatformPullEnabled) ||
+		!setFlag("platform.submit_enabled", req.PlatformSubmitEnabled) ||
+		!setFlag("platform.adapters_enabled", req.PlatformAdaptersEnabled) ||
+		!setFlag("mcp.inbound_enabled", req.MCPInboundEnabled) ||
+		!setFlag("agent_platforms.enabled", req.AgentHubEnabled) ||
+		!setFlag("agent_platforms.connector_allow_bypass", req.ConnectorAllowBypass) {
+		return
 	}
 	if req.Workers != nil {
 		if err := s.m.SetWorkers(*req.Workers); err != nil {

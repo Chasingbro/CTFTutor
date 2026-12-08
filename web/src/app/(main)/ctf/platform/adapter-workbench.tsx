@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { FlaskConical, Plus, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
+import { Download, FileText, FlaskConical, Globe, Loader2, Plus, RefreshCw, ShieldCheck, Sparkles, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -84,11 +84,22 @@ interface Draft {
   key: string;
   label: string;
   provenance: string;
+  integrationMode: "api" | "sdk" | "prompt";
   base_url: string;
   authMode: string;
   header: string;
   prefix: string;
   creds: CredentialFieldDef[];
+  sdkRuntime: string;
+  sdkPackage: string;
+  sdkInstallHint: string;
+  sdkEntrypoint: string;
+  sdkEnvMap: string;
+  sdkCommands: string;
+  promptSystemTemplate: string;
+  promptDocPath: string;
+  promptWorkflowSteps: string;
+  promptSubmitInstruction: string;
   ops: Record<string, OpDraft | null>;
   attachmentsMode: string;
   attachmentsEvidence: string;
@@ -105,11 +116,22 @@ function emptyDraft(): Draft {
     key: "",
     label: "",
     provenance: "custom",
+    integrationMode: "api",
     base_url: "",
     authMode: "bearer",
     header: "",
     prefix: "",
     creds: [{ name: "api_token", label: "API Token", secret: true }],
+    sdkRuntime: "python",
+    sdkPackage: "",
+    sdkInstallHint: "",
+    sdkEntrypoint: "",
+    sdkEnvMap: '{\n  "BENCHMARK_TOKEN": "credential:api_token",\n  "BENCHMARK_BASE_URL": "{{base_url}}"\n}',
+    sdkCommands: '{\n  "list_challenges": "",\n  "submit_flag": ""\n}',
+    promptSystemTemplate: "",
+    promptDocPath: "",
+    promptWorkflowSteps: "",
+    promptSubmitInstruction: "",
     ops,
     attachmentsMode: "none",
     attachmentsEvidence: "",
@@ -162,12 +184,13 @@ function buildSpec(d: Draft): Record<string, unknown> {
   const extras = ((base.unsupported ?? []) as string[]).filter((x) => !(CAPS as readonly string[]).includes(x));
   const unsupported = [...extras, ...CAPS.filter((c) => capabilities[c] === null)];
 
-  return {
+  const out: Record<string, unknown> = {
     ...base,
     spec_version: 1,
     key: d.key.trim(),
     label: d.label.trim(),
     provenance: d.provenance,
+    integration_mode: d.integrationMode,
     base_url: d.base_url.trim(),
     auth: {
       ...baseAuth,
@@ -180,6 +203,51 @@ function buildSpec(d: Draft): Record<string, unknown> {
     unsupported,
     evidence,
   };
+
+  if (d.integrationMode === "sdk") {
+    let envMap: Record<string, string> = {};
+    let commands: Record<string, string> = {};
+    if (d.sdkEnvMap.trim()) {
+      try {
+        envMap = JSON.parse(d.sdkEnvMap);
+      } catch {
+        throw new Error("SDK env_map 不是合法 JSON");
+      }
+    }
+    if (d.sdkCommands.trim()) {
+      try {
+        commands = JSON.parse(d.sdkCommands);
+      } catch {
+        throw new Error("SDK commands 不是合法 JSON");
+      }
+    }
+    out.sdk = {
+      runtime: d.sdkRuntime || "python",
+      package: d.sdkPackage.trim(),
+      install_hint: d.sdkInstallHint.trim(),
+      entrypoint: d.sdkEntrypoint.trim(),
+      env_map: envMap,
+      commands,
+    };
+    delete out.prompt;
+  } else if (d.integrationMode === "prompt") {
+    out.prompt = {
+      system_template: d.promptSystemTemplate.trim(),
+      doc_path: d.promptDocPath.trim(),
+      workflow_steps: d.promptWorkflowSteps
+        .split(/\r?\n/)
+        .map((x) => x.trim())
+        .filter(Boolean),
+      env_vars: d.creds.filter((f) => f.name.trim()),
+      submit_instruction: d.promptSubmitInstruction.trim(),
+    };
+    delete out.sdk;
+  } else {
+    delete out.sdk;
+    delete out.prompt;
+  }
+
+  return out;
 }
 
 function parseDraft(spec: Record<string, unknown>, summary: AdapterSummary): Draft {
@@ -190,6 +258,8 @@ function parseDraft(spec: Record<string, unknown>, summary: AdapterSummary): Dra
   d.key = String(spec.key ?? "");
   d.label = String(spec.label ?? "");
   d.provenance = String(spec.provenance ?? "custom");
+  const mode = String(spec.integration_mode ?? "api");
+  d.integrationMode = mode === "sdk" || mode === "prompt" ? mode : "api";
   d.base_url = String(spec.base_url ?? "");
   const auth = (spec.auth ?? {}) as Record<string, unknown>;
   d.authMode = String(auth.mode ?? "bearer");
@@ -197,6 +267,25 @@ function parseDraft(spec: Record<string, unknown>, summary: AdapterSummary): Dra
   d.prefix = String(auth.prefix ?? "");
   const fields = (auth.credential_fields ?? []) as CredentialFieldDef[];
   if (Array.isArray(fields) && fields.length > 0) d.creds = fields;
+  const sdk = (spec.sdk ?? null) as Record<string, unknown> | null;
+  if (sdk) {
+    d.sdkRuntime = String(sdk.runtime ?? "python");
+    d.sdkPackage = String(sdk.package ?? "");
+    d.sdkInstallHint = String(sdk.install_hint ?? "");
+    d.sdkEntrypoint = String(sdk.entrypoint ?? "");
+    d.sdkEnvMap = sdk.env_map ? JSON.stringify(sdk.env_map, null, 2) : "{}";
+    d.sdkCommands = sdk.commands ? JSON.stringify(sdk.commands, null, 2) : "{}";
+  }
+  const prompt = (spec.prompt ?? null) as Record<string, unknown> | null;
+  if (prompt) {
+    d.promptSystemTemplate = String(prompt.system_template ?? "");
+    d.promptDocPath = String(prompt.doc_path ?? "");
+    const steps = prompt.workflow_steps;
+    d.promptWorkflowSteps = Array.isArray(steps) ? steps.map(String).join("\n") : "";
+    d.promptSubmitInstruction = String(prompt.submit_instruction ?? "");
+    const evs = prompt.env_vars as CredentialFieldDef[] | undefined;
+    if (Array.isArray(evs) && evs.length > 0 && d.integrationMode === "prompt") d.creds = evs;
+  }
   const caps = (spec.capabilities ?? {}) as Record<string, unknown>;
   const evidence = (spec.evidence ?? {}) as Record<string, string>;
   for (const c of CAPS) {
@@ -267,6 +356,23 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
   const [report, setReport] = React.useState<ProbeReport | null>(null);
   const [probeCreds, setProbeCreds] = React.useState<Record<string, string>>({});
   const [probeBase, setProbeBase] = React.useState("");
+
+  // AI 三源智能解析（自然语言 / 导入 .md / 在线文档 URL）
+  const [aiSourceOpen, setAiSourceOpen] = React.useState(false);
+  const [aiText, setAiText] = React.useState("");
+  const [aiDocs, setAiDocs] = React.useState("");
+  const [aiDocName, setAiDocName] = React.useState("");
+  const [aiDocUrl, setAiDocUrl] = React.useState("");
+  const [aiGenerating, setAiGenerating] = React.useState(false);
+  const mdInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  // 快速导入连接器弹窗
+  const [importOpen, setImportOpen] = React.useState(false);
+  const [importText, setImportText] = React.useState("");
+  const [importKeyOverride, setImportKeyOverride] = React.useState("");
+  const [importOverwrite, setImportOverwrite] = React.useState(false);
+  const [importBusy, setImportBusy] = React.useState(false);
+  const importFileRef = React.useRef<HTMLInputElement | null>(null);
 
   const { openAssistant, focusTarget, open: assistantOpen } = useAssistant();
 
@@ -439,9 +545,120 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
     try {
       await http(`/platform/adapters/${a.id}`, { method: "DELETE" });
       toast.success("已删除");
+      if (draft.id === a.id) setOpen(false);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "删除失败");
+    }
+  }
+
+  async function generateFromSource() {
+    if (!aiText.trim() && !aiDocs.trim() && !aiDocUrl.trim()) {
+      toast.error("请至少填写自然语言说明、导入 .md 文件或输入在线文档 URL");
+      return;
+    }
+    setAiGenerating(true);
+    setErrors([]);
+    setNotes([]);
+    try {
+      const res = await http<{
+        draft: Record<string, unknown>;
+        raw_spec?: Record<string, unknown>;
+        notes?: string[];
+        errors?: string[];
+      }>("/platform/adapters/suggest", {
+        method: "POST",
+        body: JSON.stringify({
+          integration_mode: draft.integrationMode,
+          text: aiText,
+          docs: aiDocs,
+          doc_url: aiDocUrl,
+        }),
+      });
+      const specObj = (res.raw_spec ?? res.draft ?? {}) as Record<string, unknown>;
+      const next = parseDraft(specObj, {
+        id: draft.id ?? 0,
+        key: String(specObj.key ?? draft.key),
+        label: String(specObj.label ?? draft.label),
+        kind: "custom",
+        provenance: "custom",
+        capabilities: [],
+        unsupported: [],
+        status: "unverified",
+      });
+      next.id = draft.id;
+      next.kind = draft.kind === "preset" ? "custom" : draft.kind;
+      setDraft(next);
+      setNotes(res.notes ?? []);
+      setErrors(res.errors ?? []);
+      toast.success("已按所选模式生成适配器草稿，请核对后保存");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "AI 生成失败");
+    } finally {
+      setAiGenerating(false);
+    }
+  }
+
+  async function exportAdapter(id: number, key: string) {
+    try {
+      const res = await http<{ bundle: Record<string, unknown>; notes?: string[] }>(
+        `/platform/adapters/${id}/export`,
+      );
+      const blob = new Blob([JSON.stringify(res.bundle, null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${key || "adapter"}.connector.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      const stripped = res.notes?.length ?? 0;
+      toast.success(
+        stripped > 0
+          ? `已导出连接器（已自动剥离 ${stripped} 项敏感字段，不含任何 token）`
+          : "已导出连接器（不含任何 token 或敏感凭证）",
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "导出失败");
+    }
+  }
+
+  async function importConnector() {
+    if (!importText.trim()) {
+      toast.error("请先上传 .json 文件或粘贴连接器内容");
+      return;
+    }
+    let parsedBundle: unknown;
+    try {
+      parsedBundle = JSON.parse(importText);
+    } catch {
+      toast.error("连接器内容不是合法 JSON");
+      return;
+    }
+    setImportBusy(true);
+    try {
+      const res = await http<{ id: number; key: string; notes?: string[]; overwritten?: boolean }>(
+        "/platform/adapters/import",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            bundle: parsedBundle,
+            key_override: importKeyOverride.trim(),
+            overwrite: importOverwrite,
+          }),
+        },
+      );
+      toast.success(res.overwritten ? `已覆盖更新连接器 ${res.key}` : `已快速导入连接器 ${res.key}`);
+      setImportOpen(false);
+      setImportText("");
+      setImportKeyOverride("");
+      await load();
+      onSaved?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "导入失败");
+    } finally {
+      setImportBusy(false);
     }
   }
 
@@ -455,6 +672,9 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
           <Hint text="凭据永不回显" example="「逆向观察」预设接入前核对服务条款" />
         </div>
         <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => setImportOpen(true)} data-testid="adapter-import">
+            <Upload className="size-4" /> 快速导入
+          </Button>
           <Button size="sm" variant="outline" onClick={() => void load()} disabled={loading}>
             <RefreshCw className="size-4" /> 刷新
           </Button>
@@ -484,7 +704,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
                 <span>· {a.status === "ok" ? "可用" : a.status === "error" ? "异常" : "未验证"}</span>
               </div>
               <div className="text-muted-foreground text-xs">
-                支持 {a.capabilities.length} 项 / 不支持 {a.unsupported.length} 项
+                支持 {(a.capabilities ?? []).length} 项 / 不支持 {(a.unsupported ?? []).length} 项
               </div>
             </button>
           );
@@ -530,23 +750,115 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
             </div>
           ) : null}
 
-          <div className="bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-md p-3">
-            <p className="text-muted-foreground text-xs">
-              用侧栏副驾整理平台文档：提案逐字段审核后只回填到本表单草稿，不会自动保存、校验或点击体检。
-            </p>
-            <Button
-              size="sm"
-              variant="outline"
-              type="button"
-              onClick={openAssistantForThisForm}
-              data-testid="adapter-ai-fill"
-            >
-              <Sparkles className="size-4" /> 让 AI 帮填
-            </Button>
+          <div className="bg-muted/40 flex flex-col gap-2 rounded-md border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-muted-foreground text-xs">
+                支持导入 <strong>.md 文档</strong>、<strong>在线文档 URL</strong> 或 <strong>自然语言</strong> 自动生成 API / SDK / 提示词 适配器草稿。
+              </p>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant={aiSourceOpen ? "secondary" : "outline"}
+                  type="button"
+                  onClick={() => setAiSourceOpen((v) => !v)}
+                >
+                  <FileText className="size-3.5" /> {aiSourceOpen ? "收起文档解析" : "MD / URL / 自然语言解析"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  type="button"
+                  onClick={openAssistantForThisForm}
+                  data-testid="adapter-ai-fill"
+                >
+                  <Sparkles className="size-3.5" /> 助手对话
+                </Button>
+              </div>
+            </div>
+
+            {aiSourceOpen ? (
+              <div className="flex flex-col gap-2 rounded-md border bg-background p-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={mdInputRef}
+                    type="file"
+                    accept=".md,.markdown,.txt"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setAiDocName(file.name);
+                      void file.text().then((txt) => setAiDocs(txt.slice(0, 64 * 1024)));
+                      e.target.value = "";
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 gap-1 px-2.5 text-xs"
+                    onClick={() => mdInputRef.current?.click()}
+                  >
+                    <Upload className="size-3" /> 导入 .md 文件
+                  </Button>
+                  {aiDocName ? (
+                    <Badge variant="secondary" className="text-[10px]">
+                      已载入：{aiDocName}（{aiDocs.length} 字符）
+                    </Badge>
+                  ) : null}
+                  <div className="flex min-w-[220px] flex-1 items-center gap-1.5">
+                    <Globe className="size-3.5 shrink-0 text-muted-foreground" />
+                    <Input
+                      className="h-7 text-xs"
+                      placeholder="或粘贴在线文档 URL（如 https://tsecbench.zc.tencent.com/#integration）"
+                      value={aiDocUrl}
+                      onChange={(e) => setAiDocUrl(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <Textarea
+                  rows={3}
+                  className="text-xs"
+                  placeholder="自然语言说明（可选，例如：参考 TSecBench 用提示词接入，读取 /opt/bench/TSecBench-Challenges-API.md，通过环境变量 BENCHMARK_TOKEN 认证）"
+                  value={aiText}
+                  onChange={(e) => setAiText(e.target.value)}
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted-foreground">
+                    当前目标接入方式：<strong>{draft.integrationMode.toUpperCase()}</strong>（不会保存任何明文 token）
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={aiGenerating}
+                    onClick={() => void generateFromSource()}
+                  >
+                    {aiGenerating ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+                    AI 生成草稿
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="grid gap-2 md:grid-cols-2">
-            <label className="flex flex-col gap-1">
+            <label className="flex min-w-0 flex-col gap-1">
+              <span className="text-muted-foreground text-xs">接入方式（integration_mode）</span>
+              <Select
+                value={draft.integrationMode}
+                onValueChange={(v) => setDraft({ ...draft, integrationMode: v as "api" | "sdk" | "prompt" })}
+              >
+                <SelectTrigger className="w-full min-w-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="api">API 接入（REST / HTTP 声明式）</SelectItem>
+                  <SelectItem value="sdk">SDK 接入（Python / Node / Shell / Go）</SelectItem>
+                  <SelectItem value="prompt">提示词接入（Prompt + 环境变量 + 协议文档）</SelectItem>
+                </SelectContent>
+              </Select>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1">
               <span className="text-muted-foreground text-xs">key</span>
               <Input
                 value={draft.key}
@@ -554,14 +866,14 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
                 disabled={!!draft.id}
               />
             </label>
-            <label className="flex flex-col gap-1">
+            <label className="flex min-w-0 flex-col gap-1">
               <span className="text-muted-foreground text-xs">展示名</span>
               <Input value={draft.label} onChange={(e) => setDraft({ ...draft, label: e.target.value })} />
             </label>
-            <label className="flex flex-col gap-1">
+            <label className="flex min-w-0 flex-col gap-1">
               <span className="text-muted-foreground text-xs">来源</span>
               <Select value={draft.provenance} onValueChange={(v) => setDraft({ ...draft, provenance: v })}>
-                <SelectTrigger>
+                <SelectTrigger className="w-full min-w-0">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -572,7 +884,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
                 </SelectContent>
               </Select>
             </label>
-            <label className="flex flex-col gap-1">
+            <label className="flex flex-col gap-1 md:col-span-2">
               <span className="text-muted-foreground flex items-center gap-1 text-xs">
                 base_url <Hint text="可留空，账号里填" example="http://127.0.0.1:8000" />
               </span>
@@ -580,13 +892,134 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
             </label>
           </div>
 
+          {draft.integrationMode === "sdk" ? (
+            <div className="flex flex-col gap-2 rounded-md border bg-muted/15 p-3">
+              <span className="text-xs font-medium">SDK 接入配置（严禁写入明文 token，请用 credential:字段名 引用）</span>
+              <div className="grid gap-2 md:grid-cols-2">
+                <label className="flex min-w-0 flex-col gap-1">
+                  <span className="text-muted-foreground text-xs">运行环境</span>
+                  <Select value={draft.sdkRuntime} onValueChange={(v) => setDraft({ ...draft, sdkRuntime: v })}>
+                    <SelectTrigger className="h-8 w-full min-w-0 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="python">Python</SelectItem>
+                      <SelectItem value="node">Node.js</SelectItem>
+                      <SelectItem value="shell">Shell / CLI</SelectItem>
+                      <SelectItem value="go">Go</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted-foreground text-xs">包名 / SDK 名</span>
+                  <Input
+                    className="h-8 text-xs"
+                    placeholder="如 tsecbench-sdk"
+                    value={draft.sdkPackage}
+                    onChange={(e) => setDraft({ ...draft, sdkPackage: e.target.value })}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted-foreground text-xs">安装命令提示</span>
+                  <Input
+                    className="h-8 font-mono text-xs"
+                    placeholder="如 pip install tsecbench-sdk"
+                    value={draft.sdkInstallHint}
+                    onChange={(e) => setDraft({ ...draft, sdkInstallHint: e.target.value })}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted-foreground text-xs">入口命令</span>
+                  <Input
+                    className="h-8 font-mono text-xs"
+                    placeholder="如 python -m tsecbench"
+                    value={draft.sdkEntrypoint}
+                    onChange={(e) => setDraft({ ...draft, sdkEntrypoint: e.target.value })}
+                  />
+                </label>
+              </div>
+              <div className="grid gap-2 md:grid-cols-2">
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted-foreground text-xs">env_map（JSON，只放占位引用）</span>
+                  <Textarea
+                    rows={3}
+                    className="font-mono text-xs"
+                    value={draft.sdkEnvMap}
+                    onChange={(e) => setDraft({ ...draft, sdkEnvMap: e.target.value })}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted-foreground text-xs">commands（JSON）</span>
+                  <Textarea
+                    rows={3}
+                    className="font-mono text-xs"
+                    value={draft.sdkCommands}
+                    onChange={(e) => setDraft({ ...draft, sdkCommands: e.target.value })}
+                  />
+                </label>
+              </div>
+            </div>
+          ) : null}
+
+          {draft.integrationMode === "prompt" ? (
+            <div className="flex flex-col gap-2 rounded-md border bg-muted/15 p-3">
+              <span className="text-xs font-medium">提示词接入配置（参考 TSecBench 协议提示词注入）</span>
+              <label className="flex flex-col gap-1">
+                <span className="text-muted-foreground text-xs">容器内 / 本地协议文档路径（可选）</span>
+                <Input
+                  className="h-8 font-mono text-xs"
+                  placeholder="如 /opt/bench/TSecBench-Challenges-API.md"
+                  value={draft.promptDocPath}
+                  onChange={(e) => setDraft({ ...draft, promptDocPath: e.target.value })}
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-muted-foreground text-xs">系统接入提示词模板（必填）</span>
+                <Textarea
+                  rows={4}
+                  className="text-xs"
+                  placeholder="描述 Agent 在该平台上的角色、读取环境/API 文档方式、探测与利用边界..."
+                  value={draft.promptSystemTemplate}
+                  onChange={(e) => setDraft({ ...draft, promptSystemTemplate: e.target.value })}
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-muted-foreground text-xs">标准执行步骤（每行一步）</span>
+                <Textarea
+                  rows={2}
+                  className="text-xs"
+                  placeholder="1. 读取环境文档&#10;2. 探测靶标并利用&#10;3. 将 flag 提议为候选"
+                  value={draft.promptWorkflowSteps}
+                  onChange={(e) => setDraft({ ...draft, promptWorkflowSteps: e.target.value })}
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-muted-foreground text-xs">Flag 提交指令约束</span>
+                <Input
+                  className="h-8 text-xs"
+                  placeholder="如：拿到 flag 后写入全局候选池，等待人工确认审批"
+                  value={draft.promptSubmitInstruction}
+                  onChange={(e) => setDraft({ ...draft, promptSubmitInstruction: e.target.value })}
+                />
+              </label>
+              <div className="text-muted-foreground rounded border bg-background/60 px-2.5 py-1.5 text-[11px]">
+                <strong>环境变量声明（env_vars）：</strong>自动同步下方「认证 → 凭据字段」声明（当前：
+                {draft.creds
+                  .filter((f) => f.name.trim())
+                  .map((f) => f.name.trim())
+                  .join(", ") || "无"}
+                ），导出时仅保留变量名声明，不包含任何明文值。
+              </div>
+            </div>
+          ) : null}
+
           <div className="flex flex-col gap-2">
             <span className="flex items-center gap-1 text-xs font-medium">
               认证 <Hint text="secret 字段用 ! 前缀" example="api_token,!secret" />
             </span>
             <div className="grid gap-2 md:grid-cols-3">
               <Select value={draft.authMode} onValueChange={(v) => setDraft({ ...draft, authMode: v })}>
-                <SelectTrigger>
+                <SelectTrigger className="w-full min-w-0">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -795,15 +1228,26 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
               </Button>
             )}
             {draft.id !== null && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void probe()}
-                disabled={busy}
-                data-testid="adapter-probe"
-              >
-                <FlaskConical className="size-4" /> 体检
-              </Button>
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void exportAdapter(draft.id!, draft.key)}
+                  disabled={busy}
+                  data-testid="adapter-export"
+                >
+                  <Download className="size-4" /> 快速导出（无凭据）
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void probe()}
+                  disabled={busy}
+                  data-testid="adapter-probe"
+                >
+                  <FlaskConical className="size-4" /> 体检
+                </Button>
+              </>
             )}
           </div>
 
@@ -867,6 +1311,63 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
               </Button>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* 快速导入连接器弹窗 */}
+      <Dialog open={importOpen} onOpenChange={setImportOpen}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>快速导入连接器（JSON）</DialogTitle>
+            <DialogDescription>
+              支持导入导出的连接器包（.connector.json）或裸 Spec JSON；系统会自动剥离任何误带的 token/凭据并校验后入库。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3 text-xs">
+            <div className="flex items-center gap-2">
+              <input
+                ref={importFileRef}
+                type="file"
+                accept=".json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  void file.text().then((txt) => setImportText(txt));
+                  e.target.value = "";
+                }}
+              />
+              <Button type="button" size="sm" variant="outline" onClick={() => importFileRef.current?.click()}>
+                <Upload className="size-3.5" /> 选择 .json 文件
+              </Button>
+              <Input
+                className="h-8 flex-1 text-xs"
+                placeholder="可选：覆盖导入后的 key（留空沿用文件内 key）"
+                value={importKeyOverride}
+                onChange={(e) => setImportKeyOverride(e.target.value)}
+              />
+            </div>
+            <Textarea
+              rows={8}
+              className="font-mono text-xs"
+              placeholder='粘贴连接器 JSON，例如 { "schema_version": 1, "spec": { ... } }'
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+            />
+            <label className="flex items-center gap-2">
+              <Switch checked={importOverwrite} onCheckedChange={setImportOverwrite} />
+              <span>若同名自定义适配器已存在，覆盖更新</span>
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setImportOpen(false)}>
+                取消
+              </Button>
+              <Button type="button" size="sm" disabled={importBusy} onClick={() => void importConnector()}>
+                {importBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+                导入连接器
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </Card>

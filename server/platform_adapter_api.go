@@ -364,12 +364,119 @@ func (s *Server) pgPlatformAdapterProbe(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 200, map[string]any{"report": rep})
 }
 
+// pgExportPlatformAdapter 导出脱敏后的便携连接器包（严禁包含任何 token/cookie/敏感凭证）。
+func (s *Server) pgExportPlatformAdapter(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdapters(w) || !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "适配器 id 无效")
+		return
+	}
+	ad, err := s.m.pg.PlatformAdapterByID(id)
+	if err != nil {
+		writeErr(w, 404, "适配器不存在")
+		return
+	}
+	bundle, notes, err := spec.ExportAdapterBundle(ad.Key, ad.Label, ad.Provenance, ad.Spec)
+	if err != nil {
+		writeErr(w, 422, "导出连接器失败: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"bundle": bundle, "notes": notes})
+}
+
+// pgImportPlatformAdapter 快速导入便携连接器包或裸 Spec JSON（自动剥离任何误带凭据并强校验）。
+func (s *Server) pgImportPlatformAdapter(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdapters(w) || !s.requireOwner(w, r) {
+		return
+	}
+	var req struct {
+		Bundle        json.RawMessage `json:"bundle"`
+		KeyOverride   string          `json:"key_override"`
+		LabelOverride string          `json:"label_override"`
+		Overwrite     bool            `json:"overwrite"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求体不是合法 JSON")
+		return
+	}
+	if len(strings.TrimSpace(string(req.Bundle))) == 0 {
+		writeErr(w, 422, "bundle 不能为空")
+		return
+	}
+	parsed, notes, cleanRaw, err := spec.ImportAdapterBundle(req.Bundle)
+	if err != nil {
+		writeErr(w, 422, "连接器导入解析失败: "+err.Error())
+		return
+	}
+	if k := strings.TrimSpace(req.KeyOverride); k != "" {
+		parsed.Key = k
+		var obj map[string]any
+		if json.Unmarshal(cleanRaw, &obj) == nil {
+			obj["key"] = k
+			if b, merr := json.MarshalIndent(obj, "", "  "); merr == nil {
+				cleanRaw = b
+			}
+		}
+	}
+	if l := strings.TrimSpace(req.LabelOverride); l != "" {
+		parsed.Label = l
+		var obj map[string]any
+		if json.Unmarshal(cleanRaw, &obj) == nil {
+			obj["label"] = l
+			if b, merr := json.MarshalIndent(obj, "", "  "); merr == nil {
+				cleanRaw = b
+			}
+		}
+	}
+	if errs := parsed.Validate(); len(errs) > 0 {
+		msgs := make([]string, 0, len(errs))
+		for _, e := range errs {
+			msgs = append(msgs, e.Error())
+		}
+		writeJSON(w, 422, map[string]any{"error": "导入连接器校验未通过", "errors": msgs, "notes": notes})
+		return
+	}
+	if parsed.Provenance == "" {
+		parsed.Provenance = "custom"
+	}
+	v, _ := viewerFrom(r)
+	id, err := s.m.pg.CreatePlatformAdapter(parsed.Key, parsed.Label, "custom", parsed.Provenance, cleanRaw, v.ID)
+	if err != nil {
+		if strings.Contains(err.Error(), "duplicate key") {
+			if req.Overwrite {
+				if existing, gerr := s.m.pg.PlatformAdapterByKey(parsed.Key); gerr == nil && existing.Kind == "custom" {
+					if uerr := s.m.pg.UpdatePlatformAdapter(existing.ID, parsed.Label, cleanRaw); uerr == nil {
+						if detail, merr := json.Marshal(map[string]string{"key": parsed.Key, "mode": parsed.IntegrationMode}); merr == nil {
+							_ = s.m.pg.InsertPlatformAudit("adapter_imported", v.ID, "adapter", existing.ID, string(detail))
+						}
+						writeJSON(w, 200, map[string]any{"id": existing.ID, "key": parsed.Key, "integration_mode": parsed.IntegrationMode, "overwritten": true, "notes": notes})
+						return
+					}
+				}
+			}
+			writeErr(w, 409, "适配器 key 已存在，可勾选覆盖或指定新 key")
+			return
+		}
+		writeErr(w, 422, err.Error())
+		return
+	}
+	if detail, merr := json.Marshal(map[string]string{"key": parsed.Key, "mode": parsed.IntegrationMode}); merr == nil {
+		_ = s.m.pg.InsertPlatformAudit("adapter_imported", v.ID, "adapter", id, string(detail))
+	}
+	writeJSON(w, 201, map[string]any{"id": id, "key": parsed.Key, "integration_mode": parsed.IntegrationMode, "notes": notes})
+}
+
 func registerPlatformAdapterRoutes(mux *http.ServeMux, s *Server) {
 	mux.HandleFunc("GET /api/platform/adapters", s.pgListPlatformAdapters)
 	mux.HandleFunc("POST /api/platform/adapters", s.pgCreatePlatformAdapter)
 	mux.HandleFunc("POST /api/platform/adapters/validate", s.pgValidatePlatformAdapter)
 	mux.HandleFunc("POST /api/platform/adapters/suggest", s.pgSuggestPlatformAdapter)
+	mux.HandleFunc("POST /api/platform/adapters/import", s.pgImportPlatformAdapter)
 	mux.HandleFunc("GET /api/platform/adapters/{id}", s.pgGetPlatformAdapter)
+	mux.HandleFunc("GET /api/platform/adapters/{id}/export", s.pgExportPlatformAdapter)
 	mux.HandleFunc("PUT /api/platform/adapters/{id}", s.pgUpdatePlatformAdapter)
 	mux.HandleFunc("DELETE /api/platform/adapters/{id}", s.pgDeletePlatformAdapter)
 	mux.HandleFunc("POST /api/platform/adapters/{id}/probe", s.pgPlatformAdapterProbe)

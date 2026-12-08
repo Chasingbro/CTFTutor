@@ -887,6 +887,15 @@ export interface Settings {
   noa_compaction?: boolean;
   // ---- 复习提醒（渠道本身是独立资源，见 /api/notify/*）----
   notify_enabled?: boolean; // 提醒总开关，默认开；用于维护期一键止血
+  // ---- 后台功能开关（与服务自检清单共用事实源）----
+  platform_enabled?: boolean;
+  platform_pull_enabled?: boolean;
+  platform_submit_enabled?: boolean;
+  platform_adapters_enabled?: boolean;
+  mcp_inbound_enabled?: boolean;
+  agent_hub_enabled?: boolean;
+  connector_allow_bypass?: boolean;
+  feature_flags?: SelfCheckFeatureFlag[];
 }
 
 // ---- 复习提醒渠道 ----
@@ -1902,6 +1911,16 @@ export interface SelfCheckCounts {
   known: boolean;
 }
 
+export interface SelfCheckFeatureFlag {
+  key: string;
+  setting_key: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  env_var?: string;
+  env_locked: boolean;
+}
+
 export interface SelfCheckResponse {
   collected_at: string;
   started_at: string;
@@ -1911,6 +1930,7 @@ export interface SelfCheckResponse {
   instance_id: string;
   uptime_seconds: number;
   services: SelfCheckService[];
+  feature_flags?: SelfCheckFeatureFlag[];
   deployment: SelfCheckConfigItem[];
   counts: SelfCheckCounts;
 }

@@ -827,3 +827,53 @@ func TestSelfCheckWebSearchTestRedactsProbeError(t *testing.T) {
 	}
 	assertNoProbeSecret(t, "搜索测试", out)
 }
+
+func TestSelfCheckFeatureFlagsToggle(t *testing.T) {
+	_, doOwner := newCTFTestServer(t)
+
+	// 1. 初始获取：应包含全部 7 个后台功能开关。
+	code, out := doOwner("GET", "/api/system/self-check", nil)
+	if code != http.StatusOK {
+		t.Fatalf("self-check = %d %v", code, out)
+	}
+	raw, _ := json.Marshal(out)
+	var resp selfCheckResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("decode self-check: %v", err)
+	}
+	if len(resp.FeatureFlags) != 7 {
+		t.Fatalf("feature_flags count = %d, want 7", len(resp.FeatureFlags))
+	}
+
+	// 2. 通过 PUT /api/settings 开启 platform_adapters_enabled 与 connector_allow_bypass，关闭 agent_hub_enabled。
+	code, setOut := doOwner("PUT", "/api/settings", map[string]any{
+		"platform_adapters_enabled": true,
+		"connector_allow_bypass":    true,
+		"agent_hub_enabled":         false,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PUT /api/settings = %d %v", code, setOut)
+	}
+	if setOut["platform_adapters_enabled"] != true || setOut["connector_allow_bypass"] != true || setOut["agent_hub_enabled"] != false {
+		t.Fatalf("unexpected settings payload: adapters=%v bypass=%v hub=%v",
+			setOut["platform_adapters_enabled"], setOut["connector_allow_bypass"], setOut["agent_hub_enabled"])
+	}
+
+	// 3. 再次读取 /api/system/self-check，状态必须与设置一致。
+	code, out2 := doOwner("GET", "/api/system/self-check", nil)
+	if code != http.StatusOK {
+		t.Fatalf("self-check after toggle = %d %v", code, out2)
+	}
+	raw2, _ := json.Marshal(out2)
+	var resp2 selfCheckResponse
+	if err := json.Unmarshal(raw2, &resp2); err != nil {
+		t.Fatalf("decode self-check 2: %v", err)
+	}
+	got := map[string]bool{}
+	for _, f := range resp2.FeatureFlags {
+		got[f.Key] = f.Enabled
+	}
+	if !got["platform_adapters_enabled"] || !got["connector_allow_bypass"] || got["agent_hub_enabled"] {
+		t.Fatalf("self-check feature_flags mismatch: %+v", got)
+	}
+}

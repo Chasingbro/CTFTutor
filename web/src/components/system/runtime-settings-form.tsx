@@ -2,9 +2,10 @@
 
 import * as React from "react";
 
-import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
+import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon, SlidersHorizontalIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -13,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
-import type { Settings } from "@/lib/types";
+import type { SelfCheckFeatureFlag, Settings } from "@/lib/types";
 
 export function RuntimeSettingsForm({ showHeading = true }: { showHeading?: boolean }) {
   const [webSearch, setWebSearch] = React.useState(false);
@@ -39,6 +40,9 @@ export function RuntimeSettingsForm({ showHeading = true }: { showHeading?: bool
   const [injectWorker, setInjectWorker] = React.useState(true);
   // 实验功能:noa 上下文压缩(默认关)。
   const [noaCompaction, setNoaCompaction] = React.useState(false);
+  // 后台功能开关清单（与服务自检共享单一事实源）。
+  const [featureFlags, setFeatureFlags] = React.useState<SelfCheckFeatureFlag[]>([]);
+  const [flagBusy, setFlagBusy] = React.useState("");
   // 纯前端偏好：不走 /api/settings，直接读写 localStorage。
   const sendMode = useChatSendMode();
 
@@ -54,6 +58,7 @@ export function RuntimeSettingsForm({ showHeading = true }: { showHeading?: bool
     setInjectPlanner(s.constraints_inject_planner !== false);
     setInjectWorker(s.constraints_inject_worker !== false);
     setNoaCompaction(!!s.noa_compaction);
+    setFeatureFlags(s.feature_flags ?? []);
   }, []);
 
   const saveWorkers = () => {
@@ -129,6 +134,20 @@ export function RuntimeSettingsForm({ showHeading = true }: { showHeading?: bool
         setNoaCompaction(!v); // revert on failure
         toast.error(`保存失败：${(e as Error).message}`);
       });
+  };
+
+  const toggleFeatureFlag = (flag: SelfCheckFeatureFlag, v: boolean) => {
+    setFlagBusy(flag.key);
+    api
+      .setSettings({ [flag.key]: v })
+      .then((s) => {
+        apply(s);
+        toast.success(`${flag.label}已${v ? "开启" : "关闭"}`);
+      })
+      .catch((e) => {
+        toast.error(`切换失败：${(e as Error).message}`);
+      })
+      .finally(() => setFlagBusy(""));
   };
 
   // Persist a web-search patch (enable and/or backend). Optimistic with refetch.
@@ -578,6 +597,60 @@ export function RuntimeSettingsForm({ showHeading = true }: { showHeading?: bool
                 保存
               </Button>
             </div>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <SlidersHorizontalIcon className="size-4" />
+              后台功能开关（平台 · 适配器 · MCP · Agent 枢纽）
+            </CardTitle>
+            <CardDescription>
+              所有后台功能门控统一在此管理，切换后即时生效，并与「服务自检」清单保持同步。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {featureFlags.map((flag) => (
+              <div
+                key={flag.key}
+                className="flex items-start justify-between gap-3 rounded-md border p-2.5"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Label htmlFor={`rt-flag-${flag.key}`} className="text-sm font-medium">
+                      {flag.label}
+                    </Label>
+                    <Badge
+                      variant="outline"
+                      className={
+                        flag.enabled
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600"
+                          : "border-amber-500/40 bg-amber-500/10 text-amber-600"
+                      }
+                    >
+                      {flag.enabled ? "已开启" : "已关闭"}
+                    </Badge>
+                    {flag.env_locked && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        环境变量锁定 {flag.env_var}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="text-muted-foreground text-xs">{flag.description}</p>
+                  <code className="text-muted-foreground block text-[11px]">{flag.setting_key}</code>
+                </div>
+                <Switch
+                  id={`rt-flag-${flag.key}`}
+                  checked={flag.enabled}
+                  disabled={!loaded || flag.env_locked || flagBusy === flag.key}
+                  onCheckedChange={(v) => toggleFeatureFlag(flag, v)}
+                />
+              </div>
+            ))}
+            {featureFlags.length === 0 && (
+              <p className="text-muted-foreground text-xs">正在加载功能开关…</p>
+            )}
           </CardContent>
         </Card>
 

@@ -2,13 +2,14 @@
 
 import * as React from "react";
 
-import { ActivityIcon, RefreshCwIcon, ShieldCheckIcon } from "lucide-react";
+import { ActivityIcon, RefreshCwIcon, ShieldCheckIcon, SlidersHorizontalIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { RuntimeSettingsForm } from "@/components/system/runtime-settings-form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import {
@@ -18,7 +19,7 @@ import {
   selfCheckStatusLabel,
   selfCheckTone,
 } from "@/lib/self-check";
-import type { SelfCheckProbeResult, SelfCheckResponse, SelfCheckService } from "@/lib/types";
+import type { SelfCheckFeatureFlag, SelfCheckResponse, SelfCheckService } from "@/lib/types";
 
 function toneClass(status: SelfCheckService["status"]): string {
   const tone = selfCheckTone(status);
@@ -70,6 +71,7 @@ export default function SelfCheckPage() {
   const [loading, setLoading] = React.useState(false);
   const [probes, setProbes] = React.useState<Record<string, { ok: boolean; elapsed_ms: number; message: string }>>({});
   const [probeBusy, setProbeBusy] = React.useState("");
+  const [flagBusy, setFlagBusy] = React.useState("");
 
   const load = React.useCallback(() => {
     setLoading(true);
@@ -142,7 +144,21 @@ export default function SelfCheckPage() {
     }
   };
 
+  const toggleFeatureFlag = async (flag: SelfCheckFeatureFlag, next: boolean) => {
+    setFlagBusy(flag.key);
+    try {
+      await api.setSettings({ [flag.key]: next });
+      toast.success(`${flag.label}已${next ? "开启" : "关闭"}`);
+      await load();
+    } catch (cause) {
+      toast.error(`切换「${flag.label}」失败：` + (cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setFlagBusy("");
+    }
+  };
+
   const services = data?.services ?? [];
+  const featureFlags = data?.feature_flags ?? [];
   const groups = groupSelfCheckServices(services);
   const unknownServices = servicesWithUnknownKind(services, groups.background, groups.dependencies);
 
@@ -198,6 +214,58 @@ export default function SelfCheckPage() {
               </CardContent>
             </Card>
           </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <SlidersHorizontalIcon className="size-4" /> 后台功能开关清单
+              </CardTitle>
+              <CardDescription>
+                所有后台功能开关均在此可见并支持实时启停（若由环境变量锁定，需修改启动环境后重启）。
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-2 md:grid-cols-2">
+              {featureFlags.map((flag) => (
+                <div
+                  key={flag.key}
+                  data-testid={`selfcheck-flag-${flag.key}`}
+                  className="flex items-start justify-between gap-3 rounded-md border p-3"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">{flag.label}</span>
+                      <Badge
+                        variant="outline"
+                        className={
+                          flag.enabled
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600"
+                            : "border-amber-500/40 bg-amber-500/10 text-amber-600"
+                        }
+                      >
+                        {flag.enabled ? "已开启" : "已关闭"}
+                      </Badge>
+                      {flag.env_locked && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          环境变量锁定 {flag.env_var}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-muted-foreground text-xs">{flag.description}</p>
+                    <code className="text-muted-foreground block text-[11px]">{flag.setting_key}</code>
+                  </div>
+                  <Switch
+                    checked={flag.enabled}
+                    disabled={flag.env_locked || flagBusy === flag.key}
+                    onCheckedChange={(v) => void toggleFeatureFlag(flag, v)}
+                    aria-label={flag.label}
+                  />
+                </div>
+              ))}
+              {featureFlags.length === 0 && (
+                <p className="text-muted-foreground text-sm">暂无已注册功能开关。</p>
+              )}
+            </CardContent>
+          </Card>
 
           <Card>
             <CardHeader>

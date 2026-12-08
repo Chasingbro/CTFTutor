@@ -20,8 +20,11 @@ type Spec struct {
 	Key             string            `json:"key"`
 	Label           string            `json:"label"`
 	Provenance      string            `json:"provenance"`
+	IntegrationMode string            `json:"integration_mode,omitempty"` // api (default) | sdk | prompt
 	BaseURL         string            `json:"base_url"`
 	Auth            Auth              `json:"auth"`
+	SDK             *SDKSpec          `json:"sdk,omitempty"`
+	Prompt          *PromptSpec       `json:"prompt,omitempty"`
 	Attachments     *Attachments      `json:"-"`
 	Unsupported     []string          `json:"unsupported"`
 	Pagination      Pagination        `json:"pagination"`
@@ -29,6 +32,25 @@ type Spec struct {
 	TermsNote       string            `json:"terms_note"`
 	Evidence        map[string]string `json:"evidence"`
 	CapabilitiesOps map[string]*Op    `json:"-"`
+}
+
+// SDKSpec 描述通过平台官方 SDK / CLI 包接入的声明式配置（不存真实凭据值）。
+type SDKSpec struct {
+	Runtime     string            `json:"runtime"`                // python | node | shell | go
+	Package     string            `json:"package,omitempty"`      // 如 tsecbench-sdk
+	InstallHint string            `json:"install_hint,omitempty"` // 如 pip install tsecbench
+	Entrypoint  string            `json:"entrypoint,omitempty"`   // 如 python -m tsecbench
+	EnvMap      map[string]string `json:"env_map,omitempty"`      // 仅允许 credential:<name> / {{base_url}} 等占位引用
+	Commands    map[string]string `json:"commands,omitempty"`     // list_challenges / challenge_detail / submit_flag
+}
+
+// PromptSpec 描述通过提示词 + 容器内文档/环境变量接入的声明式配置（参考 TSecBench）。
+type PromptSpec struct {
+	SystemTemplate    string            `json:"system_template"`
+	WorkflowSteps     []string          `json:"workflow_steps,omitempty"`
+	DocPath           string            `json:"doc_path,omitempty"`           // 如 /opt/bench/TSecBench-Challenges-API.md
+	EnvVars           []CredentialField `json:"env_vars,omitempty"`           // 仅字段声明，绝不存明文值
+	SubmitInstruction string            `json:"submit_instruction,omitempty"` // 提议候选 flag 时的提示约束
 }
 
 type Auth struct {
@@ -146,6 +168,9 @@ func Parse(raw []byte) (*Spec, error) {
 		op.Method = strings.ToUpper(op.Method)
 		head.CapabilitiesOps[name] = &op
 	}
+	if head.IntegrationMode == "" {
+		head.IntegrationMode = "api"
+	}
 	if head.Limits.MinIntervalMs == 0 {
 		head.Limits.MinIntervalMs = 500
 	}
@@ -200,6 +225,37 @@ func (s *Spec) Validate() []error {
 	case "official", "opensource", "reverse-engineered", "custom":
 	default:
 		add("provenance: 未知值 %q", s.Provenance)
+	}
+	switch s.IntegrationMode {
+	case "", "api":
+	case "sdk":
+		if s.SDK == nil {
+			add("sdk: integration_mode=sdk 时必须提供 sdk 配置块")
+		} else {
+			switch s.SDK.Runtime {
+			case "python", "node", "shell", "go":
+			default:
+				add("sdk.runtime: 不支持的运行环境 %q（须为 python/node/shell/go）", s.SDK.Runtime)
+			}
+			for envKey, envVal := range s.SDK.EnvMap {
+				if looksLikeSecretLiteral(envVal) {
+					add("sdk.env_map.%s: 禁止写入明文凭据，请使用 credential:<字段名> 占位引用", envKey)
+				}
+			}
+		}
+	case "prompt":
+		if s.Prompt == nil || strings.TrimSpace(s.Prompt.SystemTemplate) == "" {
+			add("prompt.system_template: integration_mode=prompt 时必填")
+		}
+		if s.Prompt != nil {
+			for _, ev := range s.Prompt.EnvVars {
+				if strings.TrimSpace(ev.Name) == "" {
+					add("prompt.env_vars: 环境变量名不能为空")
+				}
+			}
+		}
+	default:
+		add("integration_mode: 未知值 %q（须为 api/sdk/prompt）", s.IntegrationMode)
 	}
 	// base_url 允许暂空（预设留空、用户填实例地址）。这里只查 URL 形态；
 	// 私网/回环是否放行是运行期策略，由 specClientForAdapter 按
