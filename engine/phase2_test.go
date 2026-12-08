@@ -133,3 +133,30 @@ func TestSearchTree_SnapshotDeadEndBacktrackAndCap(t *testing.T) {
 		t.Fatalf("expected 3 tree views, got %d", len(views))
 	}
 }
+
+func TestBudgetGovernor_RefreshWindow(t *testing.T) {
+	policy := BudgetPolicy{
+		MaxTokens:            10000,
+		MaxToolCalls:         5,
+		MaxConsecutiveStalls: 3,
+		TokensAvailable:      true,
+	}
+	gov := NewBudgetGovernor(policy, nil, nil)
+	gov.RecordTokens(1200)
+	gov.RecordToolCall()
+	gov.RecordToolCall()
+	gov.RecordNoProgress()
+
+	before := gov.Snapshot()
+	if before.ToolCalls != 2 || before.ConsecutiveStalls != 1 || before.WindowRefreshCount != 0 {
+		t.Fatalf("unexpected state before refresh: %+v", before)
+	}
+
+	after := gov.RefreshWindow()
+	if after.ToolCalls != 0 || after.ConsecutiveStalls != 0 || after.WindowRefreshCount != 1 {
+		t.Fatalf("RefreshWindow did not reset tools/stalls/count: %+v", after)
+	}
+	if after.TokensUsed != 1200 {
+		t.Fatalf("RefreshWindow should preserve cumulative tokens, got %d", after.TokensUsed)
+	}
+}

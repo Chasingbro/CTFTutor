@@ -1396,6 +1396,9 @@ export const api = {
       max_consecutive_stalls: number;
       enable_reflection?: boolean;
       enable_tree_search?: boolean;
+      flag_mode?: "single" | "multi";
+      expected_flag_count?: number;
+      post_candidate_window_sec?: number;
     },
   ) => post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race`, body),
   getEngineRace: (taskId: string | number) =>
@@ -1405,12 +1408,20 @@ export const api = {
   decideEngineRaceFlag: (
     taskId: string | number,
     candidate: string,
-    decision: "accept_stop" | "keep_continue" | "reject_continue",
+    decision: "accept_stop" | "accept_continue" | "keep_continue" | "reject_continue",
+    feedback?: string,
   ) =>
     post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race/flag-decision`, {
       candidate,
       decision,
+      feedback: feedback ?? "",
     }),
+  getTaskFlagPool: (taskId: string | number) =>
+    get<any>(`/tasks/${encodeURIComponent(String(taskId))}/flag-pool`),
+  updateTaskFlagPoolConfig: (
+    taskId: string | number,
+    body: { flag_mode: "single" | "multi"; expected_flag_count?: number; post_candidate_window_sec?: number },
+  ) => post<any>(`/tasks/${encodeURIComponent(String(taskId))}/flag-pool/config`, body),
 
   // ---- 固定评测指标与批次对比 ----
   // 指标只读；跨 owner 与不存在统一 404。

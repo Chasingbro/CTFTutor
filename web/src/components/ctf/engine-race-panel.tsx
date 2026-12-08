@@ -92,9 +92,11 @@ interface EngineEventView {
 
 interface FlagCandidateView {
   candidate: string;
+  review_id?: number;
   branch_id: string;
   solver_id: string;
   status: "pending" | "accepted" | "kept" | "rejected" | string;
+  feedback?: string;
   detail?: string;
   found_at: string;
   decided_at?: string;
@@ -107,6 +109,14 @@ interface RaceSnapshotView {
   started_at?: string;
   enable_reflection?: boolean;
   enable_tree_search?: boolean;
+  flag_mode?: "single" | "multi";
+  expected_flag_count?: number;
+  post_candidate_window_sec?: number;
+  accepted_count?: number;
+  awaiting_verification?: boolean;
+  window_expires_at?: string;
+  window_refresh_count?: number;
+  flag_pool_path?: string;
   branches: BranchView[];
   flag_candidates?: FlagCandidateView[];
   tree_nodes?: TreeNodeView[];
@@ -154,6 +164,10 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
   const [maxStalls, setMaxStalls] = React.useState("8");
   const [enableReflection, setEnableReflection] = React.useState(true);
   const [enableTreeSearch, setEnableTreeSearch] = React.useState(true);
+  const [flagMode, setFlagMode] = React.useState<"single" | "multi">("single");
+  const [expectedFlagCount, setExpectedFlagCount] = React.useState("0");
+  const [postCandidateWindowSec, setPostCandidateWindowSec] = React.useState("60");
+  const [flagFeedbacks, setFlagFeedbacks] = React.useState<Record<string, string>>({});
 
   const [snap, setSnap] = React.useState<RaceSnapshotView | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -223,6 +237,9 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
         max_consecutive_stalls: Number(maxStalls) || 8,
         enable_reflection: enableReflection,
         enable_tree_search: enableTreeSearch,
+        flag_mode: flagMode,
+        expected_flag_count: flagMode === "multi" ? Math.max(0, Number(expectedFlagCount) || 0) : 0,
+        post_candidate_window_sec: Math.max(10, Number(postCandidateWindowSec) || 60),
       });
       setSnap(next);
     } catch (e) {
@@ -247,12 +264,13 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
 
   const decideFlag = async (
     candidate: string,
-    decision: "accept_stop" | "keep_continue" | "reject_continue",
+    decision: "accept_stop" | "accept_continue" | "keep_continue" | "reject_continue",
   ) => {
     setDecidingFlag(candidate);
     setError("");
     try {
-      const next = await api.decideEngineRaceFlag(taskId, candidate, decision);
+      const fb = flagFeedbacks[candidate] ?? "";
+      const next = await api.decideEngineRaceFlag(taskId, candidate, decision, fb);
       setSnap(next);
       window.dispatchEvent(new Event("ctftutor:tasks-changed"));
       window.dispatchEvent(new Event("ctftutor:challenge-refresh"));
@@ -428,6 +446,61 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
               Tree-Search 快照回溯：{enableTreeSearch ? "开启" : "关闭"}
             </Button>
           </div>
+
+          {/* Flag 模式：单 Flag（候选后缓冲窗口） / 多 Flag（可选目标数量，验证后刷新窗口继续） */}
+          <div className="flex flex-wrap items-end gap-2.5 rounded-lg border bg-muted/15 p-3">
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px] text-muted-foreground">Flag 模式</Label>
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={flagMode === "single" ? "default" : "outline"}
+                  disabled={snap?.running}
+                  onClick={() => setFlagMode("single")}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  单 Flag
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={flagMode === "multi" ? "default" : "outline"}
+                  disabled={snap?.running}
+                  onClick={() => setFlagMode("multi")}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  多 Flag
+                </Button>
+              </div>
+            </div>
+            {flagMode === "single" ? (
+              <div className="grid w-40 gap-1">
+                <Label className="text-[11px] text-muted-foreground">候选后缓冲窗（秒）</Label>
+                <Input
+                  className="h-7 font-mono text-xs"
+                  value={postCandidateWindowSec}
+                  disabled={snap?.running}
+                  onChange={(e) => setPostCandidateWindowSec(e.target.value)}
+                />
+              </div>
+            ) : (
+              <div className="grid w-44 gap-1">
+                <Label className="text-[11px] text-muted-foreground">目标数量（0=不限）</Label>
+                <Input
+                  className="h-7 font-mono text-xs"
+                  value={expectedFlagCount}
+                  disabled={snap?.running}
+                  onChange={(e) => setExpectedFlagCount(e.target.value)}
+                />
+              </div>
+            )}
+            <p className="min-w-0 flex-1 text-[11px] text-muted-foreground">
+              {flagMode === "single"
+                ? "提出候选后在缓冲窗内不堵塞继续探索，超时后暂停等待你主动验证，验证打回/留作候选后刷新窗口继续。"
+                : "每次发现候选默认非堵塞入全局池；验证通过或打回后自动刷新运行窗口与尝试次数，集齐目标数量后自动停止。"}
+            </p>
+          </div>
         </CardContent>
       </Card>
 
@@ -457,21 +530,44 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
             </div>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            {/* Flag 候选人工三态裁决区：验证通过（停止） / 列为候选（继续） / 打回（继续） */}
+            {/* Flag 候选人工裁决区（全局共享池，支持单 Flag 缓冲窗与多 Flag 刷新继续） */}
             {snap.flag_candidates && snap.flag_candidates.length > 0 ? (
               <div className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
-                  <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-amber-700 dark:text-amber-300">
-                    <Flag className="size-3.5" /> Flag 候选审阅（{snap.flag_candidates.length}）
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-amber-700 dark:text-amber-300">
+                      <Flag className="size-3.5" /> Flag 候选池（{snap.flag_candidates.length}）
+                    </span>
+                    <Badge variant="outline" className="text-[10px]">
+                      {snap.flag_mode === "multi"
+                        ? `多 Flag · 已通过 ${snap.accepted_count ?? 0}${snap.expected_flag_count ? ` / ${snap.expected_flag_count}` : "（不限）"}`
+                        : `单 Flag · 缓冲窗 ${snap.post_candidate_window_sec ?? 60}s`}
+                    </Badge>
+                    {(snap.window_refresh_count ?? 0) > 0 ? (
+                      <Badge variant="secondary" className="text-[10px]">
+                        已刷新窗口 {snap.window_refresh_count} 次
+                      </Badge>
+                    ) : null}
+                    {snap.awaiting_verification ? (
+                      <Badge variant="destructive" className="text-[10px]">
+                        缓冲超时 · 等待主动验证
+                      </Badge>
+                    ) : null}
+                  </div>
                   <span className="text-[11px] text-muted-foreground">
-                    验证通过将立即停止所有分支；列为候选或打回将继续解题
+                    全局 Agent 可读（默认非堵塞）；随时可验证并反馈
                   </span>
                 </div>
+                {snap.flag_pool_path ? (
+                  <p className="truncate font-mono text-[10px] text-muted-foreground">
+                    全局共享池：{snap.flag_pool_path}
+                  </p>
+                ) : null}
                 <div className="flex flex-col gap-2">
                   {snap.flag_candidates.map((fc) => {
                     const isDeciding = decidingFlag === fc.candidate;
                     const canDecide = canManage && (fc.status === "pending" || fc.status === "kept");
+                    const isMulti = snap.flag_mode === "multi";
                     return (
                       <div
                         key={fc.candidate}
@@ -500,9 +596,11 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
                                 <Copy className="size-3 text-muted-foreground" />
                               )}
                             </Button>
-                            <Badge variant="outline" className="text-[10px]">
-                              {fc.solver_id}
-                            </Badge>
+                            {fc.solver_id ? (
+                              <Badge variant="outline" className="text-[10px]">
+                                {fc.solver_id}
+                              </Badge>
+                            ) : null}
                           </div>
                           <Badge
                             variant={
@@ -526,42 +624,71 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
                         {fc.detail ? (
                           <p className="line-clamp-2 text-[11px] text-muted-foreground">{fc.detail}</p>
                         ) : null}
+                        {fc.feedback ? (
+                          <p className="text-[11px] text-amber-700 dark:text-amber-300">反馈：{fc.feedback}</p>
+                        ) : null}
                         {canDecide ? (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={isDeciding}
-                              className="h-7 gap-1 bg-emerald-600 px-2.5 text-xs text-white hover:bg-emerald-700"
-                              onClick={() => void decideFlag(fc.candidate, "accept_stop")}
-                            >
-                              {isDeciding ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
-                              验证通过（停止）
-                            </Button>
-                            {fc.status === "pending" ? (
+                          <div className="flex flex-col gap-1.5 pt-0.5">
+                            <Input
+                              className="h-7 text-xs"
+                              placeholder="可选：填写验证反馈（如“格式不对/是假 flag”，会实时注入运行中的 Agent）"
+                              value={flagFeedbacks[fc.candidate] ?? ""}
+                              onChange={(e) =>
+                                setFlagFeedbacks((prev) => ({ ...prev, [fc.candidate]: e.target.value }))
+                              }
+                            />
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isMulti ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={isDeciding}
+                                  className="h-7 gap-1 bg-emerald-600 px-2.5 text-xs text-white hover:bg-emerald-700"
+                                  onClick={() => void decideFlag(fc.candidate, "accept_continue")}
+                                >
+                                  {isDeciding ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+                                  验证通过（刷新窗口继续）
+                                </Button>
+                              ) : null}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={isMulti ? "outline" : "default"}
+                                disabled={isDeciding}
+                                className={cn(
+                                  "h-7 gap-1 px-2.5 text-xs",
+                                  !isMulti && "bg-emerald-600 text-white hover:bg-emerald-700",
+                                )}
+                                onClick={() => void decideFlag(fc.candidate, "accept_stop")}
+                              >
+                                {isDeciding ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+                                验证通过（停止）
+                              </Button>
+                              {fc.status === "pending" ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={isDeciding}
+                                  className="h-7 gap-1 px-2.5 text-xs"
+                                  onClick={() => void decideFlag(fc.candidate, "keep_continue")}
+                                >
+                                  <Bookmark className="size-3" />
+                                  列为候选（刷新继续）
+                                </Button>
+                              ) : null}
                               <Button
                                 type="button"
                                 size="sm"
                                 variant="outline"
                                 disabled={isDeciding}
-                                className="h-7 gap-1 px-2.5 text-xs"
-                                onClick={() => void decideFlag(fc.candidate, "keep_continue")}
+                                className="h-7 gap-1 border-destructive/40 px-2.5 text-xs text-destructive hover:bg-destructive/10"
+                                onClick={() => void decideFlag(fc.candidate, "reject_continue")}
                               >
-                                <Bookmark className="size-3" />
-                                列为候选（继续）
+                                <X className="size-3" />
+                                验证不通过（刷新继续）
                               </Button>
-                            ) : null}
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={isDeciding}
-                              className="h-7 gap-1 border-destructive/40 px-2.5 text-xs text-destructive hover:bg-destructive/10"
-                              onClick={() => void decideFlag(fc.candidate, "reject_continue")}
-                            >
-                              <X className="size-3" />
-                              打回（继续）
-                            </Button>
+                            </div>
                           </div>
                         ) : null}
                       </div>

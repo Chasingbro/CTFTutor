@@ -58,18 +58,20 @@ type BudgetState struct {
 	Stopped              bool          `json:"stopped"`
 	StopReason           StopReason    `json:"stop_reason,omitempty"`
 	StartedAt            time.Time     `json:"started_at"`
+	WindowRefreshCount   int           `json:"window_refresh_count"`
 }
 
 // BudgetGovernor 线程安全地跟踪单分支或整组赛马的成本与进展，并在越界时触发硬早停。
 type BudgetGovernor struct {
-	mu       sync.Mutex
-	policy   BudgetPolicy
-	started  time.Time
-	nowFn    func() time.Time
-	tokens   int64
-	tools    int
-	stalls   int
-	progress int
+	mu                 sync.Mutex
+	policy             BudgetPolicy
+	started            time.Time
+	nowFn              func() time.Time
+	tokens             int64
+	tools              int
+	stalls             int
+	progress           int
+	windowRefreshCount int
 
 	warned  bool
 	stopped bool
@@ -124,7 +126,21 @@ func (g *BudgetGovernor) snapshotLocked() BudgetState {
 		Stopped:              g.stopped,
 		StopReason:           g.reason,
 		StartedAt:            g.started,
+		WindowRefreshCount:   g.windowRefreshCount,
 	}
+}
+
+// RefreshWindow 刷新当前分支的运行时间窗口与尝试/工具次数预算（保留累计 token 账本），
+// 用于多 Flag 验证后继续探索或单 Flag 打回后重新寻找下一个候选。
+func (g *BudgetGovernor) RefreshWindow() BudgetState {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.started = g.nowFn()
+	g.tools = 0
+	g.stalls = 0
+	g.warned = false
+	g.windowRefreshCount++
+	return g.snapshotLocked()
 }
 
 // RecordTokens 记入本次模型调用消耗的 token 数；若超限则触发早停。

@@ -13,6 +13,7 @@ import (
 	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/connector"
 	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/engine"
 )
 
 // 候选 flag 人工平台验证（writeup 复核链路）。
@@ -172,9 +173,64 @@ func (s *Server) registerFlagCandidate(t *Task, source, candidate string, activi
 	if !created {
 		return row, false, nil
 	}
+	_, _ = s.upsertFlagPoolCandidate(taskID, flagPoolEntry{
+		Candidate: cand,
+		ReviewID:  row.ID,
+		SolverID:  source,
+		Status:    "pending",
+		FoundAt:   time.Now().Format(time.RFC3339),
+	})
+	pool := s.loadFlagPool(taskID)
+	if pool.FlagMode == engine.FlagModeMulti {
+		s.emitFlagReviewNote(t, "已登记多 Flag 候选（非堵塞，继续探索下一枚）")
+		return row, true, nil
+	}
 	s.emitFlagReviewNote(t, "已登记候选 flag，等待人工平台验证；自动解题已暂停")
 	s.suspendFlagReviewAutomation(t)
 	return row, true, nil
+}
+
+// registerFlagCandidateNonBlocking 供多策略赛马与非堵塞默认候选路径使用：
+// 写入 task_flag_reviews 与全局 flag_candidates.json，但不立即硬暂停运行中的 Agent。
+func (s *Server) registerFlagCandidateNonBlocking(t *Task, source, candidate string, activityID *int64) (*db.TaskFlagReview, bool, error) {
+	if s == nil || s.m == nil || t == nil {
+		return nil, false, nil
+	}
+	cand := strings.TrimSpace(candidate)
+	if cand == "" || strings.ContainsAny(cand, "\r\n") || utf8.RuneCountInString(cand) > 200 {
+		return nil, false, nil
+	}
+	taskID := mustParseInt64(t.ID)
+	if taskID <= 0 {
+		return nil, false, nil
+	}
+	_, mode, ownerID, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		return nil, false, err
+	}
+	if mode != challengeModeSolve && mode != challengeModeCoach {
+		return nil, false, nil
+	}
+	owner := int64(1)
+	if ownerID != nil && *ownerID > 0 {
+		owner = *ownerID
+	}
+	box, err := s.platformBox()
+	if err != nil {
+		return nil, false, err
+	}
+	enc, err := box.Encrypt(cand)
+	if err != nil {
+		return nil, false, err
+	}
+	row, created, err := s.m.pg.CreateTaskFlagReview(db.FlagReviewCreate{
+		TaskID: taskID, OwnerID: owner, FlagHMAC: box.FlagHMAC(cand), FlagEnc: enc,
+		Source: source, ActivityID: activityID,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return row, created, nil
 }
 
 // emitFlagReviewNote 写一条系统说明；没有探索图的最小 Task（探针/派题构造）跳过，

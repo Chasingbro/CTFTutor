@@ -32,16 +32,41 @@ const (
 type StopReason string
 
 const (
-	StopSolved           StopReason = "solved"
-	StopRaceLost         StopReason = "race_lost"
-	StopBudgetTokens     StopReason = "budget_tokens"
-	StopBudgetTools      StopReason = "budget_tools"
-	StopBudgetWallTime   StopReason = "budget_wall_time"
-	StopStalledEarlyStop StopReason = "stalled_early_stop"
-	StopCancelled        StopReason = "cancelled"
-	StopCompleted        StopReason = "completed"
-	StopError            StopReason = "error"
+	StopSolved               StopReason = "solved"
+	StopRaceLost             StopReason = "race_lost"
+	StopBudgetTokens         StopReason = "budget_tokens"
+	StopBudgetTools          StopReason = "budget_tools"
+	StopBudgetWallTime       StopReason = "budget_wall_time"
+	StopStalledEarlyStop     StopReason = "stalled_early_stop"
+	StopAwaitingVerification StopReason = "awaiting_verification"
+	StopCancelled            StopReason = "cancelled"
+	StopCompleted            StopReason = "completed"
+	StopError                StopReason = "error"
 )
+
+// FlagMode 控制单 Flag（候选后缓冲窗口）与多 Flag（持续探索+验证后刷新窗口）策略。
+type FlagMode string
+
+const (
+	FlagModeSingle FlagMode = "single"
+	FlagModeMulti  FlagMode = "multi"
+)
+
+// FlagPolicy 定义任务的 Flag 发现与验证生命周期策略。
+type FlagPolicy struct {
+	Mode                   FlagMode `json:"flag_mode"`                 // single | multi
+	ExpectedCount          int      `json:"expected_flag_count"`       // multi 模式目标数量，0=不限
+	PostCandidateWindowSec int      `json:"post_candidate_window_sec"` // single 模式提出候选后继续探索窗口（秒），默认 60
+}
+
+// DefaultFlagPolicy 返回默认单 Flag 策略（提出候选后继续探索 60s，超时等待人工验证）。
+func DefaultFlagPolicy() FlagPolicy {
+	return FlagPolicy{
+		Mode:                   FlagModeSingle,
+		ExpectedCount:          0,
+		PostCandidateWindowSec: 60,
+	}
+}
 
 // EventType 标识统一事件流的类型。
 type EventType string

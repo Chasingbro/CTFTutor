@@ -38,40 +38,51 @@ func isPlaceholderFlag(cand string) bool {
 	return false
 }
 
-// engineFlagCandidate 表示赛马过程中由任一分支发现的候选 flag，支持人工三态裁决。
+// engineFlagCandidate 表示赛马过程中由任一分支发现的候选 flag，支持人工三态/多 Flag 裁决。
 type engineFlagCandidate struct {
 	Candidate string `json:"candidate"`
 	ReviewID  int64  `json:"review_id,omitempty"`
 	BranchID  string `json:"branch_id"`
 	SolverID  string `json:"solver_id"`
 	Status    string `json:"status"` // pending | accepted | kept | rejected
+	Feedback  string `json:"feedback,omitempty"`
 	Detail    string `json:"detail,omitempty"`
 	FoundAt   string `json:"found_at"`
 	DecidedAt string `json:"decided_at,omitempty"`
 }
 
 type activeEngineRace struct {
-	mu                 sync.RWMutex
-	runID              string
-	taskID             int64
-	running            bool
-	started            time.Time
-	cancel             context.CancelFunc
-	enableReflection   bool
-	enableTreeSearch   bool
-	tree               *engine.SearchTree
-	hints              *engine.SkillHintProvider
-	branches           map[string]*engineBranchView
-	order              []string
-	events             []engine.Event
-	candidates         []*engineFlagCandidate
-	candidateIdx       map[string]*engineFlagCandidate
-	rejectedFlags      map[string]bool
-	manualSolvedFlag   string
-	manualWinnerBranch string
-	manualWinnerSolver string
-	result             *engine.RaceResult
-	errText            string
+	mu                   sync.RWMutex
+	runID                string
+	taskID               int64
+	running              bool
+	started              time.Time
+	cancel               context.CancelFunc
+	enableReflection     bool
+	enableTreeSearch     bool
+	flagPolicy           engine.FlagPolicy
+	flagPoolPath         string
+	acceptedCount        int
+	awaitingVerification bool
+	windowExpiresAt      time.Time
+	windowTimer          *time.Timer
+	windowRefreshCount   int
+	lastStartReq         startEngineRaceReq
+	tree                 *engine.SearchTree
+	hints                *engine.SkillHintProvider
+	branches             map[string]*engineBranchView
+	branchGovs           map[string]*engine.BudgetGovernor
+	branchSteers         map[string]func(string)
+	order                []string
+	events               []engine.Event
+	candidates           []*engineFlagCandidate
+	candidateIdx         map[string]*engineFlagCandidate
+	rejectedFlags        map[string]bool
+	manualSolvedFlag     string
+	manualWinnerBranch   string
+	manualWinnerSolver   string
+	result               *engine.RaceResult
+	errText              string
 }
 
 type engineBranchView struct {
@@ -90,19 +101,27 @@ type engineBranchView struct {
 }
 
 type engineRaceSnapshot struct {
-	HasRun           bool                  `json:"has_run"`
-	RunID            string                `json:"run_id,omitempty"`
-	TaskID           int64                 `json:"task_id,omitempty"`
-	Running          bool                  `json:"running"`
-	Started          string                `json:"started_at,omitempty"`
-	EnableReflection bool                  `json:"enable_reflection"`
-	EnableTreeSearch bool                  `json:"enable_tree_search"`
-	Branches         []engineBranchView    `json:"branches"`
-	FlagCandidates   []engineFlagCandidate `json:"flag_candidates"`
-	TreeNodes        []engine.TreeNodeView `json:"tree_nodes"`
-	Events           []engine.Event        `json:"events"`
-	Result           *engine.RaceResult    `json:"result,omitempty"`
-	Error            string                `json:"error,omitempty"`
+	HasRun                 bool                  `json:"has_run"`
+	RunID                  string                `json:"run_id,omitempty"`
+	TaskID                 int64                 `json:"task_id,omitempty"`
+	Running                bool                  `json:"running"`
+	Started                string                `json:"started_at,omitempty"`
+	EnableReflection       bool                  `json:"enable_reflection"`
+	EnableTreeSearch       bool                  `json:"enable_tree_search"`
+	FlagMode               engine.FlagMode       `json:"flag_mode"`
+	ExpectedFlagCount      int                   `json:"expected_flag_count"`
+	PostCandidateWindowSec int                   `json:"post_candidate_window_sec"`
+	AcceptedCount          int                   `json:"accepted_count"`
+	AwaitingVerification   bool                  `json:"awaiting_verification"`
+	WindowExpiresAt        string                `json:"window_expires_at,omitempty"`
+	WindowRefreshCount     int                   `json:"window_refresh_count"`
+	FlagPoolPath           string                `json:"flag_pool_path,omitempty"`
+	Branches               []engineBranchView    `json:"branches"`
+	FlagCandidates         []engineFlagCandidate `json:"flag_candidates"`
+	TreeNodes              []engine.TreeNodeView `json:"tree_nodes"`
+	Events                 []engine.Event        `json:"events"`
+	Result                 *engine.RaceResult    `json:"result,omitempty"`
+	Error                  string                `json:"error,omitempty"`
 }
 
 func (r *activeEngineRace) addFlagCandidate(branchID, solverID, candidate, detail string) bool {
@@ -154,28 +173,154 @@ func (r *activeEngineRace) isRejected(candidate string) bool {
 	return r.rejectedFlags[strings.TrimSpace(candidate)]
 }
 
-func (r *activeEngineRace) decideFlag(candidate, decision string) (*engineFlagCandidate, context.CancelFunc, bool) {
+func (r *activeEngineRace) registerBranchRuntime(branchID string, gov *engine.BudgetGovernor, steer func(string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.branchGovs == nil {
+		r.branchGovs = make(map[string]*engine.BudgetGovernor)
+	}
+	if r.branchSteers == nil {
+		r.branchSteers = make(map[string]func(string))
+	}
+	if gov != nil {
+		r.branchGovs[branchID] = gov
+	}
+	if steer != nil {
+		r.branchSteers[branchID] = steer
+	}
+}
+
+func (r *activeEngineRace) unregisterBranchRuntime(branchID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.branchGovs, branchID)
+	delete(r.branchSteers, branchID)
+}
+
+func (r *activeEngineRace) broadcastSteer(msg string) {
+	r.mu.RLock()
+	fns := make([]func(string), 0, len(r.branchSteers))
+	for _, fn := range r.branchSteers {
+		fns = append(fns, fn)
+	}
+	r.mu.RUnlock()
+	for _, fn := range fns {
+		fn(msg)
+	}
+}
+
+func (r *activeEngineRace) refreshAllWindowsLocked() {
+	if r.windowTimer != nil {
+		r.windowTimer.Stop()
+		r.windowTimer = nil
+	}
+	r.windowExpiresAt = time.Time{}
+	r.awaitingVerification = false
+	r.windowRefreshCount++
+	for id, gov := range r.branchGovs {
+		if gov == nil {
+			continue
+		}
+		st := gov.RefreshWindow()
+		if b, ok := r.branches[id]; ok {
+			b.Budget = st
+		}
+	}
+}
+
+func (r *activeEngineRace) startPostCandidateWindowIfNeeded(s *Server) {
+	r.mu.Lock()
+	if r.flagPolicy.Mode != engine.FlagModeSingle || r.flagPolicy.PostCandidateWindowSec <= 0 || !r.running || r.windowTimer != nil {
+		r.mu.Unlock()
+		return
+	}
+	dur := time.Duration(r.flagPolicy.PostCandidateWindowSec) * time.Second
+	expires := time.Now().Add(dur)
+	r.windowExpiresAt = expires
+	r.events = append(r.events, engine.Event{
+		Type:      engine.EventStep,
+		RunID:     r.runID,
+		Timestamp: time.Now(),
+		Summary:   fmt.Sprintf("单 Flag 候选已入列，开启 %ds 缓冲探索窗口（不堵塞，超时后将暂停等待人工验证）", r.flagPolicy.PostCandidateWindowSec),
+	})
+	taskID := r.taskID
+	r.windowTimer = time.AfterFunc(dur, func() {
+		r.mu.Lock()
+		if !r.running || r.manualSolvedFlag != "" {
+			r.mu.Unlock()
+			return
+		}
+		hasPending := false
+		for _, c := range r.candidates {
+			if c.Status == "pending" {
+				hasPending = true
+				break
+			}
+		}
+		if !hasPending {
+			r.windowTimer = nil
+			r.windowExpiresAt = time.Time{}
+			r.mu.Unlock()
+			return
+		}
+		r.awaitingVerification = true
+		r.windowTimer = nil
+		cancelFn := r.cancel
+		r.events = append(r.events, engine.Event{
+			Type:       engine.EventBudgetStop,
+			RunID:      r.runID,
+			Timestamp:  time.Now(),
+			StopReason: engine.StopAwaitingVerification,
+			Summary:    "单 Flag 缓冲探索窗口已超时，已暂停等待用户主动验证（验证打回/留作候选后自动刷新窗口继续）",
+		})
+		r.mu.Unlock()
+		if s != nil {
+			s.setFlagPoolWindowState(taskID, true, expires.Format(time.RFC3339), 0)
+		}
+		if cancelFn != nil {
+			cancelFn()
+		}
+	})
+	r.mu.Unlock()
+	if s != nil {
+		s.setFlagPoolWindowState(taskID, false, expires.Format(time.RFC3339), 0)
+	}
+}
+
+func (r *activeEngineRace) decideFlag(candidate, decision, feedback string) (entry *engineFlagCandidate, cancelToCall context.CancelFunc, shouldRelaunch bool, reachedTarget bool, steerMsg string, ok bool) {
 	candidate = strings.TrimSpace(candidate)
+	feedback = strings.TrimSpace(feedback)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.candidateIdx == nil {
-		return nil, nil, false
+		return nil, nil, false, false, "", false
 	}
-	entry, ok := r.candidateIdx[candidate]
-	if !ok {
-		return nil, nil, false
+	hit, exists := r.candidateIdx[candidate]
+	if !exists {
+		return nil, nil, false, false, "", false
 	}
 	now := time.Now().Format(time.RFC3339)
-	entry.DecidedAt = now
+	hit.DecidedAt = now
+	hit.Feedback = feedback
 
-	var cancelToCall context.CancelFunc
+	wasAwaiting := r.awaitingVerification || !r.running
+
 	switch decision {
 	case "accept_stop":
-		entry.Status = "accepted"
+		if hit.Status != "accepted" {
+			r.acceptedCount++
+		}
+		hit.Status = "accepted"
 		r.manualSolvedFlag = candidate
-		r.manualWinnerBranch = entry.BranchID
-		r.manualWinnerSolver = entry.SolverID
-		if b, exists := r.branches[entry.BranchID]; exists {
+		r.manualWinnerBranch = hit.BranchID
+		r.manualWinnerSolver = hit.SolverID
+		if r.windowTimer != nil {
+			r.windowTimer.Stop()
+			r.windowTimer = nil
+		}
+		r.windowExpiresAt = time.Time{}
+		r.awaitingVerification = false
+		if b, exists := r.branches[hit.BranchID]; exists {
 			b.Solved = true
 			b.Status = "solved"
 			b.StopReason = engine.StopSolved
@@ -183,58 +328,118 @@ func (r *activeEngineRace) decideFlag(candidate, decision string) (*engineFlagCa
 		if r.result != nil {
 			r.result.Solved = true
 			r.result.Flag = candidate
-			r.result.WinnerBranchID = entry.BranchID
-			r.result.WinnerSolverID = entry.SolverID
+			r.result.WinnerBranchID = hit.BranchID
+			r.result.WinnerSolverID = hit.SolverID
 			r.result.StopReason = engine.StopSolved
 		}
 		r.events = append(r.events, engine.Event{
 			Type:       engine.EventSolved,
 			RunID:      r.runID,
-			BranchID:   entry.BranchID,
-			SolverID:   entry.SolverID,
+			BranchID:   hit.BranchID,
+			SolverID:   hit.SolverID,
 			Timestamp:  time.Now(),
 			Flag:       candidate,
 			StopReason: engine.StopSolved,
 			Summary:    "人工验证通过该候选 flag，已广播停止其余赛马分支",
 		})
 		cancelToCall = r.cancel
+		reachedTarget = true
+
+	case "accept_continue":
+		if hit.Status != "accepted" {
+			r.acceptedCount++
+		}
+		hit.Status = "accepted"
+		r.refreshAllWindowsLocked()
+		target := r.flagPolicy.ExpectedCount
+		if target > 0 && r.acceptedCount >= target {
+			reachedTarget = true
+			r.manualSolvedFlag = candidate
+			r.manualWinnerBranch = hit.BranchID
+			r.manualWinnerSolver = hit.SolverID
+			if b, exists := r.branches[hit.BranchID]; exists {
+				b.Solved = true
+				b.Status = "solved"
+				b.StopReason = engine.StopSolved
+			}
+			r.events = append(r.events, engine.Event{
+				Type:       engine.EventSolved,
+				RunID:      r.runID,
+				BranchID:   hit.BranchID,
+				SolverID:   hit.SolverID,
+				Timestamp:  time.Now(),
+				Flag:       candidate,
+				StopReason: engine.StopSolved,
+				Summary:    fmt.Sprintf("已集齐全部 %d/%d 枚验证通过的 Flag，自动收敛结束", r.acceptedCount, target),
+			})
+			cancelToCall = r.cancel
+		} else {
+			progressText := fmt.Sprintf("已通过 %d 枚", r.acceptedCount)
+			if target > 0 {
+				progressText = fmt.Sprintf("已通过 %d/%d 枚", r.acceptedCount, target)
+			}
+			r.events = append(r.events, engine.Event{
+				Type:      engine.EventStep,
+				RunID:     r.runID,
+				BranchID:  hit.BranchID,
+				SolverID:  hit.SolverID,
+				Timestamp: time.Now(),
+				Summary:   fmt.Sprintf("多 Flag 验证通过（%s），已刷新运行窗口与尝试次数，继续寻找下一枚", progressText),
+			})
+			steerMsg = fmt.Sprintf("【人工验证反馈】候选 flag 已验证通过（%s），运行时间窗口与工具尝试次数已刷新。请继续探索下一枚不同的 flag，勿重复提交已通过的 flag。", progressText)
+			shouldRelaunch = wasAwaiting
+		}
+
 	case "keep_continue":
-		entry.Status = "kept"
+		hit.Status = "kept"
+		r.refreshAllWindowsLocked()
 		r.events = append(r.events, engine.Event{
 			Type:      engine.EventStep,
 			RunID:     r.runID,
-			BranchID:  entry.BranchID,
-			SolverID:  entry.SolverID,
+			BranchID:  hit.BranchID,
+			SolverID:  hit.SolverID,
 			Timestamp: time.Now(),
-			Summary:   fmt.Sprintf("候选 flag 已留作备选（%s），继续解题", candidate),
+			Summary:   fmt.Sprintf("候选 flag 已留作备选（%s），已刷新运行窗口与尝试次数，继续探索", candidate),
 		})
+		steerMsg = "【人工验证反馈】刚才的候选 flag 已留作备选，运行窗口与尝试次数已刷新，请继续深入探索确认是否有更确凿的 flag。"
+		shouldRelaunch = wasAwaiting
+
 	case "reject_continue":
-		entry.Status = "rejected"
+		hit.Status = "rejected"
 		if r.rejectedFlags == nil {
 			r.rejectedFlags = make(map[string]bool)
 		}
 		r.rejectedFlags[candidate] = true
+		r.refreshAllWindowsLocked()
+		fbText := ""
+		if feedback != "" {
+			fbText = "（反馈：" + feedback + "）"
+		}
 		r.events = append(r.events, engine.Event{
 			Type:      engine.EventStep,
 			RunID:     r.runID,
-			BranchID:  entry.BranchID,
-			SolverID:  entry.SolverID,
+			BranchID:  hit.BranchID,
+			SolverID:  hit.SolverID,
 			Timestamp: time.Now(),
-			Summary:   fmt.Sprintf("人工打回候选 flag（%s），继续探索", candidate),
+			Summary:   fmt.Sprintf("人工打回候选 flag（%s）%s，已刷新运行窗口与尝试次数并继续探索", candidate, fbText),
 		})
+		steerMsg = fmt.Sprintf("【人工验证反馈】候选 flag `%s` 验证未通过%s。已排除该误报并刷新运行窗口与尝试次数，请切换思路寻找真正的 flag。", candidate, fbText)
+		shouldRelaunch = wasAwaiting
+
 	default:
-		return nil, nil, false
+		return nil, nil, false, false, "", false
 	}
-	cp := *entry
-	return &cp, cancelToCall, true
+
+	cp := *hit
+	return &cp, cancelToCall, shouldRelaunch, reachedTarget, steerMsg, true
 }
 
 func (r *activeEngineRace) applyEvent(ev engine.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// 人工通过或预算早停触发取消后，丢弃底层 worker 发出的泛化中断噪声日志
+	// 人工通过、缓冲等待或预算早停触发取消后，丢弃底层 worker 发出的泛化中断噪声日志
 	if strings.Contains(ev.Summary, "取消方未附加具名原因") {
-		if r.manualSolvedFlag != "" {
+		if r.manualSolvedFlag != "" || r.awaitingVerification {
 			return
 		}
 		if b, ok := r.branches[ev.BranchID]; ok && b.StopReason != "" {
@@ -331,20 +536,32 @@ func (r *activeEngineRace) snapshot() engineRaceSnapshot {
 	} else {
 		treeNodes = []engine.TreeNodeView{}
 	}
+	var expiresStr string
+	if !r.windowExpiresAt.IsZero() {
+		expiresStr = r.windowExpiresAt.Format(time.RFC3339)
+	}
 	return engineRaceSnapshot{
-		HasRun:           true,
-		RunID:            r.runID,
-		TaskID:           r.taskID,
-		Running:          r.running,
-		Started:          r.started.Format(time.RFC3339),
-		EnableReflection: r.enableReflection,
-		EnableTreeSearch: r.enableTreeSearch,
-		Branches:         branches,
-		FlagCandidates:   cands,
-		TreeNodes:        treeNodes,
-		Events:           events,
-		Result:           resCopy,
-		Error:            r.errText,
+		HasRun:                 true,
+		RunID:                  r.runID,
+		TaskID:                 r.taskID,
+		Running:                r.running,
+		Started:                r.started.Format(time.RFC3339),
+		EnableReflection:       r.enableReflection,
+		EnableTreeSearch:       r.enableTreeSearch,
+		FlagMode:               r.flagPolicy.Mode,
+		ExpectedFlagCount:      r.flagPolicy.ExpectedCount,
+		PostCandidateWindowSec: r.flagPolicy.PostCandidateWindowSec,
+		AcceptedCount:          r.acceptedCount,
+		AwaitingVerification:   r.awaitingVerification,
+		WindowExpiresAt:        expiresStr,
+		WindowRefreshCount:     r.windowRefreshCount,
+		FlagPoolPath:           r.flagPoolPath,
+		Branches:               branches,
+		FlagCandidates:         cands,
+		TreeNodes:              treeNodes,
+		Events:                 events,
+		Result:                 resCopy,
+		Error:                  r.errText,
 	}
 }
 
@@ -430,6 +647,11 @@ func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, 
 		return msg, true
 	}
 
+	if b.race != nil {
+		b.race.registerBranchRuntime(req.BranchID, req.Governor, enqueueSteer)
+		defer b.race.unregisterBranchRuntime(req.BranchID)
+	}
+
 	if tree != nil {
 		currentNodeID = tree.SaveCheckpoint(req.BranchID, "", 0, 1.0, fmt.Sprintf("启动 %s 策略", b.spec.Name), nil)
 		sink.Emit(engine.Event{
@@ -470,7 +692,16 @@ func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, 
 	if hasAutoFlagProbe {
 		intentDesc.WriteString("4. 一旦拿到疑似 flag（如 flag{...} / ctf{...}），立即完整输出原样字符串并提交验证。\n")
 	} else {
-		intentDesc.WriteString("4. 本题为人工验证模式（无自动 flag_match checkpoint），切勿调用 run_probe 验证 flag；一旦从靶机响应或题目附件中拿到真实 flag，立即在回复中完整输出原样字符串并停止探索，等待人工审阅。\n")
+		intentDesc.WriteString("4. 本题为人工验证模式（无自动 flag_match checkpoint），切勿调用 run_probe 验证 flag；拿到候选 flag 后完整输出原样字符串即可。\n")
+	}
+	poolPath := b.s.flagPoolPath(req.TaskID)
+	fmt.Fprintf(&intentDesc, "5. 全局 Flag 候选池文件位于 `%s`（所有 Agent 可随时 Read 查看已提交/已通过/已打回的候选及用户反馈）；发现候选 flag 直接完整输出即可，系统会自动非堵塞入池，用户验证后会实时反馈。\n", poolPath)
+	if b.race != nil && b.race.flagPolicy.Mode == engine.FlagModeMulti {
+		if b.race.flagPolicy.ExpectedCount > 0 {
+			fmt.Fprintf(&intentDesc, "6. 本题为多 Flag 模式（目标 %d 枚），提交一枚候选后不要停手，继续寻找其他未发现的 flag。\n", b.race.flagPolicy.ExpectedCount)
+		} else {
+			intentDesc.WriteString("6. 本题为多 Flag 模式（不限数量），提交一枚候选后不要停手，持续发掘其余隐藏 flag。\n")
+		}
 	}
 
 	intentID, err := b.task.Store.AddIntent(map[string]any{
@@ -500,20 +731,33 @@ func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, 
 			if b.race != nil && b.race.isRejected(cand) {
 				continue
 			}
-			// 1. 去重：同一候选只在首次发现时入列并发送事件（避免事件流刷屏重复）
+			// 1. 去重：同一候选只在首次发现时入列（非堵塞，同时写入全局 flag_candidates.json 与 task_flag_reviews）
 			if b.race != nil {
 				if !b.race.addFlagCandidate(req.BranchID, b.ID(), cand, contextSummary) {
 					continue
 				}
-				if row, _, rerr := b.s.registerFlagCandidate(b.task, db.FlagReviewSourceSubmitFlag, cand, nil); rerr == nil && row != nil {
+				var reviewID int64
+				if row, _, rerr := b.s.registerFlagCandidateNonBlocking(b.task, db.FlagReviewSourceSubmitFlag, cand, nil); rerr == nil && row != nil {
+					reviewID = row.ID
 					b.race.setFlagReviewID(cand, row.ID)
 				}
+				_, _ = b.s.upsertFlagPoolCandidate(req.TaskID, flagPoolEntry{
+					Candidate: cand,
+					ReviewID:  reviewID,
+					BranchID:  req.BranchID,
+					SolverID:  b.ID(),
+					Status:    "pending",
+					Detail:    truncateRunes(strings.TrimSpace(contextSummary), 180),
+					FoundAt:   time.Now().Format(time.RFC3339),
+				})
+				// 单 Flag 模式下启动候选后缓冲探索窗口（默认 60s，不堵塞；超时后等待用户主动验证）
+				b.race.startPostCandidateWindowIfNeeded(b.s)
 			}
 			// 2. 同时提交给确定性 FlagVerifier（若配置了自动答案，命中即广播胜出并停其余分支）
 			sink.Emit(engine.Event{
 				Type:    engine.EventFlagCandidate,
 				Flag:    cand,
-				Summary: fmt.Sprintf("发现候选 flag：%s（已送入候选审阅区）", cand),
+				Summary: fmt.Sprintf("发现候选 flag：%s（已非堵塞写入全局候选池，等待随时验证）", cand),
 			})
 		}
 	}
@@ -567,7 +811,12 @@ func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, 
 					Type:    engine.EventProgress,
 					Summary: fmt.Sprintf("%s 产出新信号：%s", a.Tool, truncateRunes(sum, 120)),
 				})
-				if tree != nil {
+				if b.race != nil {
+		b.race.registerBranchRuntime(req.BranchID, req.Governor, enqueueSteer)
+		defer b.race.unregisterBranchRuntime(req.BranchID)
+	}
+
+	if tree != nil {
 					score := 1.0 + float64(stepSeq)*0.2
 					if isDiscoveryTool {
 						score += 1.0
@@ -723,14 +972,17 @@ func (s *Server) listEngineStrategies(w http.ResponseWriter, r *http.Request) {
 }
 
 type startEngineRaceReq struct {
-	Strategies           []string `json:"strategies"`
-	ConnectionIDs        []int64  `json:"connection_ids"`
-	MaxTokens            int64    `json:"max_tokens"`
-	MaxToolCalls         int      `json:"max_tool_calls"`
-	MaxWallSeconds       int      `json:"max_wall_seconds"`
-	MaxConsecutiveStalls int      `json:"max_consecutive_stalls"`
-	EnableReflection     *bool    `json:"enable_reflection,omitempty"`
-	EnableTreeSearch     *bool    `json:"enable_tree_search,omitempty"`
+	Strategies             []string `json:"strategies"`
+	ConnectionIDs          []int64  `json:"connection_ids"`
+	MaxTokens              int64    `json:"max_tokens"`
+	MaxToolCalls           int      `json:"max_tool_calls"`
+	MaxWallSeconds         int      `json:"max_wall_seconds"`
+	MaxConsecutiveStalls   int      `json:"max_consecutive_stalls"`
+	EnableReflection       *bool    `json:"enable_reflection,omitempty"`
+	EnableTreeSearch       *bool    `json:"enable_tree_search,omitempty"`
+	FlagMode               string   `json:"flag_mode,omitempty"`                 // single | multi
+	ExpectedFlagCount      int      `json:"expected_flag_count,omitempty"`       // multi 模式目标数量，0=不限
+	PostCandidateWindowSec int      `json:"post_candidate_window_sec,omitempty"` // single 模式提出候选后继续探索窗口（秒）
 }
 
 // POST /api/tasks/{id}/engine/race — 启动统一单跑或并发赛马（上限 3 路）。
@@ -797,6 +1049,13 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	flagPolicy := normalizeFlagPolicy(engine.FlagPolicy{
+		Mode:                   engine.FlagMode(strings.TrimSpace(req.FlagMode)),
+		ExpectedCount:          req.ExpectedFlagCount,
+		PostCandidateWindowSec: req.PostCandidateWindowSec,
+	})
+	poolState := s.updateFlagPoolPolicy(taskID, flagPolicy)
+
 	runCtx, cancel := context.WithCancel(s.ctx)
 	runID := fmt.Sprintf("race-%d-%d", taskID, time.Now().UnixMilli())
 	active := &activeEngineRace{
@@ -807,11 +1066,38 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 		cancel:           cancel,
 		enableReflection: enableReflection,
 		enableTreeSearch: enableTreeSearch,
+		flagPolicy:       flagPolicy,
+		flagPoolPath:     poolState.PoolPath,
+		lastStartReq:     req,
 		tree:             tree,
 		hints:            hints,
 		branches:         make(map[string]*engineBranchView),
+		branchGovs:       make(map[string]*engine.BudgetGovernor),
+		branchSteers:     make(map[string]func(string)),
 		candidateIdx:     make(map[string]*engineFlagCandidate),
 		rejectedFlags:    make(map[string]bool),
+	}
+	// 继承全局候选池中的历史候选与已打回记录，避免续跑重复提交
+	for _, old := range poolState.Candidates {
+		cp := &engineFlagCandidate{
+			Candidate: old.Candidate,
+			ReviewID:  old.ReviewID,
+			BranchID:  old.BranchID,
+			SolverID:  old.SolverID,
+			Status:    old.Status,
+			Feedback:  old.Feedback,
+			Detail:    old.Detail,
+			FoundAt:   old.FoundAt,
+			DecidedAt: old.DecidedAt,
+		}
+		active.candidates = append(active.candidates, cp)
+		active.candidateIdx[cp.Candidate] = cp
+		if cp.Status == "rejected" {
+			active.rejectedFlags[cp.Candidate] = true
+		}
+		if cp.Status == "accepted" {
+			active.acceptedCount++
+		}
 	}
 
 	var solvers []engine.Solver
@@ -902,12 +1188,19 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 		})
 		active.mu.Lock()
 		active.running = false
+		if active.windowTimer != nil {
+			active.windowTimer.Stop()
+			active.windowTimer = nil
+		}
 		if active.manualSolvedFlag != "" {
 			res.Solved = true
 			res.Flag = active.manualSolvedFlag
 			res.WinnerBranchID = active.manualWinnerBranch
 			res.WinnerSolverID = active.manualWinnerSolver
 			res.StopReason = engine.StopSolved
+			active.result = &res
+		} else if active.awaitingVerification {
+			res.StopReason = engine.StopAwaitingVerification
 			active.result = &res
 		} else if err != nil {
 			active.errText = err.Error()
@@ -935,15 +1228,38 @@ func (s *Server) getTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 	active := s.engineRaces[taskID]
 	s.engineRacesMu.Unlock()
 	if active == nil {
+		pool := s.loadFlagPool(taskID)
+		cands := make([]engineFlagCandidate, 0, len(pool.Candidates))
+		for _, c := range pool.Candidates {
+			cands = append(cands, engineFlagCandidate{
+				Candidate: c.Candidate,
+				ReviewID:  c.ReviewID,
+				BranchID:  c.BranchID,
+				SolverID:  c.SolverID,
+				Status:    c.Status,
+				Feedback:  c.Feedback,
+				Detail:    c.Detail,
+				FoundAt:   c.FoundAt,
+				DecidedAt: c.DecidedAt,
+			})
+		}
 		writeJSON(w, http.StatusOK, engineRaceSnapshot{
-			HasRun:           false,
-			TaskID:           taskID,
-			EnableReflection: true,
-			EnableTreeSearch: true,
-			Branches:         []engineBranchView{},
-			FlagCandidates:   []engineFlagCandidate{},
-			TreeNodes:        []engine.TreeNodeView{},
-			Events:           []engine.Event{},
+			HasRun:                 false,
+			TaskID:                 taskID,
+			EnableReflection:       true,
+			EnableTreeSearch:       true,
+			FlagMode:               pool.FlagMode,
+			ExpectedFlagCount:      pool.ExpectedFlagCount,
+			PostCandidateWindowSec: pool.PostCandidateWindowSec,
+			AcceptedCount:          pool.AcceptedCount,
+			AwaitingVerification:   pool.AwaitingVerification,
+			WindowExpiresAt:        pool.WindowExpiresAt,
+			WindowRefreshCount:     pool.WindowRefreshCount,
+			FlagPoolPath:           pool.PoolPath,
+			Branches:               []engineBranchView{},
+			FlagCandidates:         cands,
+			TreeNodes:              []engine.TreeNodeView{},
+			Events:                 []engine.Event{},
 		})
 		return
 	}
@@ -979,11 +1295,13 @@ func (s *Server) cancelTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 
 type decideRaceFlagReq struct {
 	Candidate string `json:"candidate"`
-	Decision  string `json:"decision"` // accept_stop | keep_continue | reject_continue
+	Decision  string `json:"decision"` // accept_stop | accept_continue | keep_continue | reject_continue
+	Feedback  string `json:"feedback,omitempty"`
 }
 
-// POST /api/tasks/{id}/engine/race/flag-decision — 人工对赛马发现的候选 flag 执行三态裁决：
-// accept_stop（验证通过并立刻停止其余分支）| keep_continue（留作候选继续解题）| reject_continue（打回误报继续解题）。
+// POST /api/tasks/{id}/engine/race/flag-decision — 人工对候选 flag 执行验证裁决：
+// accept_stop（验证通过并停止）| accept_continue（多 Flag：通过并刷新窗口继续）|
+// keep_continue（留作候选并刷新窗口继续）| reject_continue（打回误报、写回反馈并刷新窗口继续）。
 func (s *Server) decideTaskEngineRaceFlag(w http.ResponseWriter, r *http.Request) {
 	task, ok := s.taskForRequest(w, r)
 	if !ok {
@@ -1001,12 +1319,13 @@ func (s *Server) decideTaskEngineRaceFlag(w http.ResponseWriter, r *http.Request
 	}
 	req.Candidate = strings.TrimSpace(req.Candidate)
 	req.Decision = strings.TrimSpace(req.Decision)
+	req.Feedback = strings.TrimSpace(req.Feedback)
 	if req.Candidate == "" {
 		writeErr(w, http.StatusBadRequest, "缺少 candidate")
 		return
 	}
-	if req.Decision != "accept_stop" && req.Decision != "keep_continue" && req.Decision != "reject_continue" {
-		writeErr(w, http.StatusBadRequest, "无效的 decision（须为 accept_stop / keep_continue / reject_continue）")
+	if req.Decision != "accept_stop" && req.Decision != "accept_continue" && req.Decision != "keep_continue" && req.Decision != "reject_continue" {
+		writeErr(w, http.StatusBadRequest, "无效的 decision（须为 accept_stop / accept_continue / keep_continue / reject_continue）")
 		return
 	}
 
@@ -1014,40 +1333,233 @@ func (s *Server) decideTaskEngineRaceFlag(w http.ResponseWriter, r *http.Request
 	active := s.engineRaces[taskID]
 	s.engineRacesMu.Unlock()
 	if active == nil {
-		writeErr(w, http.StatusNotFound, "当前任务没有活跃或历史赛马记录")
+		// 若赛马不在内存（例如重启后），仍支持直接对全局候选池裁决
+		status := "kept"
+		refresh := true
+		switch req.Decision {
+		case "accept_stop", "accept_continue":
+			status = "accepted"
+		case "reject_continue":
+			status = "rejected"
+		}
+		entry, pool, found := s.decideFlagPoolEntry(taskID, req.Candidate, status, req.Feedback, refresh)
+		if !found || entry == nil {
+			writeErr(w, http.StatusNotFound, "未找到该候选 flag")
+			return
+		}
+		if status == "accepted" {
+			s.syncFlagPoolToReviewDB(r, task, taskID, entry.ReviewID, db.FlagReviewAccepted, req.Feedback)
+			if req.Decision == "accept_stop" || (pool.FlagMode == engine.FlagModeMulti && pool.ExpectedFlagCount > 0 && pool.AcceptedCount >= pool.ExpectedFlagCount) {
+				s.finishFlagReviewAccepted(task)
+			}
+		} else if status == "rejected" {
+			s.syncFlagPoolToReviewDB(r, task, taskID, entry.ReviewID, db.FlagReviewRejected, req.Feedback)
+		}
+		writeJSON(w, http.StatusOK, pool)
 		return
 	}
 
-	entry, cancelFn, found := active.decideFlag(req.Candidate, req.Decision)
+	entry, cancelFn, shouldRelaunch, reachedTarget, steerMsg, found := active.decideFlag(req.Candidate, req.Decision, req.Feedback)
 	if !found || entry == nil {
 		writeErr(w, http.StatusNotFound, "未找到该候选 flag")
 		return
 	}
-	v, _ := viewerFrom(r)
-	if req.Decision == "accept_stop" {
+
+	// 同步写入全局可读的 flag_candidates.json 与 task_flag_reviews
+	poolStatus := entry.Status
+	refresh := req.Decision != "accept_stop" && !reachedTarget
+	_, _, _ = s.decideFlagPoolEntry(taskID, req.Candidate, poolStatus, req.Feedback, refresh)
+
+	if steerMsg != "" {
+		active.broadcastSteer(steerMsg)
+	}
+
+	if reachedTarget {
 		if cancelFn != nil {
 			cancelFn()
 		}
-		if s.m != nil && s.m.pg != nil && entry.ReviewID > 0 {
-			_, _ = s.m.pg.DecideTaskFlagReview(db.FlagReviewDecision{
-				TaskID:   taskID,
-				ReviewID: entry.ReviewID,
-				ActorID:  v.ID,
-				Decision: db.FlagReviewAccepted,
-				Feedback: "赛马页人工验证通过",
-			})
-		}
+		s.syncFlagPoolToReviewDB(r, task, taskID, entry.ReviewID, db.FlagReviewAccepted, req.Feedback)
 		s.finishFlagReviewAccepted(task)
+	} else if req.Decision == "accept_continue" {
+		s.syncFlagPoolToReviewDB(r, task, taskID, entry.ReviewID, db.FlagReviewAccepted, req.Feedback)
 	} else if req.Decision == "reject_continue" {
-		if s.m != nil && s.m.pg != nil && entry.ReviewID > 0 {
-			_, _ = s.m.pg.DecideTaskFlagReview(db.FlagReviewDecision{
-				TaskID:   taskID,
-				ReviewID: entry.ReviewID,
-				ActorID:  v.ID,
-				Decision: db.FlagReviewRejected,
-				Feedback: "赛马页人工打回该候选",
-			})
+		fb := req.Feedback
+		if fb == "" {
+			fb = "赛马页人工打回该候选"
+		}
+		s.syncFlagPoolToReviewDB(r, task, taskID, entry.ReviewID, db.FlagReviewRejected, fb)
+	}
+
+	// 若此前因单 Flag 缓冲窗口超时已暂停，用户主动验证后自动按原配置续跑一轮（刷新窗口并继承历史候选/排除项）
+	if shouldRelaunch && !reachedTarget {
+		active.mu.RLock()
+		prevReq := active.lastStartReq
+		active.mu.RUnlock()
+		if nextSnap, ok := s.relaunchEngineRace(task, taskID, prevReq); ok {
+			writeJSON(w, http.StatusOK, nextSnap)
+			return
 		}
 	}
+
 	writeJSON(w, http.StatusOK, active.snapshot())
+}
+
+// relaunchEngineRace 在单 Flag 超时暂停被用户验证解锁后，用刷新后的窗口自动续跑。
+func (s *Server) relaunchEngineRace(task *Task, taskID int64, req startEngineRaceReq) (engineRaceSnapshot, bool) {
+	if s == nil || task == nil {
+		return engineRaceSnapshot{}, false
+	}
+	enableReflection := true
+	if req.EnableReflection != nil {
+		enableReflection = *req.EnableReflection
+	}
+	enableTreeSearch := true
+	if req.EnableTreeSearch != nil {
+		enableTreeSearch = *req.EnableTreeSearch
+	}
+	var hints *engine.SkillHintProvider
+	if enableReflection {
+		hints = engine.NewSkillHintProvider(s.skillDir)
+	}
+	var tree *engine.SearchTree
+	if enableTreeSearch {
+		tree = engine.NewSearchTree(engine.DefaultMaxBacktracks)
+	}
+	budget := engine.DefaultBudgetPolicy()
+	if req.MaxTokens > 0 {
+		budget.MaxTokens = req.MaxTokens
+	}
+	if req.MaxToolCalls > 0 {
+		budget.MaxToolCalls = req.MaxToolCalls
+	}
+	if req.MaxWallSeconds > 0 {
+		budget.MaxWallTime = time.Duration(req.MaxWallSeconds) * time.Second
+	}
+	if req.MaxConsecutiveStalls > 0 {
+		budget.MaxConsecutiveStalls = req.MaxConsecutiveStalls
+	}
+
+	flagPolicy := normalizeFlagPolicy(engine.FlagPolicy{
+		Mode:                   engine.FlagMode(strings.TrimSpace(req.FlagMode)),
+		ExpectedCount:          req.ExpectedFlagCount,
+		PostCandidateWindowSec: req.PostCandidateWindowSec,
+	})
+	poolState := s.loadFlagPool(taskID)
+
+	runCtx, cancel := context.WithCancel(s.ctx)
+	runID := fmt.Sprintf("race-%d-%d", taskID, time.Now().UnixMilli())
+	next := &activeEngineRace{
+		runID:              runID,
+		taskID:             taskID,
+		running:            true,
+		started:            time.Now(),
+		cancel:             cancel,
+		enableReflection:   enableReflection,
+		enableTreeSearch:   enableTreeSearch,
+		flagPolicy:         flagPolicy,
+		flagPoolPath:       poolState.PoolPath,
+		windowRefreshCount: poolState.WindowRefreshCount,
+		lastStartReq:       req,
+		tree:               tree,
+		hints:              hints,
+		branches:           make(map[string]*engineBranchView),
+		branchGovs:         make(map[string]*engine.BudgetGovernor),
+		branchSteers:       make(map[string]func(string)),
+		candidateIdx:       make(map[string]*engineFlagCandidate),
+		rejectedFlags:      make(map[string]bool),
+	}
+	for _, old := range poolState.Candidates {
+		cp := &engineFlagCandidate{
+			Candidate: old.Candidate,
+			ReviewID:  old.ReviewID,
+			BranchID:  old.BranchID,
+			SolverID:  old.SolverID,
+			Status:    old.Status,
+			Feedback:  old.Feedback,
+			Detail:    old.Detail,
+			FoundAt:   old.FoundAt,
+			DecidedAt: old.DecidedAt,
+		}
+		next.candidates = append(next.candidates, cp)
+		next.candidateIdx[cp.Candidate] = cp
+		if cp.Status == "rejected" {
+			next.rejectedFlags[cp.Candidate] = true
+		}
+		if cp.Status == "accepted" {
+			next.acceptedCount++
+		}
+	}
+
+	var solvers []engine.Solver
+	for _, raw := range req.Strategies {
+		strat := engine.Strategy(strings.TrimSpace(raw))
+		if spec, exists := engine.GetStrategySpec(strat); exists {
+			solvers = append(solvers, &builtinStrategySolver{s: s, task: task, race: next, strategy: strat, spec: spec})
+		}
+	}
+	category := ""
+	connInfo := ""
+	if card, _, _, err := s.m.pg.TaskChallengeMeta(taskID); err == nil {
+		category = card.Category
+		connInfo = card.ConnectionInfo
+	}
+	if len(solvers) == 0 {
+		routed := engine.RouteStrategies(category, 1)
+		spec, _ := engine.GetStrategySpec(routed[0])
+		solvers = append(solvers, &builtinStrategySolver{s: s, task: task, race: next, strategy: routed[0], spec: spec})
+	}
+
+	s.engineRacesMu.Lock()
+	s.engineRaces[taskID] = next
+	s.engineRacesMu.Unlock()
+
+	var hintProvider engine.HintProvider
+	if hints != nil {
+		hintProvider = hints
+	}
+	var snapshotter engine.StateSnapshotter
+	if tree != nil {
+		snapshotter = tree
+	}
+	orch := engine.NewOrchestrator()
+	go func() {
+		defer cancel()
+		res, err := orch.Run(runCtx, engine.RaceSpec{
+			RunID:          runID,
+			TaskID:         taskID,
+			Title:          task.Name,
+			Description:    task.Description,
+			Category:       category,
+			ConnectionInfo: connInfo,
+			Solvers:        solvers,
+			BranchBudget:   budget,
+			Verifier:       &probeFlagVerifier{s: s, task: task},
+			Hints:          hintProvider,
+			Snapshotter:    snapshotter,
+			OnEvent:        next.applyEvent,
+		})
+		next.mu.Lock()
+		next.running = false
+		if next.windowTimer != nil {
+			next.windowTimer.Stop()
+			next.windowTimer = nil
+		}
+		if next.manualSolvedFlag != "" {
+			res.Solved = true
+			res.Flag = next.manualSolvedFlag
+			res.WinnerBranchID = next.manualWinnerBranch
+			res.WinnerSolverID = next.manualWinnerSolver
+			res.StopReason = engine.StopSolved
+			next.result = &res
+		} else if next.awaitingVerification {
+			res.StopReason = engine.StopAwaitingVerification
+			next.result = &res
+		} else if err != nil {
+			next.errText = err.Error()
+		} else {
+			next.result = &res
+		}
+		next.mu.Unlock()
+	}()
+	return next.snapshot(), true
 }
