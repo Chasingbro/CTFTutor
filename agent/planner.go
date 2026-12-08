@@ -40,6 +40,7 @@ type Planner struct {
 	compactor         *Compactor                             // cold-node compaction (§7); nil = disabled
 	walkAddNodeHook   func()                                 // test-only deterministic hook right before add_intent calls AddIntentWithLineage
 	restrictHostTools bool                                   // collaborative planner: domain tools only, no host execution/MCP extensions (KTD8/R6)
+	extraEnvFn        func() []string                        // per-task extra env vars (e.g. benchmark BENCHMARK_TOKEN / BENCHMARK_BASE_URL / VPN proxy)
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -103,6 +104,24 @@ func (p *Planner) SetProxy(addr, caCert string) { p.proxyAddr, p.proxyCACert = a
 
 // SetWebSearch selects the web_search backend for the planner (off by default).
 func (p *Planner) SetWebSearch(o WebSearchOpts) { p.webSearch = o }
+
+// SetExtraEnv sets a per-round callback returning extra KEY=VALUE pairs for Bash subprocesses.
+func (p *Planner) SetExtraEnv(fn func() []string) { p.extraEnvFn = fn }
+
+func (p *Planner) buildBashEnv() []string {
+	base := proxyEnv(p.proxyAddr, p.proxyCACert)
+	if p.extraEnvFn == nil {
+		return base
+	}
+	extra := p.extraEnvFn()
+	if len(extra) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	out = append(out, base...)
+	out = append(out, extra...)
+	return out
+}
 
 // SetConstraintInject wires a resolver deciding whether this task's operation
 // constraints get injected into the planner system prompt. Read per round so the
@@ -442,7 +461,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		DeepSeekSearchAPIKey:  p.webSearch.DeepSeekAPIKey,
 		DeepSeekSearchModel:   p.webSearch.DeepSeekModel,
 		WebSearchProxy:        p.webSearch.Proxy,
-		BashEnv:               proxyEnv(p.proxyAddr, p.proxyCACert), // Bash 子命令默认走代理+信任 CA
+		BashEnv:               p.buildBashEnv(), // Bash 子命令默认走代理+信任 CA，并追加任务级环境变量
 		WorkingDir:            taskDir,                              // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:         cmdOutDir(taskDir),
 		MaxTurns:              p.maxTurns, // 0 = unlimited (configurable in agent management)

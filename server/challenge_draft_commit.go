@@ -166,6 +166,23 @@ func (s *Server) CommitChallengeDraft(ctx context.Context, draftID string, owner
 			card.HintMode = hintModeTeaching
 		}
 	}
+	if in.Benchmark != nil && in.Benchmark.Enabled {
+		bm := *in.Benchmark
+		if bm.TimeLimitMinutes <= 0 {
+			bm.TimeLimitMinutes = 120
+		}
+		if bm.MaxActiveChallenges <= 0 {
+			bm.MaxActiveChallenges = 3
+		}
+		card.Benchmark = &bm
+		mode = challengeModeSolve
+		if bm.AutoSubmit {
+			card.VerifyMode = verifyModeAuto
+		}
+		if card.Origin == "manual" || card.Origin == "" {
+			card.Origin = "benchmark"
+		}
+	}
 	if goal == "" {
 		goal = draftDefaultGoal
 	}

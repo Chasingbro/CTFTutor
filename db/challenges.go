@@ -36,6 +36,21 @@ type ChallengeCard struct {
 	// DispatchedAt / DispatchedBy 记录首次派发（含 coach 只派发不启动引擎）。
 	DispatchedAt string `json:"dispatched_at,omitempty"`
 	DispatchedBy int64  `json:"dispatched_by,omitempty"`
+	// Benchmark 记录「Agent 无人评测」配置（如 TSecBench 本地评测）；
+	// 底层仍归属 tasks.mode='solve'，仅支持内置引擎（内置 LLM / 多策略赛马）。
+	Benchmark *BenchmarkEvalConfig `json:"benchmark,omitempty"`
+}
+
+// BenchmarkEvalConfig 描述一场 Agent 无人评测任务的运行参数（不存明文凭据）。
+type BenchmarkEvalConfig struct {
+	Enabled             bool   `json:"enabled"`
+	AdapterID           int64  `json:"adapter_id,omitempty"`
+	AccountID           int64  `json:"account_id,omitempty"`
+	VPNConnectionID     int64  `json:"vpn_connection_id,omitempty"`     // 可选：绑定平台 VPN 通道（OpenVPN/WireGuard sidecar）
+	PreflightURL        string `json:"preflight_url,omitempty"`         // 如 http://10.0.100.58
+	TimeLimitMinutes    int    `json:"time_limit_minutes,omitempty"`    // 总时限（分钟），默认 120
+	MaxActiveChallenges int    `json:"max_active_challenges,omitempty"` // 同时活跃题目上限，默认 3
+	AutoSubmit          bool   `json:"auto_submit,omitempty"`           // 是否授权无人自动提交
 }
 
 // Checkpoint 是题目的一步可判定进度（计划书 §5.3）。以 fact 节点 +

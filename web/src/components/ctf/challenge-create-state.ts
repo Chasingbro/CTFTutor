@@ -92,6 +92,9 @@ export function validateChallengeInput(input: ChallengeDraftInput, invalidProbeR
   if (input.mode === "coach" && input.verify_mode === "auto") {
     issues.push({ field: "verify_mode", message: "自动验证仅 solve 模式可用" });
   }
+  if (input.benchmark?.enabled && !(Number(input.benchmark.adapter_id) > 0)) {
+    issues.push({ field: "benchmark", message: "Agent 无人评测模式必须选择一个平台适配器" });
+  }
   const seen = new Set<string>();
   input.checkpoints.forEach((cp, index) => {
     const id = cp.id.trim();

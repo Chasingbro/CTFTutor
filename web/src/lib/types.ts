@@ -1776,6 +1776,17 @@ export interface ChallengeDraftCheckpointInput {
   probe: Record<string, unknown>;
 }
 
+export interface BenchmarkEvalConfig {
+  enabled: boolean;
+  adapter_id?: number;
+  account_id?: number;
+  vpn_connection_id?: number;
+  preflight_url?: string;
+  time_limit_minutes?: number;
+  max_active_challenges?: number;
+  auto_submit?: boolean;
+}
+
 export interface ChallengeDraftInput {
   name: string;
   description: string;
@@ -1790,6 +1801,7 @@ export interface ChallengeDraftInput {
   source: ChallengeDraftSource;
   platform_remote_key?: string;
   origins: Record<string, ChallengeDraftFieldOrigin>;
+  benchmark?: BenchmarkEvalConfig;
 }
 
 export interface DraftIssue {

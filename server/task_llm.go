@@ -774,6 +774,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	rawTaskID := t.ID
 	wk.SetDryRun(func() bool { return s.taskIsCoachMode(mustParseInt64(rawTaskID)) })
 	wk.SetCTFMode(func() bool { return s.taskIsCTFMode(mustParseInt64(rawTaskID)) })
+	wk.SetExtraEnv(func() []string { return s.benchmarkTaskEnv(mustParseInt64(rawTaskID)) })
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
@@ -784,6 +785,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // 操作约束注入 planner(可配置,默认开)
+	pl.SetExtraEnv(func() []string { return s.benchmarkTaskEnv(mustParseInt64(rawTaskID)) })
 	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
 	// (agentsForTask),Compactor 必须接在这里。走任务路由的 planner provider(§4:与 agent
 	// 同模型,随任务 LLM 链解析),压缩用 Complete 一次性生成 body。

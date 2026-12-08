@@ -3,6 +3,6 @@
 FROM alpine:3.20
 RUN apk add --no-cache wireguard-tools openvpn iproute2 iptables bash dante-server
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 EXPOSE 1080
 ENTRYPOINT ["/entrypoint.sh"]

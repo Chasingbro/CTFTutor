@@ -983,6 +983,7 @@ type startEngineRaceReq struct {
 	FlagMode               string   `json:"flag_mode,omitempty"`                 // single | multi
 	ExpectedFlagCount      int      `json:"expected_flag_count,omitempty"`       // multi 模式目标数量，0=不限
 	PostCandidateWindowSec int      `json:"post_candidate_window_sec,omitempty"` // single 模式提出候选后继续探索窗口（秒）
+	TargetAuthorized       bool     `json:"target_authorized,omitempty"`         // 显式确认远程靶机/VPN 预检地址授权
 }
 
 // POST /api/tasks/{id}/engine/race — 启动统一单跑或并发赛马（上限 3 路）。
@@ -1032,6 +1033,35 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.MaxConsecutiveStalls > 0 {
 		budget.MaxConsecutiveStalls = req.MaxConsecutiveStalls
+	}
+
+	// 读取题目卡片，若为「Agent 无人评测」模式：
+	// 1. 仅允许内置引擎（禁止外接 CLI 连接）；
+	// 2. 启动前执行 VPN 预检并加载适配器系统提示词；
+	// 3. 若未指定总时长或 flag 模式，默认继承无人评测总时限与多 Flag 模式。
+	card, _, _, _ := s.m.pg.TaskChallengeMeta(taskID)
+	benchmarkPrompt := ""
+	if card.Benchmark != nil && card.Benchmark.Enabled {
+		if len(req.ConnectionIDs) > 0 {
+			writeErr(w, http.StatusBadRequest, "Agent 无人评测模式仅支持内置引擎（内置 LLM / 多策略赛马），不支持外接 CLI")
+			return
+		}
+		if dErr := s.ensureBenchmarkPreflightScope(task, card, req.TargetAuthorized); dErr != nil {
+			writeErr(w, dErr.status, dErr.message)
+			return
+		}
+		bmPrompt, berr := s.PrepareBenchmarkContext(r.Context(), taskID, card)
+		if berr != nil {
+			writeErr(w, http.StatusPreconditionFailed, berr.Error())
+			return
+		}
+		benchmarkPrompt = bmPrompt
+		if req.MaxWallSeconds <= 0 && card.Benchmark.TimeLimitMinutes > 0 {
+			budget.MaxWallTime = time.Duration(card.Benchmark.TimeLimitMinutes) * time.Minute
+		}
+		if strings.TrimSpace(req.FlagMode) == "" {
+			req.FlagMode = string(engine.FlagModeMulti)
+		}
 	}
 
 	s.engineRacesMu.Lock()
@@ -1169,6 +1199,10 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 		snapshotter = tree
 	}
 
+	raceDescription := task.Description
+	if benchmarkPrompt != "" {
+		raceDescription = benchmarkPrompt + "\n\n" + raceDescription
+	}
 	orch := engine.NewOrchestrator()
 	go func() {
 		defer cancel()
@@ -1176,7 +1210,7 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 			RunID:          runID,
 			TaskID:         taskID,
 			Title:          task.Name,
-			Description:    task.Description,
+			Description:    raceDescription,
 			Category:       category,
 			ConnectionInfo: connInfo,
 			Solvers:        solvers,

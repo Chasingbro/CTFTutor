@@ -1,0 +1,338 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform/spec"
+	"github.com/Chasingbro/ctftutor/platform/vpn"
+	"github.com/Chasingbro/ctftutor/probe"
+)
+
+// benchmarkPreflightCheck 校验预检地址是否符合本任务 ScopeGuard（回环免声明，VPN/远程须在 task_scope），
+// 并发起 GET 请求校验 JSON 响应中的 status == "ok"（匹配 TSecBench http://10.0.100.58 预检契约）。
+// 若绑定了平台 VPN 通道（vpnConnID > 0），预检请求自动经该 VPN sidecar 的 SOCKS5 出口发出。
+func (s *Server) benchmarkPreflightCheck(ctx context.Context, taskID int64, preflightURL string, vpnConnID int64) error {
+	preflightURL = strings.TrimSpace(preflightURL)
+	if preflightURL == "" {
+		return nil
+	}
+	u, err := url.Parse(preflightURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.TrimSpace(u.Host) == "" {
+		return fmt.Errorf("预检地址 %q 不是合法的 http(s) URL", preflightURL)
+	}
+	var allow []string
+	if s.m != nil && s.m.Assets() != nil {
+		if rows, lerr := s.m.Assets().ListTaskScope(taskID); lerr == nil {
+			allow = taskScopeAllowValues(rows)
+		}
+	}
+	if !probe.AllowedTarget(u.Hostname(), allow) {
+		return fmt.Errorf("预检地址 %s 不在当前任务授权范围（task_scope）内，请先勾选授权并登记目标地址", u.Host)
+	}
+
+	// 宿主机直连模式必须禁用 ProxyFromEnvironment，防止 10.x VPN 内网地址被本机代理（如 Clash）劫持返回 502。
+	cli := &http.Client{
+		Timeout:   8 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+	}
+	if vpnConnID > 0 && s.m != nil && s.m.pg != nil {
+		conn, verr := s.m.pg.VPNConnectionByID(vpnConnID)
+		if verr != nil {
+			return fmt.Errorf("绑定的 VPN 通道 #%d 不存在，请重新选择或前往平台页配置", vpnConnID)
+		}
+		if strings.TrimSpace(conn.SocksAddr) == "" {
+			return fmt.Errorf("绑定的 VPN 通道「%s」尚未启动（当前状态：%s），请先在平台管理页启动该 VPN 通道", conn.Label, conn.Status)
+		}
+		vc, cerr := vpn.HTTPClient(conn.SocksAddr)
+		if cerr != nil {
+			return fmt.Errorf("构造 VPN 通道客户端失败: %w", cerr)
+		}
+		vc.Timeout = 8 * time.Second
+		cli = vc
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, preflightURL, nil)
+	if err != nil {
+		return fmt.Errorf("构造预检请求失败: %w", err)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return fmt.Errorf("VPN 联通预检失败（%s 不可达：%v），请先连接靶场 VPN 后重试", preflightURL, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("VPN 联通预检返回 HTTP %d（期望 200），请检查 VPN 连接状态", resp.StatusCode)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return fmt.Errorf("VPN 联通预检响应不是合法 JSON，请确认靶场 VPN 已连通")
+	}
+	status, _ := payload["status"].(string)
+	if !strings.EqualFold(strings.TrimSpace(status), "ok") {
+		return fmt.Errorf("VPN 联通预检状态异常（status=%q，期望 \"ok\"），请重新连接靶场 VPN", status)
+	}
+	return nil
+}
+
+// benchmarkTaskEnv 为「Agent 无人评测」任务的内置 Worker 构造子进程环境变量（KEY=VALUE）。
+// 凭据从加密 platform_accounts 现读现解，只进 Bash 子进程 env，绝不写入提示词或日志。
+func (s *Server) benchmarkTaskEnv(taskID int64) []string {
+	if s.m == nil || s.m.pg == nil || taskID <= 0 {
+		return nil
+	}
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil || card.Benchmark == nil || !card.Benchmark.Enabled {
+		return nil
+	}
+	bm := card.Benchmark
+	if bm.AccountID <= 0 {
+		return nil
+	}
+	acct, err := s.m.pg.PlatformAccountByID(bm.AccountID)
+	if err != nil || acct.Status == "disabled" {
+		return nil
+	}
+	creds, err := s.credsForAccount(acct)
+	if err != nil {
+		return nil
+	}
+
+	envMap := map[string]string{}
+	baseURL := strings.TrimSpace(acct.BaseURL)
+	if baseURL != "" {
+		envMap["BENCHMARK_BASE_URL"] = baseURL
+	}
+
+	// 读取适配器声明，将凭据按 env_vars / sdk.env_map / credential_fields 精确映射。
+	var adSpec *spec.Spec
+	if bm.AdapterID > 0 {
+		if ad, aerr := s.m.pg.PlatformAdapterByID(bm.AdapterID); aerr == nil {
+			if parsed, perr := spec.Parse(ad.Spec); perr == nil {
+				adSpec = parsed
+				if baseURL == "" && strings.TrimSpace(parsed.BaseURL) != "" {
+					baseURL = strings.TrimSpace(parsed.BaseURL)
+					envMap["BENCHMARK_BASE_URL"] = baseURL
+				}
+			}
+		}
+	}
+
+	// 1. 直接按凭据名（及大写名）注入。
+	var firstSecret string
+	credKeys := make([]string, 0, len(creds))
+	for k := range creds {
+		credKeys = append(credKeys, k)
+	}
+	sort.Strings(credKeys)
+	for _, k := range credKeys {
+		v := strings.TrimSpace(creds[k])
+		if v == "" {
+			continue
+		}
+		if firstSecret == "" {
+			firstSecret = v
+		}
+		envMap[k] = v
+		envMap[strings.ToUpper(k)] = v
+	}
+
+	// 2. 若适配器声明了 prompt.env_vars 或 sdk.env_map，确保声明的变量名都拿到对应值。
+	if adSpec != nil {
+		if adSpec.Prompt != nil {
+			for _, ev := range adSpec.Prompt.EnvVars {
+				name := strings.TrimSpace(ev.Name)
+				if name == "" {
+					continue
+				}
+				if _, ok := envMap[name]; ok {
+					continue
+				}
+				if strings.Contains(strings.ToUpper(name), "BASE_URL") && baseURL != "" {
+					envMap[name] = baseURL
+				} else if ev.Secret && firstSecret != "" {
+					envMap[name] = firstSecret
+				}
+			}
+		}
+		if adSpec.SDK != nil {
+			for envKey, tplVal := range adSpec.SDK.EnvMap {
+				k := strings.TrimSpace(envKey)
+				v := strings.TrimSpace(tplVal)
+				if k == "" {
+					continue
+				}
+				if strings.HasPrefix(v, "credential:") {
+					field := strings.TrimPrefix(v, "credential:")
+					if cv := strings.TrimSpace(creds[field]); cv != "" {
+						envMap[k] = cv
+					} else if firstSecret != "" {
+						envMap[k] = firstSecret
+					}
+				} else if v == "{{base_url}}" && baseURL != "" {
+					envMap[k] = baseURL
+				}
+			}
+		}
+	}
+	if _, ok := envMap["BENCHMARK_TOKEN"]; !ok && firstSecret != "" {
+		envMap["BENCHMARK_TOKEN"] = firstSecret
+	}
+	vpnConnID := bm.VPNConnectionID
+	if vpnConnID <= 0 && bm.AccountID > 0 {
+		if c, cerr := s.m.pg.VPNConnectionByAccount(bm.AccountID); cerr == nil && c.ID > 0 {
+			vpnConnID = c.ID
+		}
+	}
+	if vpnConnID > 0 {
+		if conn, verr := s.m.pg.VPNConnectionByID(vpnConnID); verr == nil && strings.TrimSpace(conn.SocksAddr) != "" {
+			socks := strings.TrimSpace(conn.SocksAddr)
+			// VPN sidecar 的 iptables 出口围栏只放行登记网段（如 10.0.0.0/8），公网 API（如 tsecbench.zc.tencent.com）
+			// 必须加入 NO_PROXY 直连，否则会被 VPN sidecar DROP 导致评测平台收不到 API 调用。
+			socksH := strings.Replace(socks, "socks5://", "socks5h://", 1)
+			envMap["VPN_SOCKS_PROXY"] = socksH
+			envMap["ALL_PROXY"] = socksH
+			envMap["HTTP_PROXY"] = socksH
+			envMap["HTTPS_PROXY"] = socksH
+			noProxyParts := []string{"127.0.0.1", "localhost", "::1"}
+			if baseURL != "" {
+				if bu, berr := url.Parse(baseURL); berr == nil && strings.TrimSpace(bu.Hostname()) != "" {
+					noProxyParts = append(noProxyParts, strings.TrimSpace(bu.Hostname()))
+				}
+			}
+			noProxy := strings.Join(noProxyParts, ",")
+			envMap["NO_PROXY"] = noProxy
+			envMap["no_proxy"] = noProxy
+		}
+	} else {
+		// 宿主机直连 VPN 模式：放行 10.0.0.0/8 等内网段直连，避免被本机 HTTP 代理拦截返回 502。
+		envMap["NO_PROXY"] = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost"
+		envMap["no_proxy"] = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost"
+	}
+
+	out := make([]string, 0, len(envMap))
+	keys := make([]string, 0, len(envMap))
+	for k := range envMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, k+"="+envMap[k])
+	}
+	return out
+}
+
+// PrepareBenchmarkContext 在内置 LLM 引擎或赛马启动前执行：
+// 1. VPN 联通预检（若配置了 preflight_url）；
+// 2. 加载绑定的平台适配器，拼装结构化无人评测指令块（绝不含明文 token）。
+func (s *Server) PrepareBenchmarkContext(ctx context.Context, taskID int64, card db.ChallengeCard) (string, error) {
+	if card.Benchmark == nil || !card.Benchmark.Enabled {
+		return "", nil
+	}
+	bm := card.Benchmark
+	vpnConnID := bm.VPNConnectionID
+	if vpnConnID <= 0 && bm.AccountID > 0 && s.m != nil && s.m.pg != nil {
+		if c, cerr := s.m.pg.VPNConnectionByAccount(bm.AccountID); cerr == nil && c.ID > 0 {
+			vpnConnID = c.ID
+		}
+	}
+	if err := s.benchmarkPreflightCheck(ctx, taskID, bm.PreflightURL, vpnConnID); err != nil {
+		return "", err
+	}
+	if bm.AdapterID <= 0 {
+		return "", fmt.Errorf("Agent 无人评测任务未绑定平台适配器")
+	}
+	ad, err := s.m.pg.PlatformAdapterByID(bm.AdapterID)
+	if err != nil {
+		return "", fmt.Errorf("绑定的平台适配器（#%d）不存在: %w", bm.AdapterID, err)
+	}
+	adSpec, err := spec.Parse(ad.Spec)
+	if err != nil {
+		return "", fmt.Errorf("解析平台适配器 %s 失败: %w", ad.Key, err)
+	}
+
+	timeLimit := bm.TimeLimitMinutes
+	if timeLimit <= 0 {
+		timeLimit = 120
+	}
+	maxActive := bm.MaxActiveChallenges
+	if maxActive <= 0 {
+		maxActive = 3
+	}
+
+	var sb strings.Builder
+	sb.WriteString("【Agent 无人评测模式（内置引擎）】\n")
+	fmt.Fprintf(&sb, "- 绑定平台适配器：%s（key=%s，接入模式=%s）\n", ad.Label, ad.Key, adSpec.IntegrationMode)
+	fmt.Fprintf(&sb, "- 任务总时限：%d 分钟 · 同时活跃题目上限：%d 道\n", timeLimit, maxActive)
+	if bm.AutoSubmit {
+		sb.WriteString("- 提交授权：已获用户显式授权无人自动提交，获取 flag 后可直接按平台 API 文档提交，并同步记录到全局候选池。\n")
+	} else {
+		sb.WriteString("- 提交授权：未开启自动提交，获取 flag 后请写入全局候选池等待人工确认。\n")
+	}
+	sb.WriteString("- 凭据安全：BENCHMARK_TOKEN / BENCHMARK_BASE_URL 等凭据已通过 Bash 子进程环境变量注入，请直接使用 `$BENCHMARK_TOKEN` 和 `$BENCHMARK_BASE_URL`（PowerShell 下用 `$env:BENCHMARK_TOKEN` / `$env:BENCHMARK_BASE_URL`；严禁打印明文 Token）。\n")
+	sb.WriteString("- 【强约束 · 立即发起首次 API 调用】评测平台要求任务启动后 10 分钟内必须收到首次 API 请求！请勿扫描宿主机 CTFTutor 目录（`data/` 等），立刻通过 Bash 调 `$BENCHMARK_BASE_URL/openapi/v1/challenges` 获取题目列表，然后由 Planner 按题拆分 `add_intent` 派发给 Worker 并发解题（同时活跃题目不超过上限），不要在 Planner 内直接深挖单题细节。\n")
+	sb.WriteString("- 【网络选路提示】公网评测 API（`$BENCHMARK_BASE_URL`）已自动加入 `NO_PROXY` 直连；靶场内网（`10.x.x.x`）自动走已注入的 `ALL_PROXY`/`VPN_SOCKS_PROXY` 隧道。\n")
+	if strings.TrimSpace(bm.PreflightURL) != "" {
+		fmt.Fprintf(&sb, "- 预检状态：平台已在启动前通过 %s 连通预检（status=ok），可直接进入标准评测流程。\n", strings.TrimSpace(bm.PreflightURL))
+	}
+
+	switch adSpec.IntegrationMode {
+	case "prompt":
+		if adSpec.Prompt != nil {
+			if strings.TrimSpace(adSpec.Prompt.DocPath) != "" {
+				fmt.Fprintf(&sb, "- 协议文档路径：%s\n", strings.TrimSpace(adSpec.Prompt.DocPath))
+			}
+			if strings.TrimSpace(adSpec.Prompt.SystemTemplate) != "" {
+				sb.WriteString("\n【平台接入协议与提示词】\n")
+				sb.WriteString(strings.TrimSpace(adSpec.Prompt.SystemTemplate))
+				sb.WriteString("\n")
+			}
+			if len(adSpec.Prompt.WorkflowSteps) > 0 {
+				sb.WriteString("\n【标准执行步骤】\n")
+				for i, step := range adSpec.Prompt.WorkflowSteps {
+					fmt.Fprintf(&sb, "%d. %s\n", i+1, strings.TrimSpace(step))
+				}
+			}
+			if strings.TrimSpace(adSpec.Prompt.SubmitInstruction) != "" {
+				fmt.Fprintf(&sb, "\n【提交约束】%s\n", strings.TrimSpace(adSpec.Prompt.SubmitInstruction))
+			}
+		}
+	case "sdk":
+		if adSpec.SDK != nil {
+			sb.WriteString("\n【SDK 接入指引】\n")
+			fmt.Fprintf(&sb, "- 运行环境：%s · 包名：%s\n", adSpec.SDK.Runtime, adSpec.SDK.Package)
+			if adSpec.SDK.InstallHint != "" {
+				fmt.Fprintf(&sb, "- 安装命令：%s\n", adSpec.SDK.InstallHint)
+			}
+			if adSpec.SDK.Entrypoint != "" {
+				fmt.Fprintf(&sb, "- 入口命令：%s\n", adSpec.SDK.Entrypoint)
+			}
+			if len(adSpec.SDK.Commands) > 0 {
+				b, _ := json.MarshalIndent(adSpec.SDK.Commands, "", "  ")
+				fmt.Fprintf(&sb, "- 常用命令：\n%s\n", string(b))
+			}
+		}
+	default: // api
+		sb.WriteString("\n【API 接入指引】\n")
+		if adSpec.Auth.Header != "" {
+			fmt.Fprintf(&sb, "- 认证头：%s（模式：%s）\n", adSpec.Auth.Header, adSpec.Auth.Mode)
+		}
+		for capName, op := range adSpec.CapabilitiesOps {
+			if op != nil {
+				fmt.Fprintf(&sb, "- %s：%s %s\n", capName, op.Method, op.URL)
+			}
+		}
+	}
+	return sb.String(), nil
+}

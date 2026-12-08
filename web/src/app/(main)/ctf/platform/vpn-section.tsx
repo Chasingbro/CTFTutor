@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Loader2, Network, Plus, RefreshCw } from "lucide-react";
+import { Loader2, Network, Plus, RefreshCw, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -63,6 +63,45 @@ export function VPNSection() {
   const [probeTarget, setProbeTarget] = React.useState("");
   const [splitTunnel, setSplitTunnel] = React.useState(true);
   const [confirmGlobal, setConfirmGlobal] = React.useState(false);
+  const [uploadedFileName, setUploadedFileName] = React.useState("");
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  async function handleVPNFileSelected(file: File) {
+    if (file.size > 512 * 1024) {
+      toast.error("VPN 配置文件超过 512KB 上限");
+      return;
+    }
+    const text = await file.text();
+    const lowerName = file.name.toLowerCase();
+    const looksOpenVPN =
+      lowerName.endsWith(".ovpn") ||
+      /\bremote\s+\S+/i.test(text) ||
+      text.includes("<ca>");
+    const looksWG = text.includes("[Interface]") && text.includes("[Peer]");
+    if (looksOpenVPN) {
+      setKind("openvpn");
+    } else if (looksWG) {
+      setKind("wireguard");
+    }
+    setConfig(text);
+    setUploadedFileName(`${file.name}（${file.size} 字节）`);
+    if (!label.trim()) {
+      setLabel(file.name.replace(/\.(ovpn|conf|txt)$/i, "").slice(0, 48));
+    }
+    if (!cidrs.trim()) {
+      const wgMatch = text.match(/AllowedIPs\s*=\s*([^\r\n]+)/i);
+      if (wgMatch?.[1]) {
+        const cleaned = wgMatch[1]
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s && s !== "0.0.0.0/0" && s !== "::/0");
+        if (cleaned.length > 0) setCidrs(cleaned.join(","));
+      } else if (looksOpenVPN) {
+        setCidrs("10.0.0.0/8");
+      }
+    }
+    toast.success(`已载入 VPN 配置文件：${file.name}，核对账号与网段后点击「登记」`);
+  }
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -113,6 +152,7 @@ export function VPNSection() {
       setLabel("");
       setCidrs("");
       setConfig("");
+      setUploadedFileName("");
       setProbeTarget("");
       setConfirmGlobal(false);
       await load();
@@ -225,20 +265,50 @@ export function VPNSection() {
             ) : null}
           </>
         ) : (
-          <div className="flex w-full flex-col gap-1">
-            <span className="text-muted-foreground flex items-center gap-1 text-xs">
-              {kind === "openvpn" ? "OpenVPN 配置" : "WireGuard 配置"}
-              {kind === "openvpn" ? (
-                <Hint text="密钥文件自行放 secrets" example="配置含 remote 行；static.key 放连接目录" />
-              ) : (
-                <Hint text="AllowedIPs 强制覆盖" example="覆盖为登记网段，不污染默认路由" />
-              )}
-            </span>
+          <div className="flex w-full flex-col gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-muted-foreground flex items-center gap-1 text-xs">
+                {kind === "openvpn" ? "OpenVPN 配置（.ovpn）" : "WireGuard 配置（.conf）"}
+                {kind === "openvpn" ? (
+                  <Hint text="支持直接上传 .ovpn 文件或粘贴正文" example="含 remote 行与证书块，仅落盘不回显" />
+                ) : (
+                  <Hint text="AllowedIPs 强制覆盖" example="覆盖为登记网段，不污染默认路由" />
+                )}
+              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".ovpn,.conf,.txt"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleVPNFileSelected(f);
+                    e.target.value = "";
+                  }}
+                />
+                {uploadedFileName ? (
+                  <Badge variant="secondary" className="text-[11px]">
+                    已载入：{uploadedFileName}
+                  </Badge>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 gap-1 px-2.5 text-xs"
+                  disabled={busy}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload className="size-3.5" /> 上传 .ovpn / .conf 文件
+                </Button>
+              </div>
+            </div>
             <Textarea
               className="h-24 font-mono text-xs"
               value={config}
               onChange={(e) => setConfig(e.target.value)}
-              placeholder="只写不读"
+              placeholder="点击上方「上传 .ovpn / .conf 文件」或直接粘贴配置正文（只写不读）"
             />
           </div>
         )}

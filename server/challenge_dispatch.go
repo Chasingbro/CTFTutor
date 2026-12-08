@@ -79,6 +79,17 @@ func (s *Server) ensureChallengeScope(task *Task, card db.ChallengeCard, authori
 	return nil
 }
 
+// ensureBenchmarkPreflightScope 确保无人评测预检地址（如 VPN 内网 http://10.0.100.58）
+// 同样受 ScopeGuard 保护：回环地址免登记，非回环地址需人工勾选 authorized 后仅登记精确 host。
+func (s *Server) ensureBenchmarkPreflightScope(task *Task, card db.ChallengeCard, authorized bool) *dispatchError {
+	if card.Benchmark == nil || !card.Benchmark.Enabled || strings.TrimSpace(card.Benchmark.PreflightURL) == "" {
+		return nil
+	}
+	tmp := card
+	tmp.ConnectionInfo = strings.TrimSpace(card.Benchmark.PreflightURL)
+	return s.ensureChallengeScope(task, tmp, authorized)
+}
+
 type startTaskReq struct {
 	StartEngine      bool `json:"start_engine"`
 	TargetAuthorized bool `json:"target_authorized,omitempty"`
@@ -151,6 +162,14 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, dErr.status, out)
 		return
 	}
+	if dErr := s.ensureBenchmarkPreflightScope(task, card, req.TargetAuthorized); dErr != nil {
+		out := map[string]any{"error": dErr.message}
+		if dErr.host != "" {
+			out["target_host"] = dErr.host
+		}
+		writeJSON(w, dErr.status, out)
+		return
+	}
 
 	if card.DispatchedAt == "" {
 		card.DispatchedAt = time.Now().UTC().Format(time.RFC3339)
@@ -168,7 +187,34 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := s.launchTask(task, taskSeedText(task, card), req.SeedFirstIntent); err != nil {
+	seedText := taskSeedText(task, card)
+	if card.Benchmark != nil && card.Benchmark.Enabled {
+		bmPrompt, berr := s.PrepareBenchmarkContext(r.Context(), taskID, card)
+		if berr != nil {
+			writeErr(w, http.StatusPreconditionFailed, berr.Error())
+			return
+		}
+		if bmPrompt != "" {
+			seedText = bmPrompt + "\n\n" + seedText
+			// 同步写入 task.Description 与 DB，确保 Planner 第 0/1 轮唤醒就能直接看到完整评测协议，
+			// 不会因为 description 为空而误以为是空任务去扫描宿主机目录。
+			if !strings.Contains(task.Description, "【Agent 无人评测模式") {
+				newDesc := bmPrompt
+				if strings.TrimSpace(task.Description) != "" {
+					newDesc = bmPrompt + "\n\n" + strings.TrimSpace(task.Description)
+				}
+				task.Description = newDesc
+				_, _ = s.m.pg.Exec(`UPDATE tasks SET description=$2 WHERE id=$1`, taskID, newDesc)
+				if task.Store != nil {
+					_, _ = s.m.pg.Exec(
+						`UPDATE exploration_nodes SET summary=$2 WHERE exploration_id=$1 AND kind='fact' AND state='origin'`,
+						task.Store.ID(), "任务起点："+newDesc+"；目标："+task.Goal,
+					)
+				}
+			}
+		}
+	}
+	if err := s.launchTask(task, seedText, req.SeedFirstIntent); err != nil {
 		writeErr(w, http.StatusInternalServerError, "启动失败: "+err.Error())
 		return
 	}

@@ -1399,6 +1399,7 @@ export const api = {
       flag_mode?: "single" | "multi";
       expected_flag_count?: number;
       post_candidate_window_sec?: number;
+      target_authorized?: boolean;
     },
   ) => post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race`, body),
   getEngineRace: (taskId: string | number) =>

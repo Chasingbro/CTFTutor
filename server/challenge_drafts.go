@@ -37,9 +37,10 @@ type ChallengeDraftInput struct {
 	VerifyMode        string            `json:"verify_mode"`
 	AttachmentIDs     []string          `json:"attachment_ids"`
 	Checkpoints       []db.Checkpoint   `json:"checkpoints"`
-	Source            string            `json:"source"`
-	PlatformRemoteKey string            `json:"platform_remote_key,omitempty"`
-	Origins           map[string]string `json:"origins"`
+	Source            string                  `json:"source"`
+	PlatformRemoteKey string                  `json:"platform_remote_key,omitempty"`
+	Origins           map[string]string       `json:"origins"`
+	Benchmark         *db.BenchmarkEvalConfig `json:"benchmark,omitempty"`
 }
 
 // DraftIssue 是预览里的一条阻塞项或警告；field 用草稿字段名，便于前端定位。
@@ -168,6 +169,18 @@ func validateChallengeDraft(in ChallengeDraftInput) (blocking []DraftIssue, warn
 		blocking = append(blocking, DraftIssue{Field: "connection_info", Code: "invalid", Message: err.Error()})
 	}
 
+	if in.Benchmark != nil && in.Benchmark.Enabled {
+		if in.Benchmark.AdapterID <= 0 {
+			blocking = append(blocking, DraftIssue{
+				Field: "benchmark", Code: "required", Message: "Agent 无人评测模式必须选择一个平台适配器（如 tsecbench-prompt）",
+			})
+		}
+		if in.Benchmark.AccountID <= 0 {
+			warnings = append(warnings, DraftIssue{
+				Field: "benchmark", Code: "no_account", Message: "未绑定平台账号：运行时将依赖宿主机已有环境变量（推荐绑定账号由平台加密注入）",
+			})
+		}
+	}
 	return blocking, warnings
 }
 
@@ -399,11 +412,14 @@ func (s *Server) previewChallengeDraft(w http.ResponseWriter, r *http.Request) {
 	}
 
 	host, loopback, _ := connectionTarget(in.ConnectionInfo) // 解析失败已进 blocking
+	if host == "" && in.Benchmark != nil && in.Benchmark.Enabled && strings.TrimSpace(in.Benchmark.PreflightURL) != "" {
+		host, loopback, _ = connectionTarget(in.Benchmark.PreflightURL)
+	}
 	needsAuth := host != "" && !loopback
 	if needsAuth {
 		warnings = append(warnings, DraftIssue{
 			Field: "connection_info", Code: "needs_authorization",
-			Message: "远程靶机需人工确认授权后才能登记 scope 或启动环境",
+			Message: "远程靶机/VPN 预检地址需人工确认授权后才能登记 scope 或启动环境",
 		})
 	}
 

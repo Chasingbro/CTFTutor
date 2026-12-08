@@ -491,17 +491,10 @@ export function ChallengeCreateWizard({
       }
 
       if (launchMode === "race") {
-        if (needsAuth && targetAuthorized) {
-          // 先登记授权范围（不拉起旧单路主引擎），让赛马组出站探针通过 ScopeGuard
-          await api.startTask(taskId, {
-            start_engine: false,
-            target_authorized: true,
-            seed_first_intent: false,
-          }).catch(() => {});
-        }
         await api.startEngineRace(taskId, {
           strategies: raceStrategies,
-          connection_ids: raceConnIds,
+          connection_ids: state.input.benchmark?.enabled ? [] : raceConnIds,
+          target_authorized: targetAuthorized,
           max_tokens: Number(maxTokens) || 1000000,
           max_tool_calls: Number(maxToolCalls) || 60,
           max_wall_seconds: (Number(maxWallMin) || 15) * 60,
@@ -776,6 +769,11 @@ export function ChallengeCreateWizard({
       {/* 第 2 步：解题配置（与详情页 3 条通道 + 统一工作引擎完全对齐） */}
       {state.step === 1 ? (
         <div className="flex flex-col gap-4 text-sm">
+          {state.input.benchmark?.enabled ? (
+            <div className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+              <strong>Agent 无人评测模式：</strong>仅开放 <strong>内置主 Agent</strong> 与 <strong>多策略赛马（内置策略）</strong>，不支持外接 CLI。
+            </div>
+          ) : null}
           <div className="grid gap-2 sm:grid-cols-2">
             {(
               [
@@ -788,7 +786,7 @@ export function ChallengeCreateWizard({
                 {
                   id: "race",
                   title: "多策略赛马（统一引擎）",
-                  desc: "同时运行 1–3 路异构策略/外接 CLI，带预算早停、CRAKEN 自反思与 Tree-Search 回溯",
+                  desc: "同时运行 1–3 路异构策略，带预算早停、CRAKEN 自反思与 Tree-Search 回溯",
                   icon: Zap,
                 },
                 {
@@ -804,7 +802,9 @@ export function ChallengeCreateWizard({
                   icon: Save,
                 },
               ] as const
-            ).map((opt) => {
+            )
+              .filter((opt) => !(state.input.benchmark?.enabled && opt.id === "external"))
+              .map((opt) => {
               const Icon = opt.icon;
               const active = launchMode === opt.id;
               return (
@@ -903,7 +903,7 @@ export function ChallengeCreateWizard({
                 </div>
               </div>
 
-              {connections && connections.length > 0 ? (
+              {!state.input.benchmark?.enabled && connections && connections.length > 0 ? (
                 <div className="flex flex-col gap-1.5">
                   <span className="text-muted-foreground text-xs">可选混跑外接 CLI（计入 {maxBranches} 路总上限）</span>
                   <div className="flex flex-wrap gap-1.5">

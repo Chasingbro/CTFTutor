@@ -91,6 +91,10 @@ type Worker struct {
 	// maxTokensFn resolves the per-reply output cap in tokens, on the same
 	// per-run basis. nil or 0 = send no cap and let the endpoint decide.
 	maxTokensFn func() int
+	// extraEnvFn returns per-task extra environment variables (e.g. benchmark
+	// platform credentials like BENCHMARK_TOKEN / BENCHMARK_BASE_URL) injected
+	// directly into Bash subprocesses without exposing secrets in prompts.
+	extraEnvFn func() []string
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -208,6 +212,24 @@ func (w *Worker) SetProxy(addr, caCert string) { w.proxyAddr, w.proxyCACert = ad
 
 // SetWebSearch selects the web_search backend for this worker (off by default).
 func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
+
+// SetExtraEnv sets a per-run callback returning extra KEY=VALUE pairs for Bash subprocesses.
+func (w *Worker) SetExtraEnv(fn func() []string) { w.extraEnvFn = fn }
+
+func (w *Worker) buildBashEnv() []string {
+	base := proxyEnv(w.proxyAddr, w.proxyCACert)
+	if w.extraEnvFn == nil {
+		return base
+	}
+	extra := w.extraEnvFn()
+	if len(extra) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	out = append(out, base...)
+	out = append(out, extra...)
+	return out
+}
 
 // proxyEnv builds the Bash-subprocess env that routes child-command HTTP through
 // the egress proxy (the recording MITM when capture is on, or the global proxy
@@ -469,8 +491,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		DeepSeekSearchAPIKey:  w.webSearch.DeepSeekAPIKey,
 		DeepSeekSearchModel:   w.webSearch.DeepSeekModel,
 		WebSearchProxy:        w.webSearch.Proxy,
-		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
-		BashEnv:    proxyEnv(w.proxyAddr, w.proxyCACert),
+		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k），并追加任务级环境变量。
+		BashEnv:    w.buildBashEnv(),
 		WorkingDir: runDir,
 		MaxTurns:   w.maxTurns, // 0 = unlimited (configurable in agent management)
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
