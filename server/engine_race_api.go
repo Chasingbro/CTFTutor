@@ -41,6 +41,7 @@ func isPlaceholderFlag(cand string) bool {
 // engineFlagCandidate 表示赛马过程中由任一分支发现的候选 flag，支持人工三态裁决。
 type engineFlagCandidate struct {
 	Candidate string `json:"candidate"`
+	ReviewID  int64  `json:"review_id,omitempty"`
 	BranchID  string `json:"branch_id"`
 	SolverID  string `json:"solver_id"`
 	Status    string `json:"status"` // pending | accepted | kept | rejected
@@ -136,6 +137,17 @@ func (r *activeEngineRace) addFlagCandidate(branchID, solverID, candidate, detai
 	return true
 }
 
+func (r *activeEngineRace) setFlagReviewID(candidate string, reviewID int64) {
+	if reviewID <= 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry, ok := r.candidateIdx[strings.TrimSpace(candidate)]; ok {
+		entry.ReviewID = reviewID
+	}
+}
+
 func (r *activeEngineRace) isRejected(candidate string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -220,6 +232,15 @@ func (r *activeEngineRace) decideFlag(candidate, decision string) (*engineFlagCa
 func (r *activeEngineRace) applyEvent(ev engine.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// 人工通过或预算早停触发取消后，丢弃底层 worker 发出的泛化中断噪声日志
+	if strings.Contains(ev.Summary, "取消方未附加具名原因") {
+		if r.manualSolvedFlag != "" {
+			return
+		}
+		if b, ok := r.branches[ev.BranchID]; ok && b.StopReason != "" {
+			return
+		}
+	}
 	r.events = append(r.events, ev)
 	if len(r.events) > 120 {
 		r.events = r.events[len(r.events)-120:]
@@ -418,6 +439,19 @@ func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, 
 		})
 	}
 
+	// 检查本题是否配置了自动 flag_match checkpoint
+	hasAutoFlagProbe := false
+	if b.s.m != nil && b.s.m.pg != nil {
+		if cps, cerr := b.s.m.pg.ListCheckpoints(req.TaskID); cerr == nil {
+			for i := range cps {
+				if checkpointProbeType(cps[i]) == probe.TypeFlagMatch {
+					hasAutoFlagProbe = true
+					break
+				}
+			}
+		}
+	}
+
 	// 构建带有策略边界、靶机目标与明确实操指令的真实 Worker 意图
 	var intentDesc strings.Builder
 	fmt.Fprintf(&intentDesc, "【多策略赛马分支：%s】\n", b.spec.Name)
@@ -431,8 +465,13 @@ func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, 
 	}
 	intentDesc.WriteString("\n【执行要求】\n")
 	intentDesc.WriteString("1. 直接调用真实工具（Bash / WebFetch / Read / Write 等）对目标执行探测、分析与利用，严禁空谈或伪造输出。\n")
-	intentDesc.WriteString("2. 每次获得关键线索立刻用 record_fact / report_finding 写回情报图谱。\n")
-	intentDesc.WriteString("3. 一旦从响应或文件中拿到任何疑似 flag（如 flag{...} / ctf{...}），立即在回复和 report_finding 中完整输出原样字符串，不要脱敏省略。\n")
+	intentDesc.WriteString("2. 严禁读取或搜索宿主机上的 CTFTutor 平台源码、配置或 .eval/ 目录，只针对题目靶机地址与当前任务工作目录操作。\n")
+	intentDesc.WriteString("3. 每次获得关键线索立刻用 record_fact / report_finding 写回情报图谱。\n")
+	if hasAutoFlagProbe {
+		intentDesc.WriteString("4. 一旦拿到疑似 flag（如 flag{...} / ctf{...}），立即完整输出原样字符串并提交验证。\n")
+	} else {
+		intentDesc.WriteString("4. 本题为人工验证模式（无自动 flag_match checkpoint），切勿调用 run_probe 验证 flag；一旦从靶机响应或题目附件中拿到真实 flag，立即在回复中完整输出原样字符串并停止探索，等待人工审阅。\n")
+	}
 
 	intentID, err := b.task.Store.AddIntent(map[string]any{
 		"summary": fmt.Sprintf("[赛马/%s] %s", b.spec.Name, truncateRunes(req.Title, 60)),
@@ -461,9 +500,14 @@ func (b *builtinStrategySolver) Run(ctx context.Context, req engine.RunRequest, 
 			if b.race != nil && b.race.isRejected(cand) {
 				continue
 			}
-			// 1. 立刻加入当前赛马页面的候选列表（并写入任务级 flag_review 触发红点）
-			if b.race != nil && b.race.addFlagCandidate(req.BranchID, b.ID(), cand, contextSummary) {
-				_, _, _ = b.s.registerFlagCandidate(b.task, db.FlagReviewSourceSubmitFlag, cand, nil)
+			// 1. 去重：同一候选只在首次发现时入列并发送事件（避免事件流刷屏重复）
+			if b.race != nil {
+				if !b.race.addFlagCandidate(req.BranchID, b.ID(), cand, contextSummary) {
+					continue
+				}
+				if row, _, rerr := b.s.registerFlagCandidate(b.task, db.FlagReviewSourceSubmitFlag, cand, nil); rerr == nil && row != nil {
+					b.race.setFlagReviewID(cand, row.ID)
+				}
 			}
 			// 2. 同时提交给确定性 FlagVerifier（若配置了自动答案，命中即广播胜出并停其余分支）
 			sink.Emit(engine.Event{
@@ -979,11 +1023,31 @@ func (s *Server) decideTaskEngineRaceFlag(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusNotFound, "未找到该候选 flag")
 		return
 	}
+	v, _ := viewerFrom(r)
 	if req.Decision == "accept_stop" {
 		if cancelFn != nil {
 			cancelFn()
 		}
+		if s.m != nil && s.m.pg != nil && entry.ReviewID > 0 {
+			_, _ = s.m.pg.DecideTaskFlagReview(db.FlagReviewDecision{
+				TaskID:   taskID,
+				ReviewID: entry.ReviewID,
+				ActorID:  v.ID,
+				Decision: db.FlagReviewAccepted,
+				Feedback: "赛马页人工验证通过",
+			})
+		}
 		s.finishFlagReviewAccepted(task)
+	} else if req.Decision == "reject_continue" {
+		if s.m != nil && s.m.pg != nil && entry.ReviewID > 0 {
+			_, _ = s.m.pg.DecideTaskFlagReview(db.FlagReviewDecision{
+				TaskID:   taskID,
+				ReviewID: entry.ReviewID,
+				ActorID:  v.ID,
+				Decision: db.FlagReviewRejected,
+				Feedback: "赛马页人工打回该候选",
+			})
+		}
 	}
 	writeJSON(w, http.StatusOK, active.snapshot())
 }

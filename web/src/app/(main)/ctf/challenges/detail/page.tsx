@@ -254,6 +254,15 @@ function CtfChallengeDetailContent({
     void load();
   }, [load]);
 
+  React.useEffect(() => {
+    const onRefresh = () => {
+      void load();
+      void loadFlagReview();
+    };
+    window.addEventListener("ctftutor:challenge-refresh", onRefresh);
+    return () => window.removeEventListener("ctftutor:challenge-refresh", onRefresh);
+  }, [load, loadFlagReview]);
+
   const dispatch = async () => {
     if (!agg) return;
     setBusy("dispatch");

@@ -254,6 +254,8 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
     try {
       const next = await api.decideEngineRaceFlag(taskId, candidate, decision);
       setSnap(next);
+      window.dispatchEvent(new Event("ctftutor:tasks-changed"));
+      window.dispatchEvent(new Event("ctftutor:challenge-refresh"));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -362,11 +364,11 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
           ) : null}
 
           {/* 显式成本与进度预算（MAPTA） */}
-          <div className="grid grid-cols-2 gap-2.5 rounded-lg border bg-muted/20 p-3 sm:grid-cols-4">
-            <div className="grid gap-1">
+          <div className="grid grid-cols-2 gap-2.5 rounded-lg border bg-muted/20 p-3 lg:grid-cols-4">
+            <div className="grid min-w-0 gap-1">
               <Label className="text-[11px] text-muted-foreground">Token 上限（内置）</Label>
               <Input
-                className="h-7 font-mono text-xs"
+                className="h-7 min-w-0 px-2 font-mono text-xs"
                 value={maxTokens}
                 disabled={snap?.running}
                 onChange={(e) => setMaxTokens(e.target.value)}
@@ -458,8 +460,8 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
             {/* Flag 候选人工三态裁决区：验证通过（停止） / 列为候选（继续） / 打回（继续） */}
             {snap.flag_candidates && snap.flag_candidates.length > 0 ? (
               <div className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
-                <div className="flex items-center justify-between gap-2 text-xs font-medium">
-                  <span className="flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+                  <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-amber-700 dark:text-amber-300">
                     <Flag className="size-3.5" /> Flag 候选审阅（{snap.flag_candidates.length}）
                   </span>
                   <span className="text-[11px] text-muted-foreground">
@@ -480,8 +482,8 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
                         )}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <code className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-semibold">
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                            <code className="break-all rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-semibold">
                               {fc.candidate}
                             </code>
                             <Button
@@ -569,7 +571,16 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
               </div>
             ) : null}
 
-            <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+            <div
+              className={cn(
+                "grid gap-3",
+                snap.branches.length <= 1
+                  ? "grid-cols-1"
+                  : snap.branches.length === 2
+                    ? "md:grid-cols-2"
+                    : "md:grid-cols-2 lg:grid-cols-3",
+              )}
+            >
               {snap.branches.map((b) => (
                 <div
                   key={b.branch_id}
