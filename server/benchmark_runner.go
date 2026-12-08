@@ -189,36 +189,39 @@ func (s *Server) benchmarkTaskEnv(taskID int64) []string {
 	if _, ok := envMap["BENCHMARK_TOKEN"]; !ok && firstSecret != "" {
 		envMap["BENCHMARK_TOKEN"] = firstSecret
 	}
+	useDockerWorker := s.benchmarkDockerBashConfig(taskID).Container != ""
 	vpnConnID := bm.VPNConnectionID
 	if vpnConnID <= 0 && bm.AccountID > 0 {
 		if c, cerr := s.m.pg.VPNConnectionByAccount(bm.AccountID); cerr == nil && c.ID > 0 {
 			vpnConnID = c.ID
 		}
 	}
-	if vpnConnID > 0 {
-		if conn, verr := s.m.pg.VPNConnectionByID(vpnConnID); verr == nil && strings.TrimSpace(conn.SocksAddr) != "" {
-			socks := strings.TrimSpace(conn.SocksAddr)
-			// VPN sidecar 的 iptables 出口围栏只放行登记网段（如 10.0.0.0/8），公网 API（如 tsecbench.zc.tencent.com）
-			// 必须加入 NO_PROXY 直连，否则会被 VPN sidecar DROP 导致评测平台收不到 API 调用。
-			socksH := strings.Replace(socks, "socks5://", "socks5h://", 1)
-			envMap["VPN_SOCKS_PROXY"] = socksH
-			envMap["ALL_PROXY"] = socksH
-			envMap["HTTP_PROXY"] = socksH
-			envMap["HTTPS_PROXY"] = socksH
-			noProxyParts := []string{"127.0.0.1", "localhost", "::1"}
-			if baseURL != "" {
-				if bu, berr := url.Parse(baseURL); berr == nil && strings.TrimSpace(bu.Hostname()) != "" {
-					noProxyParts = append(noProxyParts, strings.TrimSpace(bu.Hostname()))
+	if !useDockerWorker {
+		if vpnConnID > 0 {
+			if conn, verr := s.m.pg.VPNConnectionByID(vpnConnID); verr == nil && strings.TrimSpace(conn.SocksAddr) != "" {
+				socks := strings.TrimSpace(conn.SocksAddr)
+				// VPN sidecar 的 iptables 出口围栏只放行登记网段（如 10.0.0.0/8），公网 API（如 tsecbench.zc.tencent.com）
+				// 必须加入 NO_PROXY 直连，否则会被 VPN sidecar DROP 导致评测平台收不到 API 调用。
+				socksH := strings.Replace(socks, "socks5://", "socks5h://", 1)
+				envMap["VPN_SOCKS_PROXY"] = socksH
+				envMap["ALL_PROXY"] = socksH
+				envMap["HTTP_PROXY"] = socksH
+				envMap["HTTPS_PROXY"] = socksH
+				noProxyParts := []string{"127.0.0.1", "localhost", "::1"}
+				if baseURL != "" {
+					if bu, berr := url.Parse(baseURL); berr == nil && strings.TrimSpace(bu.Hostname()) != "" {
+						noProxyParts = append(noProxyParts, strings.TrimSpace(bu.Hostname()))
+					}
 				}
+				noProxy := strings.Join(noProxyParts, ",")
+				envMap["NO_PROXY"] = noProxy
+				envMap["no_proxy"] = noProxy
 			}
-			noProxy := strings.Join(noProxyParts, ",")
-			envMap["NO_PROXY"] = noProxy
-			envMap["no_proxy"] = noProxy
+		} else {
+			// 宿主机直连 VPN 模式：放行 10.0.0.0/8 等内网段直连，避免被本机 HTTP 代理拦截返回 502。
+			envMap["NO_PROXY"] = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost"
+			envMap["no_proxy"] = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost"
 		}
-	} else {
-		// 宿主机直连 VPN 模式：放行 10.0.0.0/8 等内网段直连，避免被本机 HTTP 代理拦截返回 502。
-		envMap["NO_PROXY"] = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost"
-		envMap["no_proxy"] = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost"
 	}
 
 	out := make([]string, 0, len(envMap))
@@ -247,8 +250,27 @@ func (s *Server) PrepareBenchmarkContext(ctx context.Context, taskID int64, card
 			vpnConnID = c.ID
 		}
 	}
+	// 若绑定了 sidecar VPN 且尚未运行，在预检前自动拉起，避免用户手动切页启停。
+	dockerWorkerReady := false
+	if vpnConnID > 0 && s.m != nil && s.m.pg != nil {
+		if conn, verr := s.m.pg.VPNConnectionByID(vpnConnID); verr == nil && conn.Kind != "host" {
+			if conn.Status != db.VPNStateRunning {
+				if _, serr := s.vpnSup().Start(ctx, conn); serr != nil {
+					return "", fmt.Errorf("自动启动 VPN 通道「%s」失败: %w", conn.Label, serr)
+				}
+			}
+		}
+	}
 	if err := s.benchmarkPreflightCheck(ctx, taskID, bm.PreflightURL, vpnConnID); err != nil {
 		return "", err
+	}
+	if vpnConnID > 0 && s.m != nil && s.m.pg != nil {
+		if conn, verr := s.m.pg.VPNConnectionByID(vpnConnID); verr == nil && conn.Kind != "host" {
+			if _, cerr := s.EnsureBenchmarkWorkerContainer(ctx, taskID, vpnConnID); cerr != nil {
+				return "", cerr
+			}
+			dockerWorkerReady = true
+		}
 	}
 	if bm.AdapterID <= 0 {
 		return "", fmt.Errorf("Agent 无人评测任务未绑定平台适配器")
@@ -281,8 +303,15 @@ func (s *Server) PrepareBenchmarkContext(ctx context.Context, taskID int64, card
 		sb.WriteString("- 提交授权：未开启自动提交，获取 flag 后请写入全局候选池等待人工确认。\n")
 	}
 	sb.WriteString("- 凭据安全：BENCHMARK_TOKEN / BENCHMARK_BASE_URL 等凭据已通过 Bash 子进程环境变量注入，请直接使用 `$BENCHMARK_TOKEN` 和 `$BENCHMARK_BASE_URL`（PowerShell 下用 `$env:BENCHMARK_TOKEN` / `$env:BENCHMARK_BASE_URL`；严禁打印明文 Token）。\n")
-	sb.WriteString("- 【强约束 · 立即发起首次 API 调用】评测平台要求任务启动后 10 分钟内必须收到首次 API 请求！请勿扫描宿主机 CTFTutor 目录（`data/` 等），立刻通过 Bash 调 `$BENCHMARK_BASE_URL/openapi/v1/challenges` 获取题目列表，然后由 Planner 按题拆分 `add_intent` 派发给 Worker 并发解题（同时活跃题目不超过上限），不要在 Planner 内直接深挖单题细节。\n")
-	sb.WriteString("- 【网络选路提示】公网评测 API（`$BENCHMARK_BASE_URL`）已自动加入 `NO_PROXY` 直连；靶场内网（`10.x.x.x`）自动走已注入的 `ALL_PROXY`/`VPN_SOCKS_PROXY` 隧道。\n")
+	sb.WriteString("- 【强约束 · Planner 拆题并发与 Worker 单题隔离】\n")
+	fmt.Fprintf(&sb, "  1. Planner 第 1 轮必须立刻通过 Bash 调 `$BENCHMARK_BASE_URL/openapi/v1/challenges` 获取全部开放题目清单，随后用一次 `add_intent` 并发下发最多 %d 条**各自独立的单题意图**（每条意图只负责 1 道题，标题写清题号与题目名），严禁把多道题合并成一条意图，也不要在 Planner 里自己解题。\n", maxActive)
+	fmt.Fprintf(&sb, "  2. 每名 Worker 只解自己领到的那 1 道题：在 `/work/chal-<题号>` 下独立工作，拉题面/附件、按需启动题目容器、解题、提交 flag，并用 `record_fact` 汇报结果（题号、是否通过、得分、关键发现）后**立即结束本意图**，绝不顺手去解其他题。\n")
+	fmt.Fprintf(&sb, "  3. 每当有单题意图完成或受阻，Planner 立刻从剩余未解题中补派新单题意图，始终维持最多 %d 道题并发推进，直到全部题目完成或总时限耗尽。\n", maxActive)
+	if dockerWorkerReady {
+		sb.WriteString("- 【执行环境与网络选路】Bash 命令直接运行在 Linux 工具容器（`/work`）中，与 OpenVPN sidecar 共享内核网络命名空间：靶场内网（`10.x.x.x`）所有 TCP/UDP 工具（`curl`/`python3`/`pwntools`/`nmap`/`nc`）均原生透明走 `tun0`，公网评测 API（`$BENCHMARK_BASE_URL`）原生走 `eth0` 直连，切勿设置 `HTTP_PROXY`/`ALL_PROXY`。\n")
+	} else {
+		sb.WriteString("- 【网络选路提示】公网评测 API（`$BENCHMARK_BASE_URL`）已自动加入 `NO_PROXY` 直连；靶场内网（`10.x.x.x`）自动走已注入的 `ALL_PROXY`/`VPN_SOCKS_PROXY` 隧道。\n")
+	}
 	if strings.TrimSpace(bm.PreflightURL) != "" {
 		fmt.Fprintf(&sb, "- 预检状态：平台已在启动前通过 %s 连通预检（status=ok），可直接进入标准评测流程。\n", strings.TrimSpace(bm.PreflightURL))
 	}

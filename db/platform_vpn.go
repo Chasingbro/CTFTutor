@@ -154,23 +154,41 @@ func (d *DB) AddVPNRefcount(id int64, delta int) error {
 	return err
 }
 
-// RecomputeVPNRefcounts 按「绑定该账号 challenge 的活跃任务数」重算每条连接的 refcount
-// （设计 §5）。任务→账号绑定经 platform_submissions → platform_challenges.account_id；
-// 活跃任务 = status IN (created,running,paused)，终态 done/failed/timeout 自动退出计数。
-// 先清零再按活跃提交回填，避免无活跃任务的连接残留旧计数。供生命周期循环每 tick 调用。
+// RecomputeVPNRefcounts 按「绑定该账号 challenge 或无人评测的活跃任务数」重算每条连接的 refcount。
+// 覆盖两类活跃任务（status IN ('created','running','paused')）：
+//  1. 平台拉题任务：platform_submissions → platform_challenges.account_id；
+//  2. 无人评测任务：tasks.challenge_card->'benchmark' 中显式绑定 vpn_connection_id 或 account_id，
+//     防止长时 TSecBench 评测在 10 分钟后被 idle 回收误杀 OpenVPN 容器。
 func (d *DB) RecomputeVPNRefcounts() error {
 	if _, err := d.Exec(`UPDATE vpn_connections SET refcount=0`); err != nil {
 		return err
 	}
 	_, err := d.Exec(`UPDATE vpn_connections vc SET refcount=sub.cnt
 		FROM (
-			SELECT pc.account_id AS aid, COUNT(DISTINCT ps.task_id) AS cnt
-			FROM platform_submissions ps
-			JOIN platform_challenges pc ON pc.id=ps.platform_challenge_id
-			JOIN tasks t ON t.id=ps.task_id
-			WHERE t.status IN ('created','running','paused')
-			GROUP BY pc.account_id
+			SELECT vc_id, COUNT(DISTINCT task_id) AS cnt FROM (
+				SELECT vc2.id AS vc_id, ps.task_id AS task_id
+				FROM platform_submissions ps
+				JOIN platform_challenges pc ON pc.id=ps.platform_challenge_id
+				JOIN tasks t ON t.id=ps.task_id
+				JOIN vpn_connections vc2 ON vc2.account_id=pc.account_id
+				WHERE t.status IN ('created','running','paused')
+				UNION
+				SELECT vc2.id AS vc_id, t.id AS task_id
+				FROM tasks t
+				JOIN vpn_connections vc2 ON (
+					(CASE WHEN (t.challenge_card->'benchmark'->>'vpn_connection_id') ~ '^[0-9]+$'
+					      THEN (t.challenge_card->'benchmark'->>'vpn_connection_id')::bigint ELSE 0 END) = vc2.id
+					OR (
+						COALESCE((t.challenge_card->'benchmark'->>'vpn_connection_id'), '') IN ('', '0')
+						AND (CASE WHEN (t.challenge_card->'benchmark'->>'account_id') ~ '^[0-9]+$'
+						          THEN (t.challenge_card->'benchmark'->>'account_id')::bigint ELSE 0 END) = vc2.account_id
+					)
+				)
+				WHERE t.status IN ('created','running','paused')
+				  AND COALESCE(t.challenge_card->'benchmark'->>'enabled', '') = 'true'
+			) refs
+			GROUP BY vc_id
 		) sub
-		WHERE vc.account_id=sub.aid`)
+		WHERE vc.id=sub.vc_id`)
 	return err
 }

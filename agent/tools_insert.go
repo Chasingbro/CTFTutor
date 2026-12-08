@@ -467,22 +467,71 @@ func splitLines(s string) []string {
 	return out
 }
 
+// updateFactState 允许 Worker 受控更新已有 fact 节点的状态（confirmed / dismissed），
+// 使假设类情报在统一图谱上闭环；严格禁止修改 origin / goal / intent / finding 节点。
+func (t *ToolSet) updateFactState() actool.CoreTool {
+	return actool.Build(actool.Spec{
+		Name:        "update_fact_state",
+		Description: "更新本任务共享情报图中已有 fact 节点的状态（confirmed=已证实 / dismissed=已证伪），不可修改 origin/goal/intent/finding 节点。",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"node_id": map[string]any{"type": "integer", "description": "要更新的 fact 节点 ID"},
+				"state":   map[string]any{"type": "string", "enum": []string{"confirmed", "dismissed"}, "description": "新状态：confirmed 或 dismissed"},
+				"reason":  map[string]any{"type": "string", "description": "证实或证伪的简短证据说明"},
+			},
+			"required": []any{"node_id", "state"},
+		},
+		Run: func(_ context.Context, raw json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			if t.ts == nil {
+				return actool.Errorf("exploration store unavailable"), nil
+			}
+			var in struct {
+				NodeID int64  `json:"node_id"`
+				State  string `json:"state"`
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return actool.Errorf("invalid input: " + err.Error()), nil
+			}
+			if in.NodeID <= 0 {
+				return actool.Errorf("node_id must be positive"), nil
+			}
+			if in.State != "confirmed" && in.State != "dismissed" {
+				return actool.Errorf("state must be confirmed or dismissed"), nil
+			}
+			node, err := t.ts.GetNode(in.NodeID)
+			if err != nil || node == nil {
+				return actool.Errorf(fmt.Sprintf("node %d not found in current task graph", in.NodeID)), nil
+			}
+			if node.Kind != db.KindFact || node.State == "origin" {
+				return actool.Errorf(fmt.Sprintf("node %d (kind=%s, state=%s) cannot be updated by worker", in.NodeID, node.Kind, node.State)), nil
+			}
+			if err := t.ts.SetNodeState(in.NodeID, in.State); err != nil {
+				return actool.Errorf("update_fact_state failed: " + err.Error()), nil
+			}
+			out, _ := json.Marshal(map[string]any{
+				"ok": true, "node_id": in.NodeID, "state": in.State, "reason": strings.TrimSpace(in.Reason),
+			})
+			return actool.Text(string(out)), nil
+		},
+	})
+}
+
 // WorkerTools returns the tool set for a work agent.
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		// list_findings 保留：报漏洞前先查本任务已确认漏洞，避免重复上报同一漏洞。
-		t.listFindings(),
-		t.addFinding(), t.recordFact(),
+		// 统一情报图谱查询：Worker 运行中可主动读取全局态势、按关键字查其他并发 Worker 刚写回的 fact
+		// 与人工最新注入的 guidance，避免重复探测。
+		t.graphOverview(), t.listFacts(), t.listFindings(),
+		// 统一情报图谱受控写入：记录事实、更新假设状态（confirmed/dismissed）、上报发现、登记资产。
+		t.addFinding(), t.recordFact(), t.updateFactState(),
 		// asset management (handlers guard nil store internally)。
 		t.insertAssets(), t.listAssets(),
 		// 跨 work 回看：worker 也可复用其他 work 的观察，避免重复劳动。
-		// search_all_worker_traces：不必先知道 intent_id，按关键字全局捞命中步骤；
-		// get_worker_trace：锁定某条 work 后列步骤/就地搜/取完整内容。
 		t.searchAllWorkerTraces(), t.getWorkerTrace(),
 		// node_detail：worker 拿到 intent_id/节点 id 后可查该节点完整详情（配合上面的回看）。
 		t.nodeDetail(),
-		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
-		// worker 只做单条意图的执行与写回）：list_facts / list_worker_traces。
 	}
 }
 

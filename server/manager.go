@@ -1378,6 +1378,9 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 		})
 	}
 	m.mu.Unlock()
+	if pgdb.IsTerminal(status) {
+		go cleanupBenchmarkWorkerContainer(n)
+	}
 	return nil
 }
 

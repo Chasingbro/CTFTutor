@@ -26,7 +26,6 @@ import {
 } from "lucide-react";
 
 import { FindingsTab } from "@/app/(main)/function/tasks/detail/_tabs/findings-tab";
-import { GraphTab } from "@/app/(main)/function/tasks/detail/_tabs/graph-tab";
 import { InterceptTab } from "@/app/(main)/function/tasks/detail/_tabs/intercept-tab";
 import { ReportTab } from "@/app/(main)/function/tasks/detail/_tabs/report-tab";
 import { AssistantPanelBody } from "@/components/assistant/assistant-sidebar";
@@ -151,7 +150,6 @@ function CtfChallengeDetailContent({
   });
   const [execSub, setExecSub] = React.useState(initialExecSub);
   const [intelNodeId, setIntelNodeId] = React.useState<string | null>(initialIntelNodeId);
-  const [intelMode, setIntelMode] = React.useState<"intel" | "chain">("intel");
   const [flagReviewLatest, setFlagReviewLatest] = React.useState<FlagReviewRecord | null>(null);
   const [flagReviewHistory, setFlagReviewHistory] = React.useState<FlagReviewRecord[]>([]);
   const [intelUnread, setIntelUnread] = React.useState(false);
@@ -604,7 +602,6 @@ function CtfChallengeDetailContent({
                     agg.mode === "solve"
                       ? (nodeId) => {
                           setIntelNodeId(nodeId ?? null);
-                          setIntelMode("intel");
                           openRightTab("intel");
                           if (typeof window !== "undefined") {
                             const u = new URL(window.location.href);
@@ -949,49 +946,25 @@ function CtfChallengeDetailContent({
                     <div className="flex flex-col gap-3">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-muted-foreground text-xs">
-                          {intelMode === "intel" ? "交互情报图（支持批注与证伪）" : "底层探索链路树"}
+                          统一情报图谱（与 Worker 共享查询/写入，支持批注与证伪）
                         </span>
-                        <div className="inline-flex rounded-md border p-0.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={intelMode === "intel" ? "secondary" : "ghost"}
-                            className="h-6 px-2 text-[11px]"
-                            onClick={() => setIntelMode("intel")}
-                          >
-                            情报图
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={intelMode === "chain" ? "secondary" : "ghost"}
-                            className="h-6 px-2 text-[11px]"
-                            onClick={() => setIntelMode("chain")}
-                          >
-                            探索链路
-                          </Button>
-                        </div>
                       </div>
-                      {intelMode === "intel" ? (
-                        <IntelGraphWorkbench
-                          taskId={taskId}
-                          compact
-                          focusNodeId={intelNodeId}
-                          onSelectNodeChange={(nid) => {
-                            setIntelNodeId(nid);
-                            if (typeof window !== "undefined") {
-                              const u = new URL(window.location.href);
-                              u.searchParams.set("tab", "intel");
-                              if (nid) u.searchParams.set("node", nid);
-                              else u.searchParams.delete("node");
-                              window.history.replaceState(null, "", u.toString());
-                            }
-                          }}
-                          onJumpToExecution={() => setExecSub("runs")}
-                        />
-                      ) : (
-                        <GraphTab taskId={taskId} />
-                      )}
+                      <IntelGraphWorkbench
+                        taskId={taskId}
+                        compact
+                        focusNodeId={intelNodeId}
+                        onSelectNodeChange={(nid) => {
+                          setIntelNodeId(nid);
+                          if (typeof window !== "undefined") {
+                            const u = new URL(window.location.href);
+                            u.searchParams.set("tab", "intel");
+                            if (nid) u.searchParams.set("node", nid);
+                            else u.searchParams.delete("node");
+                            window.history.replaceState(null, "", u.toString());
+                          }
+                        }}
+                        onJumpToExecution={() => setExecSub("runs")}
+                      />
                     </div>
                   ) : null}
                 </TabsContent>

@@ -185,28 +185,38 @@ func (sup *vpnSupervisor) recordRun(accountID int64, op, errCode string) {
 	_ = sup.pg.InsertPlatformRun(accountID, op, 0, errCode, errCode != "", 0, 0)
 }
 
-// healthWithHandshake 在 Health（容器存活 + SOCKS 可连）基础上，对 wireguard 追加
-// 握手新鲜度判定：最近握手超过 vpnHandshakeFresh → degraded。握手时间戳 best-effort
-// 写回 last_handshake_at；只取时间戳，绝不把 wg show 整段（含密钥）入日志。
+// healthWithHandshake 在 Health（容器存活 + SOCKS 可连）基础上：
+// - wireguard：追加握手新鲜度判定（超过 vpnHandshakeFresh → degraded）；
+// - openvpn：验证容器内 tun0 网卡仍存在且 openvpn 进程存活，避免进程挂掉但 sockd 仍在监听的假绿。
 func (sup *vpnSupervisor) healthWithHandshake(ctx context.Context, c db.VPNConnection) string {
 	base := sup.Health(ctx, c)
-	if base != db.VPNStateRunning || c.Kind != "wireguard" || c.ContainerName == "" {
+	if base != db.VPNStateRunning || c.ContainerName == "" {
 		return base
 	}
-	out, err := sup.docker(ctx, "exec", c.ContainerName, "wg", "show", "wg0", "latest-handshakes")
-	if err != nil {
+	switch c.Kind {
+	case "openvpn":
+		if _, err := sup.docker(ctx, "exec", c.ContainerName, "sh", "-c", "ip link show tun0 >/dev/null 2>&1 && pidof openvpn >/dev/null 2>&1"); err != nil {
+			return db.VPNStateDegraded
+		}
+		return db.VPNStateRunning
+	case "wireguard":
+		out, err := sup.docker(ctx, "exec", c.ContainerName, "wg", "show", "wg0", "latest-handshakes")
+		if err != nil {
+			return base
+		}
+		ts := parseHandshakeTimestamp(out)
+		if ts <= 0 {
+			return base // 无握手记录（刚启动）不据此降级
+		}
+		at := time.Unix(ts, 0)
+		_ = sup.pg.SetVPNConnectionHandshake(c.ID, at)
+		if time.Since(at) > vpnHandshakeFresh {
+			return db.VPNStateDegraded
+		}
+		return db.VPNStateRunning
+	default:
 		return base
 	}
-	ts := parseHandshakeTimestamp(out)
-	if ts <= 0 {
-		return base // 无握手记录（刚启动）不据此降级
-	}
-	at := time.Unix(ts, 0)
-	_ = sup.pg.SetVPNConnectionHandshake(c.ID, at)
-	if time.Since(at) > vpnHandshakeFresh {
-		return db.VPNStateDegraded
-	}
-	return db.VPNStateRunning
 }
 
 // parseHandshakeTimestamp 从 `wg show wg0 latest-handshakes` 输出取最新 unix 时间戳。

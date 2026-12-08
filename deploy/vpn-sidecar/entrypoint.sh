@@ -21,7 +21,9 @@ if [ "$KIND" = "openvpn" ]; then
   # busybox sed 不支持地址命令的 I 标志，用 grep -viE 剥离（大小写不敏感）。
   grep -viE '^[[:space:]]*(redirect-gateway|route)[[:space:]]' "$CFG_SRC" > "$RUN_CFG" || true
   chmod 600 "$RUN_CFG"
-  openvpn --config "$RUN_CFG" --route-nopull --dev tun0 --daemon --log /run/openvpn.log
+  # 补齐保活与断线自愈参数，避免长时评测中途隧道抖动后直接退出或丢路由。
+  openvpn --config "$RUN_CFG" --route-nopull --dev tun0 --daemon --log /run/openvpn.log \
+    --persist-key --persist-tun --resolv-retry infinite --keepalive 10 60
   for _ in $(seq 1 60); do ip link show tun0 >/dev/null 2>&1 && break; sleep 1; done
   if ! ip link show tun0 >/dev/null 2>&1; then
     echo "tun0 not up" >&2; tail -n 20 /run/openvpn.log >&2; exit 1
@@ -30,12 +32,20 @@ if [ "$KIND" = "openvpn" ]; then
     c="$(echo "$c" | xargs)"
     if [ -n "$c" ]; then ip route replace "$c" dev tun0; fi
   done
-  # 封装端点：remote <host> <port> [proto]，默认 udp。
+  # 封装端点：remote <host> <port> [proto]；若 proto 写在独立行则一并解析并归一化为 tcp/udp。
   REMOTE_LINE="$(grep -iE '^[[:space:]]*remote[[:space:]]' "$RUN_CFG" | head -1 || true)"
   EP_HOST="$(echo "$REMOTE_LINE" | awk '{print $2}')"
   EP_PORT="$(echo "$REMOTE_LINE" | awk '{print $3}')"
   EP_PROTO="$(echo "$REMOTE_LINE" | awk '{print $4}')"
-  [ -n "$EP_PROTO" ] || EP_PROTO="udp"
+  if [ -z "$EP_PROTO" ]; then
+    PROTO_LINE="$(grep -iE '^[[:space:]]*proto[[:space:]]' "$RUN_CFG" | head -1 || true)"
+    EP_PROTO="$(echo "$PROTO_LINE" | awk '{print $2}')"
+  fi
+  EP_PROTO="$(echo "${EP_PROTO:-udp}" | tr '[:upper:]' '[:lower:]')"
+  case "$EP_PROTO" in
+    tcp*) EP_PROTO="tcp" ;;
+    *)    EP_PROTO="udp" ;;
+  esac
   case "$EP_HOST" in
     *[!0-9.]*) EP_HOST="$(getent hosts "$EP_HOST" | awk '{print $1}' | head -1)" ;;
   esac
@@ -59,16 +69,28 @@ else
   EXT_IF="wg0"
 fi
 
-# 出口围栏：放行回环 + 封装端点 + 登记网段 + 已建立连接，其余 DROP。
+# 出口围栏：放行回环 + DNS + 封装端点 + 登记网段 + 已建立连接；
+# 当 VPN_ALLOW_DIRECT_EGRESS=1（供共享 netns 的 Docker Worker 容器同时访问公网评测 API）时，
+# 放行经默认网口出公网的 80/443（仍显式拦截非授权私网/链路本地段，防止串流宿主机局域网）。
 iptables -A OUTPUT -o lo -j ACCEPT
+iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
+iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT
 if [ -n "$EP_HOST" ] && [ -n "$EP_PORT" ]; then
   iptables -A OUTPUT -d "$EP_HOST" -p "$EP_PROTO" --dport "$EP_PORT" -j ACCEPT
 fi
 for c in "${ARR[@]}"; do
   c="$(echo "$c" | xargs)"
-  if [ -n "$c" ]; then iptables -A OUTPUT -d "$c" -j ACCEPT; fi
+  if [ -n "$c" ]; then iptables -A OUTPUT -o "$EXT_IF" -d "$c" -j ACCEPT; fi
 done
 iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+if [ "${VPN_ALLOW_DIRECT_EGRESS:-0}" = "1" ]; then
+  # 经默认网卡出站时仍拒绝私网/链路本地段，确保所有靶场内网流量只能走隧道接口。
+  iptables -A OUTPUT ! -o "$EXT_IF" -d 10.0.0.0/8 -j DROP
+  iptables -A OUTPUT ! -o "$EXT_IF" -d 172.16.0.0/12 -j DROP
+  iptables -A OUTPUT ! -o "$EXT_IF" -d 192.168.0.0/16 -j DROP
+  iptables -A OUTPUT ! -o "$EXT_IF" -d 169.254.0.0/16 -j DROP
+  iptables -A OUTPUT ! -o "$EXT_IF" -p tcp -m multiport --dports 80,443 -j ACCEPT
+fi
 iptables -A OUTPUT -j DROP
 
 # Dante SOCKS5：无认证（仅回环发布到宿主），出站绑定隧道接口。

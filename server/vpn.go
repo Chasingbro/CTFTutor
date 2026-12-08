@@ -50,6 +50,7 @@ type vpnSupervisor struct {
 	idle          map[int64]time.Time // refcount 归零的起始时刻（idle 回收计时）
 	backoff       map[int64]*vpnRetry // 断线重连退避状态
 	idleThreshold time.Duration       // refcount=0 持续多久后自动 stop
+	onStarted     func(ctx context.Context, conn db.VPNConnection)
 }
 
 // vpnRetry 是单连接的断线重连退避状态（指数退避，上限 vpnBackoffMax）。
@@ -87,6 +88,9 @@ func (s *Server) vpnSup() *vpnSupervisor {
 		s.vpnSupVal = &vpnSupervisor{
 			pg: s.m.pg, secretsDir: base, hostDir: host, network: netwk, image: img,
 			idle: map[int64]time.Time{}, backoff: map[int64]*vpnRetry{}, idleThreshold: idle,
+			onStarted: func(ctx context.Context, conn db.VPNConnection) {
+				s.ReattachBenchmarkContainersForVPN(ctx, conn.ID, conn.AccountID)
+			},
 		}
 	}
 	return s.vpnSupVal
@@ -210,6 +214,31 @@ func (sup *vpnSupervisor) socksEndpoint(ctx context.Context, name string) (strin
 	return "socks5://127.0.0.1:" + hostPort, nil
 }
 
+// waitTunnelReady 轮询确认容器内隧道网卡（tun0/wg0）与 sockd 均已就绪。
+func (sup *vpnSupervisor) waitTunnelReady(ctx context.Context, name, kind string, timeout time.Duration) error {
+	iface := "wg0"
+	proc := ""
+	if kind == "openvpn" {
+		iface = "tun0"
+		proc = " && pidof openvpn >/dev/null 2>&1"
+	}
+	checkCmd := fmt.Sprintf("ip link show %s >/dev/null 2>&1%s && pidof sockd >/dev/null 2>&1", iface, proc)
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := sup.docker(ctx, "exec", name, "sh", "-c", checkCmd); err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("等待容器 %s 网卡 %s 与 sockd 就绪超时", name, iface)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
 // waitSocksReady 轮询 SOCKS 出口 TCP 可连，直到就绪或超时。
 func waitSocksReady(ctx context.Context, socksAddr string, timeout time.Duration) error {
 	u, err := url.Parse(socksAddr)
@@ -248,6 +277,23 @@ func (sup *vpnSupervisor) Start(ctx context.Context, conn db.VPNConnection) (db.
 	if err != nil {
 		return conn, err
 	}
+	// 启动前先核对其他标记为 running/degraded 的 sidecar 容器真实存活态：
+	// 若旧容器已被移除或退出（幽灵状态），先自动落回 stopped，避免误报「网段与活动连接重叠」。
+	if conn.Kind != "host" {
+		live := make([]db.VPNConnection, 0, len(active))
+		for _, a := range active {
+			if a.ID == conn.ID {
+				live = append(live, a)
+				continue
+			}
+			if a.Kind != "host" && sup.Health(ctx, a) == db.VPNStateError {
+				_ = sup.pg.SetVPNConnectionStatus(a.ID, db.VPNStateStopped, "", "", "")
+				continue
+			}
+			live = append(live, a)
+		}
+		active = live
+	}
 	if conn.Kind == "host" {
 		return sup.startHostLocked(ctx, conn, active)
 	}
@@ -273,6 +319,7 @@ func (sup *vpnSupervisor) Start(ctx context.Context, conn db.VPNConnection) (db.
 		"-e", "VPN_KIND=" + conn.Kind,
 		"-e", "VPN_CONFIG_FILE=" + filepath.Base(cfgPath),
 		"-e", "VPN_ALLOWED_CIDRS=" + strings.Join(conn.AllowedCIDRs, ","),
+		"-e", "VPN_ALLOW_DIRECT_EGRESS=1",
 		"--restart", "no",
 	}
 	// 宿主栈：仅回环发布 SOCKS，后端经 127.0.0.1:<hostPort> 注入。
@@ -297,12 +344,21 @@ func (sup *vpnSupervisor) Start(ctx context.Context, conn db.VPNConnection) (db.
 		_ = sup.pg.SetVPNConnectionStatus(conn.ID, db.VPNStateDegraded, socksAddr, name, "socks_not_ready")
 		return conn, fmt.Errorf("SOCKS 出口未就绪: %w", err)
 	}
+	// Windows Docker Desktop 的端口转发会在容器内 sockd/tun0 真正就绪前提前 accept TCP；
+	// 必须同步等待容器内隧道网卡与 sockd 进程均就绪，避免刚启动完立刻体检命中 degraded。
+	if err := sup.waitTunnelReady(ctx, name, conn.Kind, vpnStartTimeout); err != nil {
+		_ = sup.pg.SetVPNConnectionStatus(conn.ID, db.VPNStateDegraded, socksAddr, name, "tunnel_not_ready")
+		return conn, fmt.Errorf("VPN 隧道未就绪: %w", err)
+	}
 	if err := sup.pg.SetVPNConnectionStatus(conn.ID, db.VPNStateRunning, socksAddr, name, ""); err != nil {
 		return conn, err
 	}
 	conn.Status = db.VPNStateRunning
 	conn.SocksAddr = socksAddr
 	conn.ContainerName = name
+	if sup.onStarted != nil {
+		go sup.onStarted(context.Background(), conn)
+	}
 	return conn, nil
 }
 

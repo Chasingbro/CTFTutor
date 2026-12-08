@@ -144,12 +144,24 @@ func (s *Server) registerFlagCandidate(t *Task, source, candidate string, activi
 	if taskID <= 0 {
 		return nil, false, nil
 	}
-	_, mode, ownerID, err := s.m.pg.TaskChallengeMeta(taskID)
+	card, mode, ownerID, err := s.m.pg.TaskChallengeMeta(taskID)
 	if err != nil {
 		return nil, false, err
 	}
 	if mode != challengeModeSolve && mode != challengeModeCoach {
 		return nil, false, nil
+	}
+	// 整场无人评测（多题连续求解）：豁免单题 flag 嗅探阻塞与人工确认结单。
+	// 仅非阻塞记录到候选池供复盘追溯，绝不暂停运行中的 Worker 或把整场 40 题任务标 done。
+	if card.Benchmark != nil && card.Benchmark.Enabled {
+		_, _ = s.upsertFlagPoolCandidate(taskID, flagPoolEntry{
+			Candidate: cand,
+			SolverID:  source,
+			Status:    "recorded",
+			FoundAt:   time.Now().Format(time.RFC3339),
+		})
+		s.emitFlagReviewNote(t, "已记录无人评测候选 flag（非阻塞，继续求解其余题目）")
+		return nil, true, nil
 	}
 	owner := int64(1)
 	if ownerID != nil && *ownerID > 0 {
@@ -204,12 +216,24 @@ func (s *Server) registerFlagCandidateNonBlocking(t *Task, source, candidate str
 	if taskID <= 0 {
 		return nil, false, nil
 	}
-	_, mode, ownerID, err := s.m.pg.TaskChallengeMeta(taskID)
+	card, mode, ownerID, err := s.m.pg.TaskChallengeMeta(taskID)
 	if err != nil {
 		return nil, false, err
 	}
 	if mode != challengeModeSolve && mode != challengeModeCoach {
 		return nil, false, nil
+	}
+	// 整场无人评测（多题连续求解）：豁免单题 flag 嗅探阻塞与人工确认结单。
+	// 仅非阻塞记录到候选池供复盘追溯，绝不暂停运行中的 Worker 或把整场 40 题任务标 done。
+	if card.Benchmark != nil && card.Benchmark.Enabled {
+		_, _ = s.upsertFlagPoolCandidate(taskID, flagPoolEntry{
+			Candidate: cand,
+			SolverID:  source,
+			Status:    "recorded",
+			FoundAt:   time.Now().Format(time.RFC3339),
+		})
+		s.emitFlagReviewNote(t, "已记录无人评测候选 flag（非阻塞，继续求解其余题目）")
+		return nil, true, nil
 	}
 	owner := int64(1)
 	if ownerID != nil && *ownerID > 0 {

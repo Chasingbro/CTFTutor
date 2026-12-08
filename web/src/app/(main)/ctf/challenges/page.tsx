@@ -49,6 +49,7 @@ import { statusMeta } from "@/lib/status";
 import type { DeleteTaskOptions, Task, TaskCategory, TaskStatus } from "@/lib/types";
 import { useAgentHubStore } from "@/stores/agent-hub/agent-hub-store";
 
+import { BenchmarkLaunchDialog } from "./benchmark-launch-dialog";
 import { ImportChallengesDialog } from "./import-challenges-dialog";
 
 /**
@@ -381,6 +382,7 @@ export default function CtfChallengesPage() {
           <Button asChild variant="outline">
             <Link href="/ctf/evaluations">评测中心</Link>
           </Button>
+          <BenchmarkLaunchDialog onLaunched={() => void load()} />
           <ImportChallengesDialog onImported={() => void load()} />
           <Button asChild>
             <Link href="/ctf/challenges/new">

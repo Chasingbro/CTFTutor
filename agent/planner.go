@@ -41,6 +41,7 @@ type Planner struct {
 	walkAddNodeHook   func()                                 // test-only deterministic hook right before add_intent calls AddIntentWithLineage
 	restrictHostTools bool                                   // collaborative planner: domain tools only, no host execution/MCP extensions (KTD8/R6)
 	extraEnvFn        func() []string                        // per-task extra env vars (e.g. benchmark BENCHMARK_TOKEN / BENCHMARK_BASE_URL / VPN proxy)
+	dockerBashFn      func() DockerBashConfig                // optional per-task Docker tool container for Bash execution
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -107,6 +108,9 @@ func (p *Planner) SetWebSearch(o WebSearchOpts) { p.webSearch = o }
 
 // SetExtraEnv sets a per-round callback returning extra KEY=VALUE pairs for Bash subprocesses.
 func (p *Planner) SetExtraEnv(fn func() []string) { p.extraEnvFn = fn }
+
+// SetDockerBash sets a per-round resolver that routes Bash execution into a Docker tool container.
+func (p *Planner) SetDockerBash(fn func() DockerBashConfig) { p.dockerBashFn = fn }
 
 func (p *Planner) buildBashEnv() []string {
 	base := proxyEnv(p.proxyAddr, p.proxyCACert)
@@ -411,6 +415,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		cleanup = func() {}
 	} else {
 		base := append(domain, actool.DefaultTools()...)
+		if p.dockerBashFn != nil {
+			if cfg := p.dockerBashFn(); cfg.Container != "" {
+				base = replaceBashTool(base, NewDockerBash(cfg, p.extraEnvFn))
+			}
+		}
 		tools, def, cleanup = AugmentTools(ctx, "planner", base)
 	}
 	defer cleanup()

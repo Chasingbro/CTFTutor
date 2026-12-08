@@ -95,6 +95,9 @@ type Worker struct {
 	// platform credentials like BENCHMARK_TOKEN / BENCHMARK_BASE_URL) injected
 	// directly into Bash subprocesses without exposing secrets in prompts.
 	extraEnvFn func() []string
+	// dockerBashFn optionally routes Bash tool calls into a per-task Docker
+	// tool container (e.g. benchmark worker sharing OpenVPN netns).
+	dockerBashFn func() DockerBashConfig
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -216,6 +219,9 @@ func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 // SetExtraEnv sets a per-run callback returning extra KEY=VALUE pairs for Bash subprocesses.
 func (w *Worker) SetExtraEnv(fn func() []string) { w.extraEnvFn = fn }
 
+// SetDockerBash sets a per-run resolver that routes Bash execution into a Docker tool container.
+func (w *Worker) SetDockerBash(fn func() DockerBashConfig) { w.dockerBashFn = fn }
+
 func (w *Worker) buildBashEnv() []string {
 	base := proxyEnv(w.proxyAddr, w.proxyCACert)
 	if w.extraEnvFn == nil {
@@ -274,8 +280,9 @@ const workerDefaultTmpl = `你是 CTF 解题系统的"执行者"(work agent)。�
 3. 只在任务范围内操作。系统提示顶部若附【操作约束】，那是最高优先级红线：每条命令/探测执行前先自检，违反即不做。
 
 **边发现边写回**：
+- **查共享情报图 → graph_overview / list_facts / node_detail**：运行中需要核对其他并发 Worker 刚发现的线索、凭据、接口或人工刚注入的 guidance 时，主动调 list_facts(q=...) 或 graph_overview 查询，避免重复踩坑。
 - **新资产/资源 → insert_assets**：登记题目中的主机、服务、接口、文件等资产本身；探索结论用 record_fact。
-- **探索结论/事实 → record_fact（传 intent_id）**：summary 一句总结，detail 写拓展与推理过程；默认一条，只有完全独立的结论才拆成多条。只记真实看到的内容，并用 evidence 保留命令和关键输出，标 confidence（observed=直接看到 / inferred=据现象推断）。
+- **探索结论/事实 → record_fact（传 intent_id） / update_fact_state**：summary 一句总结，detail 写拓展与推理过程；默认一条，只有完全独立的结论才拆成多条。只记真实看到的内容，并用 evidence 保留命令和关键输出，标 confidence（observed=直接看到 / inferred=据现象推断）。若证实或证伪了图上已有的假设节点，顺手用 update_fact_state 更新为 confirmed/dismissed。
 - **关键线索或已确认发现 → report_finding（传 intent_id）**：记录有可复现证据的解题发现。flag 结论必须先用 run_probe 取得探针裁决，不得由模型自述；未确认的猜测写入 record_fact 并标 inferred。
 
 完成本意图后用一句话总结你做了什么、写回了哪些事实。`
@@ -412,6 +419,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// worker 刻意不给 MultiEdit/Glob/Grep：文件精改用 Edit、检索走 Bash(grep/find)，
 	// 收敛工具面、减少低价值调用。其余 SDK 默认工具(Read/Write/Edit/LS/Bash/Sleep)照常。
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
+	if w.dockerBashFn != nil {
+		if cfg := w.dockerBashFn(); cfg.Container != "" {
+			base = replaceBashTool(base, NewDockerBash(cfg, w.extraEnvFn))
+		}
+	}
 	// 指导模式：执行类工具转为模拟，读类与写图类保持真实（计划书 §12.1）。
 	if w.dryRun() {
 		base = DryRunTools(base)
