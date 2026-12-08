@@ -31,6 +31,13 @@ func (s *Server) proposePlatformIntent(task *Task, value, subFlagID, source stri
 		return db.PlatformSubmission{}, false, errProposeInvalid
 	}
 	taskID := mustParseInt64(task.ID)
+	// transcript 写入侧全路径脱敏（spec §7.5.8 + 017 T2）：
+	// 无论首次创建、重复候选（created==false）还是失败路径（err!=nil），返回前一律抹掉明文。
+	defer func() {
+		if redactErr := s.redactTranscriptValue(task.ExpID, value); redactErr != nil {
+			logf("transcript redact failed task=%d: %v", taskID, redactErr)
+		}
+	}()
 	pc, found, err := s.m.pg.PlatformChallengeByTask(taskID)
 	if err != nil {
 		return db.PlatformSubmission{}, false, err
@@ -74,12 +81,6 @@ func (s *Server) proposePlatformIntent(task *Task, value, subFlagID, source stri
 	})
 	if err != nil {
 		return sub, false, err
-	}
-	if created {
-		// transcript 写入侧脱敏（spec §7.5.8）：tool_use 入参此刻已落盘，立即抹掉明文。
-		if redactErr := s.redactTranscriptValue(task.ExpID, value); redactErr != nil {
-			logf("transcript redact failed task=%d: %v", taskID, redactErr)
-		}
 	}
 	return sub, created, nil
 }

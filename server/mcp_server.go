@@ -121,6 +121,10 @@ func mcpToolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{"task_id": num, "checkpoint_id": str}, "task_id")},
 		{"name": "ctftutor_export_writeup", "description": "导出已完成任务的 Markdown writeup（不含 flag/token）。",
 			"inputSchema": obj(map[string]any{"task_id": num, "format": str}, "task_id")},
+		{"name": "ctftutor_submit_flag", "description": "提议平台 flag 提交候选（仅落 state=intent 待人工审批，不直接判对也不直连平台提交）。",
+			"inputSchema": obj(map[string]any{"task_id": num, "flag": str, "sub_flag_id": str}, "task_id", "flag")},
+		{"name": "ctftutor_get_hint", "description": "只读获取任务当前提示档位与已释放提示（不扣分、不生成新提示）。",
+			"inputSchema": obj(map[string]any{"task_id": num}, "task_id")},
 	}
 }
 
@@ -247,6 +251,85 @@ func (s *Server) callMCPTool(r *http.Request, g *db.MCPGrant, name string, args 
 			return err.Error(), true, false
 		}
 		return md, false, false
+	case "ctftutor_submit_flag":
+		if !s.grantHasScope(*g, "flags:write") {
+			return "", true, true
+		}
+		var in struct {
+			TaskID    int64  `json:"task_id"`
+			Flag      string `json:"flag"`
+			SubFlagID string `json:"sub_flag_id"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil || in.TaskID <= 0 || !s.canAccessTask(r, in.TaskID) {
+			return "任务不存在", true, false
+		}
+		task, ok := s.m.Task(strconv.FormatInt(in.TaskID, 10))
+		if !ok || task == nil {
+			return "任务不存在", true, false
+		}
+		v, _ := viewerFrom(r)
+		sub, created, err := s.proposePlatformIntent(task, in.Flag, in.SubFlagID, "worker", v.ID)
+		if err != nil {
+			return err.Error(), true, false
+		}
+		msg := "已登记平台提交候选，等待人工审批"
+		if !created {
+			msg = "候选已存在，等待人工审批"
+		}
+		// 合规红线：grant 通道绝不向外部 agent 暴露 approved/correct 等内部审批态，
+		// 即使命中既有活跃候选也固定返回 state=intent。
+		return jsonText(map[string]any{
+			"intent_id": sub.ID,
+			"state":     db.SubStateIntent,
+			"message":   msg,
+		}), false, false
+	case "ctftutor_get_hint":
+		if !s.grantHasScope(*g, "hints:read") {
+			return "", true, true
+		}
+		var in struct {
+			TaskID int64 `json:"task_id"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil || in.TaskID <= 0 || !s.canAccessTask(r, in.TaskID) {
+			return "任务不存在", true, false
+		}
+		task, ok := s.m.Task(strconv.FormatInt(in.TaskID, 10))
+		if !ok || task == nil {
+			return "任务不存在", true, false
+		}
+		gate, err := s.hintGateForTask(task)
+		if err != nil {
+			return err.Error(), true, false
+		}
+		released := []map[string]any{}
+		if exp := s.m.pg.Exploration(task.ExpID); exp != nil {
+			if hints, herr := exp.ListByKind(db.KindHint, 1000); herr == nil {
+				for _, h := range hints {
+					if h.State != "consumed" {
+						continue
+					}
+					var payload struct {
+						Level int    `json:"level"`
+						Text  string `json:"text"`
+					}
+					_ = json.Unmarshal(h.Payload, &payload)
+					level := payload.Level
+					if level <= 0 {
+						level = 1
+					}
+					released = append(released, map[string]any{
+						"id":    h.ID,
+						"level": level,
+						"text":  payload.Text,
+					})
+				}
+			}
+		}
+		return jsonText(map[string]any{
+			"task_id":        in.TaskID,
+			"gate":           gate.summary(),
+			"released_hints": released,
+		}), false, false
 	default:
 		return "未知工具: " + name, true, false
 	}

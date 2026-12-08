@@ -104,6 +104,89 @@ func TestEmbeddedCTFdPresetEndToEnd(t *testing.T) {
 	}
 }
 
+// TestEmbeddedRCTFPresetEndToEnd 验收 T4（rCTF 预设解析 + Bearer 鉴权 + mock 列表/交 flag + 限流下限）
+// 以及 T3（GZCTF 只读）与 T5（ctf2 已从 Presets() 屏蔽）。
+func TestEmbeddedRCTFPresetEndToEnd(t *testing.T) {
+	presets, err := Presets()
+	if err != nil {
+		t.Fatalf("Presets() failed: %v", err)
+	}
+	var rctfSpec, gzctfSpec *Spec
+	for _, p := range presets {
+		switch p.Key {
+		case "rctf":
+			rctfSpec = p
+		case "gzctf":
+			gzctfSpec = p
+		case "ctf2":
+			t.Fatal("T5 违约：ctf2 不应再出现在 spec Presets() 中（已由 typed client 专线处理）")
+		}
+	}
+	if rctfSpec == nil {
+		t.Fatal("缺少 rctf 预设")
+	}
+	if rctfSpec.Limits.MinIntervalMs < 3400 {
+		t.Fatalf("rctf min_interval_ms=%d, want >= 3400", rctfSpec.Limits.MinIntervalMs)
+	}
+	if gzctfSpec == nil || gzctfSpec.CapabilitiesOps["submit_flag"] != nil {
+		t.Fatalf("T3 违约：gzctf 必须维持只读（submit_flag=null），got %+v", gzctfSpec)
+	}
+	if !strings.Contains(gzctfSpec.TermsNote, "RequireAdmin") || !strings.Contains(gzctfSpec.TermsNote, "JoinGame") {
+		t.Fatalf("T3 gzctf terms_note 缺少实证说明: %s", gzctfSpec.TermsNote)
+	}
+
+	var sawAuth, sawSubmitBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuth = r.Header.Get("Authorization")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/challs":
+			_, _ = w.Write([]byte(`{"kind":"goodChallenges","message":"The challenges have been retrieved.","data":[{"id":"web-1","name":"ez-web","category":"web","points":250}]}`))
+		case r.Method == "POST" && r.URL.Path == "/api/v1/challs/web-1/submit":
+			rawBody, _ := io.ReadAll(r.Body)
+			sawSubmitBody = string(rawBody)
+			if strings.Contains(sawSubmitBody, "flag{rctf_ok}") {
+				_, _ = w.Write([]byte(`{"kind":"goodFlag","message":"The flag is correct."}`))
+			} else {
+				_, _ = w.Write([]byte(`{"kind":"badFlag","message":"The flag is incorrect."}`))
+			}
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	sCopy := *rctfSpec
+	sCopy.BaseURL = srv.URL
+	cli := New(&sCopy, map[string]string{"api_token": "rctf-jwt-tok"}, nil, 0, srv.Client())
+
+	page, err := cli.ListChallenges(context.Background(), "", platformQuery())
+	if err != nil {
+		t.Fatalf("rctf ListChallenges: %v", err)
+	}
+	if sawAuth != "Bearer rctf-jwt-tok" {
+		t.Fatalf("rctf auth header = %q, want Bearer rctf-jwt-tok", sawAuth)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID != "web-1" || page.Items[0].Points != 250 {
+		t.Fatalf("rctf list items unexpected: %+v", page.Items)
+	}
+
+	resOK, err := cli.SubmitFlag(context.Background(), "", "web-1", "flag{rctf_ok}", "")
+	if err != nil {
+		t.Fatalf("rctf SubmitFlag ok: %v", err)
+	}
+	if !resOK.Accepted || !strings.Contains(sawSubmitBody, `"flag": "flag{rctf_ok}"`) {
+		t.Fatalf("rctf SubmitFlag ok mismatch: res=%+v body=%s", resOK, sawSubmitBody)
+	}
+
+	resBad, err := cli.SubmitFlag(context.Background(), "", "web-1", "flag{wrong}", "")
+	if err != nil {
+		t.Fatalf("rctf SubmitFlag bad: %v", err)
+	}
+	if resBad.Accepted {
+		t.Fatalf("rctf badFlag should not be accepted: %+v", resBad)
+	}
+}
+
 func platformQuery() platform.ChallengeQuery {
 	return platform.ChallengeQuery{Page: 1, Limit: 20}
 }

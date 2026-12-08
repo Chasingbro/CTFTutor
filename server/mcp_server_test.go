@@ -70,14 +70,18 @@ func TestMCPProtocolSubset(t *testing.T) {
 	}
 	_, out = mcpPost(t, s, token, "tools/list", nil)
 	tools := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 5 {
+	if len(tools) != 7 {
 		t.Fatalf("tools=%d", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tl := range tools {
 		names[tl.(map[string]any)["name"].(string)] = true
 	}
-	for _, want := range []string{"ctftutor_whoami", "ctftutor_list_tasks", "ctftutor_get_challenge", "ctftutor_get_probe_status", "ctftutor_export_writeup"} {
+	for _, want := range []string{
+		"ctftutor_whoami", "ctftutor_list_tasks", "ctftutor_get_challenge",
+		"ctftutor_get_probe_status", "ctftutor_export_writeup",
+		"ctftutor_submit_flag", "ctftutor_get_hint",
+	} {
 		if !names[want] {
 			t.Fatalf("missing tool %s", want)
 		}

@@ -11,7 +11,7 @@ import (
 //go:embed presets/*.json
 var presetFS embed.FS
 
-// PresetFiles 返回内嵌预设的原始 JSON（key = 文件名去 .json）。
+// PresetFiles 返回内嵌预设的原始 JSON（key = 文件名去 .json），供 DB 适配器账本 seed 使用。
 func PresetFiles() (map[string][]byte, error) {
 	out := map[string][]byte{}
 	entries, err := fs.ReadDir(presetFS, "presets")
@@ -22,16 +22,19 @@ func PresetFiles() (map[string][]byte, error) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
+		key := strings.TrimSuffix(e.Name(), ".json")
 		raw, err := presetFS.ReadFile("presets/" + e.Name())
 		if err != nil {
 			return nil, err
 		}
-		out[strings.TrimSuffix(e.Name(), ".json")] = raw
+		out[key] = raw
 	}
 	return out, nil
 }
 
-// Presets 解析并校验全部内嵌预设；任一不合法即整体报错（启动期硬失败，不带病上线）。
+// Presets 解析并校验全部出站 spec 预设；任一不合法即整体报错（启动期硬失败，不带病上线）。
+// 注意（Plan 017 T5）：ctf2 由 platform/ctf2 + platform/ctf2adapt 的 typed client 专线处理，
+// spec 不映射，因此从 Presets() 屏蔽，避免两套并存造成重复建设。
 func Presets() ([]*Spec, error) {
 	files, err := PresetFiles()
 	if err != nil {
@@ -39,6 +42,9 @@ func Presets() ([]*Spec, error) {
 	}
 	keys := make([]string, 0, len(files))
 	for k := range files {
+		if k == "ctf2" {
+			continue
+		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)

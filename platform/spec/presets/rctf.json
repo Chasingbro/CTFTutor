@@ -1,0 +1,77 @@
+{
+  "spec_version": 1,
+  "key": "rctf",
+  "label": "rCTF（开源，自托管）",
+  "provenance": "opensource",
+  "base_url": "",
+  "auth": {
+    "mode": "bearer",
+    "header": "Authorization",
+    "credential_fields": [
+      {
+        "name": "api_token",
+        "label": "Auth Token (Bearer)",
+        "secret": true
+      }
+    ]
+  },
+  "capabilities": {
+    "list_collections": null,
+    "list_challenges": {
+      "method": "GET",
+      "url": "{{base_url}}/api/v1/challs",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "envelope": {
+        "ok_path": "$.kind == 'goodChallenges'"
+      },
+      "extract": {
+        "items": "$.data"
+      },
+      "item_map": {
+        "id": "id",
+        "name": "name",
+        "category": "category",
+        "points": "points"
+      }
+    },
+    "challenge_detail": null,
+    "attachments": null,
+    "submit_flag": {
+      "method": "POST",
+      "url": "{{base_url}}/api/v1/challs/{{challenge_id}}/submit",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"flag\": {{flag_json}}}",
+      "extract": {
+        "accepted": "$.kind == 'goodFlag'",
+        "message": "$.message"
+      },
+      "error_map": {
+        "401": "credential_invalid",
+        "429": "rate_limited"
+      }
+    }
+  },
+  "unsupported": [
+    "list_collections",
+    "challenge_detail",
+    "attachments",
+    "container_lifecycle",
+    "scoreboard"
+  ],
+  "pagination": {
+    "mode": "none"
+  },
+  "limits": {
+    "min_interval_ms": 3400,
+    "max_page_size": 100
+  },
+  "terms_note": "rCTF 为开源自托管 CTF 平台（redpwn/rctf），通过 POST /api/v1/auth/login 获取 authToken 作为 Bearer 凭据；交 flag 端点内建 3 次/10s 限流，本预设将 min_interval_ms 设为 3400ms 以尊重平台限流。",
+  "evidence": {
+    "list_challenges": "redpwn/rctf@master server/api/challs/get.js：GET /api/v1/challs（requireAuth: true，Bearer 校验见 server/api/index.js:70-76），返回 {kind:'goodChallenges', data:[{id,name,category,points,...}]}",
+    "submit_flag": "redpwn/rctf@master server/api/challs/submit.js：POST /api/v1/challs/:id/submit（requireAuth: true，3次/10s限流），body {flag}，成功返回 {kind:'goodFlag', message:'The flag is correct.'}"
+  }
+}

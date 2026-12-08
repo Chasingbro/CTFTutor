@@ -45,7 +45,13 @@ func (s *Server) pgListMCPGrants(w http.ResponseWriter, r *http.Request) {
 }
 
 var validGrantScopes = map[string]bool{
-	"tasks:read": true, "challenges:read": true, "probes:read": true, "writeups:read": true,
+	"tasks:read":       true,
+	"challenges:read":  true,
+	"probes:read":      true,
+	"writeups:read":    true,
+	"flags:write":      true,
+	"hints:read":       true,
+	"containers:write": true,
 }
 
 func (s *Server) pgCreateMCPGrant(w http.ResponseWriter, r *http.Request) {
