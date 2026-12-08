@@ -34,11 +34,11 @@ assert.equal(edited.step, 2);
 
 const saved = challengeCreateReducer(edited, { type: "saved", taskId: "42" });
 assert.equal(saved.taskId, "42");
-assert.equal(saved.step, 3);
+assert.equal(saved.step, 2);
 
 const failed = challengeCreateReducer(saved, { type: "dispatchFailed", error: "unavailable" });
 assert.equal(failed.taskId, "42");
-assert.equal(failed.step, 3);
+assert.equal(failed.step, 2);
 assert.equal(failed.dispatchError, "unavailable");
 
 const withDefault = applyDefaultConnection(challengeCreateInitial(), 7, [7, 8]);
@@ -51,19 +51,13 @@ assert.equal(applyDefaultConnection(unassigned, 7, [7]).connectionId, null, "不
 
 // —— canEnterStep 的闸门 ——
 assert.equal(canEnterStep(initial, 2), true);
-assert.equal(canEnterStep(edited, 2), false, "编辑后预览作废，不能停在预览步");
-assert.equal(canEnterStep(saved, 3), true);
-assert.equal(canEnterStep({ ...saved, taskId: null }, 3), false, "未保存题目不能进入指派步");
+assert.equal(canEnterStep(edited, 2), false, "编辑后预览作废，不能停在确认步");
+assert.equal(canEnterStep(saved, 2), true, "已保存题目允许留在确认并启动步");
 assert.equal(canEnterStep(initial, 0), true);
 assert.equal(canEnterStep(initial, 1), true);
 
 // —— step 动作按闸门执行，越级一律原样返回 ——
 assert.equal(challengeCreateReducer(edited, { type: "step", step: 2 }).step, 2, "无预览时 step(2) 被忽略");
-assert.equal(
-  challengeCreateReducer({ ...initial, previewRevision: 4, taskId: null }, { type: "step", step: 3 }).step,
-  2,
-  "未保存题目时 step(3) 被忽略",
-);
 const backToOne = challengeCreateReducer(initial, { type: "step", step: 1 });
 assert.equal(backToOne.step, 1);
 assert.equal(backToOne.input.name, "示例题", "上一步不清表单");
@@ -126,7 +120,7 @@ const loadedCommitted = challengeCreateReducer(loaded, {
     updated_at: "2026-11-16T00:00:00Z",
   },
 });
-assert.equal(loadedCommitted.step, 3);
+assert.equal(loadedCommitted.step, 2);
 assert.equal(loadedCommitted.taskId, "42");
 
 // —— dispatchOk 只清错误，不动已固定的 taskId ——

@@ -3,7 +3,11 @@
 import * as React from "react";
 
 import {
+  Bookmark,
+  Check,
+  Copy,
   Cpu,
+  Flag,
   Gauge,
   GitBranch,
   History,
@@ -13,6 +17,7 @@ import {
   Sparkles,
   Square,
   Trophy,
+  X,
   Zap,
 } from "lucide-react";
 
@@ -85,6 +90,16 @@ interface EngineEventView {
   stop_reason?: string;
 }
 
+interface FlagCandidateView {
+  candidate: string;
+  branch_id: string;
+  solver_id: string;
+  status: "pending" | "accepted" | "kept" | "rejected" | string;
+  detail?: string;
+  found_at: string;
+  decided_at?: string;
+}
+
 interface RaceSnapshotView {
   has_run: boolean;
   run_id?: string;
@@ -93,6 +108,7 @@ interface RaceSnapshotView {
   enable_reflection?: boolean;
   enable_tree_search?: boolean;
   branches: BranchView[];
+  flag_candidates?: FlagCandidateView[];
   tree_nodes?: TreeNodeView[];
   events: EngineEventView[];
   result?: {
@@ -132,15 +148,17 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
   const [selectedStrategies, setSelectedStrategies] = React.useState<string[]>(["web"]);
   const [selectedConnIds, setSelectedConnIds] = React.useState<number[]>([]);
 
-  const [maxTokens, setMaxTokens] = React.useState("150000");
-  const [maxToolCalls, setMaxToolCalls] = React.useState("40");
+  const [maxTokens, setMaxTokens] = React.useState("1000000");
+  const [maxToolCalls, setMaxToolCalls] = React.useState("60");
   const [maxWallMin, setMaxWallMin] = React.useState("15");
-  const [maxStalls, setMaxStalls] = React.useState("5");
+  const [maxStalls, setMaxStalls] = React.useState("8");
   const [enableReflection, setEnableReflection] = React.useState(true);
   const [enableTreeSearch, setEnableTreeSearch] = React.useState(true);
 
   const [snap, setSnap] = React.useState<RaceSnapshotView | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [decidingFlag, setDecidingFlag] = React.useState("");
+  const [copiedFlag, setCopiedFlag] = React.useState("");
   const [error, setError] = React.useState("");
 
   const totalSelected = selectedStrategies.length + selectedConnIds.length;
@@ -199,10 +217,10 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
       const next = await api.startEngineRace(taskId, {
         strategies: selectedStrategies,
         connection_ids: selectedConnIds,
-        max_tokens: Number(maxTokens) || 150000,
-        max_tool_calls: Number(maxToolCalls) || 40,
+        max_tokens: Number(maxTokens) || 1000000,
+        max_tool_calls: Number(maxToolCalls) || 60,
         max_wall_seconds: (Number(maxWallMin) || 15) * 60,
-        max_consecutive_stalls: Number(maxStalls) || 5,
+        max_consecutive_stalls: Number(maxStalls) || 8,
         enable_reflection: enableReflection,
         enable_tree_search: enableTreeSearch,
       });
@@ -224,6 +242,32 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const decideFlag = async (
+    candidate: string,
+    decision: "accept_stop" | "keep_continue" | "reject_continue",
+  ) => {
+    setDecidingFlag(candidate);
+    setError("");
+    try {
+      const next = await api.decideEngineRaceFlag(taskId, candidate, decision);
+      setSnap(next);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDecidingFlag("");
+    }
+  };
+
+  const copyFlag = async (candidate: string) => {
+    try {
+      await navigator.clipboard.writeText(candidate);
+      setCopiedFlag(candidate);
+      window.setTimeout(() => setCopiedFlag((prev) => (prev === candidate ? "" : prev)), 1500);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -411,6 +455,120 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
             </div>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
+            {/* Flag 候选人工三态裁决区：验证通过（停止） / 列为候选（继续） / 打回（继续） */}
+            {snap.flag_candidates && snap.flag_candidates.length > 0 ? (
+              <div className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
+                <div className="flex items-center justify-between gap-2 text-xs font-medium">
+                  <span className="flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+                    <Flag className="size-3.5" /> Flag 候选审阅（{snap.flag_candidates.length}）
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    验证通过将立即停止所有分支；列为候选或打回将继续解题
+                  </span>
+                </div>
+                <div className="flex flex-col gap-2">
+                  {snap.flag_candidates.map((fc) => {
+                    const isDeciding = decidingFlag === fc.candidate;
+                    const canDecide = canManage && (fc.status === "pending" || fc.status === "kept");
+                    return (
+                      <div
+                        key={fc.candidate}
+                        className={cn(
+                          "flex flex-col gap-1.5 rounded-md border bg-background p-2.5 text-xs",
+                          fc.status === "accepted" && "border-emerald-500/60 bg-emerald-500/5",
+                          fc.status === "rejected" && "opacity-60",
+                        )}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <code className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-semibold">
+                              {fc.candidate}
+                            </code>
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              className="size-6"
+                              title="复制候选 Flag"
+                              onClick={() => void copyFlag(fc.candidate)}
+                            >
+                              {copiedFlag === fc.candidate ? (
+                                <Check className="size-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="size-3 text-muted-foreground" />
+                              )}
+                            </Button>
+                            <Badge variant="outline" className="text-[10px]">
+                              {fc.solver_id}
+                            </Badge>
+                          </div>
+                          <Badge
+                            variant={
+                              fc.status === "accepted"
+                                ? "default"
+                                : fc.status === "pending"
+                                  ? "destructive"
+                                  : "secondary"
+                            }
+                            className={cn("text-[10px]", fc.status === "accepted" && "bg-emerald-600 text-white")}
+                          >
+                            {fc.status === "pending"
+                              ? "待人工验证"
+                              : fc.status === "accepted"
+                                ? "已验证通过"
+                                : fc.status === "kept"
+                                  ? "已留作候选"
+                                  : "已打回"}
+                          </Badge>
+                        </div>
+                        {fc.detail ? (
+                          <p className="line-clamp-2 text-[11px] text-muted-foreground">{fc.detail}</p>
+                        ) : null}
+                        {canDecide ? (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isDeciding}
+                              className="h-7 gap-1 bg-emerald-600 px-2.5 text-xs text-white hover:bg-emerald-700"
+                              onClick={() => void decideFlag(fc.candidate, "accept_stop")}
+                            >
+                              {isDeciding ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+                              验证通过（停止）
+                            </Button>
+                            {fc.status === "pending" ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isDeciding}
+                                className="h-7 gap-1 px-2.5 text-xs"
+                                onClick={() => void decideFlag(fc.candidate, "keep_continue")}
+                              >
+                                <Bookmark className="size-3" />
+                                列为候选（继续）
+                              </Button>
+                            ) : null}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isDeciding}
+                              className="h-7 gap-1 border-destructive/40 px-2.5 text-xs text-destructive hover:bg-destructive/10"
+                              onClick={() => void decideFlag(fc.candidate, "reject_continue")}
+                            >
+                              <X className="size-3" />
+                              打回（继续）
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
             <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
               {snap.branches.map((b) => (
                 <div
@@ -421,9 +579,9 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
                     b.status === "race_lost" && "opacity-70",
                   )}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-medium">{b.solver_id}</span>
-                    <Badge variant={b.solved ? "default" : "outline"} className="text-[10px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-medium break-all">{b.solver_id}</span>
+                    <Badge variant={b.solved ? "default" : "outline"} className="shrink-0 text-[10px]">
                       {b.status === "solved"
                         ? "胜出"
                         : b.status === "race_lost"
@@ -436,8 +594,8 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
 
                   {/* Token 预算条 */}
                   <div className="space-y-1">
-                    <div className="flex justify-between text-[11px] text-muted-foreground">
-                      <span>Tokens</span>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                      <span>有效 Tokens</span>
                       <span className="font-mono">
                         {b.budget.tokens_available
                           ? `${b.budget.tokens_used.toLocaleString()} / ${b.budget.max_tokens.toLocaleString()}`
@@ -451,10 +609,10 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
 
                   {/* 工具与时间 */}
                   <div className="space-y-1">
-                    <div className="flex justify-between text-[11px] text-muted-foreground">
-                      <span>工具 / 耗时 / 无进展</span>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                      <span>工具 / 耗时 / 停滞</span>
                       <span className="font-mono">
-                        {b.budget.tool_calls}/{b.budget.max_tool_calls} · {fmtSec(b.budget.elapsed_ms)} · 停滞{" "}
+                        {b.budget.tool_calls}/{b.budget.max_tool_calls} · {fmtSec(b.budget.elapsed_ms)} ·{" "}
                         {b.budget.consecutive_stalls}/{b.budget.max_consecutive_stalls}
                       </span>
                     </div>
@@ -520,7 +678,9 @@ export function EngineRacePanel({ taskId, canManage }: { taskId: string; canMana
                               ? "死胡同"
                               : node.status === "backtracked"
                                 ? "已回溯"
-                                : "活跃"}
+                                : snap.running
+                                  ? "活跃"
+                                  : "已结束"}
                         </Badge>
                       </div>
                       <p className="line-clamp-2 text-foreground/90">{node.summary}</p>

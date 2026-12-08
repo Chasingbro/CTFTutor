@@ -23,11 +23,11 @@ type BudgetPolicy struct {
 // DefaultBudgetPolicy 返回面向单分支 CTF 解题的默认显式预算。
 func DefaultBudgetPolicy() BudgetPolicy {
 	return BudgetPolicy{
-		MaxTokens:            150_000,
-		MaxToolCalls:         40,
+		MaxTokens:            1_000_000,
+		MaxToolCalls:         60,
 		MaxWallTime:          15 * time.Minute,
-		MaxConsecutiveStalls: 5,
-		SoftStallWarn:        3,
+		MaxConsecutiveStalls: 8,
+		SoftStallWarn:        4,
 		WarnRatio:            0.75,
 		TokensAvailable:      true,
 	}

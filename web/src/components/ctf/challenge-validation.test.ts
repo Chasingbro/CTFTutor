@@ -17,9 +17,9 @@ function input(overrides: Partial<ChallengeDraftInput> = {}): ChallengeDraftInpu
 
 const fields = (issues: { field: string }[]) => issues.map((issue) => issue.field);
 
-// 手填、助手回填都走同一个 input：空名称/空题面在进入下一步前被拦。
+// 手填、助手回填都走同一个 input：空名称在进入下一步前被拦，题面允许留空。
 assert.deepEqual(fields(validateChallengeInput(input({ name: " " }))), ["name"]);
-assert.deepEqual(fields(validateChallengeInput(input({ description: "" }))), ["description"]);
+assert.deepEqual(fields(validateChallengeInput(input({ description: "" }))), []);
 assert.deepEqual(validateChallengeInput(input()), []);
 
 // 地址留空合法：离线附件题不需要靶机。
@@ -40,10 +40,10 @@ const issues = validateChallengeInput(input({ checkpoints: [cp] }), [0]);
 assert.deepEqual(fields(issues), ["checkpoints"]);
 assert.match(issues[0].message, /第 1 个 checkpoint/);
 
-// 多处问题一次报全，顺序稳定：名称、题面在前。
+// 多处问题一次报全，顺序稳定：名称在前。
 assert.deepEqual(
   fields(validateChallengeInput({ ...emptyChallengeDraftInput(), verify_mode: "auto", mode: "coach" })),
-  ["name", "description", "verify_mode"],
+  ["name", "verify_mode"],
 );
 
 console.log("challenge-validation: all assertions passed");

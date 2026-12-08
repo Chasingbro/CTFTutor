@@ -47,10 +47,10 @@ function NewChallengeRoute() {
     };
   }, [parsedCategoryId]);
 
-  // 建题与派发成功后都落到题目详情的执行页签；带 sessionId 时直达刚派发的会话流。
-  const openExecution = (taskId: string, sessionId?: number) => {
+  // 建题与启动成功后精准落到新版原子子页签（overview / runs / race）。
+  const openDetail = (taskId: string, sub: "overview" | "runs" | "race" = "overview", sessionId?: number) => {
     const sess = typeof sessionId === "number" && sessionId > 0 ? `&session=${sessionId}` : "";
-    router.push(`/ctf/challenges/detail?id=${encodeURIComponent(taskId)}&tab=execution${sess}`);
+    router.push(`/ctf/challenges/detail?id=${encodeURIComponent(taskId)}&sub=${sub}${sess}`);
   };
 
   return (
@@ -65,15 +65,16 @@ function NewChallengeRoute() {
           ) : null}
         </div>
         <p className="mt-1 text-muted-foreground text-sm">
-          按步骤填写题目信息、配置执行智能体并预览对齐，保存后即可派发解题。
+          填写题目信息、选择解题通道（内置主 Agent / 多策略赛马 / 外接 CLI）并确认范围，保存后一键启动。
         </p>
       </div>
       <ChallengeCreateWizard
         draftId={draftId || undefined}
         initialCategoryId={parsedCategoryId}
         initialRevision={1}
-        onSaved={(taskId) => openExecution(taskId)}
-        onDispatched={(taskId, sessionId) => openExecution(taskId, sessionId)}
+        onSaved={(taskId) => openDetail(taskId, "overview")}
+        onDispatched={(taskId, sessionId) => openDetail(taskId, "runs", sessionId)}
+        onLaunched={(taskId, target) => openDetail(taskId, target.sub, target.sessionId)}
         onClose={() => router.push("/ctf/challenges")}
       />
     </div>

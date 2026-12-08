@@ -3,7 +3,7 @@
 // 改动都会清空它；taskId 一旦固定就不再被后续动作清掉（建题不可逆）。
 import type { ChallengeDraft, ChallengeDraftInput } from "@/lib/types";
 
-export type CreateStep = 0 | 1 | 2 | 3;
+export type CreateStep = 0 | 1 | 2;
 
 export interface CreateState {
   step: CreateStep;
@@ -27,7 +27,7 @@ export type ChallengeCreateAction =
   | { type: "dispatchOk" }
   | { type: "reset" };
 
-export const CREATE_STEPS = ["题目信息", "选择智能体", "对齐预览", "保存与指派"] as const;
+export const CREATE_STEPS = ["题目信息", "解题配置", "确认并启动"] as const;
 
 export function emptyChallengeDraftInput(): ChallengeDraftInput {
   return {
@@ -89,7 +89,6 @@ export interface ChallengeInputIssue {
 export function validateChallengeInput(input: ChallengeDraftInput, invalidProbeRows: number[] = []): ChallengeInputIssue[] {
   const issues: ChallengeInputIssue[] = [];
   if (!input.name.trim()) issues.push({ field: "name", message: "题目名称不能为空" });
-  if (!input.description.trim()) issues.push({ field: "description", message: "题面描述不能为空" });
   if (input.mode === "coach" && input.verify_mode === "auto") {
     issues.push({ field: "verify_mode", message: "自动验证仅 solve 模式可用" });
   }
@@ -109,10 +108,9 @@ export function validateChallengeInput(input: ChallengeDraftInput, invalidProbeR
   return issues;
 }
 
-/** 能否进入某一步：预览步要求存在有效预览，指派步要求题目已保存。 */
+/** 能否进入某一步：第 3 步（确认并启动）要求存在有效预览或题目已保存。 */
 export function canEnterStep(state: CreateState, step: CreateStep): boolean {
-  if (step === 2) return state.previewRevision !== null;
-  if (step === 3) return state.taskId !== null;
+  if (step === 2) return state.previewRevision !== null || state.taskId !== null;
   return true;
 }
 
@@ -125,7 +123,7 @@ export function challengeCreateReducer(state: CreateState, action: ChallengeCrea
       if (!input.origins) input.origins = {};
       if (!input.checkpoints) input.checkpoints = [];
       return {
-        step: draft.task_id === null ? 0 : 3,
+        step: draft.task_id === null ? 0 : 2,
         revision: draft.revision,
         previewRevision: null,
         input,
@@ -149,11 +147,11 @@ export function challengeCreateReducer(state: CreateState, action: ChallengeCrea
     case "step":
       return canEnterStep(state, action.step) ? { ...state, step: action.step } : state;
     case "saved":
-      return { ...state, taskId: action.taskId, step: 3, dispatchError: "" };
+      return { ...state, taskId: action.taskId, step: 2, dispatchError: "" };
     case "dispatchFailed":
-      return { ...state, step: 3, dispatchError: action.error };
+      return { ...state, step: 2, dispatchError: action.error };
     case "dispatchOk":
-      return { ...state, step: 3, dispatchError: "" };
+      return { ...state, step: 2, dispatchError: "" };
     case "reset":
       return challengeCreateInitial();
   }

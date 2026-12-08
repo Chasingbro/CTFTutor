@@ -1402,6 +1402,15 @@ export const api = {
     get<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race`),
   cancelEngineRace: (taskId: string | number) =>
     post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race/cancel`, {}),
+  decideEngineRaceFlag: (
+    taskId: string | number,
+    candidate: string,
+    decision: "accept_stop" | "keep_continue" | "reject_continue",
+  ) =>
+    post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race/flag-decision`, {
+      candidate,
+      decision,
+    }),
 
   // ---- 固定评测指标与批次对比 ----
   // 指标只读；跨 owner 与不存在统一 404。

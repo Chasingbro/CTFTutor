@@ -64,7 +64,7 @@ type DraftFieldRule struct {
 func challengeDraftFieldRules() []DraftFieldRule {
 	return []DraftFieldRule{
 		{Field: "name", Label: "题目名称", Required: true, Kind: "text", MaxRunes: draftNameMaxRunes},
-		{Field: "description", Label: "题面", Required: true, Kind: "textarea", MaxRunes: draftDescriptionMaxRunes},
+		{Field: "description", Label: "题面", Required: false, Kind: "textarea", MaxRunes: draftDescriptionMaxRunes},
 		{Field: "category", Label: "赛道", Kind: "enum", Options: []string{"web", "pwn", "rev", "crypto", "forensics", "misc"}},
 		{Field: "difficulty", Label: "难度", Kind: "text", Hint: "可留空"},
 		{Field: "goal", Label: "目标", Kind: "text", Hint: "留空时按拿到 flag 建题"},

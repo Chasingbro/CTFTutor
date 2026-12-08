@@ -927,6 +927,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/engine/race", s.startTaskEngineRace)
 	mux.HandleFunc("GET /api/tasks/{id}/engine/race", s.getTaskEngineRace)
 	mux.HandleFunc("POST /api/tasks/{id}/engine/race/cancel", s.cancelTaskEngineRace)
+	mux.HandleFunc("POST /api/tasks/{id}/engine/race/flag-decision", s.decideTaskEngineRaceFlag)
 	mux.HandleFunc("POST /api/active", s.setActive)
 
 	mux.HandleFunc("GET /api/llm", s.getLLM)
