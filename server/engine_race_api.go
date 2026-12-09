@@ -1035,6 +1035,10 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 		budget.MaxConsecutiveStalls = req.MaxConsecutiveStalls
 	}
 
+	if len(req.ConnectionIDs) > 0 {
+		writeErr(w, http.StatusGone, "外接 CLI 已从主派发面下线，赛马模式仅使用内置 LLM 专精策略分支")
+		return
+	}
 	// 读取题目卡片，若为「Agent 无人评测」模式：
 	// 1. 仅允许内置引擎（禁止外接 CLI 连接）；
 	// 2. 启动前执行 VPN 预检并加载适配器系统提示词；
@@ -1042,10 +1046,6 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 	card, _, _, _ := s.m.pg.TaskChallengeMeta(taskID)
 	benchmarkPrompt := ""
 	if card.Benchmark != nil && card.Benchmark.Enabled {
-		if len(req.ConnectionIDs) > 0 {
-			writeErr(w, http.StatusBadRequest, "Agent 无人评测模式仅支持内置引擎（内置 LLM / 多策略赛马），不支持外接 CLI")
-			return
-		}
 		if dErr := s.ensureBenchmarkPreflightScope(task, card, req.TargetAuthorized); dErr != nil {
 			writeErr(w, dErr.status, dErr.message)
 			return
@@ -1242,8 +1242,28 @@ func (s *Server) startTaskEngineRace(w http.ResponseWriter, r *http.Request) {
 			active.result = &res
 		}
 		active.mu.Unlock()
+		// 持久化赛马终态摘要到 activity 表，确保重启后与 Trace 导出均保留赛马结论。
+		if s.engine != nil {
+			summary := fmt.Sprintf("内置多路赛马结束（run=%s，结果=%s，获胜分支=%s）",
+				active.runID, res.StopReason, res.WinnerBranchID)
+			if err != nil {
+				summary = fmt.Sprintf("内置多路赛马异常结束（run=%s）：%v", active.runID, err)
+			}
+			s.engine.emitActivity(task, db.Activity{
+				Worker:  "system",
+				Kind:    "text",
+				Summary: summary,
+			})
+		}
 	}()
 
+	if s.engine != nil {
+		s.engine.emitActivity(task, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: fmt.Sprintf("启动内置多路赛马（run=%s，分支数=%d，自反思=%v，树搜索=%v）", active.runID, len(active.order), enableReflection, enableTreeSearch),
+		})
+	}
 	writeJSON(w, http.StatusAccepted, active.snapshot())
 }
 

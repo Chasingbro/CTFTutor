@@ -103,12 +103,27 @@ func NewDockerBash(cfg DockerBashConfig, extraEnv func() []string) actool.CoreTo
 			}
 			args = append(args, cfg.Container, "bash", "-lc", in.Command)
 
-			cmd := exec.CommandContext(runCtx, "docker", args...)
-			var buf bytes.Buffer
-			cmd.Stdout = &buf
-			cmd.Stderr = &buf
-			err := cmd.Run()
-			out := buf.String()
+			// 若 OpenVPN sidecar 中途自动重连并联动重建工具容器，有 2–3 秒瞬断窗口；
+			// 命中容器瞬时不可达错误时退避重试最多 2 次，让短时重连对 Worker/LLM 无感。
+			var out string
+			var err error
+			const maxRetries = 2
+			for attempt := 0; attempt <= maxRetries; attempt++ {
+				cmd := exec.CommandContext(runCtx, "docker", args...)
+				var buf bytes.Buffer
+				cmd.Stdout = &buf
+				cmd.Stderr = &buf
+				err = cmd.Run()
+				out = buf.String()
+				if err == nil || attempt == maxRetries || !isTransientDockerExecError(out) {
+					break
+				}
+				select {
+				case <-runCtx.Done():
+					break
+				case <-time.After(2500 * time.Millisecond):
+				}
+			}
 			if len(out) > 64*1024 {
 				out = out[:32*1024] + "\n...[truncated]...\n" + out[len(out)-32*1024:]
 			}
@@ -124,6 +139,15 @@ func NewDockerBash(cfg DockerBashConfig, extraEnv func() []string) actool.CoreTo
 			return actool.Text(out), nil
 		},
 	})
+}
+
+// isTransientDockerExecError 判断是否为容器重建/重启期间的瞬时 docker exec 报错。
+func isTransientDockerExecError(out string) bool {
+	low := strings.ToLower(out)
+	return strings.Contains(low, "no such container") ||
+		strings.Contains(low, "is not running") ||
+		strings.Contains(low, "is restarting") ||
+		strings.Contains(low, "cannot exec in a stopped state")
 }
 
 // replaceBashTool 将工具列表中的默认 Bash 替换为指定实现；若原列表不含 Bash 则原样返回。

@@ -41,4 +41,14 @@ func TestReplaceBashToolAndCatastrophicFloor(t *testing.T) {
 	if !matched {
 		t.Fatalf("expected rm -rf / to match catastrophic floor")
 	}
+
+	if !isTransientDockerExecError("Error response from daemon: No such container: ctftutor-bench-worker-1") {
+		t.Fatalf("expected No such container to be classified as transient")
+	}
+	if !isTransientDockerExecError("Error response from daemon: container xxx is not running") {
+		t.Fatalf("expected is not running to be classified as transient")
+	}
+	if isTransientDockerExecError("bash: curl: command not found") {
+		t.Fatalf("ordinary command error must not be classified as transient")
+	}
 }

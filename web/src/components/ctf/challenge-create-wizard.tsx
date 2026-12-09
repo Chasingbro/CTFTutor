@@ -803,7 +803,7 @@ export function ChallengeCreateWizard({
                 },
               ] as const
             )
-              .filter((opt) => !(state.input.benchmark?.enabled && opt.id === "external"))
+              .filter((opt) => opt.id !== "external")
               .map((opt) => {
               const Icon = opt.icon;
               const active = launchMode === opt.id;

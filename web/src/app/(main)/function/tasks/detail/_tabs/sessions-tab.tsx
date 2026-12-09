@@ -98,9 +98,9 @@ function fmtBytes(n: number): string {
 //   • History + SSE meet gap-free at snapshot_cursor and are merged by seq (dedup),
 //     so refresh / tab-switch / sleep / reconnect never drop the newest records.
 
-const PAGE = 200; // history page size
-const SYSTEM_SCAN_PAGE = 500; // generic activity pages scanned to recover sparse system audit events
-const MAX_KEEP = 4000; // per-session in-memory cap; older pages re-fetched on scroll-up
+const PAGE = 80; // history page size (reduced for smooth rendering during long benchmark runs)
+const SYSTEM_SCAN_PAGE = 200; // generic activity pages scanned to recover sparse system audit events
+const MAX_KEEP = 160; // per-session in-memory cap; older pages re-fetched on scroll-up without freezing DOM
 const STREAM_WINDOW_MS = 5000; // "live" = activity seen within this window
 const MAX_WORKER_MESSAGE_CHARS = 4000;
 
@@ -602,6 +602,38 @@ export function SessionsTab({
   // 下方的会话记录会被挤到只剩标题与输入框。折叠后记录区拿到几乎全部高度，
   // 点标题栏可展开选会话，选完自动收起。桌面端不受影响（lg 起始终展开）。
   const [listOpen, setListOpen] = React.useState(false);
+  // 左侧会话列表宽度可拖拽调整（160px–420px），持久化到 localStorage。
+  const [listWidth, setListWidth] = React.useState<number>(() => {
+    if (typeof window === "undefined") return 260;
+    const saved = Number(window.localStorage.getItem("ctftutor_session_list_width"));
+    return Number.isFinite(saved) && saved >= 160 && saved <= 420 ? saved : 260;
+  });
+  const startResizeList = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = listWidth;
+      const onMove = (ev: PointerEvent) => {
+        const next = Math.min(420, Math.max(160, Math.round(startW + (ev.clientX - startX))));
+        setListWidth(next);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        setListWidth((cur) => {
+          try {
+            window.localStorage.setItem("ctftutor_session_list_width", String(cur));
+          } catch {
+            // ignore storage errors
+          }
+          return cur;
+        });
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    },
+    [listWidth],
+  );
   // Per-session lazily-loaded caches, keyed by session_key (main | plan | intent:<id>).
   const [store, setStore] = React.useState<SessionStore>({});
   const storeRef = React.useRef(store);
@@ -1790,11 +1822,20 @@ export function SessionsTab({
         className={cn(
           "grid h-[calc(100svh-10rem)] min-h-0 grid-cols-1 gap-4",
           listOpen ? "grid-rows-[minmax(0,40svh)_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]",
-          "lg:h-[calc(100svh-13rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
+          "lg:h-[calc(100svh-13rem)] lg:grid-cols-[var(--session-list-w)_1fr] lg:grid-rows-[minmax(0,1fr)]",
         )}
+        style={{ "--session-list-w": `${listWidth}px` } as React.CSSProperties}
       >
-        {/* Left: session list */}
-        <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
+        {/* Left: session list (resizable on desktop via right edge handle) */}
+        <div className="relative flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖拽调整会话列表宽度"
+            title="左右拖拽调整会话列表宽度"
+            onPointerDown={startResizeList}
+            className="absolute top-0 right-0 bottom-0 z-20 hidden w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-primary/40 lg:block"
+          />
           <div className="border-b px-3 py-2">
             <div className="flex items-center justify-between gap-2">
               <button

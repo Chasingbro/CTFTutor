@@ -229,6 +229,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		agentTokens: map[string]agentTokenEntry{}, selfCheck: newSelfCheckRegistry(), startedAt: time.Now()}
 	s.initSideQuestions()
+	s.engine.prepareWorkerRun = s.prepareBenchmarkWorkerRun
 	go s.evaluationLoop()
 	// 服务关闭：停掉所有在跑的 CLI 进程树，否则停栈后仍有监听/写入。
 	go s.stopCLIOnShutdown()
@@ -923,7 +924,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/intel/nodes/{node_id}", s.patchIntelNode)
 	mux.HandleFunc("GET /api/tasks/{id}/intel/kb-matches", s.getIntelKBMatches)
 	mux.HandleFunc("GET /api/tasks/{id}/runs/status", s.getUnifiedRunStatus)
+	mux.HandleFunc("GET /api/tasks/{id}/benchmark/status", s.getTaskBenchmarkStatus)
+	mux.HandleFunc("GET /api/tasks/{id}/trace/export", s.exportTaskTrace)
 	mux.HandleFunc("GET /api/engine/strategies", s.listEngineStrategies)
+	mux.HandleFunc("POST /api/tasks/{id}/dispatch", s.unifiedDispatchTask)
 	mux.HandleFunc("POST /api/tasks/{id}/engine/race", s.startTaskEngineRace)
 	mux.HandleFunc("GET /api/tasks/{id}/engine/race", s.getTaskEngineRace)
 	mux.HandleFunc("POST /api/tasks/{id}/engine/race/cancel", s.cancelTaskEngineRace)

@@ -14,7 +14,27 @@ type TaskClock struct {
 	Final        bool  // coordinator-driven FINAL planner round (task ending now)
 }
 
+// RunBudgetOverride 允许调度器对单次 Worker 意图施加更严格的单题熔断上限（轮数与墙钟时长），
+// 防止无人评测中单道 Easy/Medium 题无限滚雪球烧掉数千万 Token。
+type RunBudgetOverride struct {
+	MaxTurns    int
+	MaxDuration time.Duration
+}
+
 type taskClockKey struct{}
+type runBudgetKey struct{}
+
+// WithRunBudget attaches a per-intent hard budget override to ctx.
+func WithRunBudget(ctx context.Context, b RunBudgetOverride) context.Context {
+	return context.WithValue(ctx, runBudgetKey{}, b)
+}
+
+func runBudgetFrom(ctx context.Context) RunBudgetOverride {
+	if v, ok := ctx.Value(runBudgetKey{}).(RunBudgetOverride); ok {
+		return v
+	}
+	return RunBudgetOverride{}
+}
 
 // WithTaskClock attaches a TaskClock to ctx for the run.
 func WithTaskClock(ctx context.Context, tc TaskClock) context.Context {

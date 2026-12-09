@@ -252,7 +252,7 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
           <Play className="size-4" /> 发起无人评测
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-h-[90vh] w-[92vw] max-w-3xl overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>发起线上无人评测（Docker 工具容器 + OpenVPN L3 透明路由）</DialogTitle>
           <DialogDescription>

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/platform"
 	"github.com/Chasingbro/ctftutor/platform/align"
@@ -488,7 +489,122 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"id": id, "adapter_key": req.AdapterKey, "configured": true})
 }
 
-// pgDeletePlatformAccount 删账号；账本非空时拒绝，避免级联删掉对齐记录。
+type accountLinkedTask struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Mode   string `json:"mode"`
+}
+
+// listTasksLinkedToPlatformAccount 查出绑定到该平台账号的全部本地任务（含平台拉题与无人评测任务）。
+func (s *Server) listTasksLinkedToPlatformAccount(accountID int64) ([]accountLinkedTask, error) {
+	rows, err := s.m.pg.Query(`
+		SELECT DISTINCT t.id, COALESCE(t.name, ''), COALESCE(t.status, ''), COALESCE(t.mode, '')
+		FROM tasks t
+		WHERE t.id IN (
+			SELECT local_task_id FROM platform_challenges WHERE account_id=$1 AND local_task_id > 0
+			UNION
+			SELECT t2.id FROM tasks t2
+			WHERE COALESCE(t2.challenge_card->'benchmark'->>'enabled', '') = 'true'
+			  AND (
+				(CASE WHEN (t2.challenge_card->'benchmark'->>'account_id') ~ '^[0-9]+$'
+				      THEN (t2.challenge_card->'benchmark'->>'account_id')::bigint ELSE 0 END) = $1
+				OR (CASE WHEN (t2.challenge_card->'benchmark'->>'vpn_connection_id') ~ '^[0-9]+$'
+				         THEN (t2.challenge_card->'benchmark'->>'vpn_connection_id')::bigint ELSE 0 END)
+				   IN (SELECT id FROM vpn_connections WHERE account_id=$1)
+			  )
+		)
+		ORDER BY t.id DESC`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []accountLinkedTask{}
+	for rows.Next() {
+		var item accountLinkedTask
+		if err := rows.Scan(&item.ID, &item.Name, &item.Status, &item.Mode); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// deleteTaskInternal 在服务端内部安全删除单个任务（复刻 pgDeleteTask 的静默等待与清理顺序）。
+func (s *Server) deleteTaskInternal(ctx context.Context, taskID int64) error {
+	id := strconv.FormatInt(taskID, 10)
+	if !s.beginTaskDelete(id) {
+		return fmt.Errorf("任务 #%d 正在删除中", taskID)
+	}
+	deleted := false
+	defer func() {
+		if !deleted {
+			s.abortTaskDelete(id)
+		}
+	}()
+	s.cancelTaskChat(id, agent.AbortTaskDeleted)
+	drainCtx, cancelDrain := context.WithTimeout(ctx, taskDeleteDrainTimeout)
+	defer cancelDrain()
+	if err := s.waitTaskQuiescent(drainCtx, id); err != nil {
+		return fmt.Errorf("任务 #%d 仍有运行中的 Agent，无法删除", taskID)
+	}
+	if err := s.drainTaskSideQuestions(drainCtx, id); err != nil {
+		return fmt.Errorf("任务 #%d 侧边提问排空失败: %w", taskID, err)
+	}
+	_, err := s.m.DeleteTask(id, DeleteTaskOptions{})
+	if err != nil {
+		var committed *taskDeleteCommittedError
+		if !errors.As(err, &committed) {
+			return err
+		}
+	}
+	s.engine.StopTask(id)
+	s.taskAgentMu.Lock()
+	delete(s.taskAgents, id)
+	s.taskAgentMu.Unlock()
+	go cleanupBenchmarkWorkerContainer(taskID)
+	deleted = true
+	return nil
+}
+
+// GET /api/platform/accounts/{id}/delete-preview — 删除账号前预览关联任务、账本与 VPN 数量。
+func (s *Server) pgPreviewDeletePlatformAccount(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) || !s.requireOwner(w, r) {
+		return
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "账号 id 无效")
+		return
+	}
+	if _, err := s.m.pg.PlatformAccountByID(id); err != nil {
+		writeErr(w, 404, "账号不存在")
+		return
+	}
+	tasks, err := s.listTasksLinkedToPlatformAccount(id)
+	if err != nil {
+		writeErr(w, 500, "查询关联任务失败: "+err.Error())
+		return
+	}
+	chalCount, err := s.m.pg.CountPlatformChallengesByAccount(id)
+	if err != nil {
+		writeErr(w, 500, "查询题目账本失败: "+err.Error())
+		return
+	}
+	hasVPN := false
+	if vc, verr := s.m.pg.VPNConnectionByAccount(id); verr == nil && vc.ID > 0 {
+		hasVPN = true
+	}
+	writeJSON(w, 200, map[string]any{
+		"account_id":      id,
+		"tasks":           tasks,
+		"challenge_count": chalCount,
+		"has_vpn":         hasVPN,
+	})
+}
+
+// pgDeletePlatformAccount 删账号；默认账本非空时拒绝（兼容既有合同），
+// 显式传 ?delete_tasks=true 时顺带清理关联任务、题目账本与 VPN sidecar 容器。
 func (s *Server) pgDeletePlatformAccount(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatform(w) {
 		return
@@ -505,14 +621,49 @@ func (s *Server) pgDeletePlatformAccount(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 404, "账号不存在")
 		return
 	}
-	n, err := s.m.pg.CountPlatformChallengesByAccount(id)
-	if err != nil {
-		writeErr(w, 500, "检查账本失败: "+err.Error())
-		return
+	deleteTasks := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("delete_tasks")), "true")
+	if !deleteTasks && r.Body != nil {
+		var body struct {
+			DeleteTasks bool `json:"delete_tasks"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) == nil && body.DeleteTasks {
+			deleteTasks = true
+		}
 	}
-	if n > 0 {
-		writeErr(w, 409, "该账号下仍有 "+strconv.Itoa(n)+" 条题目账本记录，请先处理后再删账号")
-		return
+
+	deletedTasks := 0
+	if deleteTasks {
+		// 先停止并移除该账号绑定的 VPN sidecar（若有），避免残留运行中容器。
+		if vc, verr := s.m.pg.VPNConnectionByAccount(id); verr == nil && vc.ID > 0 {
+			_ = s.vpnSup().Stop(r.Context(), vc)
+			_ = s.vpnSup().removeVPNConfigDir(vc.ID)
+		}
+		linked, lerr := s.listTasksLinkedToPlatformAccount(id)
+		if lerr != nil {
+			writeErr(w, 500, "查询关联任务失败: "+lerr.Error())
+			return
+		}
+		for _, t := range linked {
+			if err := s.deleteTaskInternal(r.Context(), t.ID); err != nil {
+				writeErr(w, 409, "清理关联任务失败: "+err.Error())
+				return
+			}
+			deletedTasks++
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM platform_challenges WHERE account_id=$1`, id); err != nil {
+			writeErr(w, 500, "清理题目账本失败: "+err.Error())
+			return
+		}
+	} else {
+		n, err := s.m.pg.CountPlatformChallengesByAccount(id)
+		if err != nil {
+			writeErr(w, 500, "检查账本失败: "+err.Error())
+			return
+		}
+		if n > 0 {
+			writeErr(w, 409, "该账号下仍有 "+strconv.Itoa(n)+" 条题目账本记录，请先处理后再删账号")
+			return
+		}
 	}
 	if err := s.m.pg.DeletePlatformAccount(id); err != nil {
 		writeErr(w, 500, "删除失败: "+err.Error())
@@ -520,8 +671,9 @@ func (s *Server) pgDeletePlatformAccount(w http.ResponseWriter, r *http.Request)
 	}
 	v, _ := viewerFrom(r)
 	// 事件枚举暂无 account_deleted：用 account_disabled + detail 标明是删除。
-	_ = s.m.pg.InsertPlatformAudit("account_disabled", v.ID, "account", id, `{"deleted":true}`)
-	writeJSON(w, 200, map[string]any{"ok": true})
+	auditDetail, _ := json.Marshal(map[string]any{"deleted": true, "deleted_tasks": deletedTasks})
+	_ = s.m.pg.InsertPlatformAudit("account_disabled", v.ID, "account", id, string(auditDetail))
+	writeJSON(w, 200, map[string]any{"ok": true, "deleted_tasks": deletedTasks})
 }
 
 // pgUpdatePlatformAccount 实施显式整套替换（KTD2/KTD3）：
@@ -1189,6 +1341,7 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/platform/accounts", s.pgListPlatformAccounts)
 	mux.HandleFunc("POST /api/platform/accounts", s.pgCreatePlatformAccount)
 	mux.HandleFunc("PUT /api/platform/accounts/{id}", s.pgUpdatePlatformAccount)
+	mux.HandleFunc("GET /api/platform/accounts/{id}/delete-preview", s.pgPreviewDeletePlatformAccount)
 	mux.HandleFunc("DELETE /api/platform/accounts/{id}", s.pgDeletePlatformAccount)
 	mux.HandleFunc("POST /api/platform/accounts/{id}/test", s.pgTestPlatformAccount)
 	mux.HandleFunc("POST /api/platform/accounts/{id}/disable", s.pgDisablePlatformAccount)

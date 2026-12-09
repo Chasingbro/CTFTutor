@@ -475,7 +475,16 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	system, boundary := deferredSystem(sysBody, def)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
-	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
+	runBudget := runBudgetFrom(ctx)
+	ownTimeout := w.runTimeout
+	if runBudget.MaxDuration > 0 && (ownTimeout <= 0 || runBudget.MaxDuration < ownTimeout) {
+		ownTimeout = runBudget.MaxDuration
+	}
+	effMaxTurns := w.maxTurns
+	if runBudget.MaxTurns > 0 && (effMaxTurns <= 0 || runBudget.MaxTurns < effMaxTurns) {
+		effMaxTurns = runBudget.MaxTurns
+	}
+	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, ownTimeout)
 	settle := wrapupSettlement("worker", []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
@@ -506,7 +515,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k），并追加任务级环境变量。
 		BashEnv:    w.buildBashEnv(),
 		WorkingDir: runDir,
-		MaxTurns:   w.maxTurns, // 0 = unlimited (configurable in agent management)
+		MaxTurns:   effMaxTurns, // 0 = unlimited (configurable in agent management); clamped by per-intent RunBudgetOverride
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
 		// 距 deadline 剩余),让本 run 在任务到点时自然进收尾(见 taskclock.go)。
 		MaxDuration: maxDur,

@@ -214,7 +214,13 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if err := s.launchTask(task, seedText, req.SeedFirstIntent); err != nil {
+	seedFirst := req.SeedFirstIntent
+	// 无人评测模式强制禁用单条全局种子意图：无论从哪个入口启动，一律唤醒 Planner 拆题多 Worker 并发，
+	// 彻底防止单个 Worker 吞下整场 60 题并占死 3 个容器配额。
+	if card.Benchmark != nil && card.Benchmark.Enabled {
+		seedFirst = false
+	}
+	if err := s.launchTask(task, seedText, seedFirst); err != nil {
 		writeErr(w, http.StatusInternalServerError, "启动失败: "+err.Error())
 		return
 	}

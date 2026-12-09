@@ -21,13 +21,23 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Label } from "@/components/ui/label";
 import { http } from "@/lib/api";
 
 import { AccountDialog, type PlatformAccount } from "./account-dialog";
@@ -191,16 +201,55 @@ export default function PlatformPage() {
     }
   }
 
-  async function deleteAccount(acct: PlatformAccount) {
-    if (!window.confirm(`确定删除账号「${acct.label}」？若仍有题目账本记录将被拒绝。`)) return;
+  const [deleteTarget, setDeleteTarget] = React.useState<PlatformAccount | null>(null);
+  const [deletePreviewLoading, setDeletePreviewLoading] = React.useState(false);
+  const [deletePreview, setDeletePreview] = React.useState<{
+    tasks: Array<{ id: number; name: string; status: string; mode: string }>;
+    challenge_count: number;
+    has_vpn: boolean;
+  } | null>(null);
+  const [deleteLinkedTasks, setDeleteLinkedTasks] = React.useState(true);
+  const [deleting, setDeleting] = React.useState(false);
+
+  async function openDeleteDialog(acct: PlatformAccount) {
+    setDeleteTarget(acct);
+    setDeletePreview(null);
+    setDeleteLinkedTasks(true);
+    setDeletePreviewLoading(true);
+    try {
+      const preview = await http<{
+        tasks: Array<{ id: number; name: string; status: string; mode: string }>;
+        challenge_count: number;
+        has_vpn: boolean;
+      }>(`/platform/accounts/${acct.id}/delete-preview`);
+      setDeletePreview(preview);
+      setDeleteLinkedTasks(preview.tasks.length > 0 || preview.challenge_count > 0 || preview.has_vpn);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "读取关联任务失败");
+      setDeleteTarget(null);
+    } finally {
+      setDeletePreviewLoading(false);
+    }
+  }
+
+  async function confirmDeleteAccount() {
+    if (!deleteTarget) return;
+    const acct = deleteTarget;
+    setDeleting(true);
     setMutatingIds((prev) => ({ ...prev, [acct.id]: true }));
     try {
-      await http(`/platform/accounts/${acct.id}`, { method: "DELETE" });
-      toast.success(`账号「${acct.label}」已删除`);
+      const qs = deleteLinkedTasks ? "?delete_tasks=true" : "";
+      const res = await http<{ ok: boolean; deleted_tasks?: number }>(`/platform/accounts/${acct.id}${qs}`, {
+        method: "DELETE",
+      });
+      const n = res.deleted_tasks ?? 0;
+      toast.success(n > 0 ? `账号「${acct.label}」已删除，同时清理了 ${n} 个关联任务` : `账号「${acct.label}」已删除`);
+      setDeleteTarget(null);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "删除失败");
     } finally {
+      setDeleting(false);
       setMutatingIds((prev) => ({ ...prev, [acct.id]: false }));
     }
   }
@@ -360,7 +409,7 @@ export default function PlatformPage() {
                             <DropdownMenuItem
                               className="text-destructive focus:text-destructive"
                               disabled={isMutating}
-                              onClick={() => void deleteAccount(acct)}
+                              onClick={() => void openDeleteDialog(acct)}
                             >
                               <Trash2 className="mr-2 size-4" /> 删除账号
                             </DropdownMenuItem>
@@ -375,6 +424,79 @@ export default function PlatformPage() {
           ))}
         </div>
       )}
+
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>确认删除平台账号「{deleteTarget?.label}」</DialogTitle>
+            <DialogDescription>删除后账号凭据与配置不可恢复，请确认是否顺带清理关联任务。</DialogDescription>
+          </DialogHeader>
+          {deletePreviewLoading ? (
+            <div className="flex items-center gap-2 py-4 text-muted-foreground text-sm">
+              <Loader2 className="size-4 animate-spin" /> 正在统计该账号关联的任务与账本…
+            </div>
+          ) : deletePreview ? (
+            <div className="space-y-3 py-1 text-sm">
+              {deletePreview.tasks.length > 0 ? (
+                <div className="space-y-1.5">
+                  <div className="font-medium text-xs text-muted-foreground">
+                    关联任务（共 {deletePreview.tasks.length} 个）：
+                  </div>
+                  <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border bg-muted/30 p-2">
+                    {deletePreview.tasks.map((t) => (
+                      <div key={t.id} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="truncate">
+                          #{t.id} {t.name || "未命名任务"}
+                        </span>
+                        <Badge variant="outline" className="shrink-0 text-[10px]">
+                          {t.status}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-muted-foreground text-xs">该账号下暂无关联任务。</p>
+              )}
+
+              {(deletePreview.tasks.length > 0 || deletePreview.challenge_count > 0 || deletePreview.has_vpn) ? (
+                <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-2.5">
+                  <Checkbox
+                    id="delete-account-linked-tasks"
+                    checked={deleteLinkedTasks}
+                    onCheckedChange={(v) => setDeleteLinkedTasks(Boolean(v))}
+                    className="mt-0.5"
+                  />
+                  <Label htmlFor="delete-account-linked-tasks" className="cursor-pointer font-normal text-xs leading-relaxed">
+                    同时清理该账号关联的 {deletePreview.tasks.length} 个任务
+                    {deletePreview.challenge_count > 0 ? `、${deletePreview.challenge_count} 条题目账本` : ""}
+                    {deletePreview.has_vpn ? "及绑定的 VPN 通道容器" : ""}
+                  </Label>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setDeleteTarget(null)} disabled={deleting}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => void confirmDeleteAccount()}
+              disabled={deleting || deletePreviewLoading}
+            >
+              {deleting ? <Loader2 className="mr-1.5 size-4 animate-spin" /> : <Trash2 className="mr-1.5 size-4" />}
+              确认删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <AccountDialog
         open={dialogOpen}

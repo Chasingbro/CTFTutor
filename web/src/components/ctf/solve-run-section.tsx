@@ -47,6 +47,7 @@ export interface SolveRunSectionProps {
   canManage: boolean;
   initialSessionId?: string;
   initialStreamView?: "builtin" | "cli" | "race";
+  focusWorkerIntent?: { intentId: string; requestId: number } | null;
   onJumpToIntelNode?: (nodeId?: string) => void;
 }
 
@@ -56,6 +57,7 @@ export function SolveRunSection({
   canManage,
   initialSessionId = "",
   initialStreamView,
+  focusWorkerIntent,
   onJumpToIntelNode,
 }: SolveRunSectionProps) {
   const [connections, setConnections] = React.useState<DispatchConnection[]>([]);
@@ -71,6 +73,13 @@ export function SolveRunSection({
     initialStreamView ?? (initialSessionId ? "cli" : "builtin"),
   );
   const userPinnedStreamRef = React.useRef<boolean>(Boolean(initialSessionId || initialStreamView));
+
+  React.useEffect(() => {
+    if (focusWorkerIntent?.intentId) {
+      userPinnedStreamRef.current = true;
+      setStreamView("builtin");
+    }
+  }, [focusWorkerIntent]);
 
   const load = React.useCallback(async () => {
     try {
@@ -233,7 +242,7 @@ export function SolveRunSection({
           <CardHeader className="pb-3">
             <CardTitle className="text-base">统一派发通道</CardTitle>
             <CardDescription>
-              内置 LLM 引擎、外接 CLI（direct_cli）与协作隔离（planner_worker）统一在此选择派发
+              内置 LLM 单路引擎与多路赛马统一在此派发（共用 Docker 工具容器、共享情报图谱与持久化 Trace）
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -312,7 +321,17 @@ export function SolveRunSection({
         <CardContent className="pt-0">
           {streamView === "builtin" ? (
             <div className="min-h-[480px] overflow-hidden rounded-md border">
-              <SessionsTab taskId={String(taskID)} />
+              <SessionsTab
+                taskId={String(taskID)}
+                focusTarget={
+                  focusWorkerIntent
+                    ? {
+                        target: { session: `worker:${focusWorkerIntent.intentId}`, seq: 0 },
+                        requestId: focusWorkerIntent.requestId,
+                      }
+                    : null
+                }
+              />
             </div>
           ) : streamView === "race" ? (
             <EngineRacePanel taskId={String(taskID)} canManage={canManage} />

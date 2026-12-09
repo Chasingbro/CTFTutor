@@ -96,6 +96,10 @@ type Engine struct {
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
+	// prepareWorkerRun 允许上层（如无人评测调度器）在 Worker 执行意图前注入
+	// 单题硬熔断预算与确定性容器租约，并在退出时 defer 释放容器。
+	prepareWorkerRun func(ctx context.Context, t *Task, intent *db.Node) (context.Context, func())
+
 	started  sync.Map // taskID -> bool, so Run is idempotent per task
 	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
 	llmCalls sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
@@ -1309,6 +1313,11 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		label:  label,
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	if e.prepareWorkerRun != nil {
+		var releaseBenchmark func()
+		workCtx, releaseBenchmark = e.prepareWorkerRun(workCtx, t, intent)
+		defer releaseBenchmark()
+	}
 	e.BeginLLMCall(t.ID)
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts

@@ -190,19 +190,33 @@ function IntelNodeCard({ data }: NodeProps<IntelRFNode>) {
   const isGuidance = node.type === "guidance";
   const isProbe = node.origin === "probe";
 
-  let frameCls = "border-border bg-card";
+  let frameCls = "border-border border-l-4 border-l-slate-400 bg-card";
   if (isGuidance) {
-    frameCls = "border-amber-500/60 bg-amber-50/70 dark:bg-amber-950/30";
+    frameCls = "border-amber-500/70 border-l-4 border-l-amber-500 bg-amber-50/75 dark:bg-amber-950/35";
+  } else if (node.type === "finding") {
+    frameCls = "border-rose-500/70 border-l-4 border-l-rose-500 bg-rose-50/55 dark:bg-rose-950/30";
   } else if (isProbe) {
-    frameCls = "border-emerald-500/60 bg-emerald-50/50 dark:bg-emerald-950/25";
-  } else if (node.origin === "human") {
-    frameCls = "border-amber-500/45 bg-card";
+    frameCls = "border-emerald-500/70 border-l-4 border-l-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/30";
   } else if (isDismissed) {
-    frameCls = "border-dashed border-muted-foreground/40 bg-muted/40";
+    frameCls = "border-dashed border-slate-400/60 border-l-4 border-l-slate-400 bg-muted/50 opacity-75";
   } else if (isHypothesis) {
-    frameCls = "border-dashed border-violet-500/50 bg-card";
+    frameCls = "border-dashed border-violet-500/60 border-l-4 border-l-violet-500 bg-violet-50/35 dark:bg-violet-950/20";
+  } else if (node.type === "fact" && node.state === "origin") {
+    frameCls = "border-violet-500/60 border-l-4 border-l-violet-600 bg-violet-50/50 dark:bg-violet-950/30";
+  } else if (node.type === "goal") {
+    frameCls = "border-indigo-500/60 border-l-4 border-l-indigo-500 bg-indigo-50/45 dark:bg-indigo-950/25";
   } else if (isRunning) {
-    frameCls = "border-sky-500/70 bg-sky-50/50 dark:bg-sky-950/30";
+    frameCls = "border-sky-500/80 border-l-4 border-l-sky-500 bg-sky-50/65 dark:bg-sky-950/35";
+  } else if (node.type === "intent" && (node.state === "exhausted" || node.state === "blocked")) {
+    frameCls = "border-orange-500/70 border-l-4 border-l-orange-500 bg-orange-50/50 dark:bg-orange-950/25";
+  } else if (node.type === "intent" && node.state === "done") {
+    frameCls = "border-teal-500/65 border-l-4 border-l-teal-500 bg-teal-50/40 dark:bg-teal-950/20";
+  } else if (node.type === "intent") {
+    frameCls = "border-sky-400/60 border-l-4 border-l-sky-400 bg-card";
+  } else if (node.type === "fact" && node.state === "confirmed") {
+    frameCls = "border-emerald-500/60 border-l-4 border-l-emerald-500 bg-emerald-50/35 dark:bg-emerald-950/20";
+  } else if (node.origin === "human") {
+    frameCls = "border-amber-500/55 border-l-4 border-l-amber-500 bg-card";
   }
 
   return (
@@ -442,8 +456,34 @@ export interface IntelGraphWorkbenchProps {
   focusNodeId?: string | null;
   onSelectNodeChange?: (nodeId: string | null) => void;
   onJumpToExecution?: () => void;
+  /** 点击线索/探索意图后直接跳转到该 Worker 对应的会话位置。 */
+  onJumpToWorkerSession?: (intentId: string) => void;
   /** 窄栏模式（如右侧 Side Panel 内）：画布与详情上下排布，避免画布被挤压。 */
   compact?: boolean;
+}
+
+function resolveWorkerIntentId(node: TaskNode | null, nodes: TaskNode[], edges: Edge[]): string | null {
+  if (!node) return null;
+  if (node.type === "intent") return node.id;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  for (const e of edges) {
+    if (e.dst === node.id) {
+      const src = byId.get(e.src);
+      if (src?.type === "intent") return src.id;
+    }
+  }
+  // 回溯一层（如 guidance -> fact -> intent）
+  for (const e of edges) {
+    if (e.dst === node.id) {
+      for (const e2 of edges) {
+        if (e2.dst === e.src) {
+          const src2 = byId.get(e2.src);
+          if (src2?.type === "intent") return src2.id;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 function IntelGraphWorkbenchInner({
@@ -451,6 +491,7 @@ function IntelGraphWorkbenchInner({
   focusNodeId,
   onSelectNodeChange,
   onJumpToExecution,
+  onJumpToWorkerSession,
   compact = false,
 }: IntelGraphWorkbenchProps) {
   const rf = useReactFlow();
@@ -474,6 +515,8 @@ function IntelGraphWorkbenchInner({
   const [onlyMainline, setOnlyMainline] = React.useState(false);
   const [onlyHuman, setOnlyHuman] = React.useState(false);
   const [showFeed, setShowFeed] = React.useState(true);
+  // 窄栏 compact 模式下默认折叠 MiniMap 缩略图，避免遮挡画布；需要时一键展开。
+  const [showMiniMap, setShowMiniMap] = React.useState(!compact);
 
   // 快捷定位循环索引
   const jumpCursorRef = React.useRef<Record<string, number>>({});
@@ -1005,10 +1048,38 @@ function IntelGraphWorkbenchInner({
         </div>
       </div>
 
+      {/* 颜色图例条：一眼区分节点类型与状态 */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1">
+          <span className="size-2.5 rounded-xs bg-violet-500" /> 起点/目标
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="size-2.5 rounded-xs bg-sky-500" /> 探索意图(在跑)
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="size-2.5 rounded-xs bg-teal-500" /> 意图(完成)
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="size-2.5 rounded-xs bg-orange-500" /> 意图(超时/阻塞)
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="size-2.5 rounded-xs bg-emerald-500" /> 已证实线索/探针
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="size-2.5 rounded-xs bg-rose-500" /> 突破发现
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="size-2.5 rounded-xs bg-amber-500" /> 人工批注/指导
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="size-2.5 rounded-xs border border-dashed border-slate-400 bg-slate-300 dark:bg-slate-600" /> 死路/证伪
+        </span>
+      </div>
+
       {/* 主体：画布 + 检查与精准干预抽屉（窄栏模式上下排布，避免画布被挤压） */}
       <div className={compact ? "grid grid-cols-1 gap-3" : "grid grid-cols-1 gap-3 lg:grid-cols-[1fr_340px]"}>
         <div className="flex flex-col overflow-hidden rounded-lg border bg-card">
-          <div className={compact ? "relative h-[340px] w-full" : "relative h-[540px] w-full"}>
+          <div className={compact ? "relative h-[340px] w-full" : "relative h-[68vh] min-h-[540px] w-full"}>
             {/* 左上角 5 颗一键定位胶囊 */}
             <div className="absolute top-2.5 left-2.5 z-10 flex flex-wrap gap-1.5">
               <button
@@ -1079,19 +1150,33 @@ function IntelGraphWorkbenchInner({
               >
                 <Background gap={18} size={1} />
                 <Controls showInteractive={false} />
-                <MiniMap
-                  pannable
-                  zoomable
-                  nodeColor={(n) => {
-                    const nd = (n.data as IntelRFNodeData | undefined)?.node;
-                    if (!nd) return "#94a3b8";
-                    if (nd.type === "guidance") return "#f59e0b";
-                    if (nd.origin === "probe") return "#10b981";
-                    if (nd.type === "intent" && nd.state === "running") return "#0ea5e9";
-                    if (nd.state === "dismissed") return "#cbd5e1";
-                    return "#64748b";
-                  }}
-                />
+                {showMiniMap ? (
+                  <MiniMap
+                    pannable
+                    zoomable
+                    style={{ width: compact ? 108 : 148, height: compact ? 70 : 96 }}
+                    nodeColor={(n) => {
+                      const nd = (n.data as IntelRFNodeData | undefined)?.node;
+                      if (!nd) return "#94a3b8";
+                      if (nd.type === "guidance") return "#f59e0b";
+                      if (nd.origin === "probe") return "#10b981";
+                      if (nd.type === "intent" && nd.state === "running") return "#0ea5e9";
+                      if (nd.state === "dismissed") return "#cbd5e1";
+                      return "#64748b";
+                    }}
+                  />
+                ) : null}
+                <div className="absolute right-2 bottom-2 z-10">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="h-6 px-2 text-[10px] opacity-85 shadow-sm hover:opacity-100"
+                    onClick={() => setShowMiniMap((v) => !v)}
+                  >
+                    {showMiniMap ? "隐藏缩略图" : "缩略图"}
+                  </Button>
+                </div>
               </ReactFlow>
             )}
           </div>
@@ -1203,17 +1288,38 @@ function IntelGraphWorkbenchInner({
                     )}
                   </div>
                 </div>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="size-6 shrink-0"
-                  onClick={() => {
-                    setSelectedId(null);
-                    onSelectNodeChange?.(null);
-                  }}
-                >
-                  <X className="size-3.5" />
-                </Button>
+                <div className="flex items-center gap-1">
+                  {(() => {
+                    const targetIntentId = resolveWorkerIntentId(
+                      selectedNode,
+                      graph?.nodes ?? [],
+                      graph?.edges ?? [],
+                    );
+                    if (!targetIntentId || !onJumpToWorkerSession) return null;
+                    return (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-6 gap-1 px-2 text-[11px]"
+                        onClick={() => onJumpToWorkerSession(targetIntentId)}
+                        title={`跳转到 Worker #${targetIntentId} 对应会话位置`}
+                      >
+                        <ArrowRight className="size-3" /> 跳转 Worker #{targetIntentId}
+                      </Button>
+                    );
+                  })()}
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="size-6 shrink-0"
+                    onClick={() => {
+                      setSelectedId(null);
+                      onSelectNodeChange?.(null);
+                    }}
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
               </div>
 
               {/* 正文与详情 */}

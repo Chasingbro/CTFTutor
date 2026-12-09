@@ -9,6 +9,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   Loader2,
   Lock,
   PanelRightClose,
@@ -29,6 +30,7 @@ import { FindingsTab } from "@/app/(main)/function/tasks/detail/_tabs/findings-t
 import { InterceptTab } from "@/app/(main)/function/tasks/detail/_tabs/intercept-tab";
 import { ReportTab } from "@/app/(main)/function/tasks/detail/_tabs/report-tab";
 import { AssistantPanelBody } from "@/components/assistant/assistant-sidebar";
+import { BenchmarkStatusBar } from "@/components/ctf/benchmark-status-bar";
 import { ChallengeOverviewDashboard } from "@/components/ctf/challenge-overview-dashboard";
 import { FlagReviewCard, type FlagReviewRecord } from "@/components/ctf/flag-review-card";
 import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
@@ -83,6 +85,7 @@ const RIGHT_TAB_VALUES = new Set(["overview", "intel", "files", "settings", "cop
 const EXEC_SUB_TABS = [
   { value: "overview", label: "总览" },
   { value: "runs", label: "会话" },
+  { value: "intel", label: "大屏情报图" },
   { value: "findings", label: "发现" },
   { value: "report", label: "报告" },
 ] as const;
@@ -150,6 +153,47 @@ function CtfChallengeDetailContent({
   });
   const [execSub, setExecSub] = React.useState(initialExecSub);
   const [intelNodeId, setIntelNodeId] = React.useState<string | null>(initialIntelNodeId);
+  const [workerFocusIntent, setWorkerFocusIntent] = React.useState<{ intentId: string; requestId: number } | null>(null);
+  const [rightWidth, setRightWidth] = React.useState<number>(() => {
+    if (typeof window === "undefined") return 440;
+    const saved = Number(window.localStorage.getItem("ctftutor_right_panel_width"));
+    return Number.isFinite(saved) && saved >= 320 && saved <= 780 ? saved : 440;
+  });
+  const startResizeRight = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = rightWidth;
+      const onMove = (ev: PointerEvent) => {
+        const next = Math.min(780, Math.max(320, Math.round(startW + (startX - ev.clientX))));
+        setRightWidth(next);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        setRightWidth((cur) => {
+          try {
+            window.localStorage.setItem("ctftutor_right_panel_width", String(cur));
+          } catch {
+            // ignore storage errors
+          }
+          return cur;
+        });
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    },
+    [rightWidth],
+  );
+  const jumpToWorkerSession = React.useCallback((intentId: string) => {
+    setExecSub("runs");
+    setWorkerFocusIntent({ intentId, requestId: Date.now() });
+    if (typeof window !== "undefined") {
+      const u = new URL(window.location.href);
+      u.searchParams.set("sub", "runs");
+      window.history.replaceState(null, "", u.toString());
+    }
+  }, []);
   const [flagReviewLatest, setFlagReviewLatest] = React.useState<FlagReviewRecord | null>(null);
   const [flagReviewHistory, setFlagReviewHistory] = React.useState<FlagReviewRecord[]>([]);
   const [intelUnread, setIntelUnread] = React.useState(false);
@@ -491,6 +535,25 @@ function CtfChallengeDetailContent({
           <Button
             type="button"
             variant="ghost"
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => {
+              const url = `/api/tasks/${encodeURIComponent(taskId)}/trace/export?format=jsonl`;
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `task-${taskId}-trace.jsonl`;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+            }}
+            title="导出完整运行 Trace（JSONL）"
+          >
+            <Download className="size-3.5" />
+            <span className="hidden sm:inline">导出 Trace</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
             size="icon"
             className="size-7 text-muted-foreground hover:text-foreground"
             onClick={() => {
@@ -534,6 +597,8 @@ function CtfChallengeDetailContent({
         </div>
       </header>
 
+      <BenchmarkStatusBar taskId={taskId} running={task.status === "running"} />
+
       {/* 主体双栏：左主区聚焦执行流，右可折叠 Side Panel 承载题面/附件/情报/设置/副驾 */}
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {/* 主区：当前题目执行流 */}
@@ -562,7 +627,7 @@ function CtfChallengeDetailContent({
           ) : null}
 
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
-            <div className="mx-auto flex max-w-5xl flex-col gap-3">
+            <div className={execSub === "intel" ? "flex h-full min-h-[640px] flex-col gap-3" : "mx-auto flex max-w-5xl flex-col gap-3"}>
               {error ? (
                 <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive text-xs">
                   <span>{error}</span>
@@ -598,6 +663,7 @@ function CtfChallengeDetailContent({
                   canManage={agg.can_manage && ctfMode}
                   initialSessionId={initialSessionId}
                   initialStreamView={initialStreamView}
+                  focusWorkerIntent={workerFocusIntent}
                   onJumpToIntelNode={
                     agg.mode === "solve"
                       ? (nodeId) => {
@@ -627,15 +693,35 @@ function CtfChallengeDetailContent({
                   onOpenIntel={() => openRightTab("intel")}
                 />
               ) : null}
+              {agg.can_manage && execSub === "intel" ? (
+                <IntelGraphWorkbench
+                  taskId={taskId}
+                  focusNodeId={intelNodeId}
+                  onSelectNodeChange={(nid) => setIntelNodeId(nid)}
+                  onJumpToExecution={() => setExecSub("runs")}
+                  onJumpToWorkerSession={jumpToWorkerSession}
+                />
+              ) : null}
               {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "report" ? <ReportTab taskId={taskId} /> : null}
             </div>
           </div>
         </section>
 
-        {/* 右侧可折叠信息面板：题面 / 附件 / 情报 / 设置 / 填表副驾 */}
+        {/* 右侧可折叠信息面板：题面 / 附件 / 情报 / 设置 / 填表副驾（左侧边缘支持拖拽调宽） */}
         {rightOpen ? (
-          <aside className="flex h-full max-h-full min-h-0 w-[380px] shrink-0 flex-col overflow-hidden border-l bg-background xl:w-[420px]">
+          <aside
+            className="relative flex h-full max-h-full min-h-0 shrink-0 flex-col overflow-hidden border-l bg-background"
+            style={{ width: `${rightWidth}px` }}
+          >
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="拖拽调整右侧面板宽度"
+              title="左右拖拽调整右侧面板宽度"
+              onPointerDown={startResizeRight}
+              className="absolute top-0 bottom-0 left-0 z-20 w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-primary/40"
+            />
             <Tabs value={rightTab} onValueChange={setRightTab} className="flex h-full min-h-0 flex-1 flex-col gap-0 overflow-hidden">
               <div className="shrink-0 border-b bg-muted/20 px-2 py-1.5">
                 <TabsList className="h-7 w-full justify-start bg-transparent p-0">
@@ -964,6 +1050,7 @@ function CtfChallengeDetailContent({
                           }
                         }}
                         onJumpToExecution={() => setExecSub("runs")}
+                        onJumpToWorkerSession={jumpToWorkerSession}
                       />
                     </div>
                   ) : null}
