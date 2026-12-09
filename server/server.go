@@ -102,9 +102,6 @@ type Server struct {
 	// selfCheck 记录后台循环/一次性任务的注册与心跳，供自检面板读取。
 	selfCheck *selfCheckRegistry
 
-	// engineRaces 记录统一引擎（1+2+3：多策略赛马与显式预算）的按任务运行态。
-	engineRacesMu sync.Mutex
-	engineRaces   map[int64]*activeEngineRace
 
 	// startedAt 是本进程的启动时刻，自检用它算 uptime。
 	startedAt time.Time
@@ -230,6 +227,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		agentTokens: map[string]agentTokenEntry{}, selfCheck: newSelfCheckRegistry(), startedAt: time.Now()}
 	s.initSideQuestions()
 	s.engine.prepareWorkerRun = s.prepareBenchmarkWorkerRun
+	s.engine.resolveBranchProvider = s.resolveBranchLLMProvider
+	s.engine.onIntentFinish = s.onRaceIntentFinish
+	s.engine.onCandidateFlag = s.onRaceCandidateFlag
 	go s.evaluationLoop()
 	// 服务关闭：停掉所有在跑的 CLI 进程树，否则停栈后仍有监听/写入。
 	go s.stopCLIOnShutdown()
@@ -915,9 +915,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
+	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/steer", s.steerTaskIntent)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/messages", s.sendWorkerMessage)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/rerun", s.rerunIntent)    // 重跑单条 blocked/exhausted/stopped 意图
 	mux.HandleFunc("POST /api/tasks/{id}/intents/rerun-blocked", s.rerunBlocked) // 批量重跑本任务全部 blocked 意图
+	mux.HandleFunc("GET /api/tasks/{id}/race-groups", s.listTaskRaceGroups)
+	mux.HandleFunc("POST /api/tasks/{id}/race-groups/{gid}/fork", s.forkRaceGroupBranch)
+	mux.HandleFunc("POST /api/tasks/{id}/race-groups/{gid}/flag-decision", s.decideRaceGroupFlag)
+	mux.HandleFunc("GET /api/tasks/{id}/strategy-config", s.handleGetTaskStrategyConfig)
+	mux.HandleFunc("PATCH /api/tasks/{id}/strategy-config", s.handlePatchTaskStrategyConfig)
 	mux.HandleFunc("GET /api/tasks/{id}/intel/graph", s.getIntelGraph)
 	mux.HandleFunc("POST /api/tasks/{id}/intel/guidance", s.addIntelGuidance)
 	mux.HandleFunc("POST /api/tasks/{id}/intel/facts", s.addIntelHumanFact)
@@ -928,10 +934,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/trace/export", s.exportTaskTrace)
 	mux.HandleFunc("GET /api/engine/strategies", s.listEngineStrategies)
 	mux.HandleFunc("POST /api/tasks/{id}/dispatch", s.unifiedDispatchTask)
-	mux.HandleFunc("POST /api/tasks/{id}/engine/race", s.startTaskEngineRace)
-	mux.HandleFunc("GET /api/tasks/{id}/engine/race", s.getTaskEngineRace)
-	mux.HandleFunc("POST /api/tasks/{id}/engine/race/cancel", s.cancelTaskEngineRace)
-	mux.HandleFunc("POST /api/tasks/{id}/engine/race/flag-decision", s.decideTaskEngineRaceFlag)
 	mux.HandleFunc("GET /api/tasks/{id}/flag-pool", s.getTaskFlagPool)
 	mux.HandleFunc("POST /api/tasks/{id}/flag-pool/config", s.updateTaskFlagPoolConfig)
 	mux.HandleFunc("POST /api/active", s.setActive)
@@ -966,6 +968,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tokens/daily", s.tokenDailyStats)
 	mux.HandleFunc("GET /api/tokens/conversations", s.conversationTokens)
 	mux.HandleFunc("GET /api/tokens/usage", s.pgUsageStats) // 全局 llm_usage 聚合（仪表盘新版视图）
+	mux.HandleFunc("GET /api/ctf/tokens/overview", s.ctfTokenOverview) // 题库页 Token 总览仪表盘（按 owner 隔离）
 
 	mux.HandleFunc("GET /api/audit", s.getAudit)
 	mux.HandleFunc("POST /api/gc", s.ownerOnly(s.gc))

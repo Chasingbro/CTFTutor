@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
@@ -30,8 +31,11 @@ type MainAgent struct {
 	workDir        string                                 // shared work dir (surfaced in prompt as artifact-output target)
 	steerWork      func(intentID int64, msg string) error // engine callback: steer a running work (nil = off)
 	nonStreamingFn func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn   func() bool                            // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn    func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
+	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	extraTools        []actool.CoreTool                      // host-provided global control tools (control_task, fork_race_branch, update_strategy_config, search_local_kb)
+	offlineModeFn     func() bool                            // task-level offline isolation
+	strategyContextFn func() string                          // dynamic task strategy & race group status
 }
 
 // SetNoaEnabled wires a resolver deciding whether runs use the experimental noa
@@ -80,6 +84,15 @@ func (m *MainAgent) SetWebSearch(o WebSearchOpts) { m.webSearch = o }
 // tool inject a mid-run course-correction into a running work (nil = tool off).
 func (m *MainAgent) SetSteerWork(fn func(intentID int64, msg string) error) { m.steerWork = fn }
 
+// SetExtraTools registers host-provided global control tools for MainAgent.
+func (m *MainAgent) SetExtraTools(tools ...actool.CoreTool) { m.extraTools = append([]actool.CoreTool{}, tools...) }
+
+// SetOfflineMode wires task-level offline network isolation.
+func (m *MainAgent) SetOfflineMode(fn func() bool) { m.offlineModeFn = fn }
+
+// SetStrategyContext injects dynamic task strategy & race group status into MainAgent prompt.
+func (m *MainAgent) SetStrategyContext(fn func() string) { m.strategyContextFn = fn }
+
 // mainAgentDefaultTmpl is the built-in EDITABLE body (段 [A]) of the main agent
 // prompt, seeded into agent_prompts. Goal is a {{.Goal}} template var; the 中间
 // 产物输出规约 tail is code-owned (artifactSpec), appended after rendering.
@@ -122,14 +135,26 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	tsx.steerWork = m.steerWork   // enable steer_work tool (nil = unavailable)
 	// 领域工具 + 基础默认工具集（Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash）
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
-	base := append(tsx.DropCoverageTools(tsx.MainAgentTools()), actool.DefaultTools()...)
+	base := append(tsx.DropCoverageTools(tsx.MainAgentTools()), m.extraTools...)
+	base = append(base, actool.DefaultTools()...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
-	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir), def)
+	mainSys := mainAgentSystem(goal, m.workDir, mainDir) + `
+
+【全局掌控与四层人工切入分级授权规则】
+你代表用户全局掌控本任务，可直接调用以下工具：
+1. 局部操作（直接执行，无需反问）：注入黑板线索/标死路、对运行中分支实时插话（steer_work）、为赛马组追加人工分支（fork_race_branch）、调整做题态度倾向/分难度并发路数/网络模式（update_strategy_config）、检索本地知识库与历史题解（search_local_kb）。
+2. 全局破坏性操作（先复述影响并请用户确认，除非用户明确说「直接停」「立即暂停」「直接恢复」）：调用 control_task 暂停/恢复整场任务。`
+	if m.strategyContextFn != nil {
+		if extraCtx := strings.TrimSpace(m.strategyContextFn()); extraCtx != "" {
+			mainSys += "\n\n" + extraCtx
+		}
+	}
+	system, boundary := deferredSystem(mainSys, def)
 	opts := agentcore.Options{
 		Provider:        m.prov,
 		SystemPrompt:    system,
@@ -143,7 +168,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		WebFetchCACert:  m.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
-		EnableWebSearch:       m.webSearch.Enabled,
+		EnableWebSearch:       m.webSearch.Enabled && (m.offlineModeFn == nil || !m.offlineModeFn()),
 		WebSearchBackend:      m.webSearch.Backend,
 		BraveSearchAPIKey:     m.webSearch.BraveKey,
 		TavilySearchAPIKey:    m.webSearch.TavilyKey,

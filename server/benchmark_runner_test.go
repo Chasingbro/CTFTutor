@@ -130,12 +130,12 @@ func TestBenchmarkRunner_PreflightAndPromptInjection(t *testing.T) {
 		t.Fatalf("expected preflight failure when status=down")
 	}
 
-	// 7. 无人评测模式禁止在赛马接口里传外接 CLI（connection_ids）。
+	// 7. 无人评测模式禁止外接 CLI 派发（统一收口到 /dispatch 返回 410 Gone）。
 	healthy.Store(true)
-	code, out := doOwner("POST", "/api/tasks/"+taskIDStr+"/engine/race", map[string]any{
-		"connection_ids": []int64{1},
+	code, out := doOwner("POST", "/api/tasks/"+taskIDStr+"/dispatch", map[string]any{
+		"mode": "external_cli",
 	})
-	if code != http.StatusBadRequest {
-		t.Fatalf("expected 400 rejecting external CLI in benchmark mode, got %d %v", code, out)
+	if code != http.StatusGone {
+		t.Fatalf("expected 410 rejecting external CLI dispatch, got %d %v", code, out)
 	}
 }

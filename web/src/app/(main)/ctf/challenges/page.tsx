@@ -7,12 +7,14 @@ import Link from "next/link";
 import {
   Activity,
   Bot,
+  Check,
   Columns3,
   Flag,
   Folder,
   FolderPlus,
   GitBranch,
   Loader2,
+  Pause,
   Play,
   RefreshCw,
   Rocket,
@@ -23,6 +25,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { TokenOverviewCard, type CtfTokenOverviewData } from "@/components/ctf/token-overview-card";
 import { DeleteTaskDialog } from "@/components/delete-task-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +36,7 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -112,6 +116,8 @@ export default function CtfChallengesPage() {
   const [batchBusy, setBatchBusy] = React.useState(false);
   const [creatingGroup, setCreatingGroup] = React.useState(false);
   const [newGroupName, setNewGroupName] = React.useState("");
+  const [tokenOverview, setTokenOverview] = React.useState<CtfTokenOverviewData | null>(null);
+  const [rowBusy, setRowBusy] = React.useState<Record<string, "toggle" | "group">>({});
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
 
@@ -158,13 +164,15 @@ export default function CtfChallengesPage() {
     setLoading(true);
     setError("");
     try {
-      const [res, cats] = await Promise.all([
+      const [res, cats, tokOverview] = await Promise.all([
         api.tasks(),
         api.taskCategories().catch(() => [] as TaskCategory[]),
+        api.ctfTokenOverview().catch(() => null),
       ]);
       const nextTasks = res.tasks.filter((t) => t.mode === "solve" || t.mode === "coach");
       setTasks(nextTasks);
       setTaskGroups(cats);
+      setTokenOverview(tokOverview);
       const validIds = new Set(nextTasks.map((t) => t.id));
       setSelectedIds((prev) => {
         const next = new Set<string>();
@@ -225,6 +233,63 @@ export default function CtfChallengesPage() {
       setBatchBusy(false);
     }
   };
+
+  const handleToggleRun = React.useCallback(
+    async (task: Task) => {
+      const label = task.name || `#${task.id}`;
+      setRowBusy((prev) => ({ ...prev, [task.id]: "toggle" }));
+      try {
+        if (task.status === "running") {
+          await api.controlTask(task.id, "pause");
+          toast.success(`已暂停任务「${label}」`);
+        } else if (task.status === "paused") {
+          await api.controlTask(task.id, "resume");
+          toast.success(`已恢复运行「${label}」`);
+        } else if (task.status === "created") {
+          await api.startTask(task.id, { start_engine: true, seed_first_intent: true });
+          toast.success(`已启动执行「${label}」`);
+        }
+        await load();
+        window.dispatchEvent(new Event("ctftutor:tasks-changed"));
+      } catch (e) {
+        toast.error(`操作失败：${errorText(e)}`);
+      } finally {
+        setRowBusy((prev) => {
+          const next = { ...prev };
+          delete next[task.id];
+          return next;
+        });
+      }
+    },
+    [load],
+  );
+
+  const handleInlineGroupChange = React.useCallback(
+    async (task: Task, categoryId?: number) => {
+      const label = task.name || `#${task.id}`;
+      setRowBusy((prev) => ({ ...prev, [task.id]: "group" }));
+      try {
+        await api.updateTasksCategory([task.id], categoryId);
+        if (categoryId === undefined) {
+          toast.success(`已将「${label}」移出题单分组`);
+        } else {
+          const gName = taskGroups.find((g) => g.id === categoryId)?.name ?? `#${categoryId}`;
+          toast.success(`已将「${label}」归入题单「${gName}」`);
+        }
+        await load();
+        window.dispatchEvent(new Event("ctftutor:tasks-changed"));
+      } catch (e) {
+        toast.error(`调整分组失败：${errorText(e)}`);
+      } finally {
+        setRowBusy((prev) => {
+          const next = { ...prev };
+          delete next[task.id];
+          return next;
+        });
+      }
+    },
+    [load, taskGroups],
+  );
 
   const deleteTask = React.useCallback(
     async (id: string, options: DeleteTaskOptions) => {
@@ -422,6 +487,9 @@ export default function CtfChallengesPage() {
           <div className="mt-1 font-semibold text-2xl tabular-nums">{stats.coach}</div>
         </div>
       </div>
+
+      {/* Token 消耗总仪表盘 */}
+      <TokenOverviewCard data={tokenOverview} loading={loading} />
 
       {error ? (
         <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-destructive text-sm">
@@ -865,16 +933,109 @@ export default function CtfChallengesPage() {
                   {visibleCols.created ? <TableCell>{formatTime(task.created_at)}</TableCell> : null}
                   <TableCell className="text-right">
                     <div className="inline-flex items-center justify-end gap-1">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button asChild size="icon" variant="ghost" className="size-7" aria-label="执行">
-                            <Link href={execHref}>
-                              <Play className="size-3.5" />
-                            </Link>
+                      {/* 点击即可调整分组 */}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={task.category_name ? "secondary" : "outline"}
+                            disabled={rowBusy[task.id] === "group"}
+                            className="h-7 max-w-28 gap-1 px-2 text-[11px] font-normal"
+                            title="点击调整题单分组"
+                          >
+                            {rowBusy[task.id] === "group" ? (
+                              <Loader2 className="size-3 shrink-0 animate-spin" />
+                            ) : (
+                              <Tag className="size-3 shrink-0" />
+                            )}
+                            <span className="truncate">{task.category_name || "未分组"}</span>
                           </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>执行</TooltipContent>
-                      </Tooltip>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-44">
+                          <DropdownMenuLabel className="text-xs">调整题单分组</DropdownMenuLabel>
+                          <DropdownMenuSeparator />
+                          {taskGroups.length === 0 ? (
+                            <div className="px-2 py-1.5 text-muted-foreground text-xs">暂无题单，可在上方新建</div>
+                          ) : (
+                            taskGroups.map((g) => {
+                              const active = task.category_id === g.id;
+                              return (
+                                <DropdownMenuItem
+                                  key={g.id}
+                                  disabled={active}
+                                  onClick={() => void handleInlineGroupChange(task, g.id)}
+                                  className="flex items-center justify-between text-xs"
+                                >
+                                  <span className="truncate">{g.name}</span>
+                                  {active ? <Check className="size-3.5 shrink-0 text-primary" /> : null}
+                                </DropdownMenuItem>
+                              );
+                            })
+                          )}
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            disabled={!task.category_id}
+                            onClick={() => void handleInlineGroupChange(task, undefined)}
+                            className="text-muted-foreground text-xs"
+                          >
+                            移出分组（未分组）
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+
+                      {/* 运行中 -> 暂停；已暂停/已创建 -> 启动/恢复；终态 -> 进入详情 */}
+                      {task.status === "running" || task.status === "paused" || task.status === "created" ? (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              disabled={rowBusy[task.id] === "toggle"}
+                              onClick={() => void handleToggleRun(task)}
+                              className={
+                                task.status === "running"
+                                  ? "size-7 text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-400"
+                                  : "size-7 text-emerald-600 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-400"
+                              }
+                              aria-label={
+                                task.status === "running"
+                                  ? "暂停任务"
+                                  : task.status === "paused"
+                                    ? "继续运行"
+                                    : "启动执行"
+                              }
+                            >
+                              {rowBusy[task.id] === "toggle" ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : task.status === "running" ? (
+                                <Pause className="size-3.5" />
+                              ) : (
+                                <Play className="size-3.5" />
+                              )}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {task.status === "running"
+                              ? "暂停任务"
+                              : task.status === "paused"
+                                ? "继续运行"
+                                : "启动执行"}
+                          </TooltipContent>
+                        </Tooltip>
+                      ) : (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button asChild size="icon" variant="ghost" className="size-7" aria-label="进入执行详情">
+                              <Link href={execHref}>
+                                <Play className="size-3.5" />
+                              </Link>
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>进入执行详情</TooltipContent>
+                        </Tooltip>
+                      )}
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Button asChild size="icon" variant="ghost" className="size-7" aria-label="多策略赛马">

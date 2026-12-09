@@ -206,9 +206,12 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
 				task.Description = newDesc
 				_, _ = s.m.pg.Exec(`UPDATE tasks SET description=$2 WHERE id=$1`, taskID, newDesc)
 				if task.Store != nil {
+					originSummary := "任务起点：" + newDesc + "；目标：" + task.Goal
 					_, _ = s.m.pg.Exec(
-						`UPDATE exploration_nodes SET summary=$2 WHERE exploration_id=$1 AND kind='fact' AND state='origin'`,
-						task.Store.ID(), "任务起点："+newDesc+"；目标："+task.Goal,
+						`UPDATE exploration_nodes
+						 SET payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{summary}', to_jsonb($2::text), true)
+						 WHERE exploration_id=$1 AND kind='fact' AND state='origin'`,
+						task.Store.ID(), originSummary,
 					)
 				}
 			}

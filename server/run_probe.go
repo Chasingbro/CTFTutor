@@ -62,6 +62,22 @@ func (s *Server) runProbeTool(task *Task) actool.CoreTool {
 				}
 			}
 			if cp == nil {
+				// 在线无人评测无本地 flag_match checkpoint 时，自动转发至平台 submit API。
+				if probeID == "flag_match" || strings.Contains(strings.ToLower(probeID), "flag") {
+					if card, _, _, merr := s.m.pg.TaskChallengeMeta(taskID); merr == nil && card.Benchmark != nil && card.Benchmark.Enabled {
+						outcome, serr := s.submitBenchmarkFlag(ctx, task, "", strings.TrimSpace(args.Value))
+						if serr != nil && !outcome.OK {
+							return actool.Errorf(outcome.Message), nil
+						}
+						return jsonResult(map[string]any{
+							"probe_id": probeID,
+							"pass":     outcome.Correct,
+							"status":   outcome.Status,
+							"observed": outcome.Message,
+							"score":    outcome.Score,
+						})
+					}
+				}
 				return actool.Errorf("checkpoint 不存在: " + probeID), nil
 			}
 			run, err := s.runCheckpoint(ctx, task, cp, strings.TrimSpace(args.Value))

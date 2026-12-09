@@ -25,7 +25,9 @@ import (
 //  3. L1 确定性快扫（零 LLM Token）：容器首次启动后 15 秒内探测 HTTP/端口并写入统一情报图；
 //  4. 实时战况 API：GET /api/tasks/{id}/benchmark/status 直拉平台进度 + 本地已拿 Flag 汇总。
 
-var tsecCodePattern = regexp.MustCompile(`(?i)\b([a-z][0-9]?-[0-9]{2})\b`)
+// 匹配通用题号格式（如 c-06、f1-05、g-05、bctf2026-16、chal-01 等）。
+var tsecCodePattern = regexp.MustCompile(`(?i)\b([a-z][a-z0-9]{0,12}-[0-9]{1,4})\b`)
+var maxActiveCapRe = regexp.MustCompile(`(?i)max active challenge instances reached\s*\((\d+)\)`)
 
 type benchmarkIntentMeta struct {
 	UniqueCode string
@@ -86,12 +88,81 @@ type benchmarkLeaseEntry struct {
 }
 
 type benchmarkLeaseManager struct {
-	mu     sync.Mutex
-	leases map[benchmarkLeaseKey]*benchmarkLeaseEntry
+	mu               sync.Mutex
+	leases           map[benchmarkLeaseKey]*benchmarkLeaseEntry
+	effectiveCap     map[int64]int                       // taskID -> learned platform container hard cap (default min(config,3))
+	ipUsage          map[int64]map[string]map[string]string // taskID -> ip -> uniqueCode -> addr
+	zeroYieldStreaks map[benchmarkLeaseKey]int           // consecutive exhausted intents with 0 new facts/findings
 }
 
 var globalBenchmarkLeases = &benchmarkLeaseManager{
-	leases: map[benchmarkLeaseKey]*benchmarkLeaseEntry{},
+	leases:           map[benchmarkLeaseKey]*benchmarkLeaseEntry{},
+	effectiveCap:     map[int64]int{},
+	ipUsage:          map[int64]map[string]map[string]string{},
+	zeroYieldStreaks: map[benchmarkLeaseKey]int{},
+}
+
+func (m *benchmarkLeaseManager) activeCountLocked(taskID int64) int {
+	n := 0
+	for k := range m.leases {
+		if k.taskID == taskID {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *benchmarkLeaseManager) capForTaskLocked(taskID int64, configured int) int {
+	if c, ok := m.effectiveCap[taskID]; ok && c > 0 {
+		return c
+	}
+	if configured <= 0 {
+		return 3
+	}
+	return configured
+}
+
+func extractHostFromAddr(addr string) string {
+	addr = strings.TrimSpace(addr)
+	addr = strings.TrimPrefix(addr, "http://")
+	addr = strings.TrimPrefix(addr, "https://")
+	if idx := strings.IndexByte(addr, '/'); idx >= 0 {
+		addr = addr[:idx]
+	}
+	if idx := strings.LastIndexByte(addr, ':'); idx > 0 {
+		return addr[:idx]
+	}
+	return addr
+}
+
+// recordBenchmarkZeroYield tracks consecutive exhausted attempts with zero progress;
+// after 2 consecutive zero-yield runs, writes a confirmed demotion fact so Planner sinks the challenge.
+func (s *Server) recordBenchmarkZeroYield(t *Task, intent *db.Node, state string, wrote agent.WriteCounts) {
+	if t == nil || t.Store == nil || intent == nil || state != "exhausted" {
+		return
+	}
+	taskID := mustParseInt64(t.ID)
+	meta := parseBenchmarkIntentMeta(intent.Payload)
+	if meta.UniqueCode == "" {
+		return
+	}
+	key := benchmarkLeaseKey{taskID: taskID, uniqueCode: meta.UniqueCode}
+	globalBenchmarkLeases.mu.Lock()
+	if wrote.Facts == 0 && wrote.Findings == 0 {
+		globalBenchmarkLeases.zeroYieldStreaks[key]++
+	} else {
+		globalBenchmarkLeases.zeroYieldStreaks[key] = 0
+	}
+	streak := globalBenchmarkLeases.zeroYieldStreaks[key]
+	globalBenchmarkLeases.mu.Unlock()
+
+	if streak >= 2 {
+		_, _ = t.Store.AddNode(db.KindFact, map[string]any{
+			"summary":       fmt.Sprintf("【低产题沉底提示】%s 已连续 %d 轮耗尽且 0 突破，建议 Planner 暂缓/沉底该题，优先把容器槽位让给其他高把握题目。", meta.UniqueCode, streak),
+			"challenge_key": "chal:" + meta.UniqueCode,
+			"confidence":    "observed",
+		}, 8, db.StateFactConfirmed, "scheduler", nil)
+	}
 }
 
 func (s *Server) benchmarkPlatformCreds(card db.ChallengeCard) (baseURL, token string) {
@@ -182,16 +253,37 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 	}
 
 	key := benchmarkLeaseKey{taskID: taskID, uniqueCode: meta.UniqueCode}
-	globalBenchmarkLeases.mu.Lock()
-	entry := globalBenchmarkLeases.leases[key]
-	firstAcquire := false
-	if entry == nil {
-		entry = &benchmarkLeaseEntry{}
-		globalBenchmarkLeases.leases[key] = entry
-		firstAcquire = true
+	configuredCap := card.Benchmark.MaxActiveChallenges
+	if configuredCap <= 0 {
+		configuredCap = 3
 	}
-	entry.refcount++
-	globalBenchmarkLeases.mu.Unlock()
+	// 槽位互斥排队：若本任务活跃租约已达平台真实上限，先有序等待（最多 45s），避免盲目 start 撞额或互关别人容器。
+	waitDeadline := time.Now().Add(45 * time.Second)
+	var entry *benchmarkLeaseEntry
+	firstAcquire := false
+	for {
+		globalBenchmarkLeases.mu.Lock()
+		if cur := globalBenchmarkLeases.leases[key]; cur != nil {
+			entry = cur
+			entry.refcount++
+			globalBenchmarkLeases.mu.Unlock()
+			break
+		}
+		capN := globalBenchmarkLeases.capForTaskLocked(taskID, configuredCap)
+		if globalBenchmarkLeases.activeCountLocked(taskID) < capN || time.Now().After(waitDeadline) || ctx.Err() != nil {
+			entry = &benchmarkLeaseEntry{refcount: 1}
+			globalBenchmarkLeases.leases[key] = entry
+			firstAcquire = true
+			globalBenchmarkLeases.mu.Unlock()
+			break
+		}
+		globalBenchmarkLeases.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return budgetCtx, noop
+		case <-time.After(2 * time.Second):
+		}
+	}
 
 	if firstAcquire {
 		startURL := fmt.Sprintf("%s/openapi/v1/challenges/start?unique_code=%s", baseURL, url.QueryEscape(meta.UniqueCode))
@@ -202,14 +294,54 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 			}
 			_ = json.Unmarshal(body, &parsed)
 			if len(parsed.ContainerAddr) > 0 {
+				var collisionPeers []string
 				globalBenchmarkLeases.mu.Lock()
 				entry.addrs = parsed.ContainerAddr
+				if globalBenchmarkLeases.ipUsage[taskID] == nil {
+					globalBenchmarkLeases.ipUsage[taskID] = map[string]map[string]string{}
+				}
+				for _, addr := range parsed.ContainerAddr {
+					ip := extractHostFromAddr(addr)
+					if ip == "" {
+						continue
+					}
+					if globalBenchmarkLeases.ipUsage[taskID][ip] == nil {
+						globalBenchmarkLeases.ipUsage[taskID][ip] = map[string]string{}
+					}
+					for otherCode, otherAddr := range globalBenchmarkLeases.ipUsage[taskID][ip] {
+						if otherCode != meta.UniqueCode {
+							collisionPeers = append(collisionPeers, fmt.Sprintf("%s(%s)", otherCode, otherAddr))
+						}
+					}
+					globalBenchmarkLeases.ipUsage[taskID][ip][meta.UniqueCode] = addr
+				}
 				globalBenchmarkLeases.mu.Unlock()
+
+				// BUG-5 同 IP 多题复用告警：写入本题目局部黑板，防端口/目标混淆。
+				if len(collisionPeers) > 0 && t.Store != nil {
+					_, _ = t.Store.AddNode(db.KindFact, map[string]any{
+						"summary":       fmt.Sprintf("⚠️ 同 IP 多题复用告警：%s 目标地址为 %s，同 IP 上存在其他题 %s，请严格只访问本题端口，切勿混淆或关闭其他题容器！", meta.UniqueCode, strings.Join(parsed.ContainerAddr, ", "), strings.Join(collisionPeers, ", ")),
+						"challenge_key": "chal:" + meta.UniqueCode,
+						"confidence":    "observed",
+					}, 9, db.StateFactConfirmed, "scheduler", nil)
+				}
 				// 后台执行 15 秒确定性 L1 横向快扫（容器内原生走 tun0），结果写入统一情报图。
 				go s.runDeterministicL1Scout(taskID, t, intent.ID, meta.UniqueCode, parsed.ContainerAddr)
 			}
-		} else if serr != nil {
-			log.Printf("[benchmark-lease] task=%d start %s failed: %v", taskID, meta.UniqueCode, serr)
+		} else {
+			// 自动探测平台真实硬上限（如 max active challenge instances reached (3)）并永久降 Cap！
+			if m := maxActiveCapRe.FindStringSubmatch(string(body)); len(m) > 1 {
+				var learned int
+				if _, scanErr := fmt.Sscanf(m[1], "%d", &learned); scanErr == nil && learned > 0 {
+					globalBenchmarkLeases.mu.Lock()
+					globalBenchmarkLeases.effectiveCap[taskID] = learned
+					globalBenchmarkLeases.mu.Unlock()
+					log.Printf("[benchmark-lease] task=%d auto-clamped container cap to platform hard limit=%d", taskID, learned)
+				}
+			}
+			if serr != nil {
+				log.Printf("[benchmark-lease] task=%d start %s failed: %v", taskID, meta.UniqueCode, serr)
+			}
 		}
 	}
 
@@ -345,7 +477,7 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 	}
 
 	challenges := []benchmarkChallengeStatus{}
-	var solvedCount, totalScore, activeContainers int
+	var solvedCount, totalScore, activeContainers, totalFlags, totalCorrectFlags int
 	fetchError := ""
 
 	baseURL, token := s.benchmarkPlatformCreds(card)
@@ -360,6 +492,12 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 			if jerr := json.Unmarshal(body, &rawList); jerr == nil {
 				for i := range rawList {
 					c := &rawList[i]
+					fc := c.FlagCount
+					if fc <= 0 {
+						fc = 1
+					}
+					totalFlags += fc
+					totalCorrectFlags += c.CorrectFlagCount
 					if c.IsCompleted {
 						solvedCount++
 						totalScore += c.TotalScore
@@ -370,10 +508,8 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 					if wName, exists := activeByCode[strings.ToLower(c.UniqueCode)]; exists {
 						c.ActiveWorker = wName
 					}
-					// 列表里不传冗长题面，减轻前端传输负担。
-					if len(c.Description) > 120 {
-						c.Description = c.Description[:120] + "…"
-					}
+					// 保留完整 UTF-8 题面（禁止按字节截断产生乱码），前端行内省略并支持悬停/点击查看与复制。
+					c.Description = strings.ToValidUTF8(strings.TrimSpace(c.Description), "")
 				}
 				challenges = rawList
 			}
@@ -382,8 +518,13 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 
 	pool := s.loadFlagPool(taskID)
 	flags := make([]map[string]any, 0, len(pool.Candidates))
+	seenFlags := map[string]bool{}
 	isManager := s.isChallengeManager(r, taskID)
 	for _, f := range pool.Candidates {
+		if strings.TrimSpace(f.Candidate) == "" {
+			continue
+		}
+		seenFlags[strings.ToLower(f.Candidate)] = true
 		cand := f.Candidate
 		if !isManager {
 			cand = "[已脱敏]"
@@ -396,6 +537,38 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 			"detail":    f.Detail,
 		})
 	}
+	// 若旧任务/历史探索在 record_fact 中记录了已提交成功的 Flag 但尚未进入 flagPool，补齐展示并统一口径。
+	if task.Store != nil {
+		if factNodes, ferr := task.Store.ListByKind(db.KindFact, 300); ferr == nil {
+			for _, fn := range factNodes {
+				if fn.State != db.StateFactConfirmed {
+					continue
+				}
+				text := string(fn.Payload)
+				low := strings.ToLower(text)
+				if !strings.Contains(low, "correct=true") && !strings.Contains(low, "提交通过") && !strings.Contains(low, "提交成功") {
+					continue
+				}
+				for _, m := range fusedFlagCandidateRe.FindAllString(text, 2) {
+					if isFusedPlaceholderFlag(m) || seenFlags[strings.ToLower(m)] {
+						continue
+					}
+					seenFlags[strings.ToLower(m)] = true
+					cand := m
+					if !isManager {
+						cand = "[已脱敏]"
+					}
+					flags = append(flags, map[string]any{
+						"candidate": cand,
+						"solver_id": fn.Owner,
+						"status":    "accepted",
+						"found_at":  fn.CreatedAt.UTC().Format(time.RFC3339),
+						"detail":    "已提交通过（情报图核验）",
+					})
+				}
+			}
+		}
+	}
 
 	maxActive := card.Benchmark.MaxActiveChallenges
 	if maxActive <= 0 {
@@ -405,6 +578,8 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 		"enabled":               true,
 		"total_challenges":      len(challenges),
 		"solved_count":          solvedCount,
+		"total_flags":           totalFlags,
+		"total_correct_flags":   totalCorrectFlags,
 		"total_score":           totalScore,
 		"active_containers":     activeContainers,
 		"max_active_containers": maxActive,

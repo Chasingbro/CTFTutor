@@ -36,12 +36,14 @@ type VPNConnection struct {
 	Refcount        int        `json:"refcount"`
 	SplitTunnel     bool       `json:"split_tunnel"`
 	ProbeTarget     string     `json:"probe_target"`
+	Ephemeral       bool       `json:"ephemeral,omitempty"`
+	BoundTaskID     int64      `json:"bound_task_id,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 const vpnSelectCols = `id,account_id,kind,label,config_ref,array_to_string(allowed_cidrs,','),
-	status,socks_addr,container_name,last_error_code,last_handshake_at,refcount,split_tunnel,probe_target,created_at,updated_at`
+	status,socks_addr,container_name,last_error_code,last_handshake_at,refcount,split_tunnel,probe_target,ephemeral,COALESCE(bound_task_id,0),created_at,updated_at`
 
 type vpnScanner interface{ Scan(...any) error }
 
@@ -50,7 +52,7 @@ func scanVPN(s vpnScanner) (VPNConnection, error) {
 	var cidrCSV string
 	err := s.Scan(&c.ID, &c.AccountID, &c.Kind, &c.Label, &c.ConfigRef, &cidrCSV,
 		&c.Status, &c.SocksAddr, &c.ContainerName, &c.LastErrorCode, &c.LastHandshakeAt,
-		&c.Refcount, &c.SplitTunnel, &c.ProbeTarget, &c.CreatedAt, &c.UpdatedAt)
+		&c.Refcount, &c.SplitTunnel, &c.ProbeTarget, &c.Ephemeral, &c.BoundTaskID, &c.CreatedAt, &c.UpdatedAt)
 	if cidrCSV != "" {
 		c.AllowedCIDRs = strings.Split(cidrCSV, ",")
 	} else {
@@ -85,7 +87,31 @@ func (d *DB) VPNConnectionByAccount(accountID int64) (VPNConnection, error) {
 }
 
 func (d *DB) ListVPNConnections() ([]VPNConnection, error) {
-	rows, err := d.Query(`SELECT ` + vpnSelectCols + ` FROM vpn_connections ORDER BY id`)
+	rows, err := d.Query(`SELECT ` + vpnSelectCols + ` FROM vpn_connections WHERE ephemeral = FALSE ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []VPNConnection{}
+	for rows.Next() {
+		c, err := scanVPN(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// MarkVPNConnectionEphemeral 将 VPN 连接绑定为某任务的一次性临时通道。
+func (d *DB) MarkVPNConnectionEphemeral(vpnID, taskID int64) error {
+	_, err := d.Exec(`UPDATE vpn_connections SET ephemeral = TRUE, bound_task_id = NULLIF($2, 0) WHERE id = $1`, vpnID, taskID)
+	return err
+}
+
+// ListVPNConnectionsByTask 返回绑定到指定任务的一次性 VPN 连接，供任务暂停/终态自动停毁。
+func (d *DB) ListVPNConnectionsByTask(taskID int64) ([]VPNConnection, error) {
+	rows, err := d.Query(`SELECT `+vpnSelectCols+` FROM vpn_connections WHERE bound_task_id = $1 ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
 	}

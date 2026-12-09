@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -19,8 +20,9 @@ import (
 // Container 非空时，内置 Worker/Planner 的 Bash 工具通过 `docker exec` 在容器内执行，
 // 避免在 Windows 宿主机上运行 Linux CTF 工具或被宿主机代理（如 Clash）劫持。
 type DockerBashConfig struct {
-	Container string
-	WorkDir   string
+	Container   string
+	WorkDir     string
+	HostWorkDir string // 宿主机上挂载到容器 WorkDir(/work) 的真实目录，供 Read/Write/Edit/LS 透明映射
 }
 
 var dockerCatastrophicBash = []*regexp.Regexp{
@@ -157,6 +159,78 @@ func replaceBashTool(tools []actool.CoreTool, replacement actool.CoreTool) []act
 		if t.Name() == "Bash" {
 			out[i] = replacement
 		} else {
+			out[i] = t
+		}
+	}
+	return out
+}
+
+// dockerWorkPathTool 包装 Read/Write/Edit/LS，把容器内 /work/... 路径透明映射到宿主机挂载目录，
+// 彻底解决 Bash 在容器 /work 写文件而宿主机 Read/Write 找不到文件的双文件系统分裂问题（BUG-4）。
+type dockerWorkPathTool struct {
+	actool.CoreTool
+	containerWorkDir string
+	hostWorkDir      string
+}
+
+func mapContainerWorkPath(rawPath, containerDir, hostDir string) string {
+	p := strings.TrimSpace(rawPath)
+	if p == "" || hostDir == "" {
+		return rawPath
+	}
+	cDir := strings.TrimRight(containerDir, "/")
+	if cDir == "" {
+		cDir = "/work"
+	}
+	if p == cDir {
+		return hostDir
+	}
+	if strings.HasPrefix(p, cDir+"/") {
+		rel := strings.TrimPrefix(p, cDir+"/")
+		joined := filepath.Clean(filepath.Join(hostDir, filepath.FromSlash(rel)))
+		absHost := filepath.Clean(hostDir)
+		if joined == absHost || strings.HasPrefix(joined, absHost+string(filepath.Separator)) {
+			return joined
+		}
+	}
+	return rawPath
+}
+
+func (d dockerWorkPathTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if len(input) > 0 {
+		var m map[string]any
+		if json.Unmarshal(input, &m) == nil {
+			changed := false
+			for _, k := range []string{"path", "file_path", "dir", "directory"} {
+				if v, ok := m[k].(string); ok {
+					mapped := mapContainerWorkPath(v, d.containerWorkDir, d.hostWorkDir)
+					if mapped != v {
+						m[k] = mapped
+						changed = true
+					}
+				}
+			}
+			if changed {
+				if b, err := json.Marshal(m); err == nil {
+					input = b
+				}
+			}
+		}
+	}
+	return d.CoreTool.Call(ctx, input, tc)
+}
+
+func wrapDockerWorkPathTools(tools []actool.CoreTool, cfg DockerBashConfig) []actool.CoreTool {
+	hostDir := strings.TrimSpace(cfg.HostWorkDir)
+	if hostDir == "" {
+		return tools
+	}
+	out := make([]actool.CoreTool, len(tools))
+	for i, t := range tools {
+		switch t.Name() {
+		case "Read", "Write", "Edit", "LS":
+			out[i] = dockerWorkPathTool{CoreTool: t, containerWorkDir: cfg.WorkDir, hostWorkDir: hostDir}
+		default:
 			out[i] = t
 		}
 	}

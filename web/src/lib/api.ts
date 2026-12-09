@@ -1385,38 +1385,6 @@ export const api = {
       max_branches: number;
       strategies: { id: string; name: string; description: string; allowed_tools: string[] }[];
     }>("/engine/strategies"),
-  startEngineRace: (
-    taskId: string | number,
-    body: {
-      strategies: string[];
-      connection_ids: number[];
-      max_tokens: number;
-      max_tool_calls: number;
-      max_wall_seconds: number;
-      max_consecutive_stalls: number;
-      enable_reflection?: boolean;
-      enable_tree_search?: boolean;
-      flag_mode?: "single" | "multi";
-      expected_flag_count?: number;
-      post_candidate_window_sec?: number;
-      target_authorized?: boolean;
-    },
-  ) => post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race`, body),
-  getEngineRace: (taskId: string | number) =>
-    get<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race`),
-  cancelEngineRace: (taskId: string | number) =>
-    post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race/cancel`, {}),
-  decideEngineRaceFlag: (
-    taskId: string | number,
-    candidate: string,
-    decision: "accept_stop" | "accept_continue" | "keep_continue" | "reject_continue",
-    feedback?: string,
-  ) =>
-    post<any>(`/tasks/${encodeURIComponent(String(taskId))}/engine/race/flag-decision`, {
-      candidate,
-      decision,
-      feedback: feedback ?? "",
-    }),
   getTaskFlagPool: (taskId: string | number) =>
     get<any>(`/tasks/${encodeURIComponent(String(taskId))}/flag-pool`),
   updateTaskFlagPoolConfig: (
@@ -1424,10 +1392,187 @@ export const api = {
     body: { flag_mode: "single" | "multi"; expected_flag_count?: number; post_candidate_window_sec?: number },
   ) => post<any>(`/tasks/${encodeURIComponent(String(taskId))}/flag-pool/config`, body),
 
+  // ---- 融合内置引擎 × 多路赛马 API ----
+  listTaskRaceGroups: (taskId: string | number) =>
+    get<{
+      groups: Array<{
+        id: string;
+        task_id: number;
+        challenge_key: string;
+        title: string;
+        status: "scouting" | "running" | "awaiting_decision" | "solved" | "exhausted" | "cancelled";
+        scout_intent_id?: number;
+        winner_intent_id?: number;
+        winner_flag?: string;
+        flag_mode: "single" | "multi";
+        expected_flag_count: number;
+        post_candidate_window_sec: number;
+        window_expires_at?: string;
+        flag_candidates: Array<{
+          candidate: string;
+          intent_id?: number;
+          branch_id?: string;
+          strategy?: string;
+          status: "pending" | "accepted" | "kept" | "rejected";
+          verified: boolean;
+          feedback?: string;
+          detail?: string;
+          found_at: string;
+          decided_at?: string;
+        }>;
+        branch_specs: Array<{
+          branch_id: string;
+          strategy: string;
+          llm_profile_id?: number;
+          prompt_hint?: string;
+          intent_id?: number;
+          source?: string;
+        }>;
+        live_branches: Array<{
+          intent_id: number;
+          branch_id: string;
+          strategy: string;
+          strategy_label: string;
+          llm_profile_id?: number;
+          state: string;
+          turn_used: number;
+          turn_budget: number;
+          reflection_count: number;
+          latest_action?: string;
+          race_outcome?: string;
+        }>;
+        created_at: string;
+        updated_at: string;
+      }>;
+      strategies: Array<{
+        key: string;
+        label: string;
+        description: string;
+        default_turns: number;
+      }>;
+    }>(`/tasks/${encodeURIComponent(String(taskId))}/race-groups`),
+  dispatchFusedRace: (
+    taskId: string | number,
+    body: {
+      mode: "single" | "race";
+      branches?: number;
+      branch_specs?: Array<{ strategy: string; llm_profile_id?: number; prompt_hint?: string; turn_budget?: number }>;
+      scout_first?: boolean;
+      flag_mode?: "single" | "multi";
+      expected_flag_count?: number;
+      post_candidate_window_sec?: number;
+      target_authorized?: boolean;
+      seed_first_intent?: boolean;
+    },
+  ) => post<any>(`/tasks/${encodeURIComponent(String(taskId))}/dispatch`, body),
+  forkRaceGroupBranch: (
+    taskId: string | number,
+    groupId: string,
+    body: { strategy: string; llm_profile_id?: number; prompt_hint: string; turn_budget?: number },
+  ) => post<any>(`/tasks/${encodeURIComponent(String(taskId))}/race-groups/${encodeURIComponent(groupId)}/fork`, body),
+  decideRaceGroupFlag: (
+    taskId: string | number,
+    groupId: string,
+    body: { candidate: string; decision: "accept_stop" | "accept_continue" | "reject_continue"; feedback?: string },
+  ) =>
+    post<any>(
+      `/tasks/${encodeURIComponent(String(taskId))}/race-groups/${encodeURIComponent(groupId)}/flag-decision`,
+      body,
+    ),
+  steerTaskIntent: (
+    taskId: string | number,
+    intentId: number | string,
+    body: { message: string; broadcast_group?: boolean },
+  ) =>
+    post<{ ok: boolean; steered_intent_ids: number[] }>(
+      `/tasks/${encodeURIComponent(String(taskId))}/intents/${encodeURIComponent(String(intentId))}/steer`,
+      body,
+    ),
+  getTaskStrategyConfig: (taskId: string | number) =>
+    get<{
+      strategy: {
+        attitude_strategy: "easy_first" | "hard_first" | "score_ratio" | "balanced";
+        scout_first: boolean;
+        easy_concurrency: number;
+        medium_concurrency: number;
+        hard_concurrency: number;
+        scout_slots: number;
+        network_mode: "auto" | "local_online" | "remote_offline";
+      };
+      is_benchmark: boolean;
+      effective_offline: boolean;
+    }>(`/tasks/${encodeURIComponent(String(taskId))}/strategy-config`),
+  updateTaskStrategyConfig: (
+    taskId: string | number,
+    patchBody: {
+      attitude_strategy?: "easy_first" | "hard_first" | "score_ratio" | "balanced";
+      scout_first?: boolean;
+      easy_concurrency?: number;
+      medium_concurrency?: number;
+      hard_concurrency?: number;
+      scout_slots?: number;
+      network_mode?: "auto" | "local_online" | "remote_offline";
+    },
+  ) =>
+    patch<{
+      ok: boolean;
+      strategy: {
+        attitude_strategy: "easy_first" | "hard_first" | "score_ratio" | "balanced";
+        scout_first: boolean;
+        easy_concurrency: number;
+        medium_concurrency: number;
+        hard_concurrency: number;
+        scout_slots: number;
+        network_mode: "auto" | "local_online" | "remote_offline";
+      };
+      is_benchmark: boolean;
+      effective_offline: boolean;
+    }>(`/tasks/${encodeURIComponent(String(taskId))}/strategy-config`, patchBody),
+
   // ---- 固定评测指标与批次对比 ----
   // 指标只读；跨 owner 与不存在统一 404。
   evaluationMetrics: (id: number) => get<EvaluationMetrics>(`/ctf/evaluations/${id}/metrics`),
   // 两组批次逐题对账；base 与 cand 必须是不同批次（后端不拦同批次，前端不提供该选项）。
   evaluationCompare: (base: number, cand: number) =>
     get<EvaluationCompareResult>(`/ctf/evaluations/compare?base=${base}&cand=${cand}`),
+
+  // ---- 题库页 Token 消耗总览仪表盘 ----
+  ctfTokenOverview: () =>
+    get<{
+      total_input_tokens: number;
+      total_output_tokens: number;
+      total_cache_read_tokens: number;
+      total_cache_write_tokens: number;
+      total_tokens: number;
+      uncached_input_tokens: number;
+      cache_hit_pct: number;
+      run_count: number;
+      today_input_tokens: number;
+      today_output_tokens: number;
+      today_cache_read_tokens: number;
+      today_total_tokens: number;
+      running_tasks_tokens: number;
+      task_count_with_usage: number;
+      avg_tokens_per_task: number;
+      top_tasks: Array<{
+        task_id: string;
+        name: string;
+        status: string;
+        mode: string;
+        category_name?: string;
+        input_tokens: number;
+        output_tokens: number;
+        cache_read_tokens: number;
+        total_tokens: number;
+        cache_hit_pct: number;
+        share_pct: number;
+      }>;
+      daily: Array<{
+        day: string;
+        input_tokens: number;
+        output_tokens: number;
+        cache_read_tokens: number;
+        total_tokens: number;
+      }>;
+    }>("/ctf/tokens/overview"),
 };

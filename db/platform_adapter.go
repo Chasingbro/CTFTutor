@@ -14,6 +14,8 @@ type PlatformAdapter struct {
 	Label         string     `json:"label"`
 	Kind          string     `json:"kind"`
 	Provenance    string     `json:"provenance"`
+	ConfigSource  string     `json:"config_source"` // preset | openapi | doc | prompt | sdk | manual
+	AuthMode      string     `json:"auth_mode,omitempty"`
 	Spec          []byte     `json:"-"`
 	Capabilities  []string   `json:"capabilities"`
 	Unsupported   []string   `json:"unsupported"`
@@ -39,6 +41,15 @@ func scanPlatformAdapter(row interface{ Scan(...any) error }) (PlatformAdapter, 
 	if sp, perr := spec.Parse(a.Spec); perr == nil {
 		a.Capabilities = sp.CapabilitiesList()
 		a.Unsupported = sp.Unsupported
+		a.ConfigSource = sp.EffectiveConfigSource()
+		a.AuthMode = sp.Auth.Mode
+	}
+	if a.ConfigSource == "" {
+		if a.Kind == "preset" {
+			a.ConfigSource = "preset"
+		} else {
+			a.ConfigSource = "manual"
+		}
 	}
 	return a, nil
 }

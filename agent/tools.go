@@ -64,10 +64,19 @@ type ToolSet struct {
 	// requireProbeEvidence 在 CTF 模式下为 true：flag 类 finding 必须引用已通过
 	// 的探针结论，不能仅凭模型自述（计划书 B5 / §3.1）。nil = 不限制（渗透模式）。
 	requireProbeEvidence func() bool
+	// platformVerifiedFlag 在无人评测模式下，若后端已捕获平台 submit 返回 correct=true
+	// 的确定性回执，允许 report_finding 登记该已核验 Flag（不再被无本地 checkpoint 误拦）。
+	platformVerifiedFlag func() bool
 	// ownerNode is the exploration node that writes attach to: assets this run
 	// touches get anchored to it as lineage/provenance (NOT visibility — the asset
 	// graph is global and shared). Worker = its claimed intent; planner = begin root.
 	ownerNode int64
+	// challengeKey / raceGroupID / branchID define the fused race blackboard scope
+	// for a worker: confirmed/dismissed facts are shared within challengeKey, while
+	// hypothesis facts remain private to branchID.
+	challengeKey string
+	raceGroupID  string
+	branchID     string
 	GoalMet   bool
 	Reason    string
 	writes    WriteCounts
@@ -169,6 +178,9 @@ func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
 // SetRequireProbeEvidence 注入「CTF 模式需要探针证据」判定（计划书 B5）。
 func (t *ToolSet) SetRequireProbeEvidence(fn func() bool) { t.requireProbeEvidence = fn }
 
+// SetPlatformVerifiedFlag 注入「后端已捕获平台 submit correct=true 确定性回执」判定。
+func (t *ToolSet) SetPlatformVerifiedFlag(fn func() bool) { t.platformVerifiedFlag = fn }
+
 func (t *ToolSet) SetCoverageEnabled(enabled bool) { t.coverageDisabled = !enabled }
 
 // CoverageDisabled reports whether the coverage feature is off for this task.
@@ -216,6 +228,37 @@ func (t *ToolSet) AddHintTool() actool.CoreTool            { return t.addHint() 
 // intent node; planner/main: the begin root). Assets created/referenced while
 // ownerNode is set are anchored to it as lineage (not visibility).
 func (t *ToolSet) SetOwnerNode(id int64) { t.ownerNode = id }
+
+// SetRaceScope binds a worker's ToolSet to a challenge-local blackboard scope
+// and branch identity so record_fact auto-tags provenance and reads share
+// confirmed/dismissed facts within challengeKey while isolating private hypotheses.
+func (t *ToolSet) SetRaceScope(challengeKey, raceGroupID, branchID string) {
+	t.challengeKey = strings.TrimSpace(challengeKey)
+	t.raceGroupID = strings.TrimSpace(raceGroupID)
+	t.branchID = strings.TrimSpace(branchID)
+}
+
+// factVisibleInScope enforces challenge-local blackboard sharing + branch-private
+// hypothesis isolation. When challengeKey is empty (planner / global / legacy),
+// all facts remain visible.
+func (t *ToolSet) factVisibleInScope(n *db.Node) bool {
+	if n == nil || t.challengeKey == "" {
+		return true
+	}
+	if n.State == "origin" {
+		return true
+	}
+	meta := n.RaceMeta()
+	if meta.ChallengeKey != "" && meta.ChallengeKey != t.challengeKey {
+		return false
+	}
+	if n.State == db.StateFactHypothesis {
+		if t.branchID != "" && meta.BranchID != "" && meta.BranchID != t.branchID {
+			return false
+		}
+	}
+	return true
+}
 
 // anchorOwner records a lineage edge from this run's owner node to an asset
 // (no-op if unset). Provenance only — the asset graph is global and shared, so
@@ -498,6 +541,9 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	const recentFactsCap = 20
 	recentFacts := make([]map[string]any, 0, recentFactsCap)
 	for _, n := range factNodes {
+		if !t.factVisibleInScope(n) {
+			continue
+		}
 		var fp map[string]any
 		_ = json.Unmarshal(n.Payload, &fp)
 		if n.State == db.StateFactDismissed {
@@ -1004,6 +1050,9 @@ func (t *ToolSet) listFacts() actool.CoreTool {
 			}
 			out := make([]map[string]any, 0, len(f))
 			for _, n := range f {
+				if !t.factVisibleInScope(n) {
+					continue
+				}
 				out = append(out, compactFact(n))
 			}
 			res := map[string]any{"facts": out, "total": total, "has_more": hasMore}
@@ -1261,11 +1310,12 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if err := json.Unmarshal(in, &a); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		// CTF 模式（计划书 B5）：flag 类 finding 必须附探针证据。判定不经 LLM
-		// 自证——探针裁决在服务层 runProbe 完成，finding 只是引用它的结论。
+		// CTF 模式（计划书 B5）：flag 类 finding 必须附探针证据或平台 submit=true 确定性回执。
+		// 判定不经 LLM 自证——本地探针或平台 API 确定性返回均属于权威外部裁决。
 		if t.requireProbeEvidence != nil && t.requireProbeEvidence() {
-			if strings.Contains(strings.ToLower(a.VulnClass+" "+a.Summary+" "+a.Evidence), "flag") {
-				return actool.Errorf("CTF 模式下 flag 类结论必须先用 run_probe 探针工具判定通过，不能仅凭模型自述上报"), nil
+			hasPlatformReceipt := t.platformVerifiedFlag != nil && t.platformVerifiedFlag()
+			if !hasPlatformReceipt && strings.Contains(strings.ToLower(a.VulnClass+" "+a.Summary+" "+a.Evidence), "flag") {
+				return actool.Errorf("CTF 模式下 flag 类结论必须先用 run_probe 探针工具判定通过（或经平台 submit 接口返回 correct=true），不能仅凭模型自述上报"), nil
 			}
 		}
 		if t.ts == nil {
@@ -1311,6 +1361,7 @@ type factItem struct {
 	Detail     string            `json:"detail"`
 	Evidence   string            `json:"evidence"`   // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
 	Confidence string            `json:"confidence"` // observed（直接看到）| inferred（据现象推断）
+	State      string            `json:"state"`      // 可选：confirmed(默认) | hypothesis | dismissed
 	IntentID   json.RawMessage   `json:"intent_id"`
 	AssetIDs   []json.RawMessage `json:"asset_ids"`
 }
@@ -1331,6 +1382,26 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if c := strings.TrimSpace(it.Confidence); c != "" {
 		payload["confidence"] = c
 	}
+	if t.challengeKey != "" {
+		payload["challenge_key"] = t.challengeKey
+	}
+	if t.raceGroupID != "" {
+		payload["race_group_id"] = t.raceGroupID
+	}
+	if t.branchID != "" {
+		payload["branch_id"] = t.branchID
+	}
+	state := db.StateFactConfirmed
+	switch strings.TrimSpace(strings.ToLower(it.State)) {
+	case db.StateFactHypothesis:
+		state = db.StateFactHypothesis
+	case db.StateFactDismissed:
+		state = db.StateFactDismissed
+	}
+	// 语义收紧：confidence=inferred（推断）不允许直接落为 confirmed，自动归为 hypothesis 防误导 Planner。
+	if strings.EqualFold(strings.TrimSpace(it.Confidence), "inferred") && state == db.StateFactConfirmed {
+		state = db.StateFactHypothesis
+	}
 	intent := pid(it.IntentID)
 	if intent <= 0 {
 		intent = defaultIntent
@@ -1342,7 +1413,7 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		}
 	}
 	// a fact is its OWN node kind (distinct from a vuln finding).
-	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, pidList(it.AssetIDs))
+	id, err := t.ts.AddNode(db.KindFact, payload, 5, state, t.worker, pidList(it.AssetIDs))
 	if err != nil {
 		return 0, err
 	}

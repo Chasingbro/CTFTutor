@@ -34,20 +34,10 @@ func (s *Server) retryTask(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
 
-	// 1. 停止正在运行的内置引擎与赛马组，避免并发写冲突。
+	// 1. 停止正在运行的内置引擎（含融合赛马分支），避免并发写冲突。
 	if s.engine != nil {
 		s.engine.StopTask(task.ID)
 	}
-	s.engineRacesMu.Lock()
-	if active := s.engineRaces[taskID]; active != nil {
-		active.mu.RLock()
-		cancel := active.cancel
-		active.mu.RUnlock()
-		if cancel != nil {
-			cancel()
-		}
-	}
-	s.engineRacesMu.Unlock()
 
 	// 2. 可选切换模型。
 	if req.LLMProfileID > 0 {

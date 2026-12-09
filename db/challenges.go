@@ -39,6 +39,84 @@ type ChallengeCard struct {
 	// Benchmark 记录「Agent 无人评测」配置（如 TSecBench 本地评测）；
 	// 底层仍归属 tasks.mode='solve'，仅支持内置引擎（内置 LLM / 多策略赛马）。
 	Benchmark *BenchmarkEvalConfig `json:"benchmark,omitempty"`
+	// Strategy 外置解题策略配置（做题态度倾向、分难度并发路数、L1 Scout、网络隔离模式）。
+	Strategy *TaskStrategyConfig `json:"strategy,omitempty"`
+}
+
+// TaskStrategyConfig 外置的调度与网络策略配置，开测前可指定、盘中可由设置抽屉或主 Agent 热切换。
+type TaskStrategyConfig struct {
+	// AttitudeStrategy: easy_first(稳分保底) | hard_first(冲刺高分) | score_ratio(性价比优先) | balanced(混排均衡)
+	AttitudeStrategy string `json:"attitude_strategy,omitempty"`
+	// ScoutFirst: 中难题是否先派独立 L1 Scout 侦察兵摸底再分叉
+	ScoutFirst *bool `json:"scout_first,omitempty"`
+	// 分难度单题内部并发 Worker 上限（共享同一题目容器槽位，不挤占平台容器数）
+	EasyConcurrency   int `json:"easy_concurrency,omitempty"`   // 默认 1
+	MediumConcurrency int `json:"medium_concurrency,omitempty"` // 默认 2（先 1 路，卡死扩到 2 路）
+	HardConcurrency   int `json:"hard_concurrency,omitempty"`   // 默认 2（上限 3）
+	ScoutSlots        int `json:"scout_slots,omitempty"`        // 独立轻量 Scout 槽位，默认 1（上限 2）
+	// NetworkMode: auto(本地可联网/远程托管禁网) | local_online(允许联网搜索) | remote_offline(强制禁外网，走本地知识库与历史题解)
+	NetworkMode string `json:"network_mode,omitempty"`
+}
+
+// NormalizeStrategyConfig fills safe defaults for TaskStrategyConfig.
+func NormalizeStrategyConfig(in *TaskStrategyConfig, isBenchmark bool) TaskStrategyConfig {
+	out := TaskStrategyConfig{
+		AttitudeStrategy:  "easy_first",
+		EasyConcurrency:   1,
+		MediumConcurrency: 2,
+		HardConcurrency:   2,
+		ScoutSlots:        1,
+		NetworkMode:       "auto",
+	}
+	defaultScout := true
+	out.ScoutFirst = &defaultScout
+	if in == nil {
+		if isBenchmark {
+			out.NetworkMode = "remote_offline"
+		}
+		return out
+	}
+	switch in.AttitudeStrategy {
+	case "easy_first", "hard_first", "score_ratio", "balanced":
+		out.AttitudeStrategy = in.AttitudeStrategy
+	}
+	if in.ScoutFirst != nil {
+		v := *in.ScoutFirst
+		out.ScoutFirst = &v
+	}
+	if in.EasyConcurrency >= 1 && in.EasyConcurrency <= 3 {
+		out.EasyConcurrency = in.EasyConcurrency
+	}
+	if in.MediumConcurrency >= 1 && in.MediumConcurrency <= 3 {
+		out.MediumConcurrency = in.MediumConcurrency
+	}
+	if in.HardConcurrency >= 1 && in.HardConcurrency <= 3 {
+		out.HardConcurrency = in.HardConcurrency
+	}
+	if in.ScoutSlots >= 0 && in.ScoutSlots <= 2 {
+		out.ScoutSlots = in.ScoutSlots
+	}
+	switch in.NetworkMode {
+	case "auto", "local_online", "remote_offline":
+		out.NetworkMode = in.NetworkMode
+	default:
+		if isBenchmark {
+			out.NetworkMode = "remote_offline"
+		}
+	}
+	return out
+}
+
+// EffectiveOffline reports whether web_search / external internet search must be disabled.
+func (c TaskStrategyConfig) EffectiveOffline(isBenchmark bool) bool {
+	switch c.NetworkMode {
+	case "remote_offline":
+		return true
+	case "local_online":
+		return false
+	default:
+		return isBenchmark
+	}
 }
 
 // BenchmarkEvalConfig 描述一场 Agent 无人评测任务的运行参数（不存明文凭据）。

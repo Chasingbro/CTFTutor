@@ -760,6 +760,8 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	if s.shouldRunProbeTool(t) {
 		extra = append(extra, s.runProbeTool(t))
 	}
+	// 所有 Worker 挂载离线本地知识库与历史题解检索工具（远程禁网时作为主力兜底）。
+	extra = append(extra, s.searchLocalKBTool(t))
 	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"), extra...)
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
 	wk.SetNonStreaming(workerRuntime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
@@ -774,9 +776,20 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	rawTaskID := t.ID
 	wk.SetDryRun(func() bool { return s.taskIsCoachMode(mustParseInt64(rawTaskID)) })
 	wk.SetCTFMode(func() bool { return s.taskIsCTFMode(mustParseInt64(rawTaskID)) })
+	wk.SetPlatformVerifiedFlag(func() bool { return hasTaskPlatformFlagVerified(mustParseInt64(rawTaskID)) })
+	wk.SetOfflineMode(func() bool {
+		cfg, isBench := s.getTaskStrategyConfig(mustParseInt64(rawTaskID))
+		return cfg.EffectiveOffline(isBench)
+	})
 	wk.SetExtraEnv(func() []string { return s.benchmarkTaskEnv(mustParseInt64(rawTaskID)) })
 	wk.SetDockerBash(func() agent.DockerBashConfig { return s.benchmarkDockerBashConfig(mustParseInt64(rawTaskID)) })
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
+	pl.SetExtraTools(s.dispatchScoutTool(t), s.launchRaceGroupTool(t), s.searchLocalKBTool(t))
+	pl.SetOfflineMode(func() bool {
+		cfg, isBench := s.getTaskStrategyConfig(mustParseInt64(rawTaskID))
+		return cfg.EffectiveOffline(isBench)
+	})
+	pl.SetStrategyContext(func() string { return s.buildLiveStrategyContext(mustParseInt64(rawTaskID)) })
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
 	pl.SetMaxTokens(plannerRuntime.maxTokens)
@@ -813,6 +826,17 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
+	main.SetExtraTools(
+		s.forkRaceBranchTool(t),
+		s.controlTaskTool(t),
+		s.updateStrategyConfigTool(t),
+		s.searchLocalKBTool(t),
+	)
+	main.SetOfflineMode(func() bool {
+		cfg, isBench := s.getTaskStrategyConfig(mustParseInt64(rawTaskID))
+		return cfg.EffectiveOffline(isBench)
+	})
+	main.SetStrategyContext(func() string { return s.buildLiveStrategyContext(mustParseInt64(rawTaskID)) })
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
 		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main,

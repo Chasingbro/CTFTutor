@@ -20,7 +20,8 @@ type Spec struct {
 	Key             string            `json:"key"`
 	Label           string            `json:"label"`
 	Provenance      string            `json:"provenance"`
-	IntegrationMode string            `json:"integration_mode,omitempty"` // api (default) | sdk | prompt
+	ConfigSource    string            `json:"config_source,omitempty"`    // preset | openapi | doc | prompt | sdk | manual（仅标注配置读取来源，运行形态统一）
+	IntegrationMode string            `json:"integration_mode,omitempty"` // 兼容旧字段：api (default) | sdk | prompt
 	BaseURL         string            `json:"base_url"`
 	Auth            Auth              `json:"auth"`
 	SDK             *SDKSpec          `json:"sdk,omitempty"`
@@ -32,6 +33,24 @@ type Spec struct {
 	TermsNote       string            `json:"terms_note"`
 	Evidence        map[string]string `json:"evidence"`
 	CapabilitiesOps map[string]*Op    `json:"-"`
+}
+
+// EffectiveConfigSource 返回统一标注的配置来源（preset / openapi / doc / prompt / sdk / manual）。
+func (s Spec) EffectiveConfigSource() string {
+	switch strings.ToLower(strings.TrimSpace(s.ConfigSource)) {
+	case "preset", "openapi", "doc", "prompt", "sdk", "manual":
+		return strings.ToLower(strings.TrimSpace(s.ConfigSource))
+	}
+	switch strings.ToLower(strings.TrimSpace(s.IntegrationMode)) {
+	case "prompt":
+		return "prompt"
+	case "sdk":
+		return "sdk"
+	}
+	if strings.EqualFold(strings.TrimSpace(s.Provenance), "official") || strings.EqualFold(strings.TrimSpace(s.Provenance), "open_source") {
+		return "preset"
+	}
+	return "manual"
 }
 
 // MarshalJSON 把 CapabilitiesOps 与 Attachments 合并回标准 capabilities 对象，

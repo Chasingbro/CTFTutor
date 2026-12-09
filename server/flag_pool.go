@@ -150,7 +150,7 @@ func (s *Server) updateFlagPoolPolicy(taskID int64, pol engine.FlagPolicy) *flag
 
 func (s *Server) upsertFlagPoolCandidate(taskID int64, entry flagPoolEntry) (bool, *flagPoolState) {
 	entry.Candidate = strings.TrimSpace(entry.Candidate)
-	if entry.Candidate == "" || isPlaceholderFlag(entry.Candidate) {
+	if entry.Candidate == "" || isFusedPlaceholderFlag(entry.Candidate) {
 		return false, s.loadFlagPool(taskID)
 	}
 	flagPoolMu.Lock()

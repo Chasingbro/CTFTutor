@@ -15,6 +15,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Paperclip,
+  Pause,
   Play,
   RefreshCw,
   Rocket,
@@ -36,6 +37,7 @@ import { FlagReviewCard, type FlagReviewRecord } from "@/components/ctf/flag-rev
 import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
 import { RetryTaskDialog } from "@/components/ctf/retry-task-dialog";
 import { SolveRunSection } from "@/components/ctf/solve-run-section";
+import { StrategySettingsDialog } from "@/components/ctf/strategy-settings-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -105,7 +107,7 @@ function CtfChallengeDetailRoute() {
       initialTab={RIGHT_TAB_VALUES.has(tab) ? tab : "overview"}
       initialRightOpen={RIGHT_TAB_VALUES.has(tab) ? true : undefined}
       initialSessionId={runParam}
-      initialStreamView={subParam === "race" ? "race" : undefined}
+      initialStreamView={undefined}
       initialIntelNodeId={nodeParam || null}
       initialExecSub={EXEC_SUB_VALUES.has(subParam) ? subParam : "runs"}
     />
@@ -125,7 +127,7 @@ function CtfChallengeDetailContent({
   initialTab: string;
   initialRightOpen?: boolean;
   initialSessionId: string;
-  initialStreamView?: "builtin" | "cli" | "race";
+  initialStreamView?: "builtin" | "cli";
   initialIntelNodeId: string | null;
   initialExecSub: string;
 }) {
@@ -302,8 +304,35 @@ function CtfChallengeDetailContent({
       void loadFlagReview();
     };
     window.addEventListener("ctftutor:challenge-refresh", onRefresh);
-    return () => window.removeEventListener("ctftutor:challenge-refresh", onRefresh);
+    window.addEventListener("ctftutor:tasks-changed", onRefresh);
+    return () => {
+      window.removeEventListener("ctftutor:challenge-refresh", onRefresh);
+      window.removeEventListener("ctftutor:tasks-changed", onRefresh);
+    };
   }, [load, loadFlagReview]);
+
+  const toggleTaskRun = async () => {
+    if (!agg) return;
+    const st = agg.task.status;
+    setBusy("toggle-run");
+    setError("");
+    try {
+      if (st === "running") {
+        await api.controlTask(taskId, "pause");
+      } else if (st === "paused") {
+        await api.controlTask(taskId, "resume");
+      } else if (st === "created") {
+        await api.startTask(taskId, { start_engine: true, seed_first_intent: agg.mode !== "coach" });
+      }
+      await load();
+      window.dispatchEvent(new Event("ctftutor:tasks-changed"));
+      window.dispatchEvent(new Event("ctftutor:challenge-refresh"));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
 
   const dispatch = async () => {
     if (!agg) return;
@@ -485,6 +514,36 @@ function CtfChallengeDetailContent({
             {task.name || task.description}
           </h1>
           <StatusBadge domain="task" value={task.status} dot />
+          {agg.can_manage && (task.status === "running" || task.status === "paused" || task.status === "created") ? (
+            <Button
+              type="button"
+              size="sm"
+              variant={task.status === "running" ? "outline" : "default"}
+              className={
+                task.status === "running"
+                  ? "h-6 gap-1 border-amber-500/40 px-2 text-amber-700 text-xs hover:bg-amber-500/10 dark:text-amber-300"
+                  : "h-6 gap-1 px-2 text-xs"
+              }
+              disabled={busy === "toggle-run"}
+              onClick={() => void toggleTaskRun()}
+              title={
+                task.status === "running"
+                  ? "暂停整场任务（唯一任务级控制）"
+                  : task.status === "paused"
+                    ? "恢复运行任务"
+                    : "启动执行任务"
+              }
+            >
+              {busy === "toggle-run" ? (
+                <Loader2 className="size-3 animate-spin" />
+              ) : task.status === "running" ? (
+                <Pause className="size-3" />
+              ) : (
+                <Play className="size-3" />
+              )}
+              <span>{task.status === "running" ? "暂停任务" : task.status === "paused" ? "继续运行" : "启动任务"}</span>
+            </Button>
+          ) : null}
           <Badge variant="outline" className="hidden h-5 px-1.5 text-[11px] font-normal sm:inline-flex">
             {challenge.category || "未分类"}
           </Badge>
@@ -523,14 +582,17 @@ function CtfChallengeDetailContent({
             </Dialog>
           ) : null}
           {agg.can_manage && ctfMode ? (
-            <RetryTaskDialog
-              taskId={taskId}
-              currentConnection={challenge.connection_info || ""}
-              onRetried={() => {
-                void load();
-                void loadFlagReview();
-              }}
-            />
+            <>
+              <StrategySettingsDialog taskId={taskId} />
+              <RetryTaskDialog
+                taskId={taskId}
+                currentConnection={challenge.connection_info || ""}
+                onRetried={() => {
+                  void load();
+                  void loadFlagReview();
+                }}
+              />
+            </>
           ) : null}
           <Button
             type="button"

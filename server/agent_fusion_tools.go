@@ -1,0 +1,404 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Chasingbro/ctftutor/agent"
+	"github.com/Chasingbro/ctftutor/db"
+)
+
+// buildLiveStrategyContext builds the dynamic prompt context injected into
+// Planner & MainAgent: active TaskStrategyConfig + live RaceGroup progress summary.
+func (s *Server) buildLiveStrategyContext(taskID int64) string {
+	cfg, isBench := s.getTaskStrategyConfig(taskID)
+	var sb strings.Builder
+	sb.WriteString(buildTaskStrategyPrompt(cfg, isBench))
+	if s.m != nil && s.m.pg != nil {
+		if groups, err := s.m.pg.ListRaceGroups(taskID); err == nil && len(groups) > 0 {
+			sb.WriteString("\n【当前活跃/近期赛马组态势】\n")
+			limit := len(groups)
+			if limit > 8 {
+				limit = 8
+			}
+			for _, g := range groups[:limit] {
+				fmt.Fprintf(&sb, "- %s (%s): status=%s, branches=%d", g.ID, g.Title, g.Status, len(g.BranchSpecs))
+				if g.WinnerFlag != "" {
+					fmt.Fprintf(&sb, ", winner=%s", preview(g.WinnerFlag, 32))
+				}
+				sb.WriteByte('\n')
+			}
+		}
+	}
+	return sb.String()
+}
+
+// searchLocalKBTool searches local knowledge base / skills and historical solved
+// CTF facts/findings in Postgres (respecting owner isolation), serving as the
+// offline substitute when remote_offline network isolation disables web_search.
+func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
+	return wrTool(
+		"search_local_kb",
+		"离线检索本地知识库与历史已解题经验（历史 confirmed 线索与突破发现）。在远程托管/离线评测禁网模式下，遇未知组件、漏洞套路、加密/逆向手法时优先调用本工具，不依赖外网搜索。",
+		objSchema(map[string]any{
+			"query": strParam("检索关键词，如组件名、CVE、漏洞类型或算法名（如 HugeGraph / Velocity SSTI / LCG / ChaCha20 / UPX）"),
+			"limit": map[string]any{"type": "integer", "description": "最多返回条数，默认 8，上限 20"},
+		}, "query"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				Query string `json:"query"`
+				Limit int    `json:"limit"`
+			}
+			_ = json.Unmarshal(in, &a)
+			q := strings.TrimSpace(a.Query)
+			if q == "" {
+				return actool.Errorf("query 不能为空"), nil
+			}
+			limit := a.Limit
+			if limit <= 0 {
+				limit = 8
+			}
+			if limit > 20 {
+				limit = 20
+			}
+			taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+			var ownerID int64
+			if s.m != nil && s.m.pg != nil && taskID > 0 {
+				_ = s.m.pg.QueryRow(`SELECT COALESCE(owner_id, 0) FROM tasks WHERE id=$1`, taskID).Scan(&ownerID)
+			}
+
+			type kbHit struct {
+				Source  string `json:"source"`
+				Task    string `json:"task,omitempty"`
+				Kind    string `json:"kind"`
+				Summary string `json:"summary"`
+				Detail  string `json:"detail,omitempty"`
+			}
+			hits := make([]kbHit, 0, limit)
+			like := "%" + q + "%"
+
+			if s.m != nil && s.m.pg != nil {
+				// 1. 检索本地知识库（若存在 kb_entries / kb_articles 表则查询，无表安全跳过）
+				if rows, err := s.m.pg.QueryContext(ctx, `
+					SELECT COALESCE(title,''), COALESCE(summary,''), COALESCE(content,'')
+					FROM kb_entries
+					WHERE title ILIKE $1 OR summary ILIKE $1 OR content ILIKE $1
+					ORDER BY updated_at DESC
+					LIMIT $2`, like, limit/2+2); err == nil {
+					for rows.Next() {
+						var title, sum, content string
+						if rows.Scan(&title, &sum, &content) == nil {
+							hits = append(hits, kbHit{
+								Source:  "local_kb",
+								Kind:    "kb_entry",
+								Summary: preview(strings.TrimSpace(title+" — "+sum), 180),
+								Detail:  preview(strings.TrimSpace(content), 320),
+							})
+						}
+					}
+					rows.Close()
+				}
+
+				// 2. 检索当前用户可见的历史已解题经验（confirmed 线索与 finding，过滤掉明文 flag）
+				remain := limit - len(hits)
+				if remain > 0 {
+					rows, err := s.m.pg.QueryContext(ctx, `
+						SELECT COALESCE(t.name, '#' || t.id::text), n.kind,
+						       COALESCE(n.payload->>'summary', n.payload->>'text', ''),
+						       COALESCE(n.payload->>'detail', n.payload->>'evidence', '')
+						FROM exploration_nodes n
+						JOIN tasks t ON t.exploration_id = n.exploration_id
+						WHERE t.deleted_at IS NULL
+						  AND t.mode IN ('solve', 'coach')
+						  AND ($3 = 0 OR t.owner_id = $3)
+						  AND n.kind IN ('fact', 'finding')
+						  AND n.state = 'confirmed'
+						  AND (n.payload->>'summary' ILIKE $1 OR n.payload->>'detail' ILIKE $1 OR n.payload->>'evidence' ILIKE $1)
+						ORDER BY n.created_at DESC
+						LIMIT $2`, like, remain, ownerID)
+					if err == nil {
+						for rows.Next() {
+							var tName, kind, sum, det string
+							if rows.Scan(&tName, &kind, &sum, &det) == nil {
+								// 脱敏历史 flag 明文，只保留解题思路与手法
+								sum = fusedFlagCandidateRe.ReplaceAllString(sum, "[REDACTED_FLAG]")
+								det = fusedFlagCandidateRe.ReplaceAllString(det, "[REDACTED_FLAG]")
+								hits = append(hits, kbHit{
+									Source:  "solved_history",
+									Task:    tName,
+									Kind:    kind,
+									Summary: preview(sum, 180),
+									Detail:  preview(det, 320),
+								})
+							}
+						}
+						rows.Close()
+					}
+				}
+			}
+
+			raw, _ := json.Marshal(map[string]any{
+				"query": q,
+				"count": len(hits),
+				"hits":  hits,
+			})
+			return actool.Text(string(raw)), nil
+		},
+	)
+}
+
+// dispatchScoutTool allows Planner to explicitly dispatch a lightweight L1 Scout
+// worker (strategy=scout_recon, short turn budget) grouped under the Scout role.
+func (s *Server) dispatchScoutTool(task *Task) actool.CoreTool {
+	return wrTool(
+		"dispatch_scout",
+		"派发独立 L1 侦察兵（Scout 角色，短预算 8 轮）：专门对指定目标/题目做快速横向摸底（端口/指纹/路由/附件/WAF），将已证实线索写入共享情报图供后续多路解题 Worker 复用。",
+		objSchema(map[string]any{
+			"challenge_key": strParam("目标/题目唯一标识（如 chal:g-03 或 task:101）"),
+			"title":         strParam("侦察目标名称（如 g-03 Chunky 博客）"),
+			"direction":     strParam("侦察指引：写明要摸底的接口/附件/端口与平台操作"),
+		}, "challenge_key", "title", "direction"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				ChallengeKey string `json:"challenge_key"`
+				Title        string `json:"title"`
+				Direction    string `json:"direction"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if strings.TrimSpace(a.Title) == "" || strings.TrimSpace(a.Direction) == "" {
+				return actool.Errorf("title 和 direction 必填"), nil
+			}
+			ck := strings.TrimSpace(a.ChallengeKey)
+			if ck == "" {
+				ck = "task:" + task.ID
+			}
+			payload := map[string]any{
+				"summary":       fmt.Sprintf("[L1侦察] %s", strings.TrimSpace(a.Title)),
+				"direction":     strings.TrimSpace(a.Direction),
+				"challenge_key": ck,
+				"branch_id":     "scout",
+				"strategy":      "scout_recon",
+				"turn_budget":   8,
+				"turn_used":     0,
+			}
+			iid, err := task.Store.AddIntentWithLineage(payload, 95, nil, nil, "planner")
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			raw, _ := json.Marshal(map[string]any{"ok": true, "scout_intent_id": iid, "challenge_key": ck})
+			return actool.Text(string(raw)), nil
+		},
+	)
+}
+
+// launchRaceGroupTool lets Planner natively initiate a fused multi-branch RaceGroup
+// respecting the task's per-difficulty concurrency caps.
+func (s *Server) launchRaceGroupTool(task *Task) actool.CoreTool {
+	return wrTool(
+		"launch_race_group",
+		"由 Planner 主动对指定题目/目标发起融合多路异构赛马组（可选 L1 侦察底座先行，按难度并发配额自动裁剪路数，共享该题容器与局部已证实线索，任一路通过立即早停兄弟分支）。",
+		objSchema(map[string]any{
+			"challenge_key": strParam("目标/题目唯一标识（如 chal:g-03 或 task:101）"),
+			"title":         strParam("目标/题目名称"),
+			"difficulty":    strParam("题目难度：easy | medium | hard（决定允许的并发路数上限）"),
+			"scout_first":   map[string]any{"type": "boolean", "description": "是否先派 L1 侦察兵再自动分叉（中难题推荐 true）"},
+			"strategies":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "各路策略（hypothesis_first | deep_analysis | waf_protocol）"},
+			"prompt_hint":   strParam("可选：给各分支的统一上下文指引或已发现突破口"),
+		}, "challenge_key", "title"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				ChallengeKey string   `json:"challenge_key"`
+				Title        string   `json:"title"`
+				Difficulty   string   `json:"difficulty"`
+				ScoutFirst   *bool    `json:"scout_first"`
+				Strategies   []string `json:"strategies"`
+				PromptHint   string   `json:"prompt_hint"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+			cfg, _ := s.getTaskStrategyConfig(taskID)
+
+			// 按难度硬限流单题内部并发路数
+			capN := cfg.MediumConcurrency
+			switch strings.ToLower(strings.TrimSpace(a.Difficulty)) {
+			case "easy":
+				capN = cfg.EasyConcurrency
+			case "hard":
+				capN = cfg.HardConcurrency
+			}
+			if capN < 1 {
+				capN = 1
+			}
+			if capN > 3 {
+				capN = 3
+			}
+
+			strats := a.Strategies
+			if len(strats) == 0 {
+				presets := []string{"hypothesis_first", "deep_analysis", "waf_protocol"}
+				strats = presets[:capN]
+			}
+			if len(strats) > capN {
+				strats = strats[:capN]
+			}
+
+			scoutFirst := cfg.ScoutFirst == nil || *cfg.ScoutFirst
+			if a.ScoutFirst != nil {
+				scoutFirst = *a.ScoutFirst
+			}
+			if strings.EqualFold(strings.TrimSpace(a.Difficulty), "easy") && a.ScoutFirst == nil {
+				scoutFirst = false
+			}
+
+			branches := make([]launchRaceBranchInput, 0, len(strats))
+			for _, st := range strats {
+				branches = append(branches, launchRaceBranchInput{
+					Strategy:   agent.NormalizeStrategy(st),
+					PromptHint: strings.TrimSpace(a.PromptHint),
+				})
+			}
+
+			rg, intentIDs, err := s.launchFusedRaceGroup(task, taskID, launchRaceGroupReq{
+				Title:        strings.TrimSpace(a.Title),
+				ChallengeKey: strings.TrimSpace(a.ChallengeKey),
+				ScoutFirst:   scoutFirst,
+				Branches:     branches,
+			})
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			raw, _ := json.Marshal(map[string]any{
+				"ok":              true,
+				"race_group_id":   rg.ID,
+				"status":          rg.Status,
+				"intent_ids":      intentIDs,
+				"concurrency_cap": capN,
+			})
+			return actool.Text(string(raw)), nil
+		},
+	)
+}
+
+// forkRaceBranchTool allows MainAgent to append a human-directed branch to an existing RaceGroup.
+func (s *Server) forkRaceBranchTool(task *Task) actool.CoreTool {
+	return wrTool(
+		"fork_race_branch",
+		"代人向已有赛马组追加一条人工指定方向的新分支（共享该目标已证实线索与死路），无需重启其他分支。",
+		objSchema(map[string]any{
+			"race_group_id": strParam("目标赛马组 ID（如 rg-xxxxxx）"),
+			"strategy":      strParam("分支策略：hypothesis_first | deep_analysis | waf_protocol"),
+			"prompt_hint":   strParam("人工指定的新思路或攻击面指引"),
+		}, "race_group_id", "prompt_hint"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				RaceGroupID string `json:"race_group_id"`
+				Strategy    string `json:"strategy"`
+				PromptHint  string `json:"prompt_hint"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+			raceCoordinatorMu.Lock()
+			defer raceCoordinatorMu.Unlock()
+			rg, err := s.m.pg.GetRaceGroup(strings.TrimSpace(a.RaceGroupID))
+			if err != nil || rg == nil || rg.TaskID != taskID {
+				return actool.Errorf(fmt.Sprintf("找不到指定的赛马组 %s", a.RaceGroupID)), nil
+			}
+			strat := agent.NormalizeStrategy(a.Strategy)
+			spec := db.RaceBranchSpec{
+				BranchID:   fmt.Sprintf("b%d-%s", len(rg.BranchSpecs)+1, strat),
+				Strategy:   strat,
+				PromptHint: strings.TrimSpace(a.PromptHint),
+				Source:     "human_fork",
+			}
+			iid, err := s.spawnRaceBranchIntent(task, rg, spec, 24)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			spec.IntentID = iid
+			rg.BranchSpecs = append(rg.BranchSpecs, spec)
+			if rg.Status == "exhausted" || rg.Status == "cancelled" {
+				rg.Status = "running"
+			}
+			_ = s.m.pg.UpdateRaceGroup(rg)
+			_ = s.m.SetTaskStatus(task.ID, "running")
+			s.engine.Resume(task)
+			s.engine.Run(s.ctx, task)
+			task.Notify()
+			raw, _ := json.Marshal(map[string]any{"ok": true, "intent_id": iid, "branch": spec})
+			return actool.Text(string(raw)), nil
+		},
+	)
+}
+
+// controlTaskTool allows MainAgent to pause or resume the entire task (Level 4 global control).
+func (s *Server) controlTaskTool(task *Task) actool.CoreTool {
+	return wrTool(
+		"control_task",
+		"暂停或恢复整场任务的自主运行（Planner + 全部 Workers）。注意分级授权：若用户未明确说「直接停/立即暂停/直接恢复」，请先向用户复述当前活跃分支与影响，获得确认后再调用。",
+		objSchema(map[string]any{
+			"action": strParam("pause（暂停整场任务）或 resume（恢复运行）"),
+		}, "action"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				Action string `json:"action"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			act := strings.ToLower(strings.TrimSpace(a.Action))
+			if act != "pause" && act != "resume" {
+				return actool.Errorf("action 必须是 pause 或 resume"), nil
+			}
+			res, err := s.applyTaskControl(task, act)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			raw, _ := json.Marshal(res)
+			return actool.Text(string(raw)), nil
+		},
+	)
+}
+
+// updateStrategyConfigTool lets MainAgent hot-swap attitude, concurrency caps, or network mode mid-run.
+func (s *Server) updateStrategyConfigTool(task *Task) actool.CoreTool {
+	return wrTool(
+		"update_strategy_config",
+		"盘中热更新任务调度与网络策略：可切换做题态度倾向（easy_first/hard_first/score_ratio/balanced）、分难度并发路数（easy/medium/hard: 1..3）、Scout 开关或网络隔离模式（auto/local_online/remote_offline），更新后立即唤醒 Planner 生效。",
+		objSchema(map[string]any{
+			"attitude_strategy":  strParam("可选：easy_first | hard_first | score_ratio | balanced"),
+			"scout_first":        map[string]any{"type": "boolean", "description": "可选：中难题是否先派 L1 Scout"},
+			"easy_concurrency":   map[string]any{"type": "integer", "description": "可选：Easy 单题并发上限 (1..3)"},
+			"medium_concurrency": map[string]any{"type": "integer", "description": "可选：Medium 单题并发上限 (1..3)"},
+			"hard_concurrency":   map[string]any{"type": "integer", "description": "可选：Hard 单题并发上限 (1..3)"},
+			"scout_slots":        map[string]any{"type": "integer", "description": "可选：独立轻量 Scout 槽位数 (0..2)"},
+			"network_mode":       strParam("可选：auto | local_online | remote_offline"),
+		}),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var patch db.TaskStrategyConfig
+			if err := json.Unmarshal(in, &patch); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+			updated, isBench, err := s.updateTaskStrategyConfig(task, taskID, patch)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			raw, _ := json.Marshal(map[string]any{
+				"ok":                true,
+				"strategy":          updated,
+				"effective_offline": updated.EffectiveOffline(isBench),
+			})
+			return actool.Text(string(raw)), nil
+		},
+	)
+}

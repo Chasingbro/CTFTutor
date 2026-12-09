@@ -671,8 +671,11 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
     <Card className="flex flex-col gap-3 p-4" data-testid="adapter-section">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-medium">
-          <ShieldCheck className="size-4" /> 平台接口与认证（共享模板）
-          <Hint text="凭据永不回显" example="「逆向观察」预设接入前核对服务条款" />
+          <ShieldCheck className="size-4" /> 平台接口与认证（统一标准模板）
+          <Hint
+            text="所有平台配置统一为标准 Spec 存储与执行；文档/Prompt/OpenAPI/SDK 仅作为配置导入来源标注。"
+            example="一次性评测 Token 与临时 .ovpn 请在「发起无人评测」中绑定，无需落库到可复用层。"
+          />
         </div>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => setImportOpen(true)} data-testid="adapter-import">
@@ -689,25 +692,44 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
         {items.map((a) => {
           const pv = PROVENANCE[a.provenance] ?? PROVENANCE.custom;
+          const srcRaw = (a as unknown as { config_source?: string }).config_source || (a.kind === "preset" ? "preset" : "manual");
+          const srcLabel =
+            srcRaw === "preset"
+              ? "官方预设"
+              : srcRaw === "openapi"
+                ? "OpenAPI 导入"
+                : srcRaw === "doc"
+                  ? "文档解析"
+                  : srcRaw === "prompt"
+                    ? "Prompt 提取"
+                    : srcRaw === "sdk"
+                      ? "SDK 解析"
+                      : "手动配置";
+          const authMode = (a as unknown as { auth_mode?: string }).auth_mode;
           return (
             <button
               key={a.id}
               type="button"
               data-testid={`adapter-card-${a.key}`}
-              className="hover:bg-accent flex flex-col gap-1 rounded-md border p-3 text-left"
+              className="hover:bg-accent flex flex-col gap-1.5 rounded-md border p-3 text-left transition-colors"
               onClick={() => void openAdapter(a)}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate text-sm font-medium">{a.label}</span>
                 <Badge className={pv.className}>{pv.text}</Badge>
               </div>
-              <div className="text-muted-foreground flex items-center gap-2 text-xs">
+              <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
                 <code>{a.key}</code>
-                <span>{a.kind === "preset" ? "预设" : "自定义"}</span>
-                <span>· {a.status === "ok" ? "可用" : a.status === "error" ? "异常" : "未验证"}</span>
+                <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal">
+                  来源：{srcLabel}
+                </Badge>
+                {authMode ? (
+                  <span className="text-[11px]">· 认证 {authMode}</span>
+                ) : null}
               </div>
-              <div className="text-muted-foreground text-xs">
-                支持 {(a.capabilities ?? []).length} 项 / 不支持 {(a.unsupported ?? []).length} 项
+              <div className="text-muted-foreground flex items-center justify-between text-xs">
+                <span>已配置能力 {(a.capabilities ?? []).length} 项</span>
+                <span>{a.status === "ok" ? "● 可用" : a.status === "error" ? "● 异常" : "○ 未验证"}</span>
               </div>
             </button>
           );

@@ -532,7 +532,8 @@ function ThreadSidebarInner() {
             </button>
           </div>
         ) : (
-          <div className="flex flex-1 items-center justify-between gap-1">
+          <div className="flex flex-1 flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-1">
             <div className="flex items-center gap-0.5">
               <Button
                 type="button"
@@ -557,18 +558,6 @@ function ThreadSidebarInner() {
                   <Sparkles className="size-3.5" />
                 </Link>
               </Button>
-              <Button
-                asChild
-                size="icon"
-                variant={normalizedPath === "/ctf/challenges" ? "secondary" : "ghost"}
-                className="size-7 rounded-md text-muted-foreground hover:text-foreground"
-                title="全部题库与批量分组"
-                aria-label="全部题库与批量分组"
-              >
-                <Link prefetch={false} href="/ctf/challenges">
-                  <FolderKanban className="size-3.5" />
-                </Link>
-              </Button>
             </div>
             <div className="flex items-center gap-0.5">
               <Button
@@ -583,6 +572,20 @@ function ThreadSidebarInner() {
                 <FolderPlus className="size-3.5" />
               </Button>
             </div>
+          </div>
+          <Button
+            asChild
+            size="sm"
+            variant={normalizedPath === "/ctf/challenges" ? "default" : "outline"}
+            className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-xs font-medium shadow-xs"
+            title="全部题库与批量分组"
+            aria-label="全部题库与批量分组"
+          >
+            <Link prefetch={false} href="/ctf/challenges">
+              <FolderKanban className="size-3.5 shrink-0" />
+              <span>全部题库与批量分组</span>
+            </Link>
+          </Button>
           </div>
         )}
       </div>

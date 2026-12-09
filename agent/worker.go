@@ -97,7 +97,9 @@ type Worker struct {
 	extraEnvFn func() []string
 	// dockerBashFn optionally routes Bash tool calls into a per-task Docker
 	// tool container (e.g. benchmark worker sharing OpenVPN netns).
-	dockerBashFn func() DockerBashConfig
+	dockerBashFn           func() DockerBashConfig
+	platformVerifiedFlagFn func() bool
+	offlineModeFn          func() bool
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -221,6 +223,12 @@ func (w *Worker) SetExtraEnv(fn func() []string) { w.extraEnvFn = fn }
 
 // SetDockerBash sets a per-run resolver that routes Bash execution into a Docker tool container.
 func (w *Worker) SetDockerBash(fn func() DockerBashConfig) { w.dockerBashFn = fn }
+
+// SetPlatformVerifiedFlag wires backend-captured platform submit verification for report_finding.
+func (w *Worker) SetPlatformVerifiedFlag(fn func() bool) { w.platformVerifiedFlagFn = fn }
+
+// SetOfflineMode wires task-level offline network isolation (disables web_search).
+func (w *Worker) SetOfflineMode(fn func() bool) { w.offlineModeFn = fn }
 
 func (w *Worker) buildBashEnv() []string {
 	base := proxyEnv(w.proxyAddr, w.proxyCACert)
@@ -407,11 +415,18 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// CTF 模式下 flag 类 finding 必须过探针（计划书 B5）。solve 与 coach 都算
 	// CTF 模式；dry-run 只用于 coach，两者不能混用同一个判定。
 	tsx.SetRequireProbeEvidence(w.ctfMode)
+	if w.platformVerifiedFlagFn != nil {
+		tsx.SetPlatformVerifiedFlag(w.platformVerifiedFlagFn)
+	}
 	if as != nil {
 		tsx.SetAssetStore(as)
 	}
 	tsx.SetOwnerNode(intent.ID)         // assets this worker discovers anchor to its intent → visible to the task
 	tsx.SetNotifyFinding(notifyFinding) // report_finding 落库时当场唤醒 planner，带上「哪个意图+finding」
+	raceMeta := intent.RaceMeta()
+	if raceMeta.ChallengeKey != "" || raceMeta.RaceGroupID != "" || raceMeta.BranchID != "" {
+		tsx.SetRaceScope(raceMeta.ChallengeKey, raceMeta.RaceGroupID, raceMeta.BranchID)
+	}
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
@@ -422,6 +437,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if w.dockerBashFn != nil {
 		if cfg := w.dockerBashFn(); cfg.Container != "" {
 			base = replaceBashTool(base, NewDockerBash(cfg, w.extraEnvFn))
+			base = wrapDockerWorkPathTools(base, cfg)
 		}
 	}
 	// 指导模式：执行类工具转为模拟，读类与写图类保持真实（计划书 §12.1）。
@@ -451,6 +467,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
+	if stratBlock := StrategyPromptBlock(raceMeta.Strategy); stratBlock != "" {
+		sysBody += stratBlock
+	}
 	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部（与 constraintBlock 同一套追加法）。
 	sysBody += renderIntentTask(intent)
 	if as != nil {
@@ -471,6 +490,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			}
 		}
 	}
+	offlineMode := w.offlineModeFn != nil && w.offlineModeFn()
+	if offlineMode {
+		sysBody += "\n\n【离线网络隔离】本任务处于远程托管/评测离线模式，已关闭外网搜索；如需查阅漏洞思路或历史解题套路，请调用 `search_local_kb` 检索本地知识库与历史已解题经验。"
+	}
 	sysBody += "\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。"
 	system, boundary := deferredSystem(sysBody, def)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
@@ -484,13 +507,23 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if runBudget.MaxTurns > 0 && (effMaxTurns <= 0 || runBudget.MaxTurns < effMaxTurns) {
 		effMaxTurns = runBudget.MaxTurns
 	}
+	if raceMeta.TurnBudget > 0 && (effMaxTurns <= 0 || raceMeta.TurnBudget < effMaxTurns) {
+		effMaxTurns = raceMeta.TurnBudget
+	}
+	if effMaxTurns > 0 && raceMeta.TurnBudget != effMaxTurns && ts != nil {
+		_ = ts.UpdateIntentProgress(intent.ID, map[string]any{"turn_budget": effMaxTurns})
+	}
+	effProv := w.prov
+	if po := providerOverrideFrom(ctx); po.Provider != nil {
+		effProv = po.Provider
+	}
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, ownTimeout)
 	settle := wrapupSettlement("worker", []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
 	}
 	opts := agentcore.Options{
-		Provider:        w.prov,
+		Provider:        effProv,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           tools,
@@ -504,7 +537,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebFetchCACert: w.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立的出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
-		EnableWebSearch:       w.webSearch.Enabled,
+		EnableWebSearch:       w.webSearch.Enabled && !offlineMode,
 		WebSearchBackend:      w.webSearch.Backend,
 		BraveSearchAPIKey:     w.webSearch.BraveKey,
 		TavilySearchAPIKey:    w.webSearch.TavilyKey,

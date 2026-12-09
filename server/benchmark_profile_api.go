@@ -520,18 +520,77 @@ func trimCheckOutput(s string) string {
 }
 
 type launchBenchmarkEvalReq struct {
-	AccountID           int64  `json:"account_id"`
-	Name                string `json:"name,omitempty"`
-	PreflightURL        string `json:"preflight_url,omitempty"`
-	TimeLimitMinutes    int    `json:"time_limit_minutes,omitempty"`
-	MaxActiveChallenges int    `json:"max_active_challenges,omitempty"`
-	AutoSubmit          bool   `json:"auto_submit"`
-	TargetAuthorized    bool   `json:"target_authorized"`
+	AccountID           int64                  `json:"account_id"`
+	Name                string                 `json:"name,omitempty"`
+	PreflightURL        string                 `json:"preflight_url,omitempty"`
+	TimeLimitMinutes    int                    `json:"time_limit_minutes,omitempty"`
+	MaxActiveChallenges int                    `json:"max_active_challenges,omitempty"`
+	AutoSubmit          bool                   `json:"auto_submit"`
+	TargetAuthorized    bool                   `json:"target_authorized"`
+	Strategy            *db.TaskStrategyConfig `json:"strategy,omitempty"`
+	// 任务级一次性临时接入（ephemeral=true）：直接选平台接口模板 + 临时 Token + 临时 .ovpn，
+	// 跟随任务生命周期自动停毁，不落入全局可复用平台账号/VPN 列表。
+	Ephemeral       bool     `json:"ephemeral,omitempty"`
+	AdapterID       int64    `json:"adapter_id,omitempty"`
+	BaseURL         string   `json:"base_url,omitempty"`
+	Token           string   `json:"token,omitempty"`
+	VPNKind         string   `json:"vpn_kind,omitempty"`
+	VPNConfig       string   `json:"vpn_config,omitempty"`
+	VPNAllowedCIDRs []string `json:"vpn_allowed_cidrs,omitempty"`
+}
+
+// stopTaskEphemeralVPNs 停止并销毁绑定到指定任务的一次性临时 VPN 容器，释放 10.0.0.0/8 网段。
+func (s *Server) stopTaskEphemeralVPNs(taskID int64) {
+	if s.m == nil || s.m.pg == nil || taskID <= 0 {
+		return
+	}
+	conns, err := s.m.pg.ListVPNConnectionsByTask(taskID)
+	if err != nil || len(conns) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	sup := s.vpnSup()
+	for _, c := range conns {
+		if c.Status != db.VPNStateStopped {
+			_ = sup.Stop(ctx, c)
+			log.Printf("[vpn] task=%d 已自动回收一次性临时 VPN #%d", taskID, c.ID)
+		}
+	}
+}
+
+// stopIdleEphemeralVPNs 在启动新的临时 VPN 前，回收所有「绑定任务已非 running」的活跃临时 VPN，
+// 彻底避免旧评测残留 10.0.0.0/8 导致网段重叠拒绝启动。
+func (s *Server) stopIdleEphemeralVPNs() {
+	if s.m == nil || s.m.pg == nil {
+		return
+	}
+	active, err := s.m.pg.ListActiveVPNConnections()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	sup := s.vpnSup()
+	for _, c := range active {
+		if !c.Ephemeral {
+			continue
+		}
+		if c.BoundTaskID > 0 {
+			st := s.m.TaskStatus(strconv.FormatInt(c.BoundTaskID, 10))
+			if st == "running" {
+				continue
+			}
+		}
+		_ = sup.Stop(ctx, c)
+		log.Printf("[vpn] 已回收空闲一次性临时 VPN #%d (task=%d)", c.ID, c.BoundTaskID)
+	}
 }
 
 // POST /api/ctf/benchmark/launch — 独立发起整场无人评测（脱离单题建题向导）：
-// 无需填靶机地址、容器位置、单题题面或 checkpoint，直接按 Platform Profile 建任务、
-// 授权 VPN 网段 Scope、拉起 OpenVPN + Docker 工具容器并启动内置引擎。
+// 支持两种接入方式：
+// 1. 一次性临时接入（ephemeral=true）：选平台模板 + 临时 Token + 临时 .ovpn，随任务创建与回收，不污染全局可复用层；
+// 2. 复用已有长期账号（account_id>0）。
 func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOwner(w, r) {
 		return
@@ -541,38 +600,142 @@ func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
-	if req.AccountID <= 0 {
-		writeErr(w, 400, "请先选择一个已配置好的平台账号")
-		return
-	}
 	if !req.TargetAuthorized {
 		writeErr(w, 409, "请先勾选确认：已获目标靶场与 VPN 网段评测授权（target_authorized=true）")
 		return
 	}
-	acct, err := s.m.pg.PlatformAccountByID(req.AccountID)
-	if err != nil {
-		writeErr(w, 404, "平台账号不存在")
-		return
-	}
-	if acct.Status == "disabled" {
-		writeErr(w, 400, "该平台账号已禁用")
-		return
-	}
-	if acct.AdapterID <= 0 {
-		writeErr(w, 400, "该平台账号未绑定适配器")
-		return
-	}
-	ad, err := s.m.pg.PlatformAdapterByID(acct.AdapterID)
-	if err != nil {
-		writeErr(w, 404, "账号绑定的平台适配器不存在")
-		return
-	}
+	v, _ := viewerFrom(r)
+	isEphemeral := req.Ephemeral || (req.AccountID <= 0 && req.AdapterID > 0)
 
+	var acct db.PlatformAccount
+	var ad db.PlatformAdapter
 	var vpnConnID int64
 	var vpnCIDRs []string
-	if vc, verr := s.m.pg.VPNConnectionByAccount(acct.ID); verr == nil && vc.ID > 0 {
-		vpnConnID = vc.ID
-		vpnCIDRs = vc.AllowedCIDRs
+
+	if isEphemeral {
+		if req.AdapterID <= 0 {
+			writeErr(w, 400, "一次性临时接入必须选择一个平台接口模板")
+			return
+		}
+		if strings.TrimSpace(req.Token) == "" {
+			writeErr(w, 400, "一次性临时接入必须提供本次评测 Token")
+			return
+		}
+		var err error
+		ad, err = s.m.pg.PlatformAdapterByID(req.AdapterID)
+		if err != nil {
+			writeErr(w, 404, "平台接口模板不存在")
+			return
+		}
+		adSpec, _ := spec.Parse(ad.Spec)
+		baseURL := strings.TrimSpace(req.BaseURL)
+		if baseURL == "" {
+			baseURL = strings.TrimSpace(adSpec.BaseURL)
+		}
+		if baseURL != "" {
+			if err := validateAccountBaseURL(baseURL, true); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
+		creds := map[string]string{
+			"BENCHMARK_TOKEN": strings.TrimSpace(req.Token),
+			"benchmark_token": strings.TrimSpace(req.Token),
+		}
+		for _, f := range adSpec.Auth.CredentialFields {
+			if f.Secret && strings.TrimSpace(f.Name) != "" {
+				creds[f.Name] = strings.TrimSpace(req.Token)
+			}
+		}
+		rawCreds, _ := json.Marshal(creds)
+		box, berr := s.platformBox()
+		if berr != nil {
+			writeErr(w, 500, "初始化凭据加密盒失败: "+berr.Error())
+			return
+		}
+		encCreds, eerr := box.Encrypt(string(rawCreds))
+		if eerr != nil {
+			writeErr(w, 500, "加密临时凭据失败: "+eerr.Error())
+			return
+		}
+		ephemLabel := fmt.Sprintf("task-tmp-%s-%s", ad.Key, time.Now().Format("0102-150405"))
+		newAcctID, cerr := s.m.pg.CreatePlatformAccount(ephemLabel, "pat", encCreds, "", baseURL, ad.ID, v.ID)
+		if cerr != nil {
+			writeErr(w, 500, "创建临时任务凭据失败: "+cerr.Error())
+			return
+		}
+		_ = s.m.pg.MarkPlatformAccountEphemeral(newAcctID, 0)
+		acct, _ = s.m.pg.PlatformAccountByID(newAcctID)
+
+		if strings.TrimSpace(req.VPNConfig) != "" {
+			kind := strings.ToLower(strings.TrimSpace(req.VPNKind))
+			if kind == "" {
+				low := strings.ToLower(req.VPNConfig)
+				if strings.Contains(low, "remote ") || strings.Contains(low, "<ca>") {
+					kind = "openvpn"
+				} else {
+					kind = "wireguard"
+				}
+			}
+			if !vpnConfigLooksValid(kind, req.VPNConfig) {
+				_ = s.m.pg.DeletePlatformAccount(newAcctID)
+				writeErr(w, 400, "临时 VPN 配置文件格式无效（OpenVPN 需含 remote 行，WireGuard 需含 [Interface]）")
+				return
+			}
+			cidrs := req.VPNAllowedCIDRs
+			if len(cidrs) == 0 {
+				cidrs = []string{"10.0.0.0/8"}
+			}
+			if err := vpn.ValidCIDRs(cidrs); err != nil {
+				_ = s.m.pg.DeletePlatformAccount(newAcctID)
+				writeErr(w, 400, "VPN 允许网段无效: "+err.Error())
+				return
+			}
+			filename := vpnConfigFilenameFor(kind)
+			newVPNID, verr := s.m.pg.CreateVPNConnection(newAcctID, kind, ephemLabel+"-"+kind, filename, cidrs, v.ID)
+			if verr != nil {
+				_ = s.m.pg.DeletePlatformAccount(newAcctID)
+				writeErr(w, 500, "创建临时 VPN 连接失败: "+verr.Error())
+				return
+			}
+			if err := s.vpnSup().writeVPNConfig(newVPNID, filename, req.VPNConfig); err != nil {
+				_ = s.m.pg.DeleteVPNConnection(newVPNID)
+				_ = s.m.pg.DeletePlatformAccount(newAcctID)
+				writeErr(w, 500, "写入临时 VPN 配置失败: "+err.Error())
+				return
+			}
+			_ = s.m.pg.MarkVPNConnectionEphemeral(newVPNID, 0)
+			vpnConnID = newVPNID
+			vpnCIDRs = cidrs
+		}
+	} else {
+		if req.AccountID <= 0 {
+			writeErr(w, 400, "请先选择一个平台账号，或切换为「一次性临时接入」")
+			return
+		}
+		var err error
+		acct, err = s.m.pg.PlatformAccountByID(req.AccountID)
+		if err != nil {
+			writeErr(w, 404, "平台账号不存在")
+			return
+		}
+		if acct.Status == "disabled" {
+			writeErr(w, 400, "该平台账号已禁用")
+			return
+		}
+		if acct.AdapterID <= 0 {
+			writeErr(w, 400, "该平台账号未绑定适配器")
+			return
+		}
+		ad, err = s.m.pg.PlatformAdapterByID(acct.AdapterID)
+		if err != nil {
+			writeErr(w, 404, "账号绑定的平台适配器不存在")
+			return
+		}
+		if vc, verr := s.m.pg.VPNConnectionByAccount(acct.ID); verr == nil && vc.ID > 0 {
+			vpnConnID = vc.ID
+			vpnCIDRs = vc.AllowedCIDRs
+		}
 	}
 
 	name := strings.TrimSpace(req.Name)
@@ -596,6 +759,7 @@ func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 	if req.AutoSubmit {
 		verifyMode = verifyModeAuto
 	}
+	normStrategy := db.NormalizeStrategyConfig(req.Strategy, true)
 	card := db.ChallengeCard{
 		Origin:     "benchmark",
 		HintBudget: 5,
@@ -610,10 +774,11 @@ func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 			MaxActiveChallenges: maxActive,
 			AutoSubmit:          req.AutoSubmit,
 		},
+		Strategy: &normStrategy,
 	}
 
-	desc := fmt.Sprintf("整场线上无人评测任务（平台：%s / 适配器：%s）。题目列表、动态靶机与容器均在运行期通过平台 API 动态获取，无需预先指定靶机地址。", acct.Label, ad.Label)
-	goal := "按平台评测协议获取全部开放题目，并发调度解题并在授权范围内提交有效 flag，全程保留可追溯运行记录。"
+	desc := fmt.Sprintf("整场线上无人评测任务（平台账号：%s / 适配器：%s）。题目列表、动态靶机与容器均在运行期通过平台 API 动态获取，无需预先指定靶机地址。", acct.Label, ad.Label)
+	goal := "完成本场在线无人评测，按当前做题策略获取尽可能多的有效 Flag 并通过平台接口提交成功，全程保留可追溯运行记录。"
 
 	tx, err := s.m.pg.Begin()
 	if err != nil {
@@ -628,7 +793,12 @@ func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID := pt.ID
-	v, _ := viewerFrom(r)
+	if isEphemeral {
+		_ = s.m.pg.MarkPlatformAccountEphemeral(acct.ID, taskID)
+		if vpnConnID > 0 {
+			_ = s.m.pg.MarkVPNConnectionEphemeral(vpnConnID, taskID)
+		}
+	}
 	card.DispatchedAt = time.Now().UTC().Format(time.RFC3339)
 	card.DispatchedBy = v.ID
 
@@ -681,6 +851,9 @@ func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 回收旧任务残留的空闲一次性 VPN，防止 10.0.0.0/8 网段重叠拒绝启动。
+	s.stopIdleEphemeralVPNs()
+
 	// 自动启动 OpenVPN sidecar → 预检 → 拉起共享 netns 的 Docker 工具容器 → 生成协议指令。
 	bmPrompt, berr := s.PrepareBenchmarkContext(r.Context(), taskID, card)
 	if berr != nil {
@@ -694,9 +867,12 @@ func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 		task.Description = newDesc
 		_, _ = s.m.pg.Exec(`UPDATE tasks SET description=$2 WHERE id=$1`, taskID, newDesc)
 		if task.Store != nil {
+			originSummary := "任务起点：" + newDesc + "；目标：" + task.Goal
 			_, _ = s.m.pg.Exec(
-				`UPDATE exploration_nodes SET summary=$2 WHERE exploration_id=$1 AND kind='fact' AND state='origin'`,
-				task.Store.ID(), "任务起点："+newDesc+"；目标："+task.Goal,
+				`UPDATE exploration_nodes
+				 SET payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{summary}', to_jsonb($2::text), true)
+				 WHERE exploration_id=$1 AND kind='fact' AND state='origin'`,
+				task.Store.ID(), originSummary,
 			)
 		}
 	}

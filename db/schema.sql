@@ -189,6 +189,10 @@ END $$;
 CREATE INDEX IF NOT EXISTS idx_expnodes_part     ON exploration_nodes(exploration_id, kind);
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
     WHERE kind='intent' AND state='open';
+CREATE INDEX IF NOT EXISTS idx_expnodes_race_group ON exploration_nodes(exploration_id, (payload->>'race_group_id'))
+    WHERE payload ? 'race_group_id';
+CREATE INDEX IF NOT EXISTS idx_expnodes_challenge_key ON exploration_nodes(exploration_id, (payload->>'challenge_key'))
+    WHERE payload ? 'challenge_key';
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;
 CREATE TRIGGER trg_expnodes_upd BEFORE UPDATE ON exploration_nodes
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -488,6 +492,29 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_alive  ON tasks(created_at DESC) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)          WHERE deleted_at IS NULL;
+
+-- 融合赛马组持久化表：记录同一目标/题目下的多路异构 Worker 赛马组、候选 Flag 池与观察窗状态。
+CREATE TABLE IF NOT EXISTS race_groups (
+    id                        TEXT PRIMARY KEY,
+    task_id                   BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    challenge_key             TEXT NOT NULL DEFAULT '',
+    title                     TEXT NOT NULL DEFAULT '',
+    status                    TEXT NOT NULL DEFAULT 'running'
+                                CHECK (status IN ('scouting','running','awaiting_decision','solved','exhausted','cancelled')),
+    scout_intent_id           BIGINT,
+    winner_intent_id          BIGINT,
+    winner_flag               TEXT NOT NULL DEFAULT '',
+    flag_mode                 TEXT NOT NULL DEFAULT 'single',
+    expected_flag_count       INT NOT NULL DEFAULT 1,
+    post_candidate_window_sec INT NOT NULL DEFAULT 45,
+    window_expires_at         TIMESTAMPTZ,
+    flag_candidates           JSONB NOT NULL DEFAULT '[]',
+    branch_specs              JSONB NOT NULL DEFAULT '[]',
+    created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at                TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_race_groups_task ON race_groups(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_race_groups_chal ON race_groups(task_id, challenge_key);
 DROP TRIGGER IF EXISTS trg_tasks_upd ON tasks;
 CREATE TRIGGER trg_tasks_upd BEFORE UPDATE ON tasks
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -1557,6 +1584,10 @@ CREATE TABLE IF NOT EXISTS platform_accounts (
 DROP TRIGGER IF EXISTS trg_platform_accounts_upd ON platform_accounts;
 CREATE TRIGGER trg_platform_accounts_upd BEFORE UPDATE ON platform_accounts
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- 任务级一次性临时凭据（如 TSecBench/BCTF 临时 Token）：ephemeral=true 时不展示在全局可复用平台页，随任务销毁自动级联清理。
+ALTER TABLE platform_accounts ADD COLUMN IF NOT EXISTS ephemeral BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE platform_accounts ADD COLUMN IF NOT EXISTS bound_task_id BIGINT REFERENCES tasks(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_platform_accounts_ephemeral ON platform_accounts(ephemeral, bound_task_id);
 
 CREATE TABLE IF NOT EXISTS platform_challenges (
     id             BIGSERIAL PRIMARY KEY,
@@ -2366,6 +2397,10 @@ CREATE INDEX IF NOT EXISTS idx_vpn_connections_status ON vpn_connections(status)
 -- probe_target 是登记网段内的可达性探针 host:port，仅 host 模式使用。
 ALTER TABLE vpn_connections ADD COLUMN IF NOT EXISTS split_tunnel BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE vpn_connections ADD COLUMN IF NOT EXISTS probe_target TEXT NOT NULL DEFAULT '';
+-- 任务级一次性临时 VPN 通道：ephemeral=true 时跟随 bound_task_id 生命周期，任务暂停/终态/删除自动停毁，不落全局可复用表。
+ALTER TABLE vpn_connections ADD COLUMN IF NOT EXISTS ephemeral BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE vpn_connections ADD COLUMN IF NOT EXISTS bound_task_id BIGINT REFERENCES tasks(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_vpn_connections_ephemeral ON vpn_connections(ephemeral, bound_task_id);
 DROP TRIGGER IF EXISTS trg_vpn_connections_upd ON vpn_connections;
 CREATE TRIGGER trg_vpn_connections_upd BEFORE UPDATE ON vpn_connections
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -99,6 +100,12 @@ type Engine struct {
 	// prepareWorkerRun 允许上层（如无人评测调度器）在 Worker 执行意图前注入
 	// 单题硬熔断预算与确定性容器租约，并在退出时 defer 释放容器。
 	prepareWorkerRun func(ctx context.Context, t *Task, intent *db.Node) (context.Context, func())
+	// resolveBranchProvider resolves an optional branch-level LLM profile override.
+	resolveBranchProvider func(profileID int64) (llm.Provider, string)
+	// onIntentFinish notifies RaceCoordinator when a worker finishes an intent.
+	onIntentFinish func(t *Task, intent *db.Node, state string, wrote agent.WriteCounts)
+	// onCandidateFlag notifies RaceCoordinator when a tool output or finding carries a flag.
+	onCandidateFlag func(t *Task, intent *db.Node, flag string, verified bool, detail string)
 
 	started  sync.Map // taskID -> bool, so Run is idempotent per task
 	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
@@ -592,6 +599,8 @@ type steerHooks struct {
 	limit int
 	// label 形如 "worker-1 · #42"，只用于日志。
 	label string
+	// onToolDone tracks turn_used, latest_action, stall-reflection and candidate flags.
+	onToolDone func(name string, input, result []byte, isErr bool)
 }
 
 // 空转回合(只有思考、既无正文也无工具调用)续跑次数的默认值，与 SDK 空响应重试的
@@ -630,6 +639,9 @@ func isThinkingOnlyTurn(messages []llm.Message) bool {
 
 func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
 	if msg, ok := h.drain(); ok {
+		if strings.HasPrefix(strings.TrimSpace(msg), "【") {
+			return true, msg + "\n（本次工具调用未执行，请立即据此调整下一步。）", nil
+		}
 		return true, "【规划者实时纠偏】" + msg +
 			"\n（这是规划者对本意图的即时指令；本次工具调用未执行，请据此调整下一步。若与你当前打算冲突，以此为准。）", nil
 	}
@@ -640,6 +652,9 @@ func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (
 }
 
 func (h steerHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+	if h.onToolDone != nil {
+		h.onToolDone(name, input, result, isErr)
+	}
 	if h.inner != nil {
 		h.inner.PostToolUse(ctx, name, input, result, isErr)
 	}
@@ -1305,14 +1320,95 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	// nudges 有意建在 model_error 重跑循环之外:空转续跑的上限是「这条意图」的总量，
 	// 重跑一轮不该把额度清零重来。
+	var turnUsed, stallTurns, repeatStreak, reflectionCount atomic.Int64
+	var lastActionMu sync.Mutex
+	lastActionSig := ""
+	if initMeta := intent.RaceMeta(); initMeta.TurnUsed > 0 {
+		turnUsed.Store(int64(initMeta.TurnUsed))
+	}
+	if initMeta := intent.RaceMeta(); initMeta.ReflectionCount > 0 {
+		reflectionCount.Store(int64(initMeta.ReflectionCount))
+	}
 	hooks := steerHooks{
 		inner:  t.Guard.Hooks(),
 		drain:  func() (string, bool) { return e.drainSteer(iid) },
 		nudges: &atomic.Int64{},
 		limit:  e.emptyTurnNudgeLimit(),
 		label:  label,
+		onToolDone: func(toolName string, input, result []byte, isErr bool) {
+			tu := turnUsed.Add(1)
+			action := toolName
+			if len(input) > 0 {
+				var m map[string]any
+				if json.Unmarshal(input, &m) == nil {
+					for _, k := range []string{"command", "summary", "path", "url", "q"} {
+						if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+							action = toolName + ": " + preview(strings.TrimSpace(v), 64)
+							break
+						}
+					}
+				}
+			}
+			// 精准停滞检测（避免误伤正常侦察）：仅在「连续重复相似动作 ≥ 4 次」或「连续 ≥ 12 轮无新进展」时注入 1 次反思。
+			isProgress := !isErr && (toolName == "record_fact" || toolName == "report_finding" || toolName == "run_probe" || toolName == "submit_flag" || toolName == "insert_assets")
+			actionSig := strings.ToLower(preview(action, 36))
+			lastActionMu.Lock()
+			if actionSig != "" && actionSig == lastActionSig {
+				repeatStreak.Add(1)
+			} else {
+				lastActionSig = actionSig
+				repeatStreak.Store(1)
+			}
+			lastActionMu.Unlock()
+
+			if isProgress {
+				stallTurns.Store(0)
+				repeatStreak.Store(0)
+			} else if (repeatStreak.Load() >= 4 || stallTurns.Add(1) >= 12) && reflectionCount.Load() < 1 {
+				stallTurns.Store(0)
+				repeatStreak.Store(0)
+				rc := reflectionCount.Add(1)
+				_ = e.SteerWork(iid, "【停滞自反思】检测到你在原地重复相似操作或连续多轮未产出新线索。请用 2 句话复盘卡点并立刻切换攻击面，或用 record_fact 写回已证伪的死路。")
+				_ = t.Store.UpdateIntentProgress(iid, map[string]any{
+					"turn_used":        tu,
+					"reflection_count": rc,
+					"latest_action":    action,
+				})
+			} else {
+				_ = t.Store.UpdateIntentProgress(iid, map[string]any{
+					"turn_used":     tu,
+					"latest_action": action,
+				})
+			}
+			// 捕获工具输出中的非占位候选 Flag / 平台 submit 成功信号，通知 RaceCoordinator。
+			if e.onCandidateFlag != nil && len(result) > 0 {
+				resText := string(result)
+				verified := strings.Contains(resText, `"correct":true`) || strings.Contains(resText, `"correct": true`)
+				if matches := fusedFlagCandidateRe.FindAllString(resText, 3); len(matches) > 0 {
+					for _, cand := range matches {
+						if !isFusedPlaceholderFlag(cand) {
+							e.onCandidateFlag(t, intent, cand, verified, preview(action, 96))
+						}
+					}
+				} else if verified && toolName == "Bash" {
+					// submit 返回 correct=true 但输出里没回显 flag 时，从输入命令中提取 flag
+					if inMatches := fusedFlagCandidateRe.FindAllString(string(input), 2); len(inMatches) > 0 {
+						for _, cand := range inMatches {
+							if !isFusedPlaceholderFlag(cand) {
+								e.onCandidateFlag(t, intent, cand, true, preview(action, 96))
+							}
+						}
+					}
+				}
+			}
+		},
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	if meta := intent.RaceMeta(); meta.LLMProfileID > 0 && e.resolveBranchProvider != nil {
+		if bProv, bModel := e.resolveBranchProvider(meta.LLMProfileID); bProv != nil {
+			workCtx = agent.WithProviderOverride(workCtx, agent.ProviderOverride{Provider: bProv, Model: bModel})
+		}
+	}
 	if e.prepareWorkerRun != nil {
 		var releaseBenchmark func()
 		workCtx, releaseBenchmark = e.prepareWorkerRun(workCtx, t, intent)
@@ -1455,6 +1551,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 	}
 	log.Printf("[worker %s] task %s 意图 #%d 结束: %s (写回 %s)", name, t.ID, intent.ID, state, wrote)
+	if e.onIntentFinish != nil {
+		e.onIntentFinish(t, intent, state, wrote)
+	}
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
 	return true

@@ -166,7 +166,11 @@ func (s *Server) benchmarkDockerBashConfig(taskID int64) agent.DockerBashConfig 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if out, err := runDockerCLI(ctx, "inspect", "-f", "{{.State.Running}}", name); err == nil && strings.TrimSpace(out) == "true" {
-		return agent.DockerBashConfig{Container: name, WorkDir: "/work"}
+		hostWorkDir := filepath.Join(s.m.dir, "tasks", fmt.Sprintf("%d", taskID))
+		if abs, aerr := filepath.Abs(hostWorkDir); aerr == nil {
+			hostWorkDir = abs
+		}
+		return agent.DockerBashConfig{Container: name, WorkDir: "/work", HostWorkDir: hostWorkDir}
 	}
 	return agent.DockerBashConfig{}
 }

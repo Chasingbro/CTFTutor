@@ -101,15 +101,19 @@ type PlatformAccountRow struct {
 	LastErrorCode    string `json:"last_error_code"`
 	Configured       bool   `json:"configured"`
 	CredentialSource string `json:"credential_source"`
+	Ephemeral        bool   `json:"ephemeral,omitempty"`
+	BoundTaskID      int64  `json:"bound_task_id,omitempty"`
 }
 
-// ListPlatformAccounts 一次带出列表所需的派生字段，避免上层按行回表：
-// 已配置状态与凭据来源（ref/secret）在 SQL 里判定，永不 select 凭据正文。
+// ListPlatformAccounts 返回可复用长期账号（默认过滤掉 ephemeral=true 的任务一次性临时账号）。
 func (d *DB) ListPlatformAccounts() ([]PlatformAccountRow, error) {
 	rows, err := d.Query(`SELECT id,platform,COALESCE(adapter_id,0),label,base_url,identity_kind,status,last_error_code,
 		(credential_enc <> '' OR credential_ref <> '') AS configured,
-		CASE WHEN credential_ref <> '' THEN 'ref' ELSE 'secret' END AS credential_source
-		FROM platform_accounts ORDER BY id`)
+		CASE WHEN credential_ref <> '' THEN 'ref' ELSE 'secret' END AS credential_source,
+		ephemeral, COALESCE(bound_task_id, 0)
+		FROM platform_accounts
+		WHERE ephemeral = FALSE
+		ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -118,12 +122,18 @@ func (d *DB) ListPlatformAccounts() ([]PlatformAccountRow, error) {
 	for rows.Next() {
 		var r PlatformAccountRow
 		if err := rows.Scan(&r.ID, &r.Platform, &r.AdapterID, &r.Label, &r.BaseURL, &r.IdentityKind, &r.Status,
-			&r.LastErrorCode, &r.Configured, &r.CredentialSource); err != nil {
+			&r.LastErrorCode, &r.Configured, &r.CredentialSource, &r.Ephemeral, &r.BoundTaskID); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// MarkPlatformAccountEphemeral 将平台账号绑定为某任务的一次性临时凭据。
+func (d *DB) MarkPlatformAccountEphemeral(accountID, taskID int64) error {
+	_, err := d.Exec(`UPDATE platform_accounts SET ephemeral = TRUE, bound_task_id = NULLIF($2, 0) WHERE id = $1`, accountID, taskID)
+	return err
 }
 
 // UpdatePlatformAccount 原子更新账号的非秘密字段与凭据来源；status/last_error_code

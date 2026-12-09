@@ -491,19 +491,15 @@ export function ChallengeCreateWizard({
       }
 
       if (launchMode === "race") {
-        await api.startEngineRace(taskId, {
-          strategies: raceStrategies,
-          connection_ids: state.input.benchmark?.enabled ? [] : raceConnIds,
+        await api.dispatchFusedRace(taskId, {
+          mode: "race",
+          branches: Math.max(2, Math.min(3, raceStrategies.length || 2)),
+          branch_specs: raceStrategies.map((st) => ({ strategy: st })),
+          scout_first: true,
           target_authorized: targetAuthorized,
-          max_tokens: Number(maxTokens) || 1000000,
-          max_tool_calls: Number(maxToolCalls) || 60,
-          max_wall_seconds: (Number(maxWallMin) || 15) * 60,
-          max_consecutive_stalls: Number(maxStalls) || 8,
-          enable_reflection: enableReflection,
-          enable_tree_search: enableTreeSearch,
         });
         dispatch({ type: "dispatchOk" });
-        finishNavigate(taskId, { sub: "race" });
+        finishNavigate(taskId, { sub: "runs" });
         return;
       }
 

@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"time"
+
+	"github.com/Autumn-27/norma/llm"
 )
 
 // TaskClock carries a task's absolute deadline into a worker/planner run so the run
@@ -21,8 +23,28 @@ type RunBudgetOverride struct {
 	MaxDuration time.Duration
 }
 
+// ProviderOverride allows a fused race branch to use a dedicated LLM Profile
+// without mutating the shared task Worker.
+type ProviderOverride struct {
+	Provider llm.Provider
+	Model    string
+}
+
 type taskClockKey struct{}
 type runBudgetKey struct{}
+type providerOverrideKey struct{}
+
+// WithProviderOverride attaches a branch-specific LLM provider override to ctx.
+func WithProviderOverride(ctx context.Context, p ProviderOverride) context.Context {
+	return context.WithValue(ctx, providerOverrideKey{}, p)
+}
+
+func providerOverrideFrom(ctx context.Context) ProviderOverride {
+	if v, ok := ctx.Value(providerOverrideKey{}).(ProviderOverride); ok {
+		return v
+	}
+	return ProviderOverride{}
+}
 
 // WithRunBudget attaches a per-intent hard budget override to ctx.
 func WithRunBudget(ctx context.Context, b RunBudgetOverride) context.Context {

@@ -63,6 +63,30 @@ interface ParsedPayload {
   dismiss_reason?: string;
   pinned?: boolean;
   evidence_refs?: Record<string, unknown>;
+  challenge_key?: string;
+  race_group_id?: string;
+  branch_id?: string;
+  strategy?: string;
+  turn_used?: number;
+  turn_budget?: number;
+  reflection_count?: number;
+  latest_action?: string;
+  race_outcome?: string;
+}
+
+function strategyLabel(key?: string): string {
+  switch (key) {
+    case "hypothesis_first":
+      return "假设快攻";
+    case "deep_analysis":
+      return "源码深挖";
+    case "waf_protocol":
+      return "WAF绕过";
+    case "scout_recon":
+      return "L1侦察";
+    default:
+      return key || "";
+  }
 }
 
 function parsePayload(raw?: string): ParsedPayload {
@@ -304,6 +328,50 @@ function IntelNodeCard({ data }: NodeProps<IntelRFNode>) {
         {nodeLabel(node)}
       </p>
 
+      {/* 融合策略 / 分支进度条（Worker 意图或赛马分支节点展示） */}
+      {(p.strategy || p.race_outcome || (typeof p.turn_budget === "number" && p.turn_budget > 0)) && (
+        <div className="mt-1.5 space-y-1">
+          <div className="flex flex-wrap items-center gap-1 text-[9px]">
+            {p.strategy && (
+              <span className="rounded bg-indigo-500/15 px-1 py-0.5 font-medium text-indigo-700 dark:text-indigo-300">
+                {strategyLabel(p.strategy)}
+              </span>
+            )}
+            {p.race_outcome === "winner" && (
+              <span className="rounded bg-emerald-500/15 px-1 py-0.5 font-medium text-emerald-700 dark:text-emerald-300">
+                🏆 胜出
+              </span>
+            )}
+            {p.race_outcome === "race_lost" && (
+              <span className="rounded bg-muted px-1 py-0.5 text-muted-foreground">⏸ 已早停</span>
+            )}
+            {typeof p.reflection_count === "number" && p.reflection_count > 0 && (
+              <span className="rounded bg-amber-500/15 px-1 py-0.5 text-amber-700 dark:text-amber-300">
+                反思×{p.reflection_count}
+              </span>
+            )}
+          </div>
+          {typeof p.turn_budget === "number" && p.turn_budget > 0 && (
+            <div className="flex items-center gap-1.5">
+              <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full rounded-full bg-primary transition-all"
+                  style={{ width: `${Math.min(100, Math.round(((p.turn_used ?? 0) / p.turn_budget) * 100))}%` }}
+                />
+              </div>
+              <span className="font-mono text-[9px] text-muted-foreground tabular-nums">
+                {p.turn_used ?? 0}/{p.turn_budget}轮
+              </span>
+            </div>
+          )}
+          {p.latest_action && isRunning && (
+            <div className="truncate font-mono text-[9px] text-sky-600 dark:text-sky-400" title={p.latest_action}>
+              ▶ {p.latest_action}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 底栏：焦点 / 批注计数 / 只读 */}
       <div className="mt-1.5 flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
         <div className="flex items-center gap-1.5">
@@ -328,7 +396,420 @@ function IntelNodeCard({ data }: NodeProps<IntelRFNode>) {
   );
 }
 
-const nodeTypes = { intel: IntelNodeCard };
+interface TargetBoxData extends Record<string, unknown> {
+  boxId: string;
+  title: string;
+  activeWorkers: number;
+  clueCount: number;
+  hasWinner: boolean;
+  isDone: boolean;
+  progressText?: string;
+  latestAction?: string;
+  primaryIntentId?: string;
+  focusedMode: boolean;
+  collapsed: boolean;
+  onEnterSubgraph: (boxId: string) => void;
+  onJumpSession?: (intentId: string) => void;
+}
+
+type TargetBoxRFNode = RFNode<TargetBoxData, "targetBox">;
+
+function TargetBoxNode({ data }: NodeProps<TargetBoxRFNode>) {
+  const {
+    boxId,
+    title,
+    activeWorkers,
+    clueCount,
+    hasWinner,
+    isDone,
+    progressText,
+    latestAction,
+    primaryIntentId,
+    focusedMode,
+    collapsed,
+    onEnterSubgraph,
+    onJumpSession,
+  } = data;
+
+  // 总览视图下的紧凑子图卡片（已完成自动折叠为胶囊，在跑为固定大小子图卡，防止画布无限扩大）
+  if (!focusedMode) {
+    return (
+      <div
+        className={[
+          "flex h-full w-full flex-col justify-between rounded-xl border-2 bg-card p-3 shadow-sm transition-colors hover:border-primary/60",
+          activeWorkers > 0
+            ? "border-sky-500/70 bg-sky-500/[0.04]"
+            : hasWinner || isDone
+              ? "border-emerald-500/45 bg-emerald-500/[0.03]"
+              : "border-border/80",
+        ].join(" ")}
+      >
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {activeWorkers > 0 ? (
+              <span className="size-2 shrink-0 animate-pulse rounded-full bg-sky-500" />
+            ) : hasWinner || isDone ? (
+              <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600" />
+            ) : (
+              <Crosshair className="size-3.5 shrink-0 text-muted-foreground" />
+            )}
+            <span className="truncate font-semibold text-foreground" title={title}>
+              {title}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1 text-[10px]">
+            {activeWorkers > 0 ? (
+              <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-medium text-sky-700 dark:text-sky-300">
+                在跑·{activeWorkers}路
+              </span>
+            ) : isDone ? (
+              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
+                已收束
+              </span>
+            ) : null}
+            <span className="text-muted-foreground">{clueCount}线索</span>
+          </div>
+        </div>
+
+        {!collapsed && (
+          <div className="mt-1.5 space-y-1 text-[11px] text-muted-foreground">
+            {progressText ? <div className="font-mono text-[10px] text-sky-700 dark:text-sky-300">{progressText}</div> : null}
+            {latestAction ? (
+              <div className="truncate font-mono text-[10px]" title={latestAction}>
+                ▶ {latestAction}
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        <div className="mt-2 flex items-center justify-end gap-1.5 text-[10px]">
+          {primaryIntentId && onJumpSession ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onJumpSession(primaryIntentId);
+              }}
+              className="rounded border bg-background px-2 py-0.5 hover:bg-accent"
+            >
+              跳会话
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onEnterSubgraph(boxId);
+            }}
+            className="rounded bg-primary/90 px-2 py-0.5 font-medium text-primary-foreground hover:bg-primary"
+          >
+            进入子图 →
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // 单题专属子图容器（向右完整延伸）
+  return (
+    <div
+      className={[
+        "h-full w-full rounded-xl border-2 bg-card/45 shadow-sm backdrop-blur-[1px]",
+        hasWinner
+          ? "border-emerald-500/60 bg-emerald-500/[0.03]"
+          : activeWorkers > 0
+            ? "border-sky-500/60 bg-sky-500/[0.03]"
+            : "border-border/80",
+      ].join(" ")}
+    >
+      <div className="flex items-center justify-between gap-2 rounded-t-[10px] border-b bg-muted/50 px-3 py-1.5 text-xs">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {activeWorkers > 0 ? (
+            <span className="size-2 shrink-0 animate-pulse rounded-full bg-sky-500" />
+          ) : hasWinner ? (
+            <ShieldCheck className="size-3.5 shrink-0 text-emerald-600" />
+          ) : (
+            <Crosshair className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <span className="truncate font-semibold text-foreground" title={title}>
+            {title}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5 text-[10px] text-muted-foreground">
+          {activeWorkers > 0 && (
+            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-medium text-sky-700 dark:text-sky-300">
+              {activeWorkers} 路运行中
+            </span>
+          )}
+          <span>{clueCount} 线索</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const nodeTypes = { intel: IntelNodeCard, targetBox: TargetBoxNode };
+
+interface TargetBoxLayoutResult {
+  boxes: TargetBoxRFNode[];
+  positions: Map<string, { x: number; y: number; parentId?: string }>;
+  hiddenNodeIds: Set<string>;
+  focusedTitle?: string;
+  focusedPrimaryIntentId?: string;
+}
+
+/**
+ * 双层级目标大框布局（总览紧凑网格 ⇄ 单题专属子图）：
+ * - 总览模式（focusedBoxId == null）：在跑目标显示为固定大小子图卡片，已完成/耗尽目标自动折叠为紧凑胶囊，
+ *   全部按 3 列网格排列，保证单个窗口内画布不无限拉大。
+ * - 单题子图模式（focusedBoxId != null）：原地切入该题专属视图，内部严格从左向右延伸完整线索链。
+ */
+function layoutTargetBoxes(
+  nodes: TaskNode[],
+  edges: Edge[],
+  focusedBoxId: string | null,
+  onEnterSubgraph: (boxId: string) => void,
+  onJumpSession?: (intentId: string) => void,
+): TargetBoxLayoutResult {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const parentIntentOf = new Map<string, string>();
+  const childrenMap = new Map<string, string[]>();
+  for (const n of nodes) childrenMap.set(n.id, []);
+  for (const e of edges) {
+    if (!byId.has(e.src) || !byId.has(e.dst) || e.rel === "covers" || e.rel === "guides") continue;
+    childrenMap.get(e.src)?.push(e.dst);
+    const srcNode = byId.get(e.src);
+    if (e.rel === "yields" && srcNode?.type === "intent") {
+      parentIntentOf.set(e.dst, e.src);
+    }
+  }
+
+  const groupKeyOf = (n: TaskNode): { key: string; title: string } => {
+    const p = parsePayload(n.payload);
+    if (p.challenge_key) {
+      return { key: `box:${p.challenge_key}`, title: p.challenge_key.replace(/^chal:|^task:/, "目标 ") };
+    }
+    if (p.race_group_id) {
+      return { key: `box:${p.race_group_id}`, title: `赛马组 ${p.race_group_id}` };
+    }
+    if (n.type === "intent") {
+      const lbl = nodeLabel(n);
+      const shortTitle = lbl.length > 34 ? `${lbl.slice(0, 34)}…` : lbl;
+      return { key: `box:intent:${n.id}`, title: `#${n.id} · ${shortTitle}` };
+    }
+    const pi = parentIntentOf.get(n.id);
+    if (pi && byId.has(pi)) {
+      return groupKeyOf(byId.get(pi) as TaskNode);
+    }
+    return { key: "box:overview", title: "任务起点与全局线索" };
+  };
+
+  const groups = new Map<string, { title: string; nodes: TaskNode[] }>();
+  for (const n of nodes) {
+    const { key, title } = groupKeyOf(n);
+    const cur = groups.get(key) ?? { title, nodes: [] };
+    cur.nodes.push(n);
+    groups.set(key, cur);
+  }
+
+  const boxes: TargetBoxRFNode[] = [];
+  const positions = new Map<string, { x: number; y: number; parentId?: string }>();
+  const hiddenNodeIds = new Set<string>();
+
+  // 排序：在跑优先，其次最新
+  const orderedGroups = Array.from(groups.entries()).sort(([ka, ga], [kb, gb]) => {
+    const ra = ga.nodes.some((n) => n.type === "intent" && n.state === "running") ? 1 : 0;
+    const rb = gb.nodes.some((n) => n.type === "intent" && n.state === "running") ? 1 : 0;
+    if (ra !== rb) return rb - ra;
+    if (ka === "box:overview") return -1;
+    if (kb === "box:overview") return 1;
+    return Number(gb.nodes[0]?.id ?? 0) - Number(ga.nodes[0]?.id ?? 0);
+  });
+
+  // 模式 A：总览紧凑 3 列网格（在跑=紧凑子图卡，已完成/其他=自动折叠胶囊，画布绝不无限扩大）
+  if (!focusedBoxId || !groups.has(focusedBoxId)) {
+    const COLS = 3;
+    const CARD_W = 370;
+    const GAP_X = 20;
+    const GAP_Y = 16;
+    const runningGroups = orderedGroups.filter(([, g]) => g.nodes.some((n) => n.type === "intent" && n.state === "running"));
+    const restGroups = orderedGroups.filter(([, g]) => !g.nodes.some((n) => n.type === "intent" && n.state === "running"));
+
+    let yBase = 0;
+    if (runningGroups.length > 0) {
+      const RUN_H = 122;
+      runningGroups.forEach(([boxId, grp], idx) => {
+        for (const n of grp.nodes) hiddenNodeIds.add(n.id);
+        const intents = grp.nodes.filter((n) => n.type === "intent");
+        const activeIntents = intents.filter((n) => n.state === "running");
+        const firstActive = activeIntents[0] ?? intents[0];
+        const fp = firstActive ? parsePayload(firstActive.payload) : {};
+        const progressText =
+          typeof fp.turn_budget === "number" && fp.turn_budget > 0
+            ? `进度 ${fp.turn_used ?? 0}/${fp.turn_budget} 轮${fp.strategy ? ` · ${strategyLabel(fp.strategy)}` : ""}`
+            : `进行中（${activeIntents.length} 路 Worker）`;
+        const col = idx % COLS;
+        const row = Math.floor(idx / COLS);
+        boxes.push({
+          id: boxId,
+          type: "targetBox",
+          position: { x: col * (CARD_W + GAP_X), y: yBase + row * (RUN_H + GAP_Y) },
+          style: { width: CARD_W, height: RUN_H },
+          data: {
+            boxId,
+            title: grp.title,
+            activeWorkers: activeIntents.length,
+            clueCount: grp.nodes.filter((n) => n.type === "fact" || n.type === "finding").length,
+            hasWinner: grp.nodes.some((n) => parsePayload(n.payload).race_outcome === "winner" || n.type === "finding"),
+            isDone: false,
+            progressText,
+            latestAction: fp.latest_action,
+            primaryIntentId: firstActive?.id,
+            focusedMode: false,
+            collapsed: false,
+            onEnterSubgraph,
+            onJumpSession,
+          },
+        });
+      });
+      yBase += Math.ceil(runningGroups.length / COLS) * (RUN_H + GAP_Y) + 12;
+    }
+
+    const DONE_H = 74;
+    restGroups.forEach(([boxId, grp], idx) => {
+      for (const n of grp.nodes) hiddenNodeIds.add(n.id);
+      const intents = grp.nodes.filter((n) => n.type === "intent");
+      const firstIntent = intents[0];
+      const isDone = intents.length > 0 && intents.every((n) => n.state === "done" || n.state === "exhausted" || n.state === "stopped");
+      const col = idx % COLS;
+      const row = Math.floor(idx / COLS);
+      boxes.push({
+        id: boxId,
+        type: "targetBox",
+        position: { x: col * (CARD_W + GAP_X), y: yBase + row * (DONE_H + GAP_Y) },
+        style: { width: CARD_W, height: DONE_H },
+        data: {
+          boxId,
+          title: grp.title,
+          activeWorkers: 0,
+          clueCount: grp.nodes.filter((n) => n.type === "fact" || n.type === "finding").length,
+          hasWinner: grp.nodes.some((n) => parsePayload(n.payload).race_outcome === "winner" || n.type === "finding"),
+          isDone,
+          primaryIntentId: firstIntent?.id,
+          focusedMode: false,
+          collapsed: true,
+          onEnterSubgraph,
+          onJumpSession,
+        },
+      });
+    });
+
+    return { boxes, positions, hiddenNodeIds };
+  }
+
+  // 模式 B：单题专属子图（只渲染该目标大框与内部向右延伸的完整线索链）
+  const grp = groups.get(focusedBoxId)!;
+  const memberSet = new Set(grp.nodes.map((n) => n.id));
+  for (const n of nodes) {
+    if (!memberSet.has(n.id)) hiddenNodeIds.add(n.id);
+  }
+  const intents = grp.nodes.filter((n) => n.type === "intent");
+  const activeWorkers = intents.filter((n) => n.state === "running").length;
+  const clueCount = grp.nodes.filter((n) => n.type === "fact" || n.type === "finding").length;
+  const hasWinner = grp.nodes.some(
+    (n) => parsePayload(n.payload).race_outcome === "winner" || n.origin === "probe" || n.type === "finding",
+  );
+
+  const HEADER_H = 44;
+  const PAD_X = 20;
+  const PAD_Y = 16;
+  const COL_W = 278;
+  const ROW_H = 114;
+
+  const localIn = new Map<string, number>();
+  for (const n of grp.nodes) localIn.set(n.id, 0);
+  for (const e of edges) {
+    if (memberSet.has(e.src) && memberSet.has(e.dst) && e.rel !== "covers" && e.rel !== "guides") {
+      localIn.set(e.dst, (localIn.get(e.dst) ?? 0) + 1);
+    }
+  }
+  const depth = new Map<string, number>();
+  const q: string[] = [];
+  for (const n of grp.nodes) {
+    if ((localIn.get(n.id) ?? 0) === 0) {
+      depth.set(n.id, 0);
+      q.push(n.id);
+    }
+  }
+  while (q.length > 0) {
+    const cur = q.shift() as string;
+    const d = depth.get(cur) ?? 0;
+    for (const nxt of childrenMap.get(cur) ?? []) {
+      if (!memberSet.has(nxt)) continue;
+      const prev = depth.get(nxt);
+      if (prev === undefined || d + 1 > prev) {
+        depth.set(nxt, Math.min(d + 1, 16));
+        q.push(nxt);
+      }
+    }
+  }
+  for (const n of grp.nodes) {
+    if (!depth.has(n.id)) depth.set(n.id, 0);
+  }
+
+  const cols = new Map<number, TaskNode[]>();
+  let maxCol = 0;
+  let maxRows = 1;
+  for (const n of grp.nodes) {
+    const c = depth.get(n.id) ?? 0;
+    if (c > maxCol) maxCol = c;
+    const arr = cols.get(c) ?? [];
+    arr.push(n);
+    cols.set(c, arr);
+  }
+  for (const [c, arr] of cols.entries()) {
+    arr.sort((a, b) => Number(a.id) - Number(b.id));
+    if (arr.length > maxRows) maxRows = arr.length;
+    arr.forEach((n, idx) => {
+      positions.set(n.id, {
+        x: PAD_X + c * COL_W,
+        y: HEADER_H + PAD_Y + idx * ROW_H,
+        parentId: focusedBoxId,
+      });
+    });
+  }
+
+  const boxW = Math.max(420, PAD_X * 2 + (maxCol + 1) * COL_W - 24);
+  const boxH = HEADER_H + PAD_Y * 2 + maxRows * ROW_H;
+
+  boxes.push({
+    id: focusedBoxId,
+    type: "targetBox",
+    position: { x: 0, y: 0 },
+    style: { width: boxW, height: boxH },
+    data: {
+      boxId: focusedBoxId,
+      title: grp.title,
+      activeWorkers,
+      clueCount,
+      hasWinner,
+      isDone: activeWorkers === 0,
+      primaryIntentId: intents[0]?.id,
+      focusedMode: true,
+      collapsed: false,
+      onEnterSubgraph,
+      onJumpSession,
+    },
+  });
+
+  return {
+    boxes,
+    positions,
+    hiddenNodeIds,
+    focusedTitle: grp.title,
+    focusedPrimaryIntentId: intents[0]?.id,
+  };
+}
 
 function layoutIntelGraph(nodes: TaskNode[], edges: Edge[]): Map<string, { x: number; y: number }> {
   // 分层拓扑布局（左→右因果流），guidance 放在其目标节点上方偏左，直观可见。
@@ -514,6 +995,31 @@ function IntelGraphWorkbenchInner({
   const [hideDeadEnds, setHideDeadEnds] = React.useState(true);
   const [onlyMainline, setOnlyMainline] = React.useState(false);
   const [onlyHuman, setOnlyHuman] = React.useState(false);
+  const [targetBoxMode, setTargetBoxMode] = React.useState(true);
+  const [focusedBoxId, setFocusedBoxId] = React.useState<string | null>(null);
+  const handleEnterSubgraph = React.useCallback(
+    (boxId: string) => {
+      setFocusedBoxId(boxId);
+      window.setTimeout(() => {
+        try {
+          void rf.fitView({ padding: 0.16, duration: 280 });
+        } catch {
+          // ignore
+        }
+      }, 60);
+    },
+    [rf],
+  );
+  const handleExitSubgraph = React.useCallback(() => {
+    setFocusedBoxId(null);
+    window.setTimeout(() => {
+      try {
+        void rf.fitView({ padding: 0.14, duration: 280 });
+      } catch {
+        // ignore
+      }
+    }, 60);
+  }, [rf]);
   const [showFeed, setShowFeed] = React.useState(true);
   // 窄栏 compact 模式下默认折叠 MiniMap 缩略图，避免遮挡画布；需要时一键展开。
   const [showMiniMap, setShowMiniMap] = React.useState(!compact);
@@ -630,6 +1136,10 @@ function IntelGraphWorkbenchInner({
   }, [graph?.edges, visibleIdSet]);
 
   const positions = React.useMemo(() => layoutIntelGraph(visibleNodes, visibleEdges), [visibleNodes, visibleEdges]);
+  const targetBoxLayout = React.useMemo(
+    () => (targetBoxMode ? layoutTargetBoxes(visibleNodes, visibleEdges, focusedBoxId, handleEnterSubgraph, onJumpToWorkerSession) : null),
+    [targetBoxMode, visibleNodes, visibleEdges, focusedBoxId, handleEnterSubgraph, onJumpToWorkerSession],
+  );
 
   const spotlight = React.useMemo(() => computeLineageSpotlight(selectedId, visibleEdges), [selectedId, visibleEdges]);
 
@@ -672,7 +1182,31 @@ function IntelGraphWorkbenchInner({
     [graph?.nodes, loadGraph, onSelectNodeChange, taskId],
   );
 
-  const rfNodes: IntelRFNode[] = React.useMemo(() => {
+  const rfNodes: RFNode[] = React.useMemo(() => {
+    if (targetBoxMode && targetBoxLayout) {
+      const childNodes: IntelRFNode[] = visibleNodes
+        .filter((n) => !targetBoxLayout.hiddenNodeIds.has(n.id))
+        .map((n) => {
+          const p = targetBoxLayout.positions.get(n.id) ?? { x: 0, y: 0 };
+          return {
+            id: n.id,
+            type: "intel",
+            parentId: p.parentId,
+            extent: p.parentId ? "parent" : undefined,
+            position: { x: p.x, y: p.y },
+            data: {
+              node: n,
+              selected: selectedId === n.id,
+              dimmed: spotlight !== null && !spotlight.has(n.id),
+              pulsing: pulsingIds.has(n.id),
+              canWrite: Boolean(graph?.can_write),
+              guidanceCount: guidanceCountByTarget.get(n.id) ?? 0,
+              onQuickAction: handleQuickAction,
+            },
+          };
+        });
+      return [...targetBoxLayout.boxes, ...childNodes];
+    }
     return visibleNodes.map((n) => {
       const p = positions.get(n.id) ?? { x: 0, y: 0 };
       return {
@@ -691,6 +1225,8 @@ function IntelGraphWorkbenchInner({
       };
     });
   }, [
+    targetBoxMode,
+    targetBoxLayout,
     visibleNodes,
     positions,
     selectedId,
@@ -702,7 +1238,10 @@ function IntelGraphWorkbenchInner({
   ]);
 
   const rfEdges: RFEdge[] = React.useMemo(() => {
-    return visibleEdges.map((e) => {
+    const hidden = targetBoxMode && targetBoxLayout ? targetBoxLayout.hiddenNodeIds : null;
+    return visibleEdges
+      .filter((e) => !hidden || (!hidden.has(e.src) && !hidden.has(e.dst)))
+      .map((e) => {
       const isGuides = e.rel === "guides";
       const inSpot = spotlight === null || (spotlight.has(e.src) && spotlight.has(e.dst));
       const stroke = isGuides ? "#f59e0b" : e.rel === "yields" ? "#10b981" : e.rel === "proves" ? "#059669" : "#64748b";
@@ -1021,6 +1560,41 @@ function IntelGraphWorkbenchInner({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {targetBoxMode && focusedBoxId ? (
+            <div className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2 py-0.5 text-xs">
+              <button
+                type="button"
+                onClick={handleExitSubgraph}
+                className="font-medium text-primary hover:underline"
+              >
+                ← 返回总览
+              </button>
+              <span className="max-w-44 truncate text-muted-foreground">
+                {targetBoxLayout?.focusedTitle || focusedBoxId}
+              </span>
+              {targetBoxLayout?.focusedPrimaryIntentId && onJumpToWorkerSession ? (
+                <button
+                  type="button"
+                  onClick={() => onJumpToWorkerSession(targetBoxLayout.focusedPrimaryIntentId as string)}
+                  className="rounded border bg-background px-1.5 py-0.5 text-[10px] hover:bg-accent"
+                >
+                  跳会话
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <Button
+            size="sm"
+            variant={targetBoxMode ? "default" : "outline"}
+            className="h-7 px-2.5 text-xs"
+            onClick={() => {
+              setFocusedBoxId(null);
+              setTargetBoxMode((v) => !v);
+            }}
+            title="按题目/目标紧凑网格总览，已完成自动折叠，点击进入单题子图"
+          >
+            {targetBoxMode ? "双层子图视图" : "经典拓扑视图"}
+          </Button>
           <Button
             size="sm"
             variant={onlyMainline ? "default" : "outline"}

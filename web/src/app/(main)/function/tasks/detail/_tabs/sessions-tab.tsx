@@ -15,6 +15,7 @@ import {
   PaperclipIcon,
   PauseIcon,
   PlusIcon,
+  RadarIcon,
   RadioIcon,
   RotateCwIcon,
   ShieldAlertIcon,
@@ -249,9 +250,25 @@ function fmtDuration(ms: number): string {
 const roleMeta = {
   mainagent: { label: "主 Agent", icon: UserIcon },
   planner: { label: "规划 Planner", icon: BrainIcon },
-  worker: { label: "Workers", icon: RadioIcon },
+  scout: { label: "侦察 Scout", icon: RadarIcon },
+  worker: { label: "解题 Workers", icon: RadioIcon },
   system: { label: "系统审计", icon: HistoryIcon },
 } as const;
+
+function sessionStrategyLabel(key?: string): string {
+  switch (key) {
+    case "hypothesis_first":
+      return "快攻";
+    case "deep_analysis":
+      return "深挖";
+    case "waf_protocol":
+      return "WAF";
+    case "scout_recon":
+      return "L1侦察";
+    default:
+      return "";
+  }
+}
 
 // The main-agent session is the interactive entry point of this tab and has no
 // dedicated backend "sessions" endpoint — it is a fixed UI affordance whose
@@ -359,6 +376,9 @@ function SessionItem({
   onCancel,
   controlling,
   deleted,
+  strategyLabel,
+  progressLabel,
+  raceOutcome,
 }: {
   s: Session;
   active: boolean;
@@ -369,6 +389,9 @@ function SessionItem({
   onCancel?: () => void;
   controlling?: boolean;
   deleted?: boolean;
+  strategyLabel?: string;
+  progressLabel?: string;
+  raceOutcome?: string;
 }) {
   const icon = deleted ? (
     <Trash2Icon className="size-3.5 text-destructive" />
@@ -412,6 +435,22 @@ function SessionItem({
         >
           {displayTitle}
         </span>
+        {strategyLabel && (
+          <span className="shrink-0 rounded bg-indigo-500/15 px-1 py-0.5 text-[9px] font-medium text-indigo-700 dark:text-indigo-300">
+            {strategyLabel}
+          </span>
+        )}
+        {progressLabel && (
+          <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">{progressLabel}</span>
+        )}
+        {raceOutcome === "winner" && (
+          <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] font-medium text-emerald-700 dark:text-emerald-300">
+            🏆
+          </span>
+        )}
+        {raceOutcome === "race_lost" && (
+          <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[9px] text-muted-foreground">早停</span>
+        )}
         {deleted && (
           <Badge variant="outline" className="shrink-0 border-destructive/40 text-destructive">
             已删除
@@ -1239,10 +1278,28 @@ export function SessionsTab({
   // For each worker session (intent), derive the display title from the intent
   // payload summary. Also store the full TaskNode for the hover-JSON tooltip.
   const sessionMeta = React.useMemo(() => {
-    const map = new Map<string, { title: string; json: unknown; deleted: boolean; deleteReason: string }>();
+    const map = new Map<
+      string,
+      {
+        title: string;
+        json: unknown;
+        deleted: boolean;
+        deleteReason: string;
+        isScout: boolean;
+        strategy: string;
+        turnUsed: number;
+        turnBudget: number;
+        raceOutcome: string;
+      }
+    >();
     for (const node of allIntents) {
       let title = `Intent ${node.id}`;
       let parsedPayload: unknown = node.payload;
+      let strategy = "";
+      let branchId = "";
+      let turnUsed = 0;
+      let turnBudget = 0;
+      let raceOutcome = "";
       // 假删除:意图 state='deleted',删除原因在独立字段 delete_reason 上。
       const deleted = node.state === "deleted";
       const deleteReason = node.delete_reason ?? "";
@@ -1251,12 +1308,18 @@ export function SessionsTab({
           const p = JSON.parse(node.payload);
           parsedPayload = p;
           if (p?.summary) title = String(p.summary);
+          if (p?.strategy) strategy = String(p.strategy);
+          if (p?.branch_id) branchId = String(p.branch_id);
+          if (typeof p?.turn_used === "number") turnUsed = p.turn_used;
+          if (typeof p?.turn_budget === "number") turnBudget = p.turn_budget;
+          if (p?.race_outcome) raceOutcome = String(p.race_outcome);
         } catch {
           title = node.payload.trim() || title;
         }
       }
+      const isScout = strategy === "scout_recon" || branchId === "scout" || title.includes("[L1侦察]");
       const json = { ...node, payload: parsedPayload };
-      map.set(node.id, { title, json, deleted, deleteReason });
+      map.set(node.id, { title, json, deleted, deleteReason, isScout, strategy, turnUsed, turnBudget, raceOutcome });
     }
     return map;
   }, [allIntents]);
@@ -1341,7 +1404,8 @@ export function SessionsTab({
   const grouped = {
     mainagent: sessions.filter((s) => s.role === "mainagent"),
     planner: sessions.filter((s) => s.role === "planner"),
-    worker: sessions.filter((s) => s.role === "worker"),
+    scout: sessions.filter((s) => s.role === "worker" && Boolean(sessionMeta.get(s.id)?.isScout)),
+    worker: sessions.filter((s) => s.role === "worker" && !sessionMeta.get(s.id)?.isScout),
     system: sessions.filter((s) => s.role === "system"),
   };
 
@@ -1774,7 +1838,23 @@ export function SessionsTab({
     const intentId = active.intent_id;
     const message = workerMessage.trim();
     if (side.handleCommand(message, () => setWorkerMessage(""))) return;
-    if (!intentId || active.inherited || active.status !== "paused" || workerMessageSending || !message) return;
+    if (!intentId || active.inherited || workerMessageSending || !message) return;
+    // 运行中 Worker 直接走 Level 2 实时插话（Steer），不断上下文立即在下一轮生效！
+    if (active.status === "running") {
+      setWorkerMessageSending(true);
+      api
+        .steerTaskIntent(taskId, intentId, { message })
+        .then(() => {
+          setWorkerMessage("");
+          toast.success(`已向运行中 #${intentId} 注入实时纠偏指令`);
+        })
+        .catch((e) => {
+          toast.error(e instanceof Error ? e.message : "实时插话失败");
+        })
+        .finally(() => setWorkerMessageSending(false));
+      return;
+    }
+    if (active.status !== "paused") return;
     if (workerMessageCharCount(message) > MAX_WORKER_MESSAGE_CHARS) {
       toast.error(`消息不能超过 ${MAX_WORKER_MESSAGE_CHARS} 个字符`);
       return;
@@ -1912,7 +1992,7 @@ export function SessionsTab({
             )}
           >
             <div className="flex w-full flex-col gap-3 p-2">
-              {(["mainagent", "planner", "system", "worker"] as const).map((role) => {
+              {(["mainagent", "planner", "scout", "worker", "system"] as const).map((role) => {
                 const items = grouped[role];
                 if (!items.length) return null;
                 const Meta = roleMeta[role];
@@ -1921,6 +2001,9 @@ export function SessionsTab({
                     <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
                       <Meta.icon className="size-3.5" />
                       {Meta.label}
+                      {(role === "scout" || role === "worker") && (
+                        <span className="text-[10px] text-muted-foreground/80">({items.length})</span>
+                      )}
                       {role === "mainagent" && (
                         <button
                           type="button"
@@ -1949,6 +2032,11 @@ export function SessionsTab({
                           displayTitle={meta?.title ?? s.title}
                           hasPending={hasPendingForSession(s)}
                           unread={store[keyForSession(s)]?.unread}
+                          strategyLabel={meta?.strategy ? sessionStrategyLabel(meta.strategy) : undefined}
+                          progressLabel={
+                            meta && meta.turnBudget > 0 ? `${meta.turnUsed}/${meta.turnBudget}轮` : undefined
+                          }
+                          raceOutcome={meta?.raceOutcome}
                           onClick={() => {
                             approvalFocus.close();
                             setLogFocus(null);
@@ -2336,9 +2424,16 @@ export function SessionsTab({
                     >
                       {workerMessageCharCount(workerMessage)}/{MAX_WORKER_MESSAGE_CHARS}
                     </span>
-                    {active.status === "running" && isBtwCommand(workerMessage) && (
-                      <InputGroupButton size="icon-xs" onClick={sendWorkerChat} aria-label="发送旁路问题">
-                        <ArrowUpIcon />
+                    {active.status === "running" && workerMessage.trim().length > 0 && (
+                      <InputGroupButton
+                        size="icon-xs"
+                        variant="default"
+                        onClick={sendWorkerChat}
+                        disabled={workerMessageSending}
+                        title={isBtwCommand(workerMessage) ? "发送旁路问题" : "实时插话纠偏（下一轮立即生效）"}
+                        aria-label={isBtwCommand(workerMessage) ? "发送旁路问题" : "实时插话纠偏"}
+                      >
+                        {workerMessageSending ? <Spinner /> : <ArrowUpIcon />}
                       </InputGroupButton>
                     )}
                     {active.status === "running" ? (

@@ -38,11 +38,10 @@ func checkpointProbeType(cp db.Checkpoint) string {
 // 的 id 列表，绝不回显 expected_sha256、observed 或候选明文。
 func (s *Server) submitFlagTool(task *Task) actool.CoreTool {
 	return wrTool("submit_flag",
-		"提交候选 flag 并运行本题全部 checkpoint 验证。工具会先用候选值跑所有 flag_match，"+
-			"再确定性运行其余 checkpoint（文件/输出/谓词/端口）。只返回通过与否的 checkpoint id；"+
-			"通过后服务端会自行记录验证结果。仅在本题开启自动验证时可用。",
+		"提交候选 flag 并运行确定性验证。本地题会运行全部 checkpoint；在线无人评测题会自动以 15s 短超时提交到平台 submit 接口（超时自动入候选池后台退避重试）并同步解锁 report_finding。",
 		objSchema(map[string]any{
-			"value": strParam("候选 flag 明文；省略时按探针定义里的 path 从产物文件读取"),
+			"value":       strParam("候选 flag 明文；省略时按探针定义里的 path 从产物文件读取"),
+			"unique_code": strParam("在线无人评测可选：题目 unique_code（如 bctf2026-11）；省略时自动从当前意图推断"),
 		}),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			// 调用时再查一次库：bundle 缓存失效前也不能让旧工具越权。
@@ -50,17 +49,27 @@ func (s *Server) submitFlagTool(task *Task) actool.CoreTool {
 				return actool.Errorf("本题未开启自动验证（solve + auto），submit_flag 不可用"), nil
 			}
 			var args struct {
-				Value string `json:"value"`
+				Value      string `json:"value"`
+				UniqueCode string `json:"unique_code"`
 			}
 			if len(in) > 0 {
 				_ = json.Unmarshal(in, &args)
 			}
 			candidate := strings.TrimSpace(args.Value)
-			cps, err := s.m.pg.ListCheckpoints(mustParseInt64(task.ID))
+			taskID := mustParseInt64(task.ID)
+			cps, err := s.m.pg.ListCheckpoints(taskID)
 			if err != nil {
 				return actool.Errorf("读取 checkpoint 失败: " + err.Error()), nil
 			}
 			if len(cps) == 0 {
+				// 在线无人评测模式无本地 checkpoint：透明转发到平台 submit API（15s 短超时 + 异步退避重试）。
+				if card, _, _, merr := s.m.pg.TaskChallengeMeta(taskID); merr == nil && card.Benchmark != nil && card.Benchmark.Enabled {
+					outcome, serr := s.submitBenchmarkFlag(ctx, task, args.UniqueCode, candidate)
+					if serr != nil && !outcome.OK {
+						return actool.Errorf(outcome.Message), nil
+					}
+					return jsonResult(outcome)
+				}
 				return actool.Errorf("本题未定义 checkpoint"), nil
 			}
 			// flag_match 先跑：候选值只需对 flag 生效，其余 checkpoint 不读 value。

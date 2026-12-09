@@ -22,6 +22,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { http } from "@/lib/api";
 
 interface BenchmarkProfile {
@@ -85,10 +86,25 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
   const [checkResult, setCheckResult] = React.useState<{ ok: boolean; checks: CheckItem[] } | null>(null);
 
   const [runName, setRunName] = React.useState("");
+  const [accessMode, setAccessMode] = React.useState<"ephemeral" | "reusable">("ephemeral");
+  const [ephemAdapterId, setEphemAdapterId] = React.useState<number>(0);
+  const [ephemBaseUrl, setEphemBaseUrl] = React.useState("");
+  const [ephemToken, setEphemToken] = React.useState("");
+  const [ephemVpnConfig, setEphemVpnConfig] = React.useState("");
+  const [ephemVpnKind, setEphemVpnKind] = React.useState<"openvpn" | "wireguard">("openvpn");
+  const [ephemVpnCidr, setEphemVpnCidr] = React.useState("10.0.0.0/8");
+
   const [timeLimit, setTimeLimit] = React.useState("120");
   const [maxActive, setMaxActive] = React.useState("3");
   const [autoSubmit, setAutoSubmit] = React.useState(true);
   const [targetAuthorized, setTargetAuthorized] = React.useState(false);
+  const [attitudeStrategy, setAttitudeStrategy] = React.useState<"easy_first" | "hard_first" | "score_ratio" | "balanced">("easy_first");
+  const [scoutFirst, setScoutFirst] = React.useState(true);
+  const [easyConcurrency, setEasyConcurrency] = React.useState("1");
+  const [mediumConcurrency, setMediumConcurrency] = React.useState("2");
+  const [hardConcurrency, setHardConcurrency] = React.useState("2");
+  const [scoutSlots, setScoutSlots] = React.useState("1");
+  const [networkMode, setNetworkMode] = React.useState<"auto" | "local_online" | "remote_offline">("remote_offline");
   const [launching, setLaunching] = React.useState(false);
 
   const loadProfiles = React.useCallback(async () => {
@@ -212,9 +228,20 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
   };
 
   const handleLaunch = async () => {
-    if (selectedAccountId <= 0) {
-      toast.error("请先选择一个平台配置");
+    if (accessMode === "reusable" && selectedAccountId <= 0) {
+      toast.error("请先选择一个可复用平台账号，或切换为「一次性临时接入」");
       return;
+    }
+    if (accessMode === "ephemeral") {
+      const targetAd = ephemAdapterId || adapters[0]?.id || 0;
+      if (targetAd <= 0) {
+        toast.error("请先选择一个平台接口模板");
+        return;
+      }
+      if (!ephemToken.trim()) {
+        toast.error("请输入本次评测的一次性临时 Token");
+        return;
+      }
     }
     if (!targetAuthorized) {
       toast.error("请先勾选目标靶场与 VPN 网段评测授权");
@@ -222,19 +249,55 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
     }
     setLaunching(true);
     try {
+      const strategyPayload = {
+        attitude_strategy: attitudeStrategy,
+        scout_first: scoutFirst,
+        easy_concurrency: Math.max(1, Math.min(3, Number(easyConcurrency) || 1)),
+        medium_concurrency: Math.max(1, Math.min(3, Number(mediumConcurrency) || 2)),
+        hard_concurrency: Math.max(1, Math.min(3, Number(hardConcurrency) || 2)),
+        scout_slots: Math.max(0, Math.min(2, Number(scoutSlots) || 0)),
+        network_mode: networkMode,
+      };
+      const bodyPayload =
+        accessMode === "ephemeral"
+          ? {
+              ephemeral: true,
+              adapter_id: ephemAdapterId || adapters[0]?.id || 0,
+              base_url: ephemBaseUrl.trim(),
+              token: ephemToken.trim(),
+              vpn_kind: ephemVpnKind,
+              vpn_config: ephemVpnConfig.trim(),
+              vpn_allowed_cidrs: ephemVpnCidr
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean),
+              name: runName.trim(),
+              preflight_url: preflightUrl.trim(),
+              time_limit_minutes: Number(timeLimit) || 120,
+              max_active_challenges: Number(maxActive) || 3,
+              auto_submit: autoSubmit,
+              target_authorized: targetAuthorized,
+              strategy: strategyPayload,
+            }
+          : {
+              account_id: selectedAccountId,
+              name: runName.trim(),
+              preflight_url: preflightUrl.trim(),
+              time_limit_minutes: Number(timeLimit) || 120,
+              max_active_challenges: Number(maxActive) || 3,
+              auto_submit: autoSubmit,
+              target_authorized: targetAuthorized,
+              strategy: strategyPayload,
+            };
       const res = await http<{ task_id: number }>("/ctf/benchmark/launch", {
         method: "POST",
-        body: JSON.stringify({
-          account_id: selectedAccountId,
-          name: runName.trim(),
-          preflight_url: preflightUrl.trim(),
-          time_limit_minutes: Number(timeLimit) || 120,
-          max_active_challenges: Number(maxActive) || 3,
-          auto_submit: autoSubmit,
-          target_authorized: targetAuthorized,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
-      toast.success(`无人评测已启动（任务 #${res.task_id}，工具容器已挂载 OpenVPN 隧道）`);
+      toast.success(
+        accessMode === "ephemeral"
+          ? `无人评测已启动（任务 #${res.task_id}，临时 Token 与 VPN 仅绑定本任务，暂停/结束自动回收）`
+          : `无人评测已启动（任务 #${res.task_id}，工具容器已挂载 OpenVPN 隧道）`,
+      );
       setOpen(false);
       onLaunched?.(res.task_id);
       router.push(`/ctf/challenges/detail?id=${res.task_id}`);
@@ -262,15 +325,128 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
         </DialogHeader>
 
         <div className="space-y-4 py-2">
-          {/* 1. 平台连接配置选择 */}
-          <div className="space-y-2 rounded-md border p-3">
-            <div className="flex items-center justify-between">
-              <Label className="font-medium text-sm">1. 选择平台连接配置（适配器 + 账号凭据 + OpenVPN）</Label>
-              <Button type="button" size="sm" variant="ghost" onClick={() => setShowEditor((v) => !v)}>
-                <Plus className="mr-1 size-3.5" />
-                {showEditor ? "收起新建" : "新建平台配置"}
-              </Button>
+          {/* 1. 平台接入方式：一次性临时接入（随任务回收） vs 复用长期账号 */}
+          <div className="space-y-3 rounded-md border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label className="font-medium text-sm">1. 平台接入凭据与 VPN 通道</Label>
+              <div className="inline-flex rounded-md border p-0.5 text-xs">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={accessMode === "ephemeral" ? "default" : "ghost"}
+                  className="h-6 px-2.5 text-xs"
+                  onClick={() => setAccessMode("ephemeral")}
+                >
+                  一次性临时接入（随任务回收）
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={accessMode === "reusable" ? "default" : "ghost"}
+                  className="h-6 px-2.5 text-xs"
+                  onClick={() => setAccessMode("reusable")}
+                >
+                  复用长期账号
+                </Button>
+              </div>
             </div>
+
+            {accessMode === "ephemeral" ? (
+              <div className="space-y-2.5 rounded-md border border-dashed bg-muted/20 p-3 text-xs">
+                <p className="text-[11px] text-muted-foreground">
+                  临时 Token 与 `.ovpn` 仅绑定到本次评测任务，不写入全局可复用列表；任务暂停或删除时自动停毁 VPN 容器，避免网段冲突。
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <Label className="text-xs">平台接口模板</Label>
+                    <Select
+                      value={String(ephemAdapterId || adapters[0]?.id || "")}
+                      onValueChange={(v) => setEphemAdapterId(Number(v))}
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue placeholder="选择平台接口模板" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {adapters.map((ad) => (
+                          <SelectItem key={ad.id} value={String(ad.id)} className="text-xs">
+                            {ad.label} ({ad.key})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">平台 Base URL（留空沿用模板默认）</Label>
+                    <Input
+                      value={ephemBaseUrl}
+                      onChange={(e) => setEphemBaseUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <Label className="text-xs">本次临时 Token（加密绑定到本任务）</Label>
+                    <Input
+                      type="password"
+                      value={ephemToken}
+                      onChange={(e) => setEphemToken(e.target.value)}
+                      placeholder="粘贴本次评测临时 Token"
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">VPN 允许网段（CIDR）</Label>
+                    <Input
+                      value={ephemVpnCidr}
+                      onChange={(e) => setEphemVpnCidr(e.target.value)}
+                      placeholder="10.0.0.0/8"
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs">本次临时 VPN 配置（.ovpn / .conf，可选）</Label>
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-accent">
+                      上传 .ovpn / .conf
+                      <input
+                        type="file"
+                        accept=".ovpn,.conf,.txt"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            const txt = String(reader.result || "");
+                            setEphemVpnConfig(txt);
+                            if (txt.toLowerCase().includes("[interface]")) setEphemVpnKind("wireguard");
+                            else setEphemVpnKind("openvpn");
+                            toast.success(`已读取临时 VPN 配置：${f.name}`);
+                          };
+                          reader.readAsText(f);
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <Textarea
+                    value={ephemVpnConfig}
+                    onChange={(e) => setEphemVpnConfig(e.target.value)}
+                    placeholder="上传或粘贴本次评测的一次性 .ovpn / WireGuard 配置（留空则直连）"
+                    className="h-20 font-mono text-[11px]"
+                  />
+                </div>
+              </div>
+            ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-end">
+                <Button type="button" size="sm" variant="ghost" onClick={() => setShowEditor((v) => !v)}>
+                  <Plus className="mr-1 size-3.5" />
+                  {showEditor ? "收起新建" : "新建长期配置"}
+                </Button>
+              </div>
 
             {loading ? (
               <div className="flex items-center gap-2 text-muted-foreground text-xs">
@@ -332,7 +508,7 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
                     <Input
                       value={formLabel}
                       onChange={(e) => setFormLabel(e.target.value)}
-                      placeholder="TSecBench v1"
+                      placeholder="例如：线上评测账号 A"
                     />
                   </div>
                   <div className="space-y-1">
@@ -406,9 +582,12 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
                 </div>
               </div>
             ) : null}
+            </div>
+            )}
           </div>
 
-          {/* 2. 容器内端到端一键体检 */}
+          {/* 2. 容器内端到端一键体检（仅复用长期账号时展示） */}
+          {accessMode === "reusable" ? (
           <div className="space-y-2 rounded-md border p-3">
             <div className="flex items-center justify-between gap-2">
               <Label className="font-medium text-sm">2. 容器内一键端到端体检（测 tun0 靶场内网 + eth0 平台 API）</Label>
@@ -428,7 +607,7 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
               </Button>
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-muted-foreground">预检地址（TSecBench 默认 http://10.0.100.58）</Label>
+              <Label className="text-xs text-muted-foreground">预检地址（内网连通校验 URL，留空则按适配器默认）</Label>
               <Input value={preflightUrl} onChange={(e) => setPreflightUrl(e.target.value)} />
             </div>
             {checkResult ? (
@@ -451,6 +630,7 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
               </div>
             ) : null}
           </div>
+          ) : null}
 
           {/* 3. 评测运行参数（零靶机/容器字段） */}
           <div className="space-y-3 rounded-md border p-3">
@@ -481,7 +661,64 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
                 />
               </div>
             </div>
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <div className="space-y-1">
+                <Label className="text-xs">做题态度倾向（盘中可切换）</Label>
+                <Select value={attitudeStrategy} onValueChange={(v) => setAttitudeStrategy(v as typeof attitudeStrategy)}>
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="easy_first" className="text-xs">稳分保底（先易后难）</SelectItem>
+                    <SelectItem value="hard_first" className="text-xs">冲刺高分（先难后易）</SelectItem>
+                    <SelectItem value="score_ratio" className="text-xs">性价比优先（分值/耗时）</SelectItem>
+                    <SelectItem value="balanced" className="text-xs">混排均衡（2 易/中 + 1 难）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">网络隔离与知识检索</Label>
+                <Select value={networkMode} onValueChange={(v) => setNetworkMode(v as typeof networkMode)}>
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="remote_offline" className="text-xs">强制离线（仅本地知识库 + 历史题解）</SelectItem>
+                    <SelectItem value="auto" className="text-xs">自动（远程评测离线 / 本地可联网）</SelectItem>
+                    <SelectItem value="local_online" className="text-xs">允许联网搜索（本地调试）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-2 pt-1">
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">Easy 单题路数</Label>
+                <Input type="number" min={1} max={3} value={easyConcurrency} onChange={(e) => setEasyConcurrency(e.target.value)} className="h-7 text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">Medium 上限</Label>
+                <Input type="number" min={1} max={3} value={mediumConcurrency} onChange={(e) => setMediumConcurrency(e.target.value)} className="h-7 text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">Hard 上限</Label>
+                <Input type="number" min={1} max={3} value={hardConcurrency} onChange={(e) => setHardConcurrency(e.target.value)} className="h-7 text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] text-muted-foreground">Scout 独立槽位</Label>
+                <Input type="number" min={0} max={2} value={scoutSlots} onChange={(e) => setScoutSlots(e.target.value)} className="h-7 text-xs" />
+              </div>
+            </div>
             <div className="flex flex-col gap-2 pt-1">
+              <div className="flex items-center gap-2 text-xs">
+                <Checkbox
+                  id="benchmark-scout-first"
+                  checked={scoutFirst}
+                  onCheckedChange={(v) => setScoutFirst(Boolean(v))}
+                />
+                <Label htmlFor="benchmark-scout-first" className="cursor-pointer font-normal text-xs">
+                  中难题先派独立 L1 Scout 侦察兵摸底，再自动分叉多路异构攻克
+                </Label>
+              </div>
               <div className="flex items-center gap-2 text-xs">
                 <Checkbox
                   id="benchmark-auto-submit"
@@ -514,7 +751,11 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
           <Button
             type="button"
             onClick={handleLaunch}
-            disabled={launching || selectedAccountId <= 0 || !targetAuthorized}
+            disabled={
+              launching ||
+              !targetAuthorized ||
+              (accessMode === "reusable" ? selectedAccountId <= 0 : !ephemToken.trim())
+            }
           >
             {launching ? <Loader2 className="mr-1.5 size-4 animate-spin" /> : <Play className="mr-1.5 size-4" />}
             立即发起无人评测

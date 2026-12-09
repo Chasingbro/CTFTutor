@@ -1,12 +1,11 @@
 "use client";
 
-import { Activity, AlertTriangle, Bot, Cpu, Pause, Play, Square, Zap } from "lucide-react";
+import { Activity, AlertTriangle, Bot, Cpu, Square } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import { toast } from "sonner";
 
 import { SessionsTab } from "@/app/(main)/function/tasks/detail/_tabs/sessions-tab";
-import { EngineRacePanel } from "@/components/ctf/engine-race-panel";
 import { IntelSummaryCard } from "@/components/ctf/intel-graph-workbench";
 import {
   type DispatchConnection,
@@ -46,7 +45,7 @@ export interface SolveRunSectionProps {
   taskStatus: string;
   canManage: boolean;
   initialSessionId?: string;
-  initialStreamView?: "builtin" | "cli" | "race";
+  initialStreamView?: "builtin" | "cli";
   focusWorkerIntent?: { intentId: string; requestId: number } | null;
   onJumpToIntelNode?: (nodeId?: string) => void;
 }
@@ -66,12 +65,14 @@ export function SolveRunSection({
   const [activeCollabSession, setActiveCollabSession] = React.useState<number | null>(null);
   const [runStatus, setRunStatus] = React.useState<UnifiedRunStatusResponse | null>(null);
   const [busyAction, setBusyAction] = React.useState<string>("");
+  const [showAdvancedDispatch, setShowAdvancedDispatch] = React.useState(false);
 
-  // 单活动流子视图：默认若 URL 指定 session 则看 CLI 会话流，否则按当前占用自动选一次；
-  // 一旦用户手动切换，后续轮询绝不抢焦点。
-  const [streamView, setStreamView] = React.useState<"builtin" | "cli" | "race">(
+  // 单活动流子视图：默认内置 LLM 引擎实时流（含融合多路赛马）；若 URL 指定 session 则看 CLI 会话流。
+  const [streamView, setStreamView] = React.useState<"builtin" | "cli">(
     initialStreamView ?? (initialSessionId ? "cli" : "builtin"),
   );
+  const [localFocusIntent, setLocalFocusIntent] = React.useState<{ intentId: string; requestId: number } | null>(null);
+  const effectiveFocusIntent = focusWorkerIntent ?? localFocusIntent;
   const userPinnedStreamRef = React.useRef<boolean>(Boolean(initialSessionId || initialStreamView));
 
   React.useEffect(() => {
@@ -112,8 +113,15 @@ export function SolveRunSection({
 
   React.useEffect(() => {
     void load();
+    const onSync = () => void load();
+    window.addEventListener("ctftutor:tasks-changed", onSync);
+    window.addEventListener("ctftutor:challenge-refresh", onSync);
     const timer = window.setInterval(() => void load(), 4000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.removeEventListener("ctftutor:tasks-changed", onSync);
+      window.removeEventListener("ctftutor:challenge-refresh", onSync);
+      window.clearInterval(timer);
+    };
   }, [load]);
 
   const cancelSession = async (sid: number) => {
@@ -122,24 +130,9 @@ export function SolveRunSection({
       await http(`/agenthub/sessions/${sid}/cancel`, { method: "POST" });
       toast.success(`已请求终止会话 #${sid}`);
       await load();
+      window.dispatchEvent(new Event("ctftutor:tasks-changed"));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "终止会话失败");
-    } finally {
-      setBusyAction("");
-    }
-  };
-
-  const controlBuiltin = async (action: "pause" | "resume") => {
-    setBusyAction(action);
-    try {
-      await http(`/tasks/${encodeURIComponent(String(taskID))}/control`, {
-        method: "POST",
-        body: JSON.stringify({ action }),
-      });
-      toast.success(action === "pause" ? "已暂停内置引擎" : "已恢复内置引擎");
-      await load();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "操作失败");
     } finally {
       setBusyAction("");
     }
@@ -183,28 +176,6 @@ export function SolveRunSection({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {allowed?.can_pause_builtin ? (
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 gap-1 text-xs"
-                disabled={busyAction === "pause"}
-                onClick={() => void controlBuiltin("pause")}
-              >
-                <Pause className="size-3" /> 暂停内置引擎
-              </Button>
-            ) : null}
-            {allowed?.can_resume_builtin ? (
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 gap-1 text-xs"
-                disabled={busyAction === "resume"}
-                onClick={() => void controlBuiltin("resume")}
-              >
-                <Play className="size-3" /> 恢复内置引擎
-              </Button>
-            ) : null}
             {allowed?.can_cancel_session && occupant?.session_id ? (
               <Button
                 size="sm"
@@ -214,6 +185,16 @@ export function SolveRunSection({
                 onClick={() => void cancelSession(occupant.session_id as number)}
               >
                 <Square className="size-3" /> 终止会话 #{occupant.session_id}
+              </Button>
+            ) : null}
+            {canManage ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                onClick={() => setShowAdvancedDispatch((v) => !v)}
+              >
+                {showAdvancedDispatch ? "收起高级派发" : "高级派发"}
               </Button>
             ) : null}
             <Button asChild size="sm" variant="ghost" className="h-7 text-xs">
@@ -237,12 +218,12 @@ export function SolveRunSection({
 
       {onJumpToIntelNode ? <IntelSummaryCard taskId={taskID} onJumpToIntelNode={onJumpToIntelNode} /> : null}
 
-      {canManage ? (
+      {canManage && showAdvancedDispatch ? (
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle className="text-base">统一派发通道</CardTitle>
+            <CardTitle className="text-base">高级派发配置</CardTitle>
             <CardDescription>
-              内置 LLM 单路引擎与多路赛马统一在此派发（共用 Docker 工具容器、共享情报图谱与持久化 Trace）
+              指定模型配置或外接通道的高级派发参数（常规单路与多路赛马直接在上方控制条一键启动）
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -256,6 +237,7 @@ export function SolveRunSection({
                 setStreamView(backend === "builtin_llm" ? "builtin" : "cli");
                 if (sessionID) setActiveCollabSession(sessionID);
                 void load();
+                window.dispatchEvent(new Event("ctftutor:tasks-changed"));
               }}
             />
           </CardContent>
@@ -304,17 +286,6 @@ export function SolveRunSection({
               >
                 <Bot className="size-3.5" /> 外接 CLI 会话流
               </Button>
-              <Button
-                size="sm"
-                variant={streamView === "race" ? "default" : "ghost"}
-                className="h-7 gap-1 text-xs"
-                onClick={() => {
-                  userPinnedStreamRef.current = true;
-                  setStreamView("race");
-                }}
-              >
-                <Zap className="size-3.5" /> 多策略赛马
-              </Button>
             </div>
           </div>
         </CardHeader>
@@ -324,17 +295,15 @@ export function SolveRunSection({
               <SessionsTab
                 taskId={String(taskID)}
                 focusTarget={
-                  focusWorkerIntent
+                  effectiveFocusIntent
                     ? {
-                        target: { session: `worker:${focusWorkerIntent.intentId}`, seq: 0 },
-                        requestId: focusWorkerIntent.requestId,
+                        target: { session: `worker:${effectiveFocusIntent.intentId}`, seq: 0 },
+                        requestId: effectiveFocusIntent.requestId,
                       }
                     : null
                 }
               />
             </div>
-          ) : streamView === "race" ? (
-            <EngineRacePanel taskId={String(taskID)} canManage={canManage} />
           ) : (
             <TaskExecutionPanel taskId={String(taskID)} initialSessionId={initialSessionId} />
           )}

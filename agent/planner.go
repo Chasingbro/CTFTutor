@@ -42,6 +42,9 @@ type Planner struct {
 	restrictHostTools bool                                   // collaborative planner: domain tools only, no host execution/MCP extensions (KTD8/R6)
 	extraEnvFn        func() []string                        // per-task extra env vars (e.g. benchmark BENCHMARK_TOKEN / BENCHMARK_BASE_URL / VPN proxy)
 	dockerBashFn      func() DockerBashConfig                // optional per-task Docker tool container for Bash execution
+	extraTools        []actool.CoreTool                      // host-provided domain tools (dispatch_scout, launch_race_group, search_local_kb)
+	offlineModeFn     func() bool                            // task-level offline isolation (disables web_search)
+	strategyContextFn func() string                          // dynamic strategy/concurrency/race-group state injected per round
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -111,6 +114,15 @@ func (p *Planner) SetExtraEnv(fn func() []string) { p.extraEnvFn = fn }
 
 // SetDockerBash sets a per-round resolver that routes Bash execution into a Docker tool container.
 func (p *Planner) SetDockerBash(fn func() DockerBashConfig) { p.dockerBashFn = fn }
+
+// SetExtraTools registers host-provided domain tools (dispatch_scout, launch_race_group, search_local_kb).
+func (p *Planner) SetExtraTools(tools ...actool.CoreTool) { p.extraTools = append([]actool.CoreTool{}, tools...) }
+
+// SetOfflineMode wires task-level offline network isolation (disables web_search).
+func (p *Planner) SetOfflineMode(fn func() bool) { p.offlineModeFn = fn }
+
+// SetStrategyContext injects dynamic strategy/concurrency/race-group state into each planner round.
+func (p *Planner) SetStrategyContext(fn func() string) { p.strategyContextFn = fn }
 
 func (p *Planner) buildBashEnv() []string {
 	base := proxyEnv(p.proxyAddr, p.proxyCACert)
@@ -406,6 +418,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
 	// 协作 planner（KTD8/R6）只用领域工具，剔除宿主执行工具与任意 MCP/skills 扩展。
 	domain := tsx.DropCoverageTools(tsx.PlannerTools())
+	if len(p.extraTools) > 0 {
+		domain = append(domain, p.extraTools...)
+	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	var tools []actool.CoreTool
 	var def DeferredInfo
@@ -427,6 +442,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 只留静态规划正文。move-out 让 system 每轮稳定、更利于缓存；代价是若单轮变长，态势可能
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
 	situational := renderTriggers(ts, triggers) + renderGraphOverview(tsx.graphOverviewData())
+	if p.strategyContextFn != nil {
+		if extraCtx := strings.TrimSpace(p.strategyContextFn()); extraCtx != "" {
+			situational += "\n\n" + extraCtx
+		}
+	}
 	// 任务级 deadline / 终局模式(经 ctx 注入,见 taskclock.go)。终局那一轮把任务超时
 	// planner 收尾词作为【本轮操作指令】拼进本轮 user 输入(随 situational),让它只做最后
 	// 目标判定、不产新意图。
@@ -462,7 +482,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		WebFetchCACert:  p.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
-		EnableWebSearch:       p.webSearch.Enabled,
+		EnableWebSearch:       p.webSearch.Enabled && (p.offlineModeFn == nil || !p.offlineModeFn()),
 		WebSearchBackend:      p.webSearch.Backend,
 		BraveSearchAPIKey:     p.webSearch.BraveKey,
 		TavilySearchAPIKey:    p.webSearch.TavilyKey,

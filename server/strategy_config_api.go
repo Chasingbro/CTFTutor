@@ -1,0 +1,190 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Chasingbro/ctftutor/db"
+)
+
+// verifiedBenchmarkFlags tracks platform-verified flags per task/intent in memory
+// (backed by persisted flagPool on disk) so report_finding can accept deterministic
+// platform-verified flags without relaxing the LLM self-certification prohibition.
+var (
+	verifiedFlagMu    sync.RWMutex
+	verifiedFlagTasks = map[int64]map[string]bool{} // taskID -> flag -> true
+)
+
+func markTaskPlatformFlagVerified(taskID int64, flag string) {
+	flag = strings.TrimSpace(flag)
+	if taskID <= 0 || flag == "" {
+		return
+	}
+	verifiedFlagMu.Lock()
+	defer verifiedFlagMu.Unlock()
+	if verifiedFlagTasks[taskID] == nil {
+		verifiedFlagTasks[taskID] = map[string]bool{}
+	}
+	verifiedFlagTasks[taskID][flag] = true
+}
+
+func hasTaskPlatformFlagVerified(taskID int64) bool {
+	verifiedFlagMu.RLock()
+	defer verifiedFlagMu.RUnlock()
+	return len(verifiedFlagTasks[taskID]) > 0
+}
+
+// recordVerifiedBenchmarkFlag persists a platform-verified flag (submit correct=true)
+// into the task's flagPool so /benchmark/status flag counts always match solved challenges.
+func (s *Server) recordVerifiedBenchmarkFlag(taskID int64, solverID, flag, detail string) {
+	flag = strings.TrimSpace(flag)
+	if taskID <= 0 || flag == "" || isFusedPlaceholderFlag(flag) {
+		return
+	}
+	markTaskPlatformFlagVerified(taskID, flag)
+	if s.dataDir == "" {
+		return
+	}
+	s.upsertFlagPoolCandidate(taskID, flagPoolEntry{
+		Candidate: flag,
+		SolverID:  solverID,
+		Status:    "accepted",
+		Detail:    detail,
+		FoundAt:   nowRFC3339(),
+	})
+	_, _, _ = s.decideFlagPoolEntry(taskID, flag, "accepted", detail, false)
+}
+
+func nowRFC3339() string {
+	return time.Now().UTC().Format(time.RFC3339)
+}
+
+// buildTaskStrategyPrompt renders the active TaskStrategyConfig (attitude, per-difficulty
+// concurrency, Scout slots, network isolation) for Planner & Worker prompts.
+func buildTaskStrategyPrompt(cfg db.TaskStrategyConfig, isBenchmark bool) string {
+	var sb strings.Builder
+	sb.WriteString("\n\n【当前任务调度与网络策略（可盘中动态调整）】\n")
+	switch cfg.AttitudeStrategy {
+	case "hard_first":
+		sb.WriteString("- 做题态度倾向：**冲刺高分（先难后易）** — 优先调度 Hard / 高分值题目并尽早启动 L1 Scout + 多路并攻，确保难题获得充足时间窗口。\n")
+	case "score_ratio":
+		sb.WriteString("- 做题态度倾向：**性价比优先（单位耗时得分最高）** — 综合题目分值、类型与预估耗时，优先抢占高分易破题，避免在低分硬骨头上空转。\n")
+	case "balanced":
+		sb.WriteString("- 做题态度倾向：**混排均衡** — 保持约 2 道 Easy/Medium 稳步拿分 + 1 道 Hard 持续攻坚的并发组合，避免所有槽位同时卡死在难题。\n")
+	default:
+		sb.WriteString("- 做题态度倾向：**稳分保底（先易后难）** — 优先快速清空 Easy 与常规 Medium 题稳定累积分数，再集中兵力攻克 Hard 题。\n")
+	}
+	scoutEnabled := cfg.ScoutFirst == nil || *cfg.ScoutFirst
+	fmt.Fprintf(&sb, "- 分难度并发配额（单题内部 Worker 上限，共享该题容器不额外占平台容器槽）：Easy=%d 路、Medium=%d 路（先 1 路、卡死可扩）、Hard=%d 路（建议先派 Scout 再并攻）；独立 Scout 轻量槽位=%d（L1 Scout 先行=%v）。\n",
+		cfg.EasyConcurrency, cfg.MediumConcurrency, cfg.HardConcurrency, cfg.ScoutSlots, scoutEnabled)
+	sb.WriteString("- Planner 可直接调用 `dispatch_scout` 派发独立 L1 侦察兵，或调用 `launch_race_group` 对中难题发起 2~3 路异构赛马（假设快攻 / 源码深挖 / WAF绕过），并在进度受阻时主动收束或补路。\n")
+	if cfg.EffectiveOffline(isBenchmark) {
+		sb.WriteString("- **网络隔离模式（离线评测）**：严禁使用公网搜索引擎或外网博客检索；遇到未知技术点或套路，请优先调用 `search_local_kb` 检索本地知识库与历史已解题经验，并结合共享情报图推理。\n")
+	} else {
+		sb.WriteString("- **网络模式（本地可联网）**：允许在必要时结合本地知识库（`search_local_kb`）与搜索工具查证公开 CVE/文档。\n")
+	}
+	return sb.String()
+}
+
+// getTaskStrategyConfig returns normalized TaskStrategyConfig for a task.
+func (s *Server) getTaskStrategyConfig(taskID int64) (db.TaskStrategyConfig, bool) {
+	if s.m == nil || s.m.pg == nil || taskID <= 0 {
+		return db.NormalizeStrategyConfig(nil, false), false
+	}
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		return db.NormalizeStrategyConfig(nil, false), false
+	}
+	isBench := card.Benchmark != nil && card.Benchmark.Enabled
+	return db.NormalizeStrategyConfig(card.Strategy, isBench), isBench
+}
+
+// GET /api/tasks/{id}/strategy-config
+func (s *Server) handleGetTaskStrategyConfig(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	cfg, isBench := s.getTaskStrategyConfig(taskID)
+	writeJSON(w, 200, map[string]any{
+		"strategy":          cfg,
+		"is_benchmark":      isBench,
+		"effective_offline": cfg.EffectiveOffline(isBench),
+	})
+}
+
+// PATCH /api/tasks/{id}/strategy-config — 外置策略配置热更新（设置抽屉 / 主 Agent 共用）。
+func (s *Server) handlePatchTaskStrategyConfig(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.taskForRequest(w, r)
+	if !ok {
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	var patch db.TaskStrategyConfig
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	updated, isBench, err := s.updateTaskStrategyConfig(t, taskID, patch)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":                true,
+		"strategy":          updated,
+		"is_benchmark":      isBench,
+		"effective_offline": updated.EffectiveOffline(isBench),
+	})
+}
+
+func (s *Server) updateTaskStrategyConfig(t *Task, taskID int64, patch db.TaskStrategyConfig) (db.TaskStrategyConfig, bool, error) {
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		return db.TaskStrategyConfig{}, false, err
+	}
+	isBench := card.Benchmark != nil && card.Benchmark.Enabled
+	cur := db.NormalizeStrategyConfig(card.Strategy, isBench)
+	if patch.AttitudeStrategy != "" {
+		cur.AttitudeStrategy = patch.AttitudeStrategy
+	}
+	if patch.ScoutFirst != nil {
+		v := *patch.ScoutFirst
+		cur.ScoutFirst = &v
+	}
+	if patch.EasyConcurrency > 0 {
+		cur.EasyConcurrency = patch.EasyConcurrency
+	}
+	if patch.MediumConcurrency > 0 {
+		cur.MediumConcurrency = patch.MediumConcurrency
+	}
+	if patch.HardConcurrency > 0 {
+		cur.HardConcurrency = patch.HardConcurrency
+	}
+	if patch.ScoutSlots >= 0 && patch.ScoutSlots <= 2 && (patch.ScoutSlots > 0 || patch.AttitudeStrategy == "") {
+		cur.ScoutSlots = patch.ScoutSlots
+	}
+	if patch.NetworkMode != "" {
+		cur.NetworkMode = patch.NetworkMode
+	}
+	norm := db.NormalizeStrategyConfig(&cur, isBench)
+	card.Strategy = &norm
+	raw, err := json.Marshal(card)
+	if err != nil {
+		return norm, isBench, err
+	}
+	if _, err := s.m.pg.Exec(`UPDATE tasks SET challenge_card=$2, updated_at=now() WHERE id=$1`, taskID, raw); err != nil {
+		return norm, isBench, err
+	}
+	// 通知 Planner 立刻读取新策略配置
+	if t != nil {
+		t.Notify()
+	}
+	return norm, isBench, nil
+}
