@@ -126,8 +126,14 @@ func (s *Server) snapshotSkillFile(p *db.SkillProposal) (path, body string, err 
 }
 
 // applySkillProposalToDisk 把提案的补丁追加进 skills/<skill>/SKILL.md，并把
+// applySkillProposalToDisk 把提案的补丁追加进 skills/<skill>/SKILL.md，并把
 // 回滚基线（路径 / 旧正文 / 写入后指纹）存进提案行。门禁已保证补丁形态合法，
 // 这里再做一次大小上限校验作为纵深防御。
+//
+// 已知限制（崩溃窗口）：本函数先写盘、写入基线，随后调用方再改 DB 状态。若进程
+// 在这两步之间崩溃，磁盘已追加补丁但状态仍是 proposed/applied 的旧值。单实例部署
+// 下可用回滚基线手工还原；不做崩溃恢复（需要落一份「进行中的改盘」wip 记录并在
+// 启动时对账），属后续增强，不在当前范围内静默掩盖。
 func (s *Server) applySkillProposalToDisk(p *db.SkillProposal) error {
 	if len(p.Patch) > skillProposalApplyMaxBytes {
 		return fmt.Errorf("补丁超过 %d 字节上限", skillProposalApplyMaxBytes)

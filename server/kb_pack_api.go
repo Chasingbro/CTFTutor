@@ -264,6 +264,11 @@ func (s *Server) publishKBPackHandler(w http.ResponseWriter, r *http.Request) {
 //  2. broadFlagRe（有前缀的 PREFIX{...}）；
 //  3. bareBraceFlagRe（无前缀的 {...}，补 broadFlagRe 的盲区；要求 8+ 字符且无空格，
 //     降低把正常代码块 / 集合记法误判的概率）。
+//
+// 已知边界：既无前缀、又短于 8 字符的裸花括号（如 {abc12}）不会被规则 3 命中，
+// 除非它恰好就是该任务的已验证 flag（规则 1 兜住）。这是刻意取舍——放宽到 6 字符
+// 会把过多正常 {...} 误判为阻塞发布；若某任务确实用这种短裸串作 flag 且未记 verified_flag，
+// 需人工在发布前核对正文。
 func (s *Server) kbPackContainsSecret(taskID, packID int64) bool {
 	text := strings.Join(kbStepTexts(s.m.pg, packID), "\n")
 	if card, _, _, err := s.m.pg.TaskChallengeMeta(taskID); err == nil {

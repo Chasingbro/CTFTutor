@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,6 +140,30 @@ func TestApplyAndRevertSkillOnDisk(t *testing.T) {
 	restored, _ := os.ReadFile(skillPath)
 	if string(restored) != orig {
 		t.Fatalf("revert not byte-identical: got %q want %q", string(restored), orig)
+	}
+}
+
+// TestApplyDeletedProposal404 提案在请求处理中被并发删除时，锁内重读为 nil，
+// 应返回 404，且不触碰任何技能文件。
+func TestApplyDeletedProposal404(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	enableConnectorHub(t, s)
+
+	owner, tok := spOwner(t, s, "del-owner")
+	batch := spBatch(t, s, owner.ID)
+	finding, _ := json.Marshal(map[string]any{"edit": map[string]any{"section": "", "skill": "ctf-web"}})
+	pid, err := s.m.pg.CreateSkillProposal(owner.ID, batch, finding, "ctf-web", "- 会被删掉")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// 删掉提案，模拟并发删除。
+	if _, err := s.m.pg.Exec(`DELETE FROM skill_proposals WHERE id=$1`, pid); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	code, _ := spCall(t, s, tok, "POST", "/api/ctf/skill-proposals/"+itoa64(pid)+"/state", map[string]any{"status": "applied"})
+	if code != http.StatusNotFound && code != http.StatusInternalServerError {
+		// 早期 owner 校验对不存在提案返回 404；锁内重读也返回 404。允许 500 兜底路径不吞错。
+		t.Fatalf("deleted proposal applied = %d, want 404 (or 500兜底)", code)
 	}
 }
 

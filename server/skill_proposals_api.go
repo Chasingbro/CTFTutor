@@ -138,9 +138,13 @@ func (s *Server) setSkillProposalState(w http.ResponseWriter, r *http.Request) {
 			if ferr != nil {
 				return ferr
 			}
-			if fresh != nil {
-				p = fresh
+			// 锁内重读为 nil：提案在持锁前已被并发删除，不能再用锁外的旧指针
+			// 去改盘/改状态。一律 404，不泄漏也不误操作。
+			if fresh == nil {
+				writeErr(w, 404, "提案不存在")
+				return nil
 			}
+			p = fresh
 			if !db.CanTransitionSkillProposal(p.Status, status) {
 				writeErr(w, 409, "不允许的状态迁移")
 				return nil
