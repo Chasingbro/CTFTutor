@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -172,7 +173,9 @@ func (s *Server) setSkillProposalState(w http.ResponseWriter, r *http.Request) {
 // applyStateChangeWithDisk 在已持锁、已预检合法的前提下完成一次 applied/reverted：
 // 快照当前正文 → 改盘 → 改状态，状态失败按快照撤销。响应直接写 w。
 func (s *Server) applyStateChangeWithDisk(w http.ResponseWriter, r *http.Request, p *db.SkillProposal, status, reason string, vb *int64) error {
-	clear := func() {}
+	// undo 在状态迁移失败时把文件写回改盘前的快照。快照路径为空表示本次未改盘
+	// （理论不会走到，因为进这里 status 一定是 applied/reverted），此时 undo 是 no-op。
+	var undoPath, undoBody string
 	switch status {
 	case "applied", "reverted":
 		snapPath, snapBody, snapErr := s.snapshotSkillFile(p)
@@ -194,15 +197,27 @@ func (s *Server) applyStateChangeWithDisk(w http.ResponseWriter, r *http.Request
 			writeErr(w, code, "技能文件操作失败: "+applyErr.Error())
 			return nil
 		}
-		clear = func() { _ = writeSkillBody(snapPath, snapBody) }
+		undoPath, undoBody = snapPath, snapBody
+	}
+	undo := func() error {
+		if undoPath == "" {
+			return nil
+		}
+		return writeSkillBody(undoPath, undoBody)
 	}
 	changed, err := s.m.pg.SetSkillProposalState(p.ID, status, reason, vb)
 	if err != nil {
-		clear()
+		if undoErr := undo(); undoErr != nil {
+			// 撤销失败：返回可观测的合并错误，避免「DB 失败但文件没还原」被静默。
+			return fmt.Errorf("%w（且撤销磁盘失败: %v）", err, undoErr)
+		}
 		return err
 	}
 	if !changed {
-		clear()
+		if undoErr := undo(); undoErr != nil {
+			writeErr(w, 500, "状态迁移被拒且撤销磁盘失败: "+undoErr.Error())
+			return nil
+		}
 		writeErr(w, 409, "不允许的状态迁移")
 		return nil
 	}
