@@ -117,6 +117,22 @@ func (s *Server) setSkillProposalState(w http.ResponseWriter, r *http.Request) {
 	case "rejected":
 		reason = strings.TrimSpace(req.Reason)
 	}
+
+	// applied / reverted 会改磁盘上的 SKILL.md：先做落盘或还原，成功后再迁移状态，
+	// 避免「状态已 applied 但文件没写」的不一致。其余状态纯记账。
+	switch status {
+	case "applied":
+		if err := s.applySkillProposalToDisk(p); err != nil {
+			writeErr(w, 400, "写入技能文件失败: "+err.Error())
+			return
+		}
+	case "reverted":
+		if err := s.revertSkillProposalOnDisk(p); err != nil {
+			writeErr(w, 409, "回滚技能文件失败: "+err.Error())
+			return
+		}
+	}
+
 	changed, err := s.m.pg.SetSkillProposalState(id, status, reason, vb)
 	if err != nil {
 		writeErr(w, 500, "更新提案状态失败: "+err.Error())

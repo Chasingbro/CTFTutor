@@ -395,14 +395,14 @@ func (s *Server) getIntelKBMatches(w http.ResponseWriter, r *http.Request) {
 		category = strings.TrimSpace(card.Category)
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	res, err := s.m.pg.SearchPublishedKB(category, query, 5)
+	res, err := s.searchPublishedKBMerged(category, query, 5)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	// 若带 category 没命中且有关键词，放宽 category 做一次全库已发布检索。
-	if len(res.Nodes) == 0 && category != "" && query != "" {
-		if fallback, ferr := s.m.pg.SearchPublishedKB("", query, 5); ferr == nil {
+	if len(res.Nodes) == 0 && len(res.Skills) == 0 && category != "" && query != "" {
+		if fallback, ferr := s.searchPublishedKBMerged("", query, 5); ferr == nil {
 			res = fallback
 		}
 	}

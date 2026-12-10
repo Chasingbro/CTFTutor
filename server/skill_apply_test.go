@@ -1,0 +1,144 @@
+package server
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Chasingbro/ctftutor/db"
+)
+
+func TestResolveSkillFilePath_RejectsTraversal(t *testing.T) {
+	base := t.TempDir()
+	if _, err := resolveSkillFilePath(base, "../etc"); err == nil {
+		t.Fatal("expected traversal to be rejected")
+	}
+	if _, err := resolveSkillFilePath(base, "a/b"); err == nil {
+		t.Fatal("expected slash name to be rejected")
+	}
+	if _, err := resolveSkillFilePath(base, ".."); err == nil {
+		t.Fatal("expected .. to be rejected")
+	}
+	if _, err := resolveSkillFilePath(base, ""); err == nil {
+		t.Fatal("expected empty to be rejected")
+	}
+	p, err := resolveSkillFilePath(base, "ctf-web")
+	if err != nil {
+		t.Fatalf("valid name rejected: %v", err)
+	}
+	if !strings.HasSuffix(p, filepath.Join("ctf-web", "SKILL.md")) {
+		t.Fatalf("unexpected path %q", p)
+	}
+}
+
+func TestApplySkillPatchBody(t *testing.T) {
+	got := applySkillPatchBody("# Web\n\n## A\nbody", "- 记住先看源码", "JWT 绕过")
+	want := "# Web\n\n## A\nbody\n\n## JWT 绕过\n\n- 记住先看源码\n"
+	if got != want {
+		t.Fatalf("apply body mismatch:\n got=%q\nwant=%q", got, want)
+	}
+	// 空前置正文、无 section：直接写补丁。
+	if got := applySkillPatchBody("", "补丁内容", ""); got != "补丁内容\n" {
+		t.Fatalf("minimal case mismatch: %q", got)
+	}
+}
+
+func TestBodySHA256_Stable(t *testing.T) {
+	if bodySHA256("abc") != bodySHA256("abc") {
+		t.Fatal("sha not stable")
+	}
+	if bodySHA256("abc") == bodySHA256("abd") {
+		t.Fatal("sha collision on different input")
+	}
+}
+
+func TestParseProposalSection(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{"edit": map[string]any{"section": "JWT", "skill": "ctf-web"}})
+	if sec, ok := parseProposalSection(raw); !ok || sec != "JWT" {
+		t.Fatalf("expected JWT, got %q ok=%v", sec, ok)
+	}
+	if _, ok := parseProposalSection(nil); ok {
+		t.Fatal("nil finding should not parse")
+	}
+}
+
+// TestApplyAndRevertSkillOnDisk 用真实 PG + 临时 skills 目录走完整落盘/回滚：
+// apply 后文件出现补丁小节且基线入表；revert 后文件逐字节还原。
+func TestApplyAndRevertSkillOnDisk(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer m.Close()
+
+	skillsDir := t.TempDir()
+	webDir := filepath.Join(skillsDir, "ctf-web")
+	if err := os.MkdirAll(webDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := "# Web\n\n## 概览\n原始正文。\n"
+	skillPath := filepath.Join(webDir, "SKILL.md")
+	if err := os.WriteFile(skillPath, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const uname = "skillapply_owner"
+	var ownerID int64
+	if err := m.pg.QueryRow(`INSERT INTO users(username, role, pass_hash) VALUES ($1,'owner','x')
+		ON CONFLICT (username) DO UPDATE SET role='owner' RETURNING id`, uname).Scan(&ownerID); err != nil {
+		t.Fatalf("owner: %v", err)
+	}
+	var batchID int64
+	if err := m.pg.QueryRow(`INSERT INTO evaluation_batches(owner_id, attempt_timeout_seconds) VALUES ($1, 60) RETURNING id`, ownerID).Scan(&batchID); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+	finding, _ := json.Marshal(map[string]any{"edit": map[string]any{"section": "JWT 绕过", "skill": "ctf-web"}})
+	pid, err := m.pg.CreateSkillProposal(ownerID, batchID, finding, "ctf-web", "先查 alg=none 与弱密钥")
+	if err != nil {
+		t.Fatalf("create proposal: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = m.pg.Exec(`DELETE FROM skill_proposals WHERE id=$1`, pid)
+		_, _ = m.pg.Exec(`DELETE FROM evaluation_batches WHERE id=$1`, batchID)
+		_, _ = m.pg.Exec(`DELETE FROM users WHERE id=$1`, ownerID)
+	})
+
+	s := &Server{m: m, skillDir: skillsDir}
+	p, err := m.pg.SkillProposalByID(pid)
+	if err != nil || p == nil {
+		t.Fatalf("load proposal: %v", err)
+	}
+	if err := s.applySkillProposalToDisk(p); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	after, _ := os.ReadFile(skillPath)
+	if string(after) == orig || !strings.Contains(string(after), "JWT 绕过") {
+		t.Fatalf("apply did not write patch: %q", string(after))
+	}
+	if path, pre, sha, err := m.pg.SkillProposalApplyBaseline(pid); err != nil || path == "" || pre != orig || sha == "" {
+		t.Fatalf("baseline not saved: path=%q pre=%q sha=%q err=%v", path, pre, sha, err)
+	}
+
+	// revert 前把文件改坏，模拟外部人工编辑 → 必须拒绝覆盖。
+	if err := os.WriteFile(skillPath, []byte("# 被人工改过的正文\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.revertSkillProposalOnDisk(p); err == nil {
+		t.Fatal("revert should refuse when file drifted")
+	}
+	// 恢复成 apply 后的正文再回滚，应逐字节还原。
+	if err := os.WriteFile(skillPath, after, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.revertSkillProposalOnDisk(p); err != nil {
+		t.Fatalf("revert: %v", err)
+	}
+	restored, _ := os.ReadFile(skillPath)
+	if string(restored) != orig {
+		t.Fatalf("revert not byte-identical: got %q want %q", string(restored), orig)
+	}
+}
+
+var _ = db.SkillProposalProposed

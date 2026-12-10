@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Chasingbro/ctftutor/db"
@@ -60,8 +63,19 @@ func spBatch(t *testing.T, s *Server, ownerID int64) int64 {
 	return id
 }
 
+// spProposal 建一条 ctf-web 提案。D 起 applied 会写盘到 skills/ctf-web/SKILL.md，
+// 因此这里确保测试服务器的 skillDir 下存在该技能文件，避免写盘因文件缺失而 400。
 func spProposal(t *testing.T, s *Server, ownerID, batchID int64) int64 {
 	t.Helper()
+	if strings.TrimSpace(s.skillDir) != "" {
+		dir := filepath.Join(s.skillDir, "ctf-web")
+		if err := os.MkdirAll(dir, 0o755); err == nil {
+			p := filepath.Join(dir, "SKILL.md")
+			if _, statErr := os.Stat(p); statErr != nil {
+				_ = os.WriteFile(p, []byte("# CTF Web\n\n## 概览\n测试夹具正文。\n"), 0o644)
+			}
+		}
+	}
 	id, err := s.m.pg.CreateSkillProposal(ownerID, batchID, json.RawMessage(`{"pattern":"上传题未确认解析"}`),
 		"ctf-web", "- 先确认写入目录可执行。")
 	if err != nil {

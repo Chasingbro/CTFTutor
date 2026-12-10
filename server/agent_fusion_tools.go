@@ -10,7 +10,36 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/engine"
 )
+
+// queryPatterns 把查询拆成去重后的 LIKE 模式（整串 + 各长度≥2 的词元），
+// 使「Jinja2 SSTI」既能匹配整串，也能分别命中仅含单个术语的节点/历史经验。
+// 词元按空白与常见分隔符切分，最多保留 6 个，避免拼出过长的 OR 链。
+func queryPatterns(q string) []string {
+	q = strings.TrimSpace(q)
+	out := []string{"%" + q + "%"}
+	seen := map[string]bool{strings.ToLower(q): true}
+	fields := strings.FieldsFunc(q, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == ',' || r == ';' || r == '/' || r == '|' || r == '，' || r == '、'
+	})
+	for _, f := range fields {
+		f = strings.TrimSpace(f)
+		if len([]rune(f)) < 2 {
+			continue
+		}
+		key := strings.ToLower(f)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, "%"+f+"%")
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
+}
 
 // buildLiveStrategyContext builds the dynamic prompt context injected into
 // Planner & MainAgent: active TaskStrategyConfig + live RaceGroup progress summary.
@@ -40,10 +69,11 @@ func (s *Server) buildLiveStrategyContext(taskID int64) string {
 // searchLocalKBTool searches local knowledge base / skills and historical solved
 // CTF facts/findings in Postgres (respecting owner isolation), serving as the
 // offline substitute when remote_offline network isolation disables web_search.
+// 三路来源（全部只读、确定性）：技能 playbook 片段、知识库概念节点、历史已解题经验。
 func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 	return wrTool(
 		"search_local_kb",
-		"离线检索本地知识库与历史已解题经验（历史 confirmed 线索与突破发现）。在远程托管/离线评测禁网模式下，遇未知组件、漏洞套路、加密/逆向手法时优先调用本工具，不依赖外网搜索。",
+		"离线检索本地知识库与历史已解题经验（技能 playbook 片段 + 知识库概念 + 历史 confirmed 线索与突破发现）。在远程托管/离线评测禁网模式下，遇未知组件、漏洞套路、加密/逆向手法时优先调用本工具，不依赖外网搜索。",
 		objSchema(map[string]any{
 			"query": strParam("检索关键词，如组件名、CVE、漏洞类型或算法名（如 HugeGraph / Velocity SSTI / LCG / ChaCha20 / UPX）"),
 			"limit": map[string]any{"type": "integer", "description": "最多返回条数，默认 8，上限 20"},
@@ -79,34 +109,70 @@ func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 				Detail  string `json:"detail,omitempty"`
 			}
 			hits := make([]kbHit, 0, limit)
-			like := "%" + q + "%"
 
-			if s.m != nil && s.m.pg != nil {
-				// 1. 检索本地知识库（若存在 kb_entries / kb_articles 表则查询，无表安全跳过）
-				if rows, err := s.m.pg.QueryContext(ctx, `
-					SELECT COALESCE(title,''), COALESCE(summary,''), COALESCE(content,'')
-					FROM kb_entries
-					WHERE title ILIKE $1 OR summary ILIKE $1 OR content ILIKE $1
-					ORDER BY updated_at DESC
-					LIMIT $2`, like, limit/2+2); err == nil {
-					for rows.Next() {
-						var title, sum, content string
-						if rows.Scan(&title, &sum, &content) == nil {
-							hits = append(hits, kbHit{
-								Source:  "local_kb",
-								Kind:    "kb_entry",
-								Summary: preview(strings.TrimSpace(title+" — "+sum), 180),
-								Detail:  preview(strings.TrimSpace(content), 320),
-							})
-						}
-					}
-					rows.Close()
+			// 1. 本地技能 playbook（skills/*/SKILL.md 片段）。离线时最可靠的知识源，
+			//    复用 CRAKEN 的确定性分词检索，不依赖数据库是否被填充。
+			for _, h := range engine.SearchSkills(s.skillDir, q, limit) {
+				if len(hits) >= limit {
+					break
 				}
+				hits = append(hits, kbHit{
+					Source:  "skill",
+					Task:    h.SkillName,
+					Kind:    "playbook",
+					Summary: preview(h.Heading, 180),
+					Detail:  h.Snippet,
+				})
+			}
 
-				// 2. 检索当前用户可见的历史已解题经验（confirmed 线索与 finding，过滤掉明文 flag）
+			pats := queryPatterns(q)
+			if s.m != nil && s.m.pg != nil {
+				// 2. 知识库概念节点（kb_nodes）：按查询词元展开，命中 name/category/aliases。
 				remain := limit - len(hits)
 				if remain > 0 {
-					rows, err := s.m.pg.QueryContext(ctx, `
+					if rows, err := s.m.pg.QueryContext(ctx, `
+						SELECT id, name, category, array_to_string(aliases, ' ')
+						FROM kb_nodes
+						WHERE EXISTS (
+							SELECT 1 FROM unnest($1::text[]) pat
+							WHERE name ILIKE pat OR category ILIKE pat
+							   OR EXISTS (SELECT 1 FROM unnest(aliases) al WHERE al ILIKE pat)
+						)
+						ORDER BY name
+						LIMIT $2`, pats, remain); err == nil {
+						for rows.Next() {
+							var id, name, cat, aliases string
+							if rows.Scan(&id, &name, &cat, &aliases) == nil {
+								detail := strings.TrimSpace(cat + " " + aliases)
+								hits = append(hits, kbHit{
+									Source:  "kb_concept",
+									Task:    id,
+									Kind:    "concept",
+									Summary: preview(name, 180),
+									Detail:  preview(detail, 320),
+								})
+							}
+						}
+						rows.Close()
+					}
+				}
+
+				// 3. 当前用户可见的历史已解题经验（confirmed 线索与 finding，过滤掉明文 flag）。
+				remain = limit - len(hits)
+				if remain > 0 {
+					conds := make([]string, 0, len(pats))
+					args := make([]any, 0, len(pats)+2)
+					for _, p := range pats {
+						args = append(args, p)
+						conds = append(conds, fmt.Sprintf(
+							`(n.payload->>'summary' ILIKE $%d OR n.payload->>'detail' ILIKE $%d OR n.payload->>'evidence' ILIKE $%d)`,
+							len(args), len(args), len(args)))
+					}
+					args = append(args, remain)
+					limitIdx := len(args)
+					args = append(args, ownerID)
+					ownerIdx := len(args)
+					query := fmt.Sprintf(`
 						SELECT COALESCE(t.name, '#' || t.id::text), n.kind,
 						       COALESCE(n.payload->>'summary', n.payload->>'text', ''),
 						       COALESCE(n.payload->>'detail', n.payload->>'evidence', '')
@@ -114,12 +180,13 @@ func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 						JOIN tasks t ON t.exploration_id = n.exploration_id
 						WHERE t.deleted_at IS NULL
 						  AND t.mode IN ('solve', 'coach')
-						  AND ($3 = 0 OR t.owner_id = $3)
+						  AND ($%d = 0 OR t.owner_id = $%d)
 						  AND n.kind IN ('fact', 'finding')
 						  AND n.state = 'confirmed'
-						  AND (n.payload->>'summary' ILIKE $1 OR n.payload->>'detail' ILIKE $1 OR n.payload->>'evidence' ILIKE $1)
+						  AND (%s)
 						ORDER BY n.created_at DESC
-						LIMIT $2`, like, remain, ownerID)
+						LIMIT $%d`, ownerIdx, ownerIdx, strings.Join(conds, " OR "), limitIdx)
+					rows, err := s.m.pg.QueryContext(ctx, query, args...)
 					if err == nil {
 						for rows.Next() {
 							var tName, kind, sum, det string

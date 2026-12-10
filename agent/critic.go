@@ -16,6 +16,11 @@ import (
 // CriticEnabled 由 server 按设置注入；nil 表示关闭。
 var CriticEnabled func() bool
 
+// SkillHintSearch 由 server 按 skills 目录注入；nil 表示不启用本地技能检索。
+// 入参是卡点摘要（最近失败样本的工具输出片段），返回若干条「标题 + 片段」提示
+// 文本（已拼接好），无命中返回空串。它只补充证伪提醒，不改变任何 flag 判定。
+var SkillHintSearch func(query string) string
+
 // criticHooks 是一个有界的反向证伪钩子：连续 3 次执行失败后，注入一次
 // 「最可能的前提错误 + 一条最小证伪实验」，并拦下紧接着的盲目重试一次。
 // 它只改变执行节奏，不判定任何结论（flag / checkpoint 仍走 probe）。
@@ -247,10 +252,14 @@ func (c *criticHooks) recordFailure(ctx context.Context, name string, input, res
 	// 且不能把上一轮的失败样本混进新的证伪提示。
 	c.streak = 0
 	dossier := c.dossierLocked()
+	samples := append([]criticSample(nil), c.samples...)
 	c.samples = nil
 	c.mu.Unlock()
 
 	text := c.advise(ctx, dossier)
+	if extra := skillHintsForSamples(samples); extra != "" {
+		text += "\n\n" + extra
+	}
 
 	c.mu.Lock()
 	c.critiques++
@@ -299,4 +308,48 @@ func criticTruncate(s string, max int) string {
 		return s
 	}
 	return string([]rune(s)[:max]) + "…"
+}
+
+// criticSkillHintMaxRunes 限制拼入的 skills 片段总长，避免撑大证伪提醒。
+const criticSkillHintMaxRunes = 600
+
+// criticSkillQuery 从最近失败样本拼出用于 skills 检索的关键词：
+// 取最后 1-2 条的工具输出最前面一段；没有样本或全空返回空串。
+func criticSkillQuery(samples []criticSample) string {
+	if len(samples) == 0 {
+		return ""
+	}
+	start := 0
+	if len(samples) > 2 {
+		start = len(samples) - 2
+	}
+	var b strings.Builder
+	for _, s := range samples[start:] {
+		out := strings.TrimSpace(s.Output)
+		if out == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(criticTruncate(out, 200))
+	}
+	return b.String()
+}
+
+// skillHintsForSamples 用失败样本拼 query 调注入的本地技能检索；
+// 未注入、无 query 或无命中时返回空串（保持原 critic 行为）。
+func skillHintsForSamples(samples []criticSample) string {
+	if SkillHintSearch == nil {
+		return ""
+	}
+	q := criticSkillQuery(samples)
+	if q == "" {
+		return ""
+	}
+	extra := strings.TrimSpace(SkillHintSearch(q))
+	if extra == "" {
+		return ""
+	}
+	return criticTruncate(extra, criticSkillHintMaxRunes)
 }

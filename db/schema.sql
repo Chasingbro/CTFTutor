@@ -2659,6 +2659,11 @@ CREATE TABLE IF NOT EXISTS skill_proposals (
 );
 CREATE INDEX IF NOT EXISTS idx_skill_proposals_owner ON skill_proposals(owner_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_skill_proposals_batch ON skill_proposals(batch_id);
+-- 回写 skills/<skill>/SKILL.md 时的回滚基线：apply 前保存旧正文与写入后的文件
+-- 指纹（sha256），revert 时据此精确还原；未 apply 的提案这两列为空。
+ALTER TABLE skill_proposals ADD COLUMN IF NOT EXISTS skill_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE skill_proposals ADD COLUMN IF NOT EXISTS pre_apply_body TEXT NOT NULL DEFAULT '';
+ALTER TABLE skill_proposals ADD COLUMN IF NOT EXISTS applied_body_sha256 TEXT NOT NULL DEFAULT '';
 
 -- P1-4：建批即冻结协作 worker 上限；strategy/role_snapshot/budget 见上方 U1 段。
 ALTER TABLE evaluation_batches

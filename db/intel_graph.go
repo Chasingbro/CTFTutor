@@ -728,7 +728,8 @@ func (d *DB) SearchPublishedKB(category, query string, limit int) (*KBSearchResu
 	}
 	if query != "" {
 		like := "%" + query + "%"
-		q += fmt.Sprintf(` AND (name ILIKE $%d OR id ILIKE $%d OR material::text ILIKE $%d)`, idx, idx, idx)
+		q += fmt.Sprintf(` AND (name ILIKE $%d OR id ILIKE $%d OR material::text ILIKE $%d
+			OR EXISTS (SELECT 1 FROM unnest(aliases) al WHERE al ILIKE $%d))`, idx, idx, idx, idx)
 		args = append(args, like)
 		idx++
 	}

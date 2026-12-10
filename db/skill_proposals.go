@@ -136,6 +136,25 @@ func (d *DB) SkillProposalByID(id int64) (*SkillProposal, error) {
 	return &p, nil
 }
 
+// SkillProposalApplyBaseline 读取某提案的回写回滚基线（skill_path / pre_apply_body /
+// applied_body_sha256）。未 apply 的提案三列为空串。
+func (d *DB) SkillProposalApplyBaseline(id int64) (path, preBody, appliedSha string, err error) {
+	err = d.QueryRow(`SELECT skill_path, pre_apply_body, applied_body_sha256
+		FROM skill_proposals WHERE id=$1`, id).Scan(&path, &preBody, &appliedSha)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", nil
+	}
+	return path, preBody, appliedSha, err
+}
+
+// SetSkillProposalApplyBaseline 在 applied 落盘后写入回滚基线。只更新该列，
+// 不动 status（状态由 SetSkillProposalState 负责）。
+func (d *DB) SetSkillProposalApplyBaseline(id int64, path, preBody, appliedSha string) error {
+	_, err := d.Exec(`UPDATE skill_proposals SET skill_path=$2, pre_apply_body=$3,
+		applied_body_sha256=$4 WHERE id=$1`, id, path, preBody, appliedSha)
+	return err
+}
+
 // SetSkillProposalState 只允许相邻合法迁移；不匹配返回 (false,nil)。
 // 存在性由调用方先行判定，所以「查不到当前状态」也是 (false,nil)；
 // 其他数据库错误必须原样上抛，不能伪装成「迁移被拒绝」。

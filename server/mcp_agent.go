@@ -589,7 +589,7 @@ func (s *Server) agentKBSearch(args json.RawMessage) (string, bool) {
 		Limit    int    `json:"limit"`
 	}
 	_ = json.Unmarshal(args, &in)
-	res, err := s.m.pg.SearchPublishedKB(in.Category, in.Query, in.Limit)
+	res, err := s.searchPublishedKBMerged(in.Category, in.Query, in.Limit)
 	if err != nil {
 		return "检索知识库失败", true
 	}
