@@ -18,10 +18,14 @@ const kbPackMaxSteps = 40
 // extractKBPackDraft 从任务的探索轨迹与事实节点确定性抽取一个知识包草稿：
 // 只做结构化归纳（观察/动作/结果），不调用模型、不猜测语义，因此可复跑、零成本。
 // 输入是未截断的 activity 轨迹（TaskActivityFull）与事实/发现节点（Nodes）。
+//
+// 所有文本在拼接前都过 kbRedact：知识包会被「发布」进已发布知识库，外部 Agent 的
+// kb_search 能检索到，flag / token / 凭据绝不能落进去。轨迹里的命令与输出常含
+// 明文 flag（如 CTF2{...}），必须先打码再截断。
 func extractKBPackDraft(title, summary string, acts []db.TaskActivityFullRow, nodes []*db.Node) db.KBPackDraft {
 	draft := db.KBPackDraft{
-		Title:   strings.TrimSpace(title),
-		Summary: strings.TrimSpace(summary),
+		Title:   kbRedact(title),
+		Summary: kbRedact(summary),
 		Model:   "deterministic",
 	}
 	// 事实节点先落成「观察」步：confirmed 的 fact/finding 是解法骨架。
@@ -41,8 +45,8 @@ func extractKBPackDraft(title, summary string, acts []db.TaskActivityFullRow, no
 		draft.Steps = append(draft.Steps, db.KBStep{
 			StepNo:      stepNo,
 			Title:       kbTruncate(fmt.Sprintf("%s #%d", kbKindLabel(n.Kind), n.ID), 120),
-			Observation: kbTruncate(sum, kbPackStepMaxRunes),
-			Result:      kbTruncate(detail, kbPackStepMaxRunes),
+			Observation: kbTruncate(kbRedact(sum), kbPackStepMaxRunes),
+			Result:      kbTruncate(kbRedact(detail), kbPackStepMaxRunes),
 			IsKeyStep:   n.Kind == "finding",
 		})
 		if stepNo >= kbPackMaxSteps {
@@ -68,11 +72,22 @@ func extractKBPackDraft(title, summary string, acts []db.TaskActivityFullRow, no
 		draft.Steps = append(draft.Steps, db.KBStep{
 			StepNo: stepNo,
 			Title:  kbTruncate(fmt.Sprintf("%s 调用", nonEmpty(a.Tool, "工具")), 120),
-			Action: kbTruncate(cmd, kbPackStepMaxRunes),
-			Result: kbTruncate(strings.TrimSpace(a.Summary), kbPackStepMaxRunes),
+			Action: kbTruncate(kbRedact(cmd), kbPackStepMaxRunes),
+			Result: kbTruncate(kbRedact(strings.TrimSpace(a.Summary)), kbPackStepMaxRunes),
 		})
 	}
 	return draft
+}
+
+// kbRedact 对将写入知识包的文本打码：fusedFlagCandidateRe 覆盖任意形如 PREFIX{...}
+// 的 flag（含 CTF2{...} 这类非 flag{} 前缀），redactToolText 再兜底 token/凭据与
+// flag{} 形态。两道都跑，避免任一正则漏掉的敏感串落进已发布知识库。
+func kbRedact(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return s
+	}
+	s = fusedFlagCandidateRe.ReplaceAllString(s, "[REDACTED_FLAG]")
+	return redactToolText(s)
 }
 
 // kbFactText 从节点 payload 里取 summary / detail（兼容 text / evidence 字段）。

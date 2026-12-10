@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/Chasingbro/ctftutor/db"
@@ -60,5 +61,33 @@ func TestExtractKBPackDraft_Truncates(t *testing.T) {
 	}
 	if len([]rune(draft.Steps[0].Observation)) > kbPackStepMaxRunes+1 {
 		t.Fatalf("observation not truncated: %d runes", len([]rune(draft.Steps[0].Observation)))
+	}
+}
+
+// TestExtractKBPackDraft_RedactsFlags 钉住脱敏：知识包会发布进已发布知识库，
+// 明文 flag（含 CTF2{...} 这类非 flag{} 前缀）绝不能被抽取进去。
+func TestExtractKBPackDraft_RedactsFlags(t *testing.T) {
+	const (
+		ctf2Flag = "CTF2{66e89d4a-bf9c-4e89-9930-481f6f0472a3}"
+		stdFlag  = "flag{web_upload_symlink}"
+	)
+	nodes := []*db.Node{
+		mkNode("fact", "confirmed", `{"summary":"从 environ 读到 flag=`+ctf2Flag+`","detail":"拿到 `+stdFlag+`"}`),
+		mkNode("finding", "confirmed", `{"summary":"突破，flag 是 `+ctf2Flag+`"}`),
+	}
+	acts := []db.TaskActivityFullRow{
+		{Kind: "tool_use", Tool: "Bash", Input: "curl x > /tmp/o; cat /tmp/o  # " + ctf2Flag, Summary: "输出 " + stdFlag},
+	}
+	draft := extractKBPackDraft("题目 "+ctf2Flag, "摘要含 "+stdFlag, acts, nodes)
+
+	joined := draft.Title + "\n" + draft.Summary
+	for _, s := range draft.Steps {
+		joined += "\n" + s.Title + "\n" + s.Observation + "\n" + s.Result + "\n" + s.Action
+	}
+	if strings.Contains(joined, ctf2Flag) || strings.Contains(joined, stdFlag) {
+		t.Fatalf("明文 flag 泄漏进知识包草稿:\n%s", joined)
+	}
+	if !strings.Contains(joined, "REDACTED_FLAG") {
+		t.Fatalf("expected redaction marker in output:\n%s", joined)
 	}
 }
