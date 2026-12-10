@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Chasingbro/ctftutor/db"
@@ -185,6 +186,61 @@ func TestApplyTwiceNoDoubleAppend(t *testing.T) {
 	}
 	if c := strings.Count(string(after2), "先查 alg=none"); c != 1 {
 		t.Fatalf("patch double-appended: count=%d", c)
+	}
+}
+
+// TestApplyConcurrentSingleAppend 并发两次 applied：按提案串行化后，只有一个成功，
+// 另一个被预检挡成 409，SKILL.md 里补丁只出现一次（快照不会互相覆盖）。
+func TestApplyConcurrentSingleAppend(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	enableConnectorHub(t, s)
+
+	skillsDir := s.skillDir
+	webDir := filepath.Join(skillsDir, "ctf-web")
+	if err := os.MkdirAll(webDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := "# Web\n\n## 概览\n原始正文。\n"
+	skillPath := filepath.Join(webDir, "SKILL.md")
+	if err := os.WriteFile(skillPath, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	owner, tok := spOwner(t, s, "b6c-owner")
+	batch := spBatch(t, s, owner.ID)
+	finding, _ := json.Marshal(map[string]any{"edit": map[string]any{"section": "JWT", "skill": "ctf-web"}})
+	pid, err := s.m.pg.CreateSkillProposal(owner.ID, batch, finding, "ctf-web", "- 并发补丁唯一")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM skill_proposals WHERE id=$1`, pid) })
+
+	path := "/api/ctf/skill-proposals/" + itoa64(pid) + "/state"
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			codes[idx], _ = spCall(t, s, tok, "POST", path, map[string]any{"status": "applied"})
+		}(i)
+	}
+	wg.Wait()
+
+	okCount := 0
+	for _, c := range codes {
+		if c == 200 {
+			okCount++
+		} else if c != 409 {
+			t.Fatalf("concurrent applied got unexpected code %d (codes=%v)", c, codes)
+		}
+	}
+	if okCount != 1 {
+		t.Fatalf("expected exactly one 200, got codes=%v", codes)
+	}
+	body, _ := os.ReadFile(skillPath)
+	if c := strings.Count(string(body), "并发补丁唯一"); c != 1 {
+		t.Fatalf("patch must appear exactly once under concurrency, got %d:\n%s", c, string(body))
 	}
 }
 

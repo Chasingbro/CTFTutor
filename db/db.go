@@ -601,3 +601,29 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 	}
 	return d.SetSetting("intercept_default_rules_v3", "done")
 }
+
+// skillProposalLockKeyBase 是技能补丁跨进程锁的键空间基址；实际键 = base + 提案 id，
+// 让不同提案可并行、同一提案跨进程串行。
+const skillProposalLockKeyBase = int64(0x5374_6b50) // "StkP"
+
+// WithSkillProposalLock 用 PostgreSQL 会话级 advisory lock 串行化同一提案的
+// 「改盘→改状态」。进程内 keyedMutex 只能同实例串行，多实例/多进程部署下会
+// 各自通过预检再各自改盘；这里升级到数据库锁，跨进程生效。锁钉在单独 checkout
+// 的连接上，保证 lock/unlock 一定在同一会话。
+func (d *DB) WithSkillProposalLock(ctx context.Context, proposalID int64, action func() error) (err error) {
+	conn, err := d.DB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	key := skillProposalLockKeyBase + proposalID
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, key); err != nil {
+		return fmt.Errorf("skill proposal lock: %w", err)
+	}
+	defer func() {
+		if _, unlockErr := conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, key); unlockErr != nil && err == nil {
+			err = fmt.Errorf("skill proposal unlock: %w", unlockErr)
+		}
+	}()
+	return action()
+}

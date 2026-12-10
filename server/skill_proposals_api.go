@@ -125,18 +125,60 @@ func (s *Server) setSkillProposalState(w http.ResponseWriter, r *http.Request) {
 	// 再次点击会重复追加同一补丁（D 之前的真实缺陷）。这里先做纯 DB 的合法性预检，
 	// 非法直接 409，完全不碰磁盘。磁盘改动后再备份「改动前的完整正文」，状态迁移
 	// 若失败就按它原样写回，不留半应用状态。
-	if !db.CanTransitionSkillProposal(p.Status, status) {
+	//
+	// 并发：用 PostgreSQL advisory lock 按提案 id 跨进程串行化「预检→改盘→改状态」。
+	// 进程内 keyedMutex 只能同实例串行；多实例下两次并发 applied 会各自快照再各自
+	// 追加，败者用旧快照回滚会抹掉胜者的补丁。DB 锁内再重读一次状态，保证第二个
+	// 请求看到第一个的结果、被预检挡成 409。
+	if status == "applied" || status == "reverted" {
+		var handlerErr error
+		lockErr := s.m.pg.WithSkillProposalLock(r.Context(), id, func() error {
+			fresh, ferr := s.m.pg.SkillProposalByID(id)
+			if ferr != nil {
+				return ferr
+			}
+			if fresh != nil {
+				p = fresh
+			}
+			if !db.CanTransitionSkillProposal(p.Status, status) {
+				writeErr(w, 409, "不允许的状态迁移")
+				return nil
+			}
+			handlerErr = s.applyStateChangeWithDisk(w, r, p, status, reason, vb)
+			return nil
+		})
+		if lockErr != nil {
+			writeErr(w, 500, "技能补丁锁失败: "+lockErr.Error())
+			return
+		}
+		if handlerErr != nil {
+			writeErr(w, 500, "技能补丁处理失败: "+handlerErr.Error())
+		}
+		return
+	}
+
+	changed, err := s.m.pg.SetSkillProposalState(id, status, reason, vb)
+	if err != nil {
+		writeErr(w, 500, "更新提案状态失败: "+err.Error())
+		return
+	}
+	if !changed {
 		writeErr(w, 409, "不允许的状态迁移")
 		return
 	}
-	rollbackDisk := func() {}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// applyStateChangeWithDisk 在已持锁、已预检合法的前提下完成一次 applied/reverted：
+// 快照当前正文 → 改盘 → 改状态，状态失败按快照撤销。响应直接写 w。
+func (s *Server) applyStateChangeWithDisk(w http.ResponseWriter, r *http.Request, p *db.SkillProposal, status, reason string, vb *int64) error {
+	clear := func() {}
 	switch status {
 	case "applied", "reverted":
-		// 先快照当前文件，作为本次改盘的撤销点。
 		snapPath, snapBody, snapErr := s.snapshotSkillFile(p)
 		if snapErr != nil {
 			writeErr(w, 400, "读取技能文件失败: "+snapErr.Error())
-			return
+			return nil
 		}
 		var applyErr error
 		if status == "applied" {
@@ -150,21 +192,20 @@ func (s *Server) setSkillProposalState(w http.ResponseWriter, r *http.Request) {
 				code = 409
 			}
 			writeErr(w, code, "技能文件操作失败: "+applyErr.Error())
-			return
+			return nil
 		}
-		rollbackDisk = func() { _ = writeSkillBody(snapPath, snapBody) }
+		clear = func() { _ = writeSkillBody(snapPath, snapBody) }
 	}
-
-	changed, err := s.m.pg.SetSkillProposalState(id, status, reason, vb)
+	changed, err := s.m.pg.SetSkillProposalState(p.ID, status, reason, vb)
 	if err != nil {
-		rollbackDisk()
-		writeErr(w, 500, "更新提案状态失败: "+err.Error())
-		return
+		clear()
+		return err
 	}
 	if !changed {
-		rollbackDisk()
+		clear()
 		writeErr(w, 409, "不允许的状态迁移")
-		return
+		return nil
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+	return nil
 }

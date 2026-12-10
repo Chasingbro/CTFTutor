@@ -99,16 +99,79 @@ func TestExtractKBPackDraft_RedactsFlags(t *testing.T) {
 	}
 }
 
-// TestKbPackContainsSecret 发布前精确拒绝：正文含任务已验证 flag 则判为敏感。
-func TestKbPackContainsSecret(t *testing.T) {
-	const known = "flag{real_task_flag_value}"
-	if !broadFlagRe.MatchString("prefix 里有 flag{abc} 这样") {
+// TestKbPackContainsSecret_Regex 验证正则层（无 DB）：有前缀、裸花括号都应命中，
+// 普通文本不应误判。
+func TestKbPackContainsSecret_Regex(t *testing.T) {
+	if !broadFlagRe.MatchString("prefix flag{abc} 这样") {
 		t.Fatal("broadFlagRe should catch flag{...}")
+	}
+	if !broadFlagRe.MatchString("1CTF{abc123} 数字前缀") {
+		t.Fatal("broadFlagRe should catch 1CTF{...}")
 	}
 	if broadFlagRe.MatchString("普通文本没有任何花括号") {
 		t.Fatal("broadFlagRe should not match plain text")
 	}
-	if !strings.Contains("x"+known+"y", known) {
-		t.Fatal("sanity: substring check")
+	if !bareBraceFlagRe.MatchString("裸的 {abcdefgh} 串") {
+		t.Fatal("bareBraceFlagRe should catch {8+ chars}")
+	}
+	if bareBraceFlagRe.MatchString("代码 {x} 或 {a b}") {
+		t.Fatal("bareBraceFlagRe should not match short/space braces")
+	}
+}
+
+// TestKbPackContainsSecret_RealTask 用真实 DB 验证发布拒绝路径：任务已验证 flag
+// 出现在知识包正文里时 kbPackContainsSecret 返回 true；正常正文返回 false。
+func TestKbPackContainsSecret_RealTask(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer m.Close()
+	pg := m.pg
+
+	const knownFlag = "flag{real_verified_value_42}"
+	var ownerID int64
+	if err := pg.QueryRow(`INSERT INTO users(username, role, pass_hash) VALUES ('kbsec_owner','owner','x')
+		ON CONFLICT (username) DO UPDATE SET role='owner' RETURNING id`).Scan(&ownerID); err != nil {
+		t.Fatalf("owner: %v", err)
+	}
+	var expID int64
+	_ = pg.QueryRow(`INSERT INTO explorations(goal) VALUES ('g') RETURNING id`).Scan(&expID)
+	var taskID int64
+	if err := pg.QueryRow(`INSERT INTO tasks(description,goal,exploration_id,mode,owner_id,status,name)
+		VALUES ('d','g',$1,'solve',$2,'done','sec') RETURNING id`, expID, ownerID).Scan(&taskID); err != nil {
+		t.Fatalf("task: %v", err)
+	}
+	// 写入已验证 flag 到 challenge_card。
+	if _, err := pg.Exec(`UPDATE tasks SET challenge_card = jsonb_set(COALESCE(challenge_card,'{}'::jsonb),'{verified_flag}',to_jsonb($2::text)) WHERE id=$1`, taskID, knownFlag); err != nil {
+		t.Fatalf("set verified flag: %v", err)
+	}
+	var batchID int64
+	_ = pg.QueryRow(`INSERT INTO evaluation_batches(owner_id, attempt_timeout_seconds) VALUES ($1,60) RETURNING id`, ownerID).Scan(&batchID)
+	_ = batchID
+	// 直接建 pack + 一条含已知 flag 的 step。
+	var packID int64
+	if err := pg.QueryRow(`INSERT INTO kb_packs(task_id, exploration_id, version, status) VALUES ($1,$2,1,'review') RETURNING id`, taskID, expID).Scan(&packID); err != nil {
+		t.Fatalf("pack: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pg.Exec(`DELETE FROM kb_packs WHERE id=$1`, packID)
+		_, _ = pg.Exec(`DELETE FROM tasks WHERE id=$1`, taskID)
+		_, _ = pg.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+		_, _ = pg.Exec(`DELETE FROM users WHERE id=$1`, ownerID)
+	})
+	if _, err := pg.Exec(`INSERT INTO kb_steps(pack_id, step_no, title, observation) VALUES ($1,1,'步骤',$2)`, packID, "读到 "+knownFlag); err != nil {
+		t.Fatalf("step: %v", err)
+	}
+	s := &Server{m: m}
+	if !s.kbPackContainsSecret(taskID, packID) {
+		t.Fatal("expected secret detected: verified flag present in step")
+	}
+	// 去掉 flag、换成干净正文 → 不命中。
+	if _, err := pg.Exec(`UPDATE kb_steps SET observation='干净的正文，无敏感内容' WHERE pack_id=$1`, packID); err != nil {
+		t.Fatal(err)
+	}
+	if s.kbPackContainsSecret(taskID, packID) {
+		t.Fatal("expected clean pack to pass")
 	}
 }

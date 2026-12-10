@@ -90,6 +90,10 @@ func extractKBPackDraft(title, summary string, acts []db.TaskActivityFullRow, no
 // 做精确拒绝（见 publishKBPackHandler），编码/变形后的 flag 不会被当作无 flag。
 var broadFlagRe = regexp.MustCompile(`\b[A-Za-z0-9][A-Za-z0-9_\-]{0,24}\{[^}\r\n]{2,400}\}`)
 
+// bareBraceFlagRe 覆盖无前缀的 {...}（如 {abc123}），补 broadFlagRe 的盲区。
+// 要求 8+ 字符且不含空格，避免把代码块 {...} 或短集合记法误判为 flag。
+var bareBraceFlagRe = regexp.MustCompile(`\{[^\s{}]{8,200}\}`)
+
 func kbRedact(s string) string {
 	if strings.TrimSpace(s) == "" {
 		return s
@@ -252,33 +256,32 @@ func (s *Server) publishKBPackHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // kbPackContainsSecret 在发布前做一道精确拒绝：若知识包正文里出现该任务已验证明文
-// flag，或出现任何 broadFlagRe 命中的形似 flag 串，则拒绝发布。脱敏是启发式，
-// 这里用「任务已知 flag」这个确定性事实兜底，防止正则变形漏网的明文被发布出去。
+// flag，或出现任何形似 flag 的串，则拒绝发布。脱敏是启发式，这里用「任务已知 flag」
+// 这个确定性事实兜底，防止正则变形漏网的明文被发布出去。
+//
+// 判据三层：
+//  1. 任务已验证 flag 原文出现（最可靠，覆盖任何前缀/变形，因为就是那串字节）；
+//  2. broadFlagRe（有前缀的 PREFIX{...}）；
+//  3. bareBraceFlagRe（无前缀的 {...}，补 broadFlagRe 的盲区；要求 8+ 字符且无空格，
+//     降低把正常代码块 / 集合记法误判的概率）。
 func (s *Server) kbPackContainsSecret(taskID, packID int64) bool {
-	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
-	if err != nil {
-		return false
+	text := strings.Join(kbStepTexts(s.m.pg, packID), "\n")
+	if card, _, _, err := s.m.pg.TaskChallengeMeta(taskID); err == nil {
+		if known := strings.TrimSpace(card.VerifiedFlag); known != "" && strings.Contains(text, known) {
+			return true
+		}
 	}
-	known := strings.TrimSpace(card.VerifiedFlag)
-	steps, _ := s.m.pg.KBPackSteps(packID)
-	var b strings.Builder
+	return broadFlagRe.MatchString(text) || bareBraceFlagRe.MatchString(text)
+}
+
+// kbStepTexts 把知识包各步骤的可见字段拼成文本列表，供发布前敏感扫描。
+func kbStepTexts(pg *db.DB, packID int64) []string {
+	steps, _ := pg.KBPackSteps(packID)
+	out := make([]string, 0, len(steps)*5)
 	for _, st := range steps {
-		b.WriteString(st.Title)
-		b.WriteByte('\n')
-		b.WriteString(st.Observation)
-		b.WriteByte('\n')
-		b.WriteString(st.Hypothesis)
-		b.WriteByte('\n')
-		b.WriteString(st.Action)
-		b.WriteByte('\n')
-		b.WriteString(st.Result)
-		b.WriteByte('\n')
+		out = append(out, st.Title, st.Observation, st.Hypothesis, st.Action, st.Result)
 	}
-	text := b.String()
-	if known != "" && strings.Contains(text, known) {
-		return true
-	}
-	return broadFlagRe.MatchString(text)
+	return out
 }
 
 func (s *Server) archiveKBPackHandler(w http.ResponseWriter, r *http.Request) {
