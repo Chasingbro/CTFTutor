@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/Chasingbro/ctftutor/db"
@@ -44,7 +45,7 @@ func extractKBPackDraft(title, summary string, acts []db.TaskActivityFullRow, no
 		stepNo++
 		draft.Steps = append(draft.Steps, db.KBStep{
 			StepNo:      stepNo,
-			Title:       kbTruncate(fmt.Sprintf("%s #%d", kbKindLabel(n.Kind), n.ID), 120),
+			Title:       kbTruncate(kbRedact(fmt.Sprintf("%s #%d", kbKindLabel(n.Kind), n.ID)), 120),
 			Observation: kbTruncate(kbRedact(sum), kbPackStepMaxRunes),
 			Result:      kbTruncate(kbRedact(detail), kbPackStepMaxRunes),
 			IsKeyStep:   n.Kind == "finding",
@@ -71,7 +72,7 @@ func extractKBPackDraft(title, summary string, acts []db.TaskActivityFullRow, no
 		stepNo++
 		draft.Steps = append(draft.Steps, db.KBStep{
 			StepNo: stepNo,
-			Title:  kbTruncate(fmt.Sprintf("%s 调用", nonEmpty(a.Tool, "工具")), 120),
+			Title:  kbTruncate(kbRedact(fmt.Sprintf("%s 调用", nonEmpty(a.Tool, "工具"))), 120),
 			Action: kbTruncate(kbRedact(cmd), kbPackStepMaxRunes),
 			Result: kbTruncate(kbRedact(strings.TrimSpace(a.Summary)), kbPackStepMaxRunes),
 		})
@@ -79,13 +80,21 @@ func extractKBPackDraft(title, summary string, acts []db.TaskActivityFullRow, no
 	return draft
 }
 
-// kbRedact 对将写入知识包的文本打码：fusedFlagCandidateRe 覆盖任意形如 PREFIX{...}
-// 的 flag（含 CTF2{...} 这类非 flag{} 前缀），redactToolText 再兜底 token/凭据与
-// flag{} 形态。两道都跑，避免任一正则漏掉的敏感串落进已发布知识库。
+// kbRedact 对将写入知识包的文本打码。知识包会被「发布」进已发布知识库，外部
+// Agent 的 kb_search 能检索到，因此 flag / token / 凭据绝不能落进去。用多层：
+//  1. broadFlagRe 覆盖任意 `PREFIX{suffix}`（前缀字母/数字/_/-，后缀不含空格花括号），
+//     比 fusedFlagCandidateRe 宽，能吃 1CTF{...} 这类数字开头前缀与长后缀；
+//  2. redactToolText 兜底 token / 凭据 / flag{} 形态。
+//
+// 注意：这是「降低泄漏概率」的启发式，不是完备性证明；发布前还会用任务已知 flag
+// 做精确拒绝（见 publishKBPackHandler），编码/变形后的 flag 不会被当作无 flag。
+var broadFlagRe = regexp.MustCompile(`\b[A-Za-z0-9][A-Za-z0-9_\-]{0,24}\{[^}\r\n]{2,400}\}`)
+
 func kbRedact(s string) string {
 	if strings.TrimSpace(s) == "" {
 		return s
 	}
+	s = broadFlagRe.ReplaceAllString(s, "[REDACTED_FLAG]")
 	s = fusedFlagCandidateRe.ReplaceAllString(s, "[REDACTED_FLAG]")
 	return redactToolText(s)
 }
@@ -183,13 +192,32 @@ func (s *Server) registerKBPackRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/tasks/{id}/kb-pack/archive", s.archiveKBPackHandler)
 }
 
+// resolveKBPackTask 解析路径里的任务 id 并做归属校验：用仓库既有的
+// canAccessTask（owner 直通 / 教练看学员 / 本人任务），越权与不存在都返回
+// 404，不泄漏任务是否存在——与 resolveIntelTaskForRead 口径一致。
+func (s *Server) resolveKBPackTask(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	if _, ok := viewerFrom(r); !ok {
+		writeErr(w, http.StatusUnauthorized, "未登录")
+		return 0, false
+	}
+	id, ok := pathInt(r, "id")
+	if !ok || id <= 0 {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return 0, false
+	}
+	if !s.canAccessTask(r, id) {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return 0, false
+	}
+	return id, true
+}
+
 func (s *Server) extractKBPackHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOwner(w, r) {
 		return
 	}
-	id, ok := pathInt(r, "id")
+	id, ok := s.resolveKBPackTask(w, r)
 	if !ok {
-		writeErr(w, 400, "任务 id 无效")
 		return
 	}
 	pack, err := s.extractTaskKBPack(id)
@@ -202,9 +230,8 @@ func (s *Server) extractKBPackHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getKBPackHandler(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathInt(r, "id")
+	id, ok := s.resolveKBPackTask(w, r)
 	if !ok {
-		writeErr(w, 400, "任务 id 无效")
 		return
 	}
 	pack, err := s.m.pg.KBPackByTask(id)
@@ -224,6 +251,36 @@ func (s *Server) publishKBPackHandler(w http.ResponseWriter, r *http.Request) {
 	s.setKBPackStatusHandler(w, r, "published")
 }
 
+// kbPackContainsSecret 在发布前做一道精确拒绝：若知识包正文里出现该任务已验证明文
+// flag，或出现任何 broadFlagRe 命中的形似 flag 串，则拒绝发布。脱敏是启发式，
+// 这里用「任务已知 flag」这个确定性事实兜底，防止正则变形漏网的明文被发布出去。
+func (s *Server) kbPackContainsSecret(taskID, packID int64) bool {
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		return false
+	}
+	known := strings.TrimSpace(card.VerifiedFlag)
+	steps, _ := s.m.pg.KBPackSteps(packID)
+	var b strings.Builder
+	for _, st := range steps {
+		b.WriteString(st.Title)
+		b.WriteByte('\n')
+		b.WriteString(st.Observation)
+		b.WriteByte('\n')
+		b.WriteString(st.Hypothesis)
+		b.WriteByte('\n')
+		b.WriteString(st.Action)
+		b.WriteByte('\n')
+		b.WriteString(st.Result)
+		b.WriteByte('\n')
+	}
+	text := b.String()
+	if known != "" && strings.Contains(text, known) {
+		return true
+	}
+	return broadFlagRe.MatchString(text)
+}
+
 func (s *Server) archiveKBPackHandler(w http.ResponseWriter, r *http.Request) {
 	s.setKBPackStatusHandler(w, r, "archived")
 }
@@ -232,14 +289,18 @@ func (s *Server) setKBPackStatusHandler(w http.ResponseWriter, r *http.Request, 
 	if !s.requireOwner(w, r) {
 		return
 	}
-	id, ok := pathInt(r, "id")
+	id, ok := s.resolveKBPackTask(w, r)
 	if !ok {
-		writeErr(w, 400, "任务 id 无效")
 		return
 	}
 	pack, err := s.m.pg.KBPackByTask(id)
 	if err != nil || pack == nil {
 		writeErr(w, 404, "知识包不存在")
+		return
+	}
+	// 发布前做一次确定性脱敏拒绝：正文含任务已验证 flag 或形似 flag 串则不发布。
+	if status == "published" && s.kbPackContainsSecret(id, pack.ID) {
+		writeErr(w, 409, "知识包正文仍含疑似 flag，拒绝发布；请先重新抽取或清理")
 		return
 	}
 	ok2, err := s.m.pg.SetKBPackStatus(pack.ID, status)

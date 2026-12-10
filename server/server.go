@@ -226,9 +226,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		agentTokens: map[string]agentTokenEntry{}, selfCheck: newSelfCheckRegistry(), startedAt: time.Now()}
 	s.initSideQuestions()
-	// 把本地 skills 检索注入 critic 证伪提醒：Worker 连续失败时除证伪问题外
-	// 附带该赛道最相关的 playbook 片段（离线可用、零外部依赖）。
-	mountCriticSkillSearch(skillDir)
 	s.engine.prepareWorkerRun = s.prepareBenchmarkWorkerRun
 	s.engine.resolveBranchProvider = s.resolveBranchLLMProvider
 	s.engine.onIntentFinish = s.onRaceIntentFinish

@@ -50,7 +50,7 @@ func (a *criticTestAdvisor) advise(_ context.Context, dossier string) (string, e
 func newTestCritic(t *testing.T, inner *criticTestHooks, adv *criticTestAdvisor) (*criticHooks, *[]db.Activity) {
 	t.Helper()
 	emitted := &[]db.Activity{}
-	c := newCriticHooks(inner, nil, func(a db.Activity) { *emitted = append(*emitted, a) }, 7, 11)
+	c := newCriticHooks(inner, nil, func(a db.Activity) { *emitted = append(*emitted, a) }, 7, 11, nil)
 	if adv != nil {
 		c.advisor = adv.advise
 	} else {

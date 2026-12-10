@@ -783,6 +783,8 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	})
 	wk.SetExtraEnv(func() []string { return s.benchmarkTaskEnv(mustParseInt64(rawTaskID)) })
 	wk.SetDockerBash(func() agent.DockerBashConfig { return s.benchmarkDockerBashConfig(mustParseInt64(rawTaskID)) })
+	// 本地 skills 检索注入 critic 证伪提醒（实例级，绑定本 Server 的 skills 目录）。
+	wk.SetSkillSearch(criticSkillSearch(s.skillDir))
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	pl.SetExtraTools(s.dispatchScoutTool(t), s.launchRaceGroupTool(t), s.searchLocalKBTool(t))
 	pl.SetOfflineMode(func() bool {

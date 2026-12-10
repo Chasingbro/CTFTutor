@@ -24,6 +24,10 @@ var (
 
 // resolveSkillFilePath 把技能名映射为 skills/<name>/SKILL.md 的绝对路径，
 // 拒绝任何越界（技能名带路径分隔符 / ..）的情况——技能名来自数据库，不可信。
+//
+// 仅做词法约束不够：合法名字下若 skills/<name> 是指向目录外的 symlink/junction，
+// 读写会落到外部目录。因此对已存在的前缀做 EvalSymlinks，把真实路径再与真实
+// skills 根比较；不存在的部分（首次创建）沿用词法结果。
 func resolveSkillFilePath(skillsDir, skill string) (string, error) {
 	skill = strings.TrimSpace(skill)
 	if skillsDir == "" || skill == "" {
@@ -37,6 +41,18 @@ func resolveSkillFilePath(skillsDir, skill string) (string, error) {
 	rel, err := filepath.Rel(base, p)
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return "", fmt.Errorf("技能路径越界")
+	}
+	// 真实路径校验：解析 base 与待写入目录的符号链接，确认最终仍在 base 之内。
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", fmt.Errorf("解析 skills 根目录失败: %w", err)
+	}
+	dir := filepath.Dir(p)
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		relReal, relErr := filepath.Rel(realBase, realDir)
+		if relErr != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("技能目录经链接逃逸出 skills 根目录")
+		}
 	}
 	return p, nil
 }
@@ -90,6 +106,23 @@ func writeSkillBody(path, body string) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
+}
+
+// snapshotSkillFile 读取提案目标技能文件的当前完整正文，作为一次改盘操作的
+// 撤销点。文件不存在时返回空正文（若后续 revert 命中「未落过盘」会放行）。
+func (s *Server) snapshotSkillFile(p *db.SkillProposal) (path, body string, err error) {
+	path, err = resolveSkillFilePath(s.skillDir, p.Skill)
+	if err != nil {
+		return "", "", err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return path, "", nil
+		}
+		return "", "", err
+	}
+	return path, string(raw), nil
 }
 
 // applySkillProposalToDisk 把提案的补丁追加进 skills/<skill>/SKILL.md，并把

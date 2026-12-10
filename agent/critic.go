@@ -16,11 +16,6 @@ import (
 // CriticEnabled 由 server 按设置注入；nil 表示关闭。
 var CriticEnabled func() bool
 
-// SkillHintSearch 由 server 按 skills 目录注入；nil 表示不启用本地技能检索。
-// 入参是卡点摘要（最近失败样本的工具输出片段），返回若干条「标题 + 片段」提示
-// 文本（已拼接好），无命中返回空串。它只补充证伪提醒，不改变任何 flag 判定。
-var SkillHintSearch func(query string) string
-
 // criticHooks 是一个有界的反向证伪钩子：连续 3 次执行失败后，注入一次
 // 「最可能的前提错误 + 一条最小证伪实验」，并拦下紧接着的盲目重试一次。
 // 它只改变执行节奏，不判定任何结论（flag / checkpoint 仍走 probe）。
@@ -41,11 +36,12 @@ type criticSample struct {
 }
 
 type criticHooks struct {
-	inner    harness.HookRunner
-	advisor  func(ctx context.Context, dossier string) (string, error)
-	emit     func(db.Activity)
-	taskID   int64
-	intentID int64
+	inner       harness.HookRunner
+	advisor     func(ctx context.Context, dossier string) (string, error)
+	emit        func(db.Activity)
+	taskID      int64
+	intentID    int64
+	skillSearch func(query string) string // 实例级本地技能检索；nil = 不启用
 
 	mu        sync.Mutex
 	streak    int            // 当前连续失败次数
@@ -95,14 +91,16 @@ const criticSystemPrompt = `你给一个刚连续失败 3 次的 CTF 解题执�
 不超过 200 字。`
 
 // newCriticHooks 组装一个有界 critic。prov 为 nil（未配置模型）时用确定性提醒兜底；
-// taskID / intentID 只用于在证伪提示里标明上下文。
-func newCriticHooks(inner harness.HookRunner, prov llm.Provider, emit func(db.Activity), taskID, intentID int64) *criticHooks {
+// taskID / intentID 只用于在证伪提示里标明上下文。skillSearch 是实例级本地技能
+// 检索（nil = 不启用），不再依赖包级全局变量，避免多实例互相覆盖。
+func newCriticHooks(inner harness.HookRunner, prov llm.Provider, emit func(db.Activity), taskID, intentID int64, skillSearch func(string) string) *criticHooks {
 	return &criticHooks{
-		inner:    inner,
-		advisor:  criticAdvisor(prov),
-		emit:     emit,
-		taskID:   taskID,
-		intentID: intentID,
+		inner:       inner,
+		advisor:     criticAdvisor(prov),
+		emit:        emit,
+		taskID:      taskID,
+		intentID:    intentID,
+		skillSearch: skillSearch,
 	}
 }
 
@@ -257,7 +255,7 @@ func (c *criticHooks) recordFailure(ctx context.Context, name string, input, res
 	c.mu.Unlock()
 
 	text := c.advise(ctx, dossier)
-	if extra := skillHintsForSamples(samples); extra != "" {
+	if extra := c.skillHintsForSamples(samples); extra != "" {
 		text += "\n\n" + extra
 	}
 
@@ -337,17 +335,17 @@ func criticSkillQuery(samples []criticSample) string {
 	return b.String()
 }
 
-// skillHintsForSamples 用失败样本拼 query 调注入的本地技能检索；
+// skillHintsForSamples 用失败样本拼 query 调本实例注入的技能检索；
 // 未注入、无 query 或无命中时返回空串（保持原 critic 行为）。
-func skillHintsForSamples(samples []criticSample) string {
-	if SkillHintSearch == nil {
+func (c *criticHooks) skillHintsForSamples(samples []criticSample) string {
+	if c.skillSearch == nil {
 		return ""
 	}
 	q := criticSkillQuery(samples)
 	if q == "" {
 		return ""
 	}
-	extra := strings.TrimSpace(SkillHintSearch(q))
+	extra := strings.TrimSpace(c.skillSearch(q))
 	if extra == "" {
 		return ""
 	}

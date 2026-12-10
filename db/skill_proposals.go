@@ -31,6 +31,12 @@ var skillProposalTransitions = map[string]map[string]bool{
 	"applied":  {"verified": true, "reverted": true},
 }
 
+// CanTransitionSkillProposal 报告 from→to 是否为合法相邻迁移。调用方用它做
+// 「先校验再改磁盘」的预检，避免非法迁移时已经动了 SKILL.md 才失败。
+func CanTransitionSkillProposal(from, to string) bool {
+	return skillProposalTransitions[from][to]
+}
+
 // 提案状态字面量：与 schema 的 CHECK 约束一致。rejected 由复盘入口直接写入
 // （门禁拒绝的建议也要留痕），不是从 proposed 迁过去。
 const (

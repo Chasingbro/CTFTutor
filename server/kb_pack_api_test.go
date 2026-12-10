@@ -1,12 +1,13 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // TestKBPackLifecycle_ExtractPublish 走完整链路：抽取 → review → 发布 → 已发布可被
@@ -99,30 +100,69 @@ func TestKBPackLifecycle_ExtractPublish(t *testing.T) {
 	}
 }
 
-// TestKBPackHTTP_ExtractAndGet 用 httptest 走 HTTP 入口（owner 通过测试 Main 的固定 token）。
-func TestKBPackHTTP_GetEmpty(t *testing.T) {
+// TestKBPackHTTP_AuthRequired 无 token 访问知识包路由必须 401，且不泄漏任务存在性。
+// 越权（他人任务）由 TestKBPackHTTP_CrossUserDenied 覆盖。
+func TestKBPackHTTP_AuthRequired(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 	defer m.Close()
-	// 不存在的任务返回 404 语义由 handler 明确定义；这里只验证路由可达且 JSON 结构正确。
 	s := &Server{m: m}
 	mux := http.NewServeMux()
 	s.registerKBPackRoutes(mux)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks/999999999/kb-pack", nil)
 	rec := httptest.NewRecorder()
-	// 经 mux 派发，PathValue 才会被填充。
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no-token GET = %d %v, want 401", rec.Code, rec.Body.String())
 	}
-	var view kbPackView
-	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-		t.Fatalf("decode: %v", err)
+}
+
+// TestKBPackHTTP_CrossUserDenied 学员用他人任务 id 读取知识包必须 404（不泄漏存在性），
+// 本人无主任务的 GET 返回空视图 200。
+func TestKBPackHTTP_CrossUserDenied(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	enableConnectorHub(t, s)
+
+	// 学员 A 建一个任务。
+	a, aTok := spOwner(t, s, "kb-a")
+	var expID int64
+	if err := s.m.pg.QueryRow(`INSERT INTO explorations(goal) VALUES ('g') RETURNING id`).Scan(&expID); err != nil {
+		t.Fatalf("exp: %v", err)
 	}
-	if view.Pack != nil || view.Steps == nil {
-		t.Fatalf("expected nil pack + empty steps, got %+v", view)
+	var taskID int64
+	if err := s.m.pg.QueryRow(`INSERT INTO tasks(description,goal,exploration_id,mode,owner_id,status,name)
+		VALUES ('d','g',$1,'solve',$2,'done','KB 越权题') RETURNING id`, expID, a.ID).Scan(&taskID); err != nil {
+		t.Fatalf("task: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.m.pg.Exec(`DELETE FROM tasks WHERE id=$1`, taskID)
+		_, _ = s.m.pg.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	})
+
+	// 学员 B（非 owner）访问 A 的任务 → 404（owner 会直通，故必须用学员角色）。
+	bu, err := s.m.pg.CreateUser(db.User{Username: "kb-b-" + serverUniqueSuffix(), DisplayName: "kb-b", PassHash: "x", Role: db.RoleTrainee})
+	if err != nil {
+		t.Fatalf("create trainee: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM users WHERE id=$1`, bu.ID) })
+	bTok, err := signJWTFor(s.jwtKey, bu)
+	if err != nil {
+		t.Fatalf("sign trainee token: %v", err)
+	}
+	code, _ := spCall(t, s, bTok, "GET", "/api/tasks/"+itoa64(taskID)+"/kb-pack", nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("cross-user GET = %d, want 404", code)
+	}
+
+	// A 本人访问 → 200（尚无知识包，返回空视图）。
+	code, out := spCall(t, s, aTok, "GET", "/api/tasks/"+itoa64(taskID)+"/kb-pack", nil)
+	if code != http.StatusOK {
+		t.Fatalf("owner GET = %d %v, want 200", code, out)
+	}
+	if pk, _ := out["pack"]; pk != nil {
+		t.Fatalf("expected nil pack, got %v", out["pack"])
 	}
 }

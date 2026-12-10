@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/Chasingbro/ctftutor/db"
 )
 
 // registerSkillProposalRoutes 挂在 /api 鉴权 mux 上。
@@ -118,27 +120,49 @@ func (s *Server) setSkillProposalState(w http.ResponseWriter, r *http.Request) {
 		reason = strings.TrimSpace(req.Reason)
 	}
 
-	// applied / reverted 会改磁盘上的 SKILL.md：先做落盘或还原，成功后再迁移状态，
-	// 避免「状态已 applied 但文件没写」的不一致。其余状态纯记账。
+	// applied / reverted 会改磁盘上的 SKILL.md。顺序必须是「先确认迁移合法 → 再
+	// 改盘 → 再改状态」：若先改盘后因迁移非法失败，磁盘已被追加/还原过一次，
+	// 再次点击会重复追加同一补丁（D 之前的真实缺陷）。这里先做纯 DB 的合法性预检，
+	// 非法直接 409，完全不碰磁盘。磁盘改动后再备份「改动前的完整正文」，状态迁移
+	// 若失败就按它原样写回，不留半应用状态。
+	if !db.CanTransitionSkillProposal(p.Status, status) {
+		writeErr(w, 409, "不允许的状态迁移")
+		return
+	}
+	rollbackDisk := func() {}
 	switch status {
-	case "applied":
-		if err := s.applySkillProposalToDisk(p); err != nil {
-			writeErr(w, 400, "写入技能文件失败: "+err.Error())
+	case "applied", "reverted":
+		// 先快照当前文件，作为本次改盘的撤销点。
+		snapPath, snapBody, snapErr := s.snapshotSkillFile(p)
+		if snapErr != nil {
+			writeErr(w, 400, "读取技能文件失败: "+snapErr.Error())
 			return
 		}
-	case "reverted":
-		if err := s.revertSkillProposalOnDisk(p); err != nil {
-			writeErr(w, 409, "回滚技能文件失败: "+err.Error())
+		var applyErr error
+		if status == "applied" {
+			applyErr = s.applySkillProposalToDisk(p)
+		} else {
+			applyErr = s.revertSkillProposalOnDisk(p)
+		}
+		if applyErr != nil {
+			code := 400
+			if status == "reverted" {
+				code = 409
+			}
+			writeErr(w, code, "技能文件操作失败: "+applyErr.Error())
 			return
 		}
+		rollbackDisk = func() { _ = writeSkillBody(snapPath, snapBody) }
 	}
 
 	changed, err := s.m.pg.SetSkillProposalState(id, status, reason, vb)
 	if err != nil {
+		rollbackDisk()
 		writeErr(w, 500, "更新提案状态失败: "+err.Error())
 		return
 	}
 	if !changed {
+		rollbackDisk()
 		writeErr(w, 409, "不允许的状态迁移")
 		return
 	}

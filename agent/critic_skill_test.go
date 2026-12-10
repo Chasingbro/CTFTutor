@@ -21,21 +21,19 @@ func TestCriticSkillQuery(t *testing.T) {
 	if !strings.Contains(got, "Jinja2") || !strings.Contains(got, "Connection") {
 		t.Fatalf("query should include sample keywords, got %q", got)
 	}
-	// 超长输出被截断到每条约 200 rune。
 	long := criticSample{Tool: "Bash", Output: strings.Repeat("x", 1000)}
 	if q := criticSkillQuery([]criticSample{long}); len([]rune(q)) > 220 {
 		t.Fatalf("long query not truncated: %d runes", len([]rune(q)))
 	}
 }
 
+// TestCriticSkillAugmentsReminder 验证实例级 skillSearch 会把技能片段拼进证伪提醒。
 func TestCriticSkillAugmentsReminder(t *testing.T) {
-	prev := SkillHintSearch
-	defer func() { SkillHintSearch = prev }()
-	SkillHintSearch = func(query string) string {
-		return "【本地 skills 检索命中】\n- [ctf-web / SSTI] 先测 {{7*7}}"
+	h := &criticHooks{
+		skillSearch: func(query string) string {
+			return "【本地 skills 检索命中】\n- [ctf-web / SSTI] 先测 {{7*7}}"
+		},
 	}
-
-	h := &criticHooks{} // inner=nil, advisor=nil → fallback 文本
 	ctx := context.Background()
 	out := []byte("Traceback (most recent call last): boom")
 	for i := 0; i < criticFailureThreshold; i++ {
@@ -52,12 +50,9 @@ func TestCriticSkillAugmentsReminder(t *testing.T) {
 	}
 }
 
+// TestCriticSkillNilIsNoop 未注入 skillSearch 时行为与原来完全一致。
 func TestCriticSkillNilIsNoop(t *testing.T) {
-	prev := SkillHintSearch
-	defer func() { SkillHintSearch = prev }()
-	SkillHintSearch = nil
-
-	h := &criticHooks{}
+	h := &criticHooks{} // skillSearch nil
 	ctx := context.Background()
 	out := []byte("Traceback (most recent call last): boom")
 	for i := 0; i < criticFailureThreshold; i++ {
@@ -67,7 +62,7 @@ func TestCriticSkillNilIsNoop(t *testing.T) {
 		t.Fatal("expected fallback reminder after threshold")
 	}
 	if strings.Contains(h.pending, "本地 skills 检索命中") {
-		t.Fatalf("nil SkillHintSearch must not add skills marker: %q", h.pending)
+		t.Fatalf("nil skillSearch must not add skills marker: %q", h.pending)
 	}
 	if h.pending != criticFallbackReminder {
 		t.Fatalf("pending should equal fallback exactly, got %q", h.pending)
@@ -75,12 +70,12 @@ func TestCriticSkillNilIsNoop(t *testing.T) {
 }
 
 func TestSkillHintsForSamples_Truncates(t *testing.T) {
-	prev := SkillHintSearch
-	defer func() { SkillHintSearch = prev }()
-	SkillHintSearch = func(query string) string {
-		return strings.Repeat("z", criticSkillHintMaxRunes+200)
+	h := &criticHooks{
+		skillSearch: func(query string) string {
+			return strings.Repeat("z", criticSkillHintMaxRunes+200)
+		},
 	}
-	got := skillHintsForSamples([]criticSample{{Tool: "Bash", Output: "Jinja2 crash"}})
+	got := h.skillHintsForSamples([]criticSample{{Tool: "Bash", Output: "Jinja2 crash"}})
 	if len([]rune(got)) > criticSkillHintMaxRunes+1 {
 		t.Fatalf("skills hint not truncated to %d runes: %d", criticSkillHintMaxRunes, len([]rune(got)))
 	}

@@ -141,4 +141,51 @@ func TestApplyAndRevertSkillOnDisk(t *testing.T) {
 	}
 }
 
+// TestApplyTwiceNoDoubleAppend 钉住 GPT 审计的 B6：对已 applied 的提案再次请求
+// applied 必须是 409，且 SKILL.md 不能被追加第二遍。走真实 HTTP + 磁盘。
+func TestApplyTwiceNoDoubleAppend(t *testing.T) {
+	s, _ := newCTFTestServer(t)
+	enableConnectorHub(t, s)
+
+	skillsDir := s.skillDir
+	webDir := filepath.Join(skillsDir, "ctf-web")
+	if err := os.MkdirAll(webDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := "# Web\n\n## 概览\n原始正文。\n"
+	skillPath := filepath.Join(webDir, "SKILL.md")
+	if err := os.WriteFile(skillPath, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	owner, tok := spOwner(t, s, "b6-owner")
+	batch := spBatch(t, s, owner.ID)
+	finding, _ := json.Marshal(map[string]any{"edit": map[string]any{"section": "JWT", "skill": "ctf-web"}})
+	pid, err := s.m.pg.CreateSkillProposal(owner.ID, batch, finding, "ctf-web", "- 先查 alg=none")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM skill_proposals WHERE id=$1`, pid) })
+
+	path := "/api/ctf/skill-proposals/" + itoa64(pid) + "/state"
+	if code, out := spCall(t, s, tok, "POST", path, map[string]any{"status": "applied"}); code != 200 {
+		t.Fatalf("first applied = %d %v", code, out)
+	}
+	after1, _ := os.ReadFile(skillPath)
+	if c := strings.Count(string(after1), "先查 alg=none"); c != 1 {
+		t.Fatalf("patch should appear once after first apply, got %d", c)
+	}
+	// 再次 applied：应 409，且文件不再变化。
+	if code, out := spCall(t, s, tok, "POST", path, map[string]any{"status": "applied"}); code != 409 {
+		t.Fatalf("second applied = %d %v, want 409", code, out)
+	}
+	after2, _ := os.ReadFile(skillPath)
+	if string(after2) != string(after1) {
+		t.Fatalf("second applied must not touch file:\nbefore=%q\nafter=%q", string(after1), string(after2))
+	}
+	if c := strings.Count(string(after2), "先查 alg=none"); c != 1 {
+		t.Fatalf("patch double-appended: count=%d", c)
+	}
+}
+
 var _ = db.SkillProposalProposed

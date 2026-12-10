@@ -100,7 +100,13 @@ type Worker struct {
 	dockerBashFn           func() DockerBashConfig
 	platformVerifiedFlagFn func() bool
 	offlineModeFn          func() bool
+	// skillSearch 是本实例的本地技能检索（critic 证伪提醒用）。实例级注入而非
+	// 包级全局，避免多 Server 实例互相覆盖目录。nil = 不启用。
+	skillSearch func(query string) string
 }
+
+// SetSkillSearch 注入本地技能检索函数（critic 证伪提醒用）。nil = 不启用。
+func (w *Worker) SetSkillSearch(fn func(query string) string) { w.skillSearch = fn }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
 // Worker slots are reusable, so the intent id (rather than work#N) is the
@@ -568,7 +574,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 重试。不包 nil hooks（无钩子时没有可委托的内层，也不该凭空造一个），
 	// dry-run 与普通模式不加。
 	if hooks != nil && w.ctfMode() && !w.dryRun() && CriticEnabled != nil && CriticEnabled() {
-		hooks = newCriticHooks(hooks, w.prov, emit, taskID, intent.ID)
+		hooks = newCriticHooks(hooks, w.prov, emit, taskID, intent.ID, w.skillSearch)
 	}
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks

@@ -4,20 +4,18 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/engine"
 )
 
-// mountCriticSkillSearch 把 skills 目录检索注入 critic 的证伪提醒。
-// skillsDir 为空时置 nil（关闭）。返回 cleanup 以便复位。
-func mountCriticSkillSearch(skillsDir string) (cleanup func()) {
-	prev := agent.SkillHintSearch
+// criticSkillSearch 返回一个绑定到给定 skills 目录的检索函数，供 Worker 实例级
+// 注入（SetSkillSearch）。skillsDir 为空时返回 nil（关闭）。
+// 用实例级注入而非包级全局，避免多 Server 实例互相覆盖目录。
+func criticSkillSearch(skillsDir string) func(query string) string {
 	dir := strings.TrimSpace(skillsDir)
 	if dir == "" {
-		agent.SkillHintSearch = nil
-		return func() { agent.SkillHintSearch = prev }
+		return nil
 	}
-	agent.SkillHintSearch = func(query string) string {
+	return func(query string) string {
 		if strings.TrimSpace(query) == "" {
 			return ""
 		}
@@ -32,5 +30,4 @@ func mountCriticSkillSearch(skillsDir string) (cleanup func()) {
 		}
 		return b.String()
 	}
-	return func() { agent.SkillHintSearch = prev }
 }

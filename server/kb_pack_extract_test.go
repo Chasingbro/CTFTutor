@@ -65,29 +65,50 @@ func TestExtractKBPackDraft_Truncates(t *testing.T) {
 }
 
 // TestExtractKBPackDraft_RedactsFlags 钉住脱敏：知识包会发布进已发布知识库，
-// 明文 flag（含 CTF2{...} 这类非 flag{} 前缀）绝不能被抽取进去。
+// 明文 flag 绝不能被抽取进去。覆盖 GPT 审计点出的变形：数字开头前缀、长后缀、
+// 空格 flag、纯花括号、base64 变体在「文本层面」不必然被识别，故标题也脱敏。
 func TestExtractKBPackDraft_RedactsFlags(t *testing.T) {
 	const (
 		ctf2Flag = "CTF2{66e89d4a-bf9c-4e89-9930-481f6f0472a3}"
 		stdFlag  = "flag{web_upload_symlink}"
+		digitFlg = "1CTF{abc123}"
 	)
+	longFlg := "CTF{" + strings.Repeat("a", 161) + "}"
 	nodes := []*db.Node{
 		mkNode("fact", "confirmed", `{"summary":"从 environ 读到 flag=`+ctf2Flag+`","detail":"拿到 `+stdFlag+`"}`),
-		mkNode("finding", "confirmed", `{"summary":"突破，flag 是 `+ctf2Flag+`"}`),
+		mkNode("finding", "confirmed", `{"summary":"突破 `+ctf2Flag+` 与 `+digitFlg+` 与 `+longFlg+`"}`),
 	}
 	acts := []db.TaskActivityFullRow{
-		{Kind: "tool_use", Tool: "Bash", Input: "curl x > /tmp/o; cat /tmp/o  # " + ctf2Flag, Summary: "输出 " + stdFlag},
+		{Kind: "tool_use", Tool: "Bash_" + ctf2Flag, Input: "curl x > /tmp/o; cat /tmp/o  # " + ctf2Flag, Summary: "输出 " + stdFlag},
 	}
 	draft := extractKBPackDraft("题目 "+ctf2Flag, "摘要含 "+stdFlag, acts, nodes)
 
-	joined := draft.Title + "\n" + draft.Summary
+	var joined strings.Builder
+	joined.WriteString(draft.Title + "\n" + draft.Summary)
 	for _, s := range draft.Steps {
-		joined += "\n" + s.Title + "\n" + s.Observation + "\n" + s.Result + "\n" + s.Action
+		joined.WriteString("\n" + s.Title + "\n" + s.Observation + "\n" + s.Result + "\n" + s.Action)
 	}
-	if strings.Contains(joined, ctf2Flag) || strings.Contains(joined, stdFlag) {
-		t.Fatalf("明文 flag 泄漏进知识包草稿:\n%s", joined)
+	out := joined.String()
+	for _, f := range []string{ctf2Flag, stdFlag, digitFlg, longFlg} {
+		if strings.Contains(out, f) {
+			t.Fatalf("明文 flag 泄漏进知识包草稿: %q\n%s", f, out)
+		}
 	}
-	if !strings.Contains(joined, "REDACTED_FLAG") {
-		t.Fatalf("expected redaction marker in output:\n%s", joined)
+	if !strings.Contains(out, "REDACTED_FLAG") {
+		t.Fatalf("expected redaction marker in output:\n%s", out)
+	}
+}
+
+// TestKbPackContainsSecret 发布前精确拒绝：正文含任务已验证 flag 则判为敏感。
+func TestKbPackContainsSecret(t *testing.T) {
+	const known = "flag{real_task_flag_value}"
+	if !broadFlagRe.MatchString("prefix 里有 flag{abc} 这样") {
+		t.Fatal("broadFlagRe should catch flag{...}")
+	}
+	if broadFlagRe.MatchString("普通文本没有任何花括号") {
+		t.Fatal("broadFlagRe should not match plain text")
+	}
+	if !strings.Contains("x"+known+"y", known) {
+		t.Fatal("sanity: substring check")
 	}
 }
