@@ -4,11 +4,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 )
 
 // arenaTestAccount 建一个 arena 平台账号；不可达/唯一冲突都直接失败（测试库隔离）。
@@ -262,45 +261,305 @@ func TestArenaClosedAttemptRejectsScopeWrites(t *testing.T) {
 	}
 }
 
-// TestArenaCloseAndScopeRegisterAreSerialized 覆盖 I1 的并发顺序：close 与在途的
-// 范围登记交错时，最终必须是 closed 且零 arena scope（不允许 close 删完再被写入）。
+// arenaTaskCard 读回任务题卡的 arena 段（nil 表示尚未绑定 attempt）。
+func arenaTaskCard(t *testing.T, d *DB, taskID int64) *ArenaAttemptRef {
+	t.Helper()
+	card, _, _, err := d.TaskChallengeMeta(taskID)
+	if err != nil {
+		t.Fatalf("read task card: %v", err)
+	}
+	return card.Arena
+}
+
+// waitRowLockWaiters 等到至少 want 个会话在当前库里等待行锁再返回。
+// SELECT ... FOR UPDATE 抢不到行时，等待方在 pg_locks 里表现为未授予的
+// transactionid 锁，所以按数据库范围统计（测试库串行使用，不会有旁路会话）。
+// 这是基于数据库状态的屏障，不用固定 sleep 猜测交错时机。
+func waitRowLockWaiters(t *testing.T, d *DB, want int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var n int
+		// transactionid 等锁在 pg_locks 里没有 database 列，只能经会话的 datname 过滤。
+		err := d.QueryRow(`SELECT count(*) FROM pg_locks l
+JOIN pg_stat_activity a ON a.pid = l.pid
+WHERE NOT l.granted AND l.locktype IN ('transactionid','tuple')
+  AND a.datname = current_database()`).Scan(&n)
+		if err != nil {
+			t.Fatalf("read pg_locks: %v", err)
+		}
+		if n >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等待 %d 个会话阻塞在行锁上超时（实际 %d）", want, n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestArenaCloseAndScopeRegisterAreSerialized 覆盖 I1 的顺序与受控并发交错：
+// close 与范围登记在 attempt 行锁上串行化，任何顺序的终态都必须是 closed + 零
+// arena scope；登记方只能得到成功或 ErrArenaAttemptClosed，错误不允许被吞掉。
 func TestArenaCloseAndScopeRegisterAreSerialized(t *testing.T) {
 	d := openTestDB(t)
 	defer d.Close()
 	accountID := arenaTestAccount(t, d)
-
-	for i := 0; i < 8; i++ {
-		attempt := newArenaTestAttempt(t, d, accountID, fmt.Sprintf("race-%d", i))
+	newTask := func() int64 {
 		task, err := d.CreateTask("arena race guard", "goal", nil, 0, 0)
 		if err != nil {
 			t.Fatalf("create task: %v", err)
 		}
-		taskID := task.ID
-		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, taskID) })
-
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, _ = d.AddArenaScope(taskID, attempt.ID, "203.0.113.21")
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
-			_, _ = d.CloseAttempt(attempt.ID)
-		}()
-		close(start)
-		wg.Wait()
-
-		got, err := d.GetAttempt(attempt.ID)
-		if err != nil || got.Status != ArenaAttemptClosed {
-			t.Fatalf("round %d: attempt 终态 = %+v, %v", i, got, err)
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID) })
+		return task.ID
+	}
+	assertClosedNoScope := func(tag string, attemptID int64) {
+		t.Helper()
+		got, err := d.GetAttempt(attemptID)
+		if err != nil || got.Status != ArenaAttemptClosed || got.ClosedAt == nil {
+			t.Fatalf("%s: attempt 终态 = %+v, %v", tag, got, err)
 		}
-		if rows, err := d.ListArenaScopes(attempt.ID); err != nil || len(rows) != 0 {
-			t.Fatalf("round %d: 终态下残留 %d 行 scope, %v", i, len(rows), err)
+		if rows, err := d.ListArenaScopes(attemptID); err != nil || len(rows) != 0 {
+			t.Fatalf("%s: 终态下残留 %d 行 scope, %v", tag, len(rows), err)
 		}
+	}
+
+	// 顺序一：close 先提交，登记必须被明确拒绝。
+	attemptA := newArenaTestAttempt(t, d, accountID, "race-close-first")
+	taskA := newTask()
+	if _, err := d.CloseAttempt(attemptA.ID); err != nil {
+		t.Fatalf("close first: %v", err)
+	}
+	added, err := d.AddArenaScope(taskA, attemptA.ID, "203.0.113.21")
+	if !errors.Is(err, ErrArenaAttemptClosed) || added {
+		t.Fatalf("close 之后的登记应返回 ErrArenaAttemptClosed：added=%v err=%v", added, err)
+	}
+	assertClosedNoScope("close-first", attemptA.ID)
+
+	// 顺序二：登记先提交，close 必须把它收回。
+	attemptB := newArenaTestAttempt(t, d, accountID, "race-register-first")
+	taskB := newTask()
+	if added, err := d.AddArenaScope(taskB, attemptB.ID, "203.0.113.22"); err != nil || !added {
+		t.Fatalf("register first: added=%v err=%v", added, err)
+	}
+	if revoked, err := d.CloseAttempt(attemptB.ID); err != nil || revoked != 1 {
+		t.Fatalf("close after register = %d, %v; want 1", revoked, err)
+	}
+	assertClosedNoScope("register-first", attemptB.ID)
+
+	// 受控并发：测试事务先持 attempt 行锁，两个调用都进入行锁等待后才放行，
+	// 保证两者确实在同一 attempt 上交错而不是靠调度碰巧串行。
+	attemptC := newArenaTestAttempt(t, d, accountID, "race-concurrent")
+	taskC := newTask()
+	hold, err := d.Begin()
+	if err != nil {
+		t.Fatalf("begin hold: %v", err)
+	}
+	defer func() { _ = hold.Rollback() }()
+	if _, err := hold.Exec(`SELECT id FROM arena_attempts WHERE id=$1 FOR UPDATE`, attemptC.ID); err != nil {
+		t.Fatalf("hold attempt lock: %v", err)
+	}
+	type registerResult struct {
+		added int
+		err   error
+	}
+	registerDone := make(chan registerResult, 1)
+	closeDone := make(chan error, 1)
+	go func() {
+		a, e := d.AddArenaScopes([]int64{taskC}, attemptC.ID, []string{"203.0.113.23"})
+		registerDone <- registerResult{added: a, err: e}
+	}()
+	waitRowLockWaiters(t, d, 1)
+	go func() {
+		_, e := d.CloseAttempt(attemptC.ID)
+		closeDone <- e
+	}()
+	waitRowLockWaiters(t, d, 2)
+	if err := hold.Rollback(); err != nil {
+		t.Fatalf("release hold: %v", err)
+	}
+	reg := <-registerDone
+	if cerr := <-closeDone; cerr != nil {
+		t.Fatalf("并发 close 失败: %v", cerr)
+	}
+	switch {
+	case reg.err == nil:
+		if reg.added != 1 {
+			t.Fatalf("并发登记成功但 added=%d, want 1", reg.added)
+		}
+	case errors.Is(reg.err, ErrArenaAttemptClosed):
+		if reg.added != 0 {
+			t.Fatalf("被拒的并发登记 added=%d, want 0", reg.added)
+		}
+	default:
+		t.Fatalf("并发登记只允许成功或 ErrArenaAttemptClosed，得到 %v", reg.err)
+	}
+	assertClosedNoScope("concurrent", attemptC.ID)
+}
+
+// TestArenaApplyBindingsRollsBackWholeBatch 覆盖 R1-1：题卡写入与范围登记同事务，
+// 任一任务失败（改绑禁止 / 范围冲突）时整批回滚，不留题卡、不留部分范围。
+func TestArenaApplyBindingsRollsBackWholeBatch(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+	accountID := arenaTestAccount(t, d)
+	attemptA := newArenaTestAttempt(t, d, accountID, "apply-a")
+	attemptOther := newArenaTestAttempt(t, d, accountID, "apply-other")
+	newTask := func(name string) int64 {
+		task, err := d.CreateTask(name, "goal", nil, 0, 0)
+		if err != nil {
+			t.Fatalf("create task: %v", err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID) })
+		return task.ID
+	}
+	taskFresh := newTask("arena apply fresh")
+	taskRebound := newTask("arena apply rebound")
+	taskManual := newTask("arena apply manual")
+
+	// 前置：另一个 attempt 已绑 taskRebound。
+	if _, err := d.ApplyArenaBindings(ArenaBindingPlan{
+		AttemptID: attemptOther.ID,
+		Bindings:  []ArenaBinding{{TaskID: taskRebound, ChallengeID: "ch-other"}},
+		Hosts:     []string{"203.0.113.31"},
+	}); err != nil {
+		t.Fatalf("bind other attempt: %v", err)
+	}
+
+	// 批次里后项改绑被拒：前项的题卡和范围都必须回滚。
+	if _, err := d.ApplyArenaBindings(ArenaBindingPlan{
+		AttemptID: attemptA.ID,
+		Bindings: []ArenaBinding{
+			{TaskID: taskFresh, ChallengeID: "ch-a"},
+			{TaskID: taskRebound, ChallengeID: "ch-a"},
+		},
+		Hosts: []string{"203.0.113.32"},
+	}); !errors.Is(err, ErrArenaTaskRebindForbidden) {
+		t.Fatalf("跨 attempt 改绑应返回 ErrArenaTaskRebindForbidden：%v", err)
+	}
+	if card := arenaTaskCard(t, d, taskFresh); card != nil {
+		t.Fatalf("批次回滚后前项题卡仍被写入: %+v", card)
+	}
+	if rows, err := d.ListArenaScopes(attemptA.ID); err != nil || len(rows) != 0 {
+		t.Fatalf("批次回滚后残留 %d 行 scope, %v", len(rows), err)
+	}
+	if card := arenaTaskCard(t, d, taskRebound); card == nil || card.AttemptDBID != attemptOther.ID {
+		t.Fatalf("已有绑定被改动: %+v", card)
+	}
+
+	// 批次里后项撞 manual 范围：题卡同样整批回滚，manual 行保持原样。
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, reason)
+VALUES ($1,'ip','203.0.113.33/32','manual','人工登记')`, taskManual); err != nil {
+		t.Fatalf("insert manual scope: %v", err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM task_scope WHERE task_id=$1`, taskManual) })
+	if _, err := d.ApplyArenaBindings(ArenaBindingPlan{
+		AttemptID: attemptA.ID,
+		Bindings: []ArenaBinding{
+			{TaskID: taskFresh, ChallengeID: "ch-a"},
+			{TaskID: taskManual, ChallengeID: "ch-a"},
+		},
+		Hosts: []string{"203.0.113.33"},
+	}); !errors.Is(err, ErrArenaScopeConflict) {
+		t.Fatalf("manual 占用应返回 ErrArenaScopeConflict：%v", err)
+	}
+	if card := arenaTaskCard(t, d, taskFresh); card != nil {
+		t.Fatalf("范围冲突后前项题卡仍被写入: %+v", card)
+	}
+	if card := arenaTaskCard(t, d, taskManual); card != nil {
+		t.Fatalf("范围冲突后冲突任务题卡仍被写入: %+v", card)
+	}
+	if rows, err := d.ListArenaScopes(attemptA.ID); err != nil || len(rows) != 0 {
+		t.Fatalf("范围冲突后残留 %d 行 scope, %v", len(rows), err)
+	}
+	var source, reason string
+	if err := d.QueryRow(`SELECT source, COALESCE(reason,'') FROM task_scope WHERE task_id=$1 AND kind='ip'`, taskManual).
+		Scan(&source, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if source != "manual" || reason != "人工登记" {
+		t.Fatalf("manual 行被改动: source=%q reason=%q", source, reason)
+	}
+}
+
+// TestArenaConcurrentFirstBindingIsSerialized 覆盖 R1-2：两个不同 attempt 对同一
+// 未绑定任务并发首次绑定，任务行锁把它们串行化——只有一个成功，另一个拿到
+// ErrArenaTaskRebindForbidden，题卡只指向成功方且失败方零范围。
+func TestArenaConcurrentFirstBindingIsSerialized(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+	accountID := arenaTestAccount(t, d)
+	attemptA := newArenaTestAttempt(t, d, accountID, "conc-a")
+	attemptB := newArenaTestAttempt(t, d, accountID, "conc-b")
+	task, err := d.CreateTask("arena concurrent bind", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID) })
+
+	type bindResult struct {
+		attemptID int64
+		added     int
+		err       error
+	}
+	hold, err := d.Begin()
+	if err != nil {
+		t.Fatalf("begin hold: %v", err)
+	}
+	defer func() { _ = hold.Rollback() }()
+	if _, err := hold.Exec(`SELECT id FROM tasks WHERE id=$1 FOR UPDATE`, task.ID); err != nil {
+		t.Fatalf("hold task lock: %v", err)
+	}
+	run := func(attemptID int64, challenge, host string) <-chan bindResult {
+		out := make(chan bindResult, 1)
+		go func() {
+			added, err := d.ApplyArenaBindings(ArenaBindingPlan{
+				AttemptID: attemptID,
+				Bindings:  []ArenaBinding{{TaskID: task.ID, ChallengeID: challenge}},
+				Hosts:     []string{host},
+			})
+			out <- bindResult{attemptID: attemptID, added: added, err: err}
+		}()
+		return out
+	}
+	resA := run(attemptA.ID, "ch-a", "203.0.113.41")
+	waitRowLockWaiters(t, d, 1)
+	resB := run(attemptB.ID, "ch-b", "203.0.113.42")
+	waitRowLockWaiters(t, d, 2)
+	if err := hold.Rollback(); err != nil {
+		t.Fatalf("release hold: %v", err)
+	}
+	a, b := <-resA, <-resB
+
+	var winner, loser bindResult
+	switch {
+	case a.err == nil && errors.Is(b.err, ErrArenaTaskRebindForbidden):
+		winner, loser = a, b
+	case b.err == nil && errors.Is(a.err, ErrArenaTaskRebindForbidden):
+		winner, loser = b, a
+	default:
+		t.Fatalf("并发首次绑定必须「一方成功、一方改绑禁止」：A=%+v B=%+v", a, b)
+	}
+	if winner.added != 1 {
+		t.Fatalf("成功方 added=%d, want 1", winner.added)
+	}
+	if loser.added != 0 {
+		t.Fatalf("失败方 added=%d, want 0", loser.added)
+	}
+	card := arenaTaskCard(t, d, task.ID)
+	if card == nil || card.AttemptDBID != winner.attemptID {
+		t.Fatalf("题卡应只指向成功方 #%d: %+v", winner.attemptID, card)
+	}
+	winnerScopes, err := d.ListArenaScopes(winner.attemptID)
+	if err != nil || len(winnerScopes) != 1 {
+		t.Fatalf("成功方 scope 行 = %d, %v；want 1", len(winnerScopes), err)
+	}
+	loserScopes, err := d.ListArenaScopes(loser.attemptID)
+	if err != nil || len(loserScopes) != 0 {
+		t.Fatalf("失败方残留 %d 行 scope, %v", len(loserScopes), err)
+	}
+	if bound, err := d.TasksBoundToArenaAttempt(loser.attemptID); err != nil || len(bound) != 0 {
+		t.Fatalf("失败方仍被题卡引用: %v, %v", bound, err)
 	}
 }
 

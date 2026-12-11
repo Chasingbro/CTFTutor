@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 )
@@ -188,6 +189,41 @@ UPDATE tasks SET
     mode           = COALESCE($3, mode),
     owner_id       = COALESCE($4, owner_id)
 WHERE id=$1`, taskID, nullJSON(cardJSON), mode, ownerID)
+	return err
+}
+
+// lockTaskChallengeCardTx 在事务内锁住任务行并读回题卡。arena 绑定需要
+// 「读题卡 → 判断是否已绑 → 写回」是原子的：行锁让并发首次绑定在同一任务上串行，
+// 后到者能看到先提交的 arena 段而不是都读到空值。行不存在（含已软删）返回
+// ErrArenaTaskNotFound。
+func lockTaskChallengeCardTx(tx *sql.Tx, taskID int64) (ChallengeCard, error) {
+	var (
+		raw  []byte
+		card ChallengeCard
+	)
+	err := tx.QueryRow(`SELECT challenge_card FROM tasks
+WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChallengeCard{}, fmt.Errorf("%w: task #%d", ErrArenaTaskNotFound, taskID)
+	}
+	if err != nil {
+		return ChallengeCard{}, err
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &card)
+	}
+	return card, nil
+}
+
+// setTaskChallengeCardTx 只覆盖 challenge_card 列；mode / owner_id 保持原值，
+// 与 SetTaskChallengeMeta 的「nil 即不改」语义一致。
+func setTaskChallengeCardTx(tx *sql.Tx, taskID int64, card ChallengeCard) error {
+	b, err := json.Marshal(card)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE tasks SET challenge_card=$2::jsonb
+WHERE id=$1 AND deleted_at IS NULL`, taskID, string(b))
 	return err
 }
 

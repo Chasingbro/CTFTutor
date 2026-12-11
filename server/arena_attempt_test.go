@@ -413,8 +413,49 @@ VALUES ('arena', $1, $2, 'pat', 'env:CTF_ARENA_TEST_PAT', $3) RETURNING id`,
 	return id
 }
 
+// arenaGuardSnapshot 是「越权请求不得改动」的证据集合：平台五计数、题卡 arena
+// 段与任务范围行。前后逐字段全等才算零副作用。
+type arenaGuardSnapshot struct {
+	register, create, access, closeCalls, env int
+	card                                      string
+	scopes                                    string
+}
+
+func takeArenaGuardSnapshot(t *testing.T, s *Server, fake *fakeArena, taskID int64) arenaGuardSnapshot {
+	t.Helper()
+	reg, create, access, closeCalls, env := fake.counts()
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		t.Fatalf("read task card: %v", err)
+	}
+	cardRaw, err := json.Marshal(card)
+	if err != nil {
+		t.Fatalf("marshal card: %v", err)
+	}
+	rows, err := s.m.Assets().ListTaskScope(taskID)
+	if err != nil {
+		t.Fatalf("list task scope: %v", err)
+	}
+	scopeRaw, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatalf("marshal scope: %v", err)
+	}
+	return arenaGuardSnapshot{
+		register: reg, create: create, access: access, closeCalls: closeCalls, env: env,
+		card: string(cardRaw), scopes: string(scopeRaw),
+	}
+}
+
+func (s arenaGuardSnapshot) String() string {
+	return "register=" + strconv.Itoa(s.register) + " create=" + strconv.Itoa(s.create) +
+		" access=" + strconv.Itoa(s.access) + " close=" + strconv.Itoa(s.closeCalls) +
+		" env=" + strconv.Itoa(s.env) + " card=" + s.card + " scopes=" + s.scopes
+}
+
 // TestArenaAttemptsAreOwnerOnlyEvenForAccountCreator 覆盖 C1：账号创建者被降级成
-// trainee 后，五个入口一律 404，且零平台调用、零题卡/scope 变更。
+// trainee 后，五个入口一律 404，且零平台调用、零题卡/scope 变更——attempt 由
+// owner 在 created_by=该账号创建者的平台账号下创建，五个入口都拿 creatorTok 请求，
+// 逐项比较完整计数与题卡/scope 快照。
 func TestArenaAttemptsAreOwnerOnlyEvenForAccountCreator(t *testing.T) {
 	s, do, fake, baseAccountID := newArenaTestServer(t)
 	taskID := createArenaTestTask(t, do)
@@ -437,12 +478,8 @@ func TestArenaAttemptsAreOwnerOnlyEvenForAccountCreator(t *testing.T) {
 	}
 	ownAccountID := newArenaTestAccountAs(t, s, baseURL, creator.ID)
 
-	reg0, create0, access0, close0, env0 := fake.counts()
-	if code := doAsToken(s, creatorTok, "GET",
-		"/api/arena/attempts?account_id="+strconv.FormatInt(ownAccountID, 10), nil); code != 404 {
-		t.Fatalf("非 owner 列 attempt = %d, want 404", code)
-	}
-	// 在自己创建的账号下绑 owner 的题：必须 404，且不产生任何题卡/scope 写入。
+	// 账号创建者在自己创建的账号下建 attempt：404，且在预检之前就被角色守卫拦下。
+	before := takeArenaGuardSnapshot(t, s, fake, taskID)
 	code := doAsToken(s, creatorTok, "POST", "/api/arena/attempts", map[string]any{
 		"account_id": ownAccountID, "competition_id": "comp-intruder",
 		"bindings": []map[string]any{{"task_id": taskID, "challenge_id": "ch-intruder"}},
@@ -450,21 +487,13 @@ func TestArenaAttemptsAreOwnerOnlyEvenForAccountCreator(t *testing.T) {
 	if code != 404 {
 		t.Fatalf("非 owner 建 attempt = %d, want 404", code)
 	}
-	if reg, create, access, closeCalls, env := fake.counts(); reg != reg0 || create != create0 ||
-		access != access0 || closeCalls != close0 || env != env0 {
-		t.Fatalf("非 owner 请求打到了平台：register=%d create=%d access=%d close=%d env=%d",
-			reg, create, access, closeCalls, env)
-	}
-	if card, _, _, err := s.m.pg.TaskChallengeMeta(taskID); err != nil || card.Arena != nil {
-		t.Fatalf("越权写入改了题卡：%+v, %v", card.Arena, err)
-	}
-	if rows, err := s.m.Assets().ListTaskScope(taskID); err != nil || len(rows) != 0 {
-		t.Fatalf("越权写入留下 %d 行 scope, %v", len(rows), err)
+	if after := takeArenaGuardSnapshot(t, s, fake, taskID); after != before {
+		t.Fatalf("非 owner 建 attempt 留下副作用：\nbefore %s\nafter  %s", before, after)
 	}
 
-	// owner 自建 attempt 后，账号创建者对它同样没有操作权。
+	// owner 在 created_by=creator 的账号下建 attempt 并绑定任务（owner 全通）。
 	code, out := do("POST", "/api/arena/attempts", map[string]any{
-		"account_id": baseAccountID, "competition_id": "comp-owner-only",
+		"account_id": ownAccountID, "competition_id": "comp-owner-only",
 		"bindings": []map[string]any{{"task_id": taskID, "challenge_id": "ch-1"}},
 	})
 	if code != 201 {
@@ -472,26 +501,37 @@ func TestArenaAttemptsAreOwnerOnlyEvenForAccountCreator(t *testing.T) {
 	}
 	attemptID := int64(out["attempt"].(map[string]any)["id"].(float64))
 	path := "/api/arena/attempts/" + strconv.FormatInt(attemptID, 10)
-	_, _, accessBefore, closeBefore, envBefore := fake.counts()
-	for _, call := range []struct {
+
+	// 五个入口全部以 creatorTok 请求：列表、创建、环境、关闭、收回都必须是 404。
+	before = takeArenaGuardSnapshot(t, s, fake, taskID)
+	guarded := []struct {
 		method, path string
 		body         any
 	}{
+		{"GET", "/api/arena/attempts?account_id=" + strconv.FormatInt(ownAccountID, 10), nil},
+		{"POST", "/api/arena/attempts", map[string]any{
+			"account_id": ownAccountID, "competition_id": "comp-creator-again",
+			"bindings": []map[string]any{{"task_id": taskID, "challenge_id": "ch-creator"}},
+		}},
 		{"POST", path + "/environment/start", map[string]any{"challenge_id": "ch-1"}},
 		{"POST", path + "/close", nil},
 		{"POST", path + "/scope/revoke", nil},
-	} {
+	}
+	for _, call := range guarded {
 		if code := doAsToken(s, creatorTok, call.method, call.path, call.body); code != 404 {
 			t.Fatalf("账号创建者 %s %s = %d, want 404", call.method, call.path, code)
 		}
 	}
-	if _, _, accessAfter, closeAfter, envAfter := fake.counts(); accessAfter != accessBefore ||
-		closeAfter != closeBefore || envAfter != envBefore {
-		t.Fatalf("账号创建者请求打到了平台：access=%d->%d close=%d->%d env=%d->%d",
-			accessBefore, accessAfter, closeBefore, closeAfter, envBefore, envAfter)
+	if after := takeArenaGuardSnapshot(t, s, fake, taskID); after != before {
+		t.Fatalf("账号创建者请求留下副作用：\nbefore %s\nafter  %s", before, after)
+	}
+	// 快照本身要能反映真实状态：owner 绑定后题卡已写入、scope 已登记一行，
+	// attempt 仍为 active（越权 close 若漏过会把它改掉）。
+	if got, err := s.m.pg.GetAttempt(attemptID); err != nil || got.Status != db.ArenaAttemptActive {
+		t.Fatalf("attempt 状态 = %+v, %v；want active", got.Status, err)
 	}
 	if rows, err := s.m.Assets().ListTaskScope(taskID); err != nil || len(rows) != 1 {
-		t.Fatalf("owner scope 行 = %d, %v（账号创建者不应改动它）", len(rows), err)
+		t.Fatalf("owner scope 行 = %d, %v（应保持 1 行）", len(rows), err)
 	}
 }
 
@@ -532,6 +572,30 @@ func TestArenaAttemptCreateValidatesBindingsBeforePlatform(t *testing.T) {
 	}
 	if reg, _, _, _, _ := fake.counts(); reg != reg0 {
 		t.Fatalf("空 challenge_id 仍打了平台：register=%d", reg)
+	}
+
+	// 合法 binding 在前、非法 binding 在后：整批在平台调用前被拒，前项任务零副作用。
+	before := takeArenaGuardSnapshot(t, s, fake, taskID)
+	code, out = do("POST", "/api/arena/attempts", map[string]any{
+		"account_id": accountID, "competition_id": "comp-partial-bindings",
+		"bindings": []map[string]any{
+			{"task_id": taskID, "challenge_id": "ch-1"},
+			{"task_id": 9000000002, "challenge_id": "ch-2"},
+		},
+	})
+	if code != 404 {
+		t.Fatalf("后项任务不存在 = %d, want 404 (%v)", code, out)
+	}
+	if after := takeArenaGuardSnapshot(t, s, fake, taskID); after != before {
+		t.Fatalf("后项非法时前项任务被改动：\nbefore %s\nafter  %s", before, after)
+	}
+	var partialRows int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM arena_attempts WHERE account_id=$1 AND competition_id=$2`,
+		accountID, "comp-partial-bindings").Scan(&partialRows); err != nil {
+		t.Fatal(err)
+	}
+	if partialRows != 0 {
+		t.Fatalf("整批预检失败留下 %d 行 attempt", partialRows)
 	}
 }
 
@@ -661,6 +725,47 @@ VALUES ($1,'ip','10.8.0.1/32','manual','人工登记')`, taskID); err != nil {
 	}
 	rows, err := s.m.Assets().ListTaskScope(taskID)
 	if err != nil || len(rows) != 1 || rows[0].Source != "manual" {
+		t.Fatalf("manual 行被改动或出现 arena 行: %+v, %v", rows, err)
+	}
+	// 题卡写入与范围登记同事务：范围冲突被拒后题卡必须保持未绑定。
+	if card, _, _, err := s.m.pg.TaskChallengeMeta(taskID); err != nil || card.Arena != nil {
+		t.Fatalf("范围冲突后题卡仍指向 attempt: %+v, %v", card.Arena, err)
+	}
+}
+
+// TestArenaAttemptMultiBindingConflictRollsBackAllCards 覆盖 R1-1 的多任务批次：
+// 后项任务的范围被 manual 占用时整批回滚，前项任务的题卡与范围都不留痕。
+func TestArenaAttemptMultiBindingConflictRollsBackAllCards(t *testing.T) {
+	s, do, _, accountID := newArenaTestServer(t)
+	taskFresh := createArenaTestTask(t, do)
+	taskManual := createArenaTestTask(t, do)
+	// 假平台声明的端点就是 10.8.0.1，manual 先占住它。
+	if _, err := s.m.pg.Exec(`INSERT INTO task_scope(task_id, kind, net, source, reason)
+VALUES ($1,'ip','10.8.0.1/32','manual','人工登记')`, taskManual); err != nil {
+		t.Fatalf("insert manual scope: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM task_scope WHERE task_id=$1`, taskManual) })
+
+	code, out := do("POST", "/api/arena/attempts", map[string]any{
+		"account_id": accountID, "competition_id": "comp-multi-conflict",
+		"bindings": []map[string]any{
+			{"task_id": taskFresh, "challenge_id": "ch-1"},
+			{"task_id": taskManual, "challenge_id": "ch-2"},
+		},
+	})
+	if code != 409 {
+		t.Fatalf("多任务批次范围冲突 = %d, want 409 (%v)", code, out)
+	}
+	for _, taskID := range []int64{taskFresh, taskManual} {
+		card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+		if err != nil || card.Arena != nil {
+			t.Fatalf("批次回滚后 task %d 题卡仍指向 attempt: %+v, %v", taskID, card.Arena, err)
+		}
+	}
+	if rows, err := s.m.Assets().ListTaskScope(taskFresh); err != nil || len(rows) != 0 {
+		t.Fatalf("批次回滚后前项任务残留 %d 行 scope, %v", len(rows), err)
+	}
+	if rows, err := s.m.Assets().ListTaskScope(taskManual); err != nil || len(rows) != 1 || rows[0].Source != "manual" {
 		t.Fatalf("manual 行被改动或出现 arena 行: %+v, %v", rows, err)
 	}
 }

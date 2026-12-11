@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -32,7 +33,31 @@ var (
 	// attempt 占用。uq_task_scope_v2 不含 source/attempt_id，静默 DO NOTHING 会把
 	// 本次 attempt 的来源关联吞掉，之后收回别处又会连带删掉这一行。
 	ErrArenaScopeConflict = errors.New("task scope 已被其它来源占用")
+
+	// ErrArenaTaskRebindForbidden 表示任务已绑定到另一个 attempt。改绑需要同事务
+	// 收回旧 attempt 的范围行，本轮不做；绑定事务整体回滚，题卡保持原值。
+	ErrArenaTaskRebindForbidden = errors.New("任务已绑定其它 arena attempt，本轮不支持改绑")
+
+	// ErrArenaTaskNotFound 表示待绑定的任务不存在或已软删。
+	ErrArenaTaskNotFound = errors.New("任务不存在")
 )
+
+// ArenaBinding 是一条「把任务题卡 arena 段指向本次 attempt」的绑定请求。
+type ArenaBinding struct {
+	TaskID      int64
+	ChallengeID string
+	UniqueCode  string
+}
+
+// ArenaBindingPlan 是 create 的本地落地批次：题卡写入与范围登记必须同事务提交，
+// 任一条失败整批回滚，避免留下「题卡指向 attempt 但没有对应授权」的残留。
+type ArenaBindingPlan struct {
+	AttemptID int64
+	Bindings  []ArenaBinding
+	Hosts     []string
+	// Validate 在任务行锁内复核调用方对该任务的权限；nil 表示不校验。
+	Validate func(taskID int64) error
+}
 
 // ArenaParticipant 是 arena_participants 的一行：per-competition 报名缓存。
 type ArenaParticipant struct {
@@ -268,15 +293,9 @@ func (d *DB) AddArenaScopes(taskIDs []int64, attemptID int64, hosts []string) (i
 	if len(taskIDs) == 0 || len(hosts) == 0 {
 		return 0, nil
 	}
-	planned := make([]arenaScopeRow, 0, len(taskIDs)*len(hosts))
-	for _, taskID := range taskIDs {
-		for _, host := range hosts {
-			kind, domain, network, err := classifyArenaScopeHost(host)
-			if err != nil {
-				return 0, err
-			}
-			planned = append(planned, arenaScopeRow{taskID: taskID, kind: kind, domain: domain, network: network})
-		}
+	planned, err := planArenaScopeRows(taskIDs, hosts)
+	if err != nil {
+		return 0, err
 	}
 	tx, err := d.Begin()
 	if err != nil {
@@ -286,6 +305,128 @@ func (d *DB) AddArenaScopes(taskIDs []int64, attemptID int64, hosts []string) (i
 	if err := lockArenaAttemptTx(tx, attemptID); err != nil {
 		return 0, err
 	}
+	added, err := insertArenaScopeRows(tx, planned, attemptID)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return added, nil
+}
+
+// ApplyArenaBindings 是 create 的本地落地：锁 attempt 复核 active → 逐个锁住任务行
+// 校验归属与改绑禁止 → 写题卡 arena 段 → 登记全部范围行，全部在同一事务里提交。
+//
+// 平台调用不进这个事务。任何一步失败整批回滚：范围冲突或终态拒绝之后不会留下
+// 指向该 attempt 的题卡，也不会出现多任务批次只改了前几个任务的情况。
+// 并发首次绑定同一任务时任务行锁把它们串行化，后到者读到已提交的 arena 段并
+// 返回 ErrArenaTaskRebindForbidden，而不是两边都写成功。
+func (d *DB) ApplyArenaBindings(plan ArenaBindingPlan) (int, error) {
+	if plan.AttemptID <= 0 {
+		return 0, errors.New("arena binding: attempt_id 不能为空")
+	}
+	bindings, taskIDs, err := normalizeArenaBindings(plan.Bindings)
+	if err != nil {
+		return 0, err
+	}
+	if len(bindings) == 0 {
+		return 0, nil
+	}
+	planned, err := planArenaScopeRows(taskIDs, plan.Hosts)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockArenaAttemptTx(tx, plan.AttemptID); err != nil {
+		return 0, err
+	}
+	for _, b := range bindings {
+		card, err := lockTaskChallengeCardTx(tx, b.TaskID)
+		if err != nil {
+			return 0, err
+		}
+		if plan.Validate != nil {
+			if err := plan.Validate(b.TaskID); err != nil {
+				return 0, err
+			}
+		}
+		switch {
+		case card.Arena == nil:
+			card.Arena = &ArenaAttemptRef{
+				AttemptDBID: plan.AttemptID,
+				ChallengeID: strings.TrimSpace(b.ChallengeID),
+				UniqueCode:  strings.TrimSpace(b.UniqueCode),
+			}
+			if err := setTaskChallengeCardTx(tx, b.TaskID, card); err != nil {
+				return 0, err
+			}
+		case card.Arena.AttemptDBID == plan.AttemptID:
+			// 同一 attempt 重复绑定：幂等，不重写题卡。
+		default:
+			return 0, fmt.Errorf("%w: task #%d 已绑定 attempt #%d",
+				ErrArenaTaskRebindForbidden, b.TaskID, card.Arena.AttemptDBID)
+		}
+	}
+	added, err := insertArenaScopeRows(tx, planned, plan.AttemptID)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return added, nil
+}
+
+// normalizeArenaBindings 校验并去重绑定请求，按 task_id 升序返回：同一批次内
+// 的任务行锁顺序固定，与并发批次的加锁顺序一致，避免交叉等待。
+func normalizeArenaBindings(in []ArenaBinding) ([]ArenaBinding, []int64, error) {
+	seen := make(map[int64]bool, len(in))
+	out := make([]ArenaBinding, 0, len(in))
+	for _, b := range in {
+		if b.TaskID <= 0 {
+			return nil, nil, errors.New("arena binding: task_id 必须为正整数")
+		}
+		if strings.TrimSpace(b.ChallengeID) == "" {
+			return nil, nil, fmt.Errorf("arena binding: task #%d challenge_id 不能为空", b.TaskID)
+		}
+		if seen[b.TaskID] {
+			continue
+		}
+		seen[b.TaskID] = true
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TaskID < out[j].TaskID })
+	taskIDs := make([]int64, 0, len(out))
+	for _, b := range out {
+		taskIDs = append(taskIDs, b.TaskID)
+	}
+	return out, taskIDs, nil
+}
+
+// planArenaScopeRows 把 (任务 × 地址) 展开成待插入行，写入前先完成分类校验。
+func planArenaScopeRows(taskIDs []int64, hosts []string) ([]arenaScopeRow, error) {
+	planned := make([]arenaScopeRow, 0, len(taskIDs)*len(hosts))
+	for _, taskID := range taskIDs {
+		for _, host := range hosts {
+			kind, domain, network, err := classifyArenaScopeHost(host)
+			if err != nil {
+				return nil, err
+			}
+			planned = append(planned, arenaScopeRow{taskID: taskID, kind: kind, domain: domain, network: network})
+		}
+	}
+	return planned, nil
+}
+
+// insertArenaScopeRows 在已持有 attempt 行锁的事务里登记范围行：同 attempt 重复
+// 登记幂等跳过，被其它来源/attempt 占用返回 ErrArenaScopeConflict（唯一索引
+// 23505 归一为同一错误）。
+func insertArenaScopeRows(tx *sql.Tx, planned []arenaScopeRow, attemptID int64) (int, error) {
 	added := 0
 	for _, row := range planned {
 		var (
@@ -328,9 +469,6 @@ VALUES ($1,$2,$3,$4::cidr,$5,$6,$7)`,
 			return 0, err
 		}
 		added++
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
 	}
 	return added, nil
 }

@@ -20,8 +20,8 @@ import (
 //
 // create 的固定顺序：绑定预检（任务存在 + 调用方可访问，零平台副作用）→
 // register（幂等，命中缓存不打平台）→ create attempt → 读接入信息 → 落库 →
-// 绑定题卡 → 平台声明的端点进 task_scope。接入信息读不到时不落库：重试会因
-// 平台 409 读回同一个 attempt，不会多烧配额。
+// 同一本地事务里绑定题卡并登记平台声明的端点。接入信息读不到时不落库：重试会
+// 因平台 409 读回同一个 attempt，不会多烧配额。
 
 type arenaBindingReq struct {
 	TaskID      int64  `json:"task_id"`
@@ -99,16 +99,21 @@ func (s *Server) arenaAttemptForRequest(w http.ResponseWriter, r *http.Request) 
 	return att, true
 }
 
-// arenaScopeWriteError 把 db 层的范围写入失败映射成 HTTP 状态码：
-// attempt 已终态、地址被其它来源占用都属于冲突而不是服务端错误。
+// arenaScopeWriteError 把 db 层的绑定/范围写入失败映射成 HTTP 状态码：
+// attempt 已终态、任务已绑到别的 attempt、地址被其它来源占用都属于冲突而不是
+// 服务端错误；任务不存在按 404。
 func arenaScopeWriteError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrArenaAttemptClosed):
 		writeErr(w, http.StatusConflict, "attempt 已关闭，不能再登记任务范围")
+	case errors.Is(err, db.ErrArenaTaskRebindForbidden):
+		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, db.ErrArenaScopeConflict):
 		writeErr(w, http.StatusConflict, "任务范围已被其它来源占用: "+err.Error())
+	case errors.Is(err, db.ErrArenaTaskNotFound):
+		writeErr(w, http.StatusNotFound, "任务不存在")
 	default:
-		writeErr(w, http.StatusInternalServerError, "登记任务范围失败: "+err.Error())
+		writeErr(w, http.StatusInternalServerError, "写入任务绑定失败: "+err.Error())
 	}
 }
 
@@ -225,20 +230,29 @@ func (s *Server) arenaAttemptCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "attempt 已关闭，不能重新绑定或登记范围")
 		return
 	}
-	taskIDs := make([]int64, 0, len(req.Bindings))
+	// 题卡写入与范围登记在同一个本地事务里提交：范围冲突、改绑禁止或终态拒绝
+	// 都会整批回滚，不会留下指向该 attempt 的题卡。平台调用已在事务之外完成，
+	// 本地回滚后残留的 attempt 行按已知旁支接受（无题卡、无 scope）。
+	bindings := make([]db.ArenaBinding, 0, len(req.Bindings))
 	for _, b := range req.Bindings {
-		if err := s.bindArenaTask(b.TaskID, row, b.ChallengeID, b.UniqueCode); err != nil {
-			if errors.Is(err, errArenaRebindForbidden) {
-				writeErr(w, http.StatusConflict, err.Error())
-				return
-			}
-			writeErr(w, http.StatusBadRequest, "绑定任务失败: "+err.Error())
-			return
-		}
-		taskIDs = append(taskIDs, b.TaskID)
+		bindings = append(bindings, db.ArenaBinding{
+			TaskID:      b.TaskID,
+			ChallengeID: b.ChallengeID,
+			UniqueCode:  b.UniqueCode,
+		})
 	}
 	hosts := arenaScopeHosts(acc)
-	added, err := s.addArenaScopes(taskIDs, row.ID, hosts)
+	added, err := s.m.pg.ApplyArenaBindings(db.ArenaBindingPlan{
+		AttemptID: row.ID,
+		Bindings:  bindings,
+		Hosts:     hosts,
+		Validate: func(taskID int64) error {
+			if !s.canAccessTask(r, taskID) {
+				return db.ErrArenaTaskNotFound
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		arenaScopeWriteError(w, err)
 		return
