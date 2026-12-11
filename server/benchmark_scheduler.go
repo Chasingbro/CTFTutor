@@ -570,6 +570,12 @@ const (
 	arenaCleanupPendingPrefix = "cleanup_pending"
 )
 
+// arenaCleanupTerminalStatuses 是允许写进待清理意图的终态白名单：marker 只由收口
+// 路径写入，解析时同样按白名单校验，避免把无关或畸形的 block_reason 误当成意图。
+var arenaCleanupTerminalStatuses = map[string]bool{
+	"canceled": true, "completed": true, "blocked": true, "interrupted": true,
+}
+
 // parseArenaCleanupIntent 解析待清理意图；非待清理批次返回 ok=false。
 func parseArenaCleanupIntent(marker string) (status, reason string, ok bool) {
 	rest, found := strings.CutPrefix(marker, arenaCleanupPendingPrefix+"|")
@@ -577,11 +583,24 @@ func parseArenaCleanupIntent(marker string) (status, reason string, ok bool) {
 		return "", "", false
 	}
 	status, reason, _ = strings.Cut(rest, "|")
-	if status == "" {
+	if !arenaCleanupTerminalStatuses[status] {
 		return "", "", false
 	}
 	return status, reason, true
 }
+
+// arenaCleanupRecordedError 表示本地撤权失败但待清理意图已落库：调用方可以如实
+// 告诉用户「已登记、将自动重试」。未持久化成功时不得这么宣称。
+type arenaCleanupRecordedError struct {
+	attemptID int64
+	cause     error
+}
+
+func (e *arenaCleanupRecordedError) Error() string {
+	return fmt.Sprintf("收回 attempt #%d 失败: %v（待清理意图已登记，将由调度自动重试）", e.attemptID, e.cause)
+}
+
+func (e *arenaCleanupRecordedError) Unwrap() error { return e.cause }
 
 // arenaAttemptWindow 按数据库时钟复核 attempt 的调度窗口：expired 表示窗口已过；
 // dispatchable 表示剩余窗口还装得下一次尝试（expires_at 缺失视为装不下）。
@@ -603,11 +622,9 @@ func (s *Server) arenaAttemptWindow(attemptID int64, timeoutSeconds int) (expire
 // → 续租 → 超时对账 → 按并发补派题项 → 收敛终态。与 CLI 批次的差别只有「题项环境
 // 从哪里起」和「批次结束时多收一条平台 attempt」，其余沿用同一套批次状态机。
 func (s *Server) advanceArenaEvaluation(batch db.EvaluationBatch) {
-	if status, reason, ok := parseArenaCleanupIntent(batch.BlockReason); ok {
-		// 上一轮本地撤权失败：批次停在调度集合里只做清理重试，成功后才落终态。
-		if err := s.sealArenaBatch(batch, status, reason); err != nil {
-			log.Printf("[arena-eval] 批次 %d 清理重试失败: %s", batch.ID, redactSelfCheckError(err.Error()))
-		}
+	if _, _, ok := parseArenaCleanupIntent(batch.BlockReason); ok {
+		// 上一轮本地撤权失败：批次只做清理重试，成功后才落终态。
+		s.retryArenaCleanup(batch)
 		return
 	}
 	if batch.ArenaAttemptID == nil || *batch.ArenaAttemptID <= 0 {
@@ -794,9 +811,49 @@ func (s *Server) finishArenaBatch(batch db.EvaluationBatch, status, reason strin
 	return s.sealArenaBatch(batch, status, reason)
 }
 
+// retryArenaCleanupPending 是待清理意图的专用恢复路径：意图持久化在批次行上，
+// 与调度租约、实例存亡和批次当前状态无关。重启后的新实例、跨实例取消留下的意图
+// 都在这里被认领，只重试本地撤权，不恢复派题、不改 marker 里的原定终态。
+// 返回本轮已认领的批次 id，供常规调度集合跳过重复处理。
+func (s *Server) retryArenaCleanupPending() map[int64]bool {
+	handled := map[int64]bool{}
+	if s.m == nil || s.m.pg == nil {
+		return handled
+	}
+	batches, err := s.m.pg.ListArenaCleanupPendingBatches(arenaCleanupPendingPrefix)
+	if err != nil {
+		log.Printf("[arena-eval] 读取待清理批次失败: %s", redactSelfCheckError(err.Error()))
+		return handled
+	}
+	for _, batch := range batches {
+		claimed, cerr := s.m.pg.ClaimEvaluationBatchCleanup(batch.ID, s.instanceID, arenaCleanupPendingPrefix)
+		if cerr != nil {
+			log.Printf("[arena-eval] 批次 %d 认领待清理意图失败: %s", batch.ID, redactSelfCheckError(cerr.Error()))
+			continue
+		}
+		if !claimed {
+			continue
+		}
+		handled[batch.ID] = true
+		s.retryArenaCleanup(batch)
+	}
+	return handled
+}
+
+// retryArenaCleanup 只重试一个批次的本地撤权；成功后落 marker 里的原定终态。
+func (s *Server) retryArenaCleanup(batch db.EvaluationBatch) {
+	status, reason, ok := parseArenaCleanupIntent(batch.BlockReason)
+	if !ok {
+		return
+	}
+	if err := s.sealArenaBatch(batch, status, reason); err != nil {
+		log.Printf("[arena-eval] 批次 %d 清理重试失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+	}
+}
+
 // sealArenaBatch 先收回本地授权再落批次终态。本地 CloseAttempt 失败时不宣布终态：
-// 把待清理意图持久化进 block_reason，批次留在本实例调度集合里，由下一 tick 重试
-// 收回，成功后才落终态。平台侧 close 仍是尽力而为（见 closeArenaBatchAttempt）。
+// 把待清理意图持久化进 block_reason，由下一次 tick（含新实例的启动清扫）重试收回，
+// 成功后才落终态。平台侧 close 仍是尽力而为（见 closeArenaBatchAttempt）。
 func (s *Server) sealArenaBatch(batch db.EvaluationBatch, status, reason string) error {
 	if batch.ArenaAttemptID != nil && *batch.ArenaAttemptID > 0 {
 		if err := s.closeArenaBatchAttempt(*batch.ArenaAttemptID); err != nil {
@@ -809,10 +866,10 @@ func (s *Server) sealArenaBatch(batch db.EvaluationBatch, status, reason string)
 					*batch.ArenaAttemptID, err, merr)
 			}
 			if !recorded {
-				return fmt.Errorf("收回 attempt #%d 失败: %w（批次已不归本实例调度，未记录待清理意图）",
+				return fmt.Errorf("收回 attempt #%d 失败: %w（批次已终结，未记录待清理意图）",
 					*batch.ArenaAttemptID, err)
 			}
-			return fmt.Errorf("收回 attempt #%d 失败: %w", *batch.ArenaAttemptID, err)
+			return &arenaCleanupRecordedError{attemptID: *batch.ArenaAttemptID, cause: err}
 		}
 	}
 	return s.m.pg.SetEvaluationBatchStatus(batch.ID, status, reason)

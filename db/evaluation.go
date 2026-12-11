@@ -476,14 +476,22 @@ func (d *DB) SetEvaluationArenaReport(batchID int64, report []byte) error {
 	return err
 }
 
-// MarkEvaluationBatchCleanupPending 记录「本地撤权未完成」的待清理意图：批次留在
-// 本实例的调度集合里（status='running'、无租约），下一 tick 只重试本地收回，成功
-// 后才落终态。原定终态与原因编码进 block_reason，不新增列。
-// 已被其它实例持有效租约的批次不接管（0 行），避免抢走对方正在推进的批次。
+// MarkEvaluationBatchCleanupPending 记录「本地撤权未完成」的待清理意图。原定终态
+// 与原因编码进 block_reason，不新增列。
+//
+// 意图是批次自身的属性，不依赖执行者的租约或实例存亡：没有有效租约时顺带接管调度
+// （status='running'、无租约），下一 tick 只重试本地收回；租约在其它实例手里时
+// 只写意图、保留有效 owner 与其状态，由对方或启动清扫接手。返回值表示意图是否
+// 落库——批次已终结或不存在时返回 false，调用方不得宣称已登记。
 func (d *DB) MarkEvaluationBatchCleanupPending(batchID int64, owner, marker string) (bool, error) {
-	res, err := d.Exec(`UPDATE evaluation_batches
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`UPDATE evaluation_batches
 		SET status='running', scheduler_owner=$2, lease_expires_at=NULL, block_reason=$3
-		WHERE id=$1 AND status IN ('pending','running')
+		WHERE id=$1 AND status IN ('pending','running','interrupted','blocked')
 		  AND (scheduler_owner IS NULL OR scheduler_owner='' OR scheduler_owner=$2
 		       OR lease_expires_at IS NULL OR lease_expires_at < now())`,
 		batchID, owner, marker)
@@ -491,7 +499,65 @@ func (d *DB) MarkEvaluationBatchCleanupPending(batchID int64, owner, marker stri
 		return false, err
 	}
 	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		res, err = tx.Exec(`UPDATE evaluation_batches SET block_reason=$2
+			WHERE id=$1 AND status IN ('pending','running','interrupted','blocked')`,
+			batchID, marker)
+		if err != nil {
+			return false, err
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return false, err
+		}
+		if n == 0 {
+			return false, nil
+		}
+	}
+	return true, tx.Commit()
+}
+
+// ClaimEvaluationBatchCleanup 认领一条待清理意图：接管调度权但不派题，只用于重试
+// 本地撤权。重启后的新实例与跨实例取消遗留意向都走这条路径；没有待清理标记的批次
+// 不会被选中，因此不会误伤普通执行批次。
+func (d *DB) ClaimEvaluationBatchCleanup(batchID int64, owner, prefix string) (bool, error) {
+	res, err := d.Exec(`UPDATE evaluation_batches
+		SET status='running', scheduler_owner=$2, lease_expires_at=NULL
+		WHERE id=$1 AND runtime_kind=$3 AND starts_with(block_reason, $4)
+		  AND status IN ('pending','running','interrupted','blocked')`,
+		batchID, owner, RuntimeKindArena, prefix+"|")
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// ListArenaCleanupPendingBatches 列出带待清理意图的 arena 批次：不看调度 owner 与
+// 状态——意图一旦落库就必须被某个实例接手，重启或多实例部署都不能让它丢。
+func (d *DB) ListArenaCleanupPendingBatches(prefix string) ([]EvaluationBatch, error) {
+	rows, err := d.Query(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
+		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
+		started_at,ended_at,created_at,strategy,worker_limit,role_snapshot,budget,arena_attempt_id FROM evaluation_batches
+		WHERE runtime_kind=$1 AND starts_with(block_reason, $2) ORDER BY id LIMIT 100`, RuntimeKindArena, prefix+"|")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []EvaluationBatch{}
+	for rows.Next() {
+		var b EvaluationBatch
+		if err := rows.Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind,
+			&b.MaxConcurrency, &b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt,
+			&b.SchedulerOwner, &b.LeaseExpiresAt, &b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt,
+			&b.Strategy, &b.WorkerLimit, &b.RoleSnapshot, &b.Budget, &b.ArenaAttemptID); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
 // InterruptExpiredEvaluationBatches 回收调度租约过期的批次：不自动续跑，
