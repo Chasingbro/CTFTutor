@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { BookOpen, ChevronRight, Cpu, Plug, Settings2, SlidersHorizontal } from "lucide-react";
+import { Activity, BookOpen, ChevronRight, Cpu, Plug, Settings2, SlidersHorizontal } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useShallow } from "zustand/react/shallow";
@@ -62,7 +62,9 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const isPlatform = normalizedPath === "/ctf/platform";
   const isLLM = normalizedPath === "/system/llm";
   const isKnowledge = normalizedPath === "/ctf/knowledge";
-  const isAllSettings = inSettings && !isPlatform && !isLLM && !isKnowledge;
+  const isSelfCheck = normalizedPath === "/system/self-check";
+  const isAllSettings = inSettings && !isPlatform && !isLLM && !isKnowledge && !isSelfCheck;
+  const isOwner = currentUser.role === "owner";
 
   return (
     <Sidebar {...props} variant="sidebar" collapsible="offcanvas" className="border-r">
@@ -134,6 +136,21 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 <Cpu className="size-3.5 shrink-0" />
                 <span>LLM 配置</span>
               </Link>
+              {isOwner ? (
+                <Link
+                  prefetch={false}
+                  href="/system/self-check"
+                  className={cn(
+                    "flex items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors",
+                    isSelfCheck
+                      ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                      : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
+                  )}
+                >
+                  <Activity className="size-3.5 shrink-0" />
+                  <span>服务自检</span>
+                </Link>
+              ) : null}
               <Link
                 prefetch={false}
                 href="/system/settings"
