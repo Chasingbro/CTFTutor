@@ -186,6 +186,41 @@ func (d *DB) GetAttempt(id int64) (ArenaAttempt, error) {
 	return scanArenaAttempt(d.QueryRow(`SELECT `+arenaAttemptCols+` FROM arena_attempts WHERE id=$1`, id))
 }
 
+// ArenaAttemptWindow 是调度侧的 attempt 窗口视图。Remaining 为 nil 表示
+// expires_at 缺失（窗口不可验证，按「装不下一次尝试」处理）；剩余秒数由数据库
+// 时钟算出，避免宿主时钟偏移把未过期判成过期。
+type ArenaAttemptWindow struct {
+	Status    string
+	ExpiresAt *time.Time
+	Remaining *float64
+}
+
+// ArenaAttemptWindow 读取 attempt 的调度窗口（建批之后的运行期复核用）。
+func (d *DB) ArenaAttemptWindow(attemptID int64) (ArenaAttemptWindow, error) {
+	var (
+		w   ArenaAttemptWindow
+		exp sql.NullTime
+		rem sql.NullFloat64
+	)
+	err := d.QueryRow(`SELECT status, expires_at, EXTRACT(EPOCH FROM (expires_at - now()))
+FROM arena_attempts WHERE id=$1`, attemptID).Scan(&w.Status, &exp, &rem)
+	if errors.Is(err, sql.ErrNoRows) {
+		return w, fmt.Errorf("arena attempt #%d 不存在", attemptID)
+	}
+	if err != nil {
+		return w, err
+	}
+	if exp.Valid {
+		t := exp.Time
+		w.ExpiresAt = &t
+	}
+	if rem.Valid {
+		v := rem.Float64
+		w.Remaining = &v
+	}
+	return w, nil
+}
+
 // GetAttemptByRef 按平台标识读取；不存在返回 sql.ErrNoRows。
 func (d *DB) GetAttemptByRef(accountID int64, competitionID, attemptRef string) (ArenaAttempt, error) {
 	return scanArenaAttempt(d.QueryRow(`SELECT `+arenaAttemptCols+` FROM arena_attempts

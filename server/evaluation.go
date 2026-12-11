@@ -371,18 +371,24 @@ func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "批次不存在")
 		return
 	}
+	if batch.ArenaAttemptID != nil {
+		// arena 批次取消即收口：先结算在途尝试，再收口 attempt。本地撤权失败时
+		// 批次留在调度集合里重试（sealArenaBatch 持久化待清理意图），接口如实
+		// 返回失败，不因为先写了 canceled 就丢掉自动收回的机会。
+		s.cancelRunningAttempts(id)
+		if cerr := s.sealArenaBatch(batch, "canceled", "user_canceled"); cerr != nil {
+			log.Printf("[evaluation] 批次 %d 取消后收回 arena attempt 失败: %s", id, redactSelfCheckError(cerr.Error()))
+			writeErr(w, 500, "取消已登记，本地收回失败将自动重试: "+cerr.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
 	if err := s.m.pg.SetEvaluationBatchStatus(id, "canceled", "user_canceled"); err != nil {
 		writeErr(w, 500, "取消失败: "+err.Error())
 		return
 	}
 	s.cancelRunningAttempts(id)
-	if batch.ArenaAttemptID != nil {
-		// arena 批次取消即收口：平台 attempt 与它声明的范围随批次一起收回，
-		// 否则取消后的任务仍拿着平台地址的授权。
-		if cerr := s.closeArenaBatchAttempt(*batch.ArenaAttemptID); cerr != nil {
-			log.Printf("[evaluation] 批次 %d 取消后收回 arena attempt 失败: %s", id, redactSelfCheckError(cerr.Error()))
-		}
-	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -879,6 +885,27 @@ func (s *Server) startEvaluation(w http.ResponseWriter, r *http.Request) {
 	if batch.Status != "pending" {
 		writeErr(w, 409, "只有 pending 批次可以启动")
 		return
+	}
+	if batch.RuntimeKind == db.RuntimeKindArena && batch.ArenaAttemptID != nil {
+		// 建批时的窗口校验只代表当时：pending 期间 attempt 可能已经过期或剩余
+		// 窗口缩到装不下一次尝试。启动前按数据库时钟复核，别把 worker 派到已经
+		// 没有窗口的靶场。
+		expired, dispatchable, werr := s.arenaAttemptWindow(*batch.ArenaAttemptID, batch.AttemptTimeoutSeconds)
+		if werr != nil {
+			writeErr(w, 500, "校验 attempt 窗口失败: "+werr.Error())
+			return
+		}
+		if expired {
+			s.cancelRunningAttempts(id)
+			_ = s.finishArenaBatch(batch, "blocked", "arena_attempt_expired")
+			writeErr(w, 409, "arena attempt 窗口已过期，批次已阻断")
+			return
+		}
+		if !dispatchable {
+			s.blockBatch(id, "arena_attempt_window_insufficient")
+			writeErr(w, 409, "剩余窗口不足以容纳一次尝试，批次已阻断")
+			return
+		}
 	}
 	if ok, err := s.m.pg.ClaimEvaluationBatch(id, s.instanceID, db.DefaultEvaluationLeaseTTL); err != nil || !ok {
 		writeErr(w, 409, "批次已被其它实例调度")

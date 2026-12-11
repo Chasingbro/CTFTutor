@@ -71,6 +71,10 @@ type Server struct {
 	// arenaClientFactory 供测试注入关闭限频的 Arena client；nil 走 arena.New 默认。
 	arenaClientFactory arenaClientFactoryFunc
 
+	// arenaCloseAttempt 供测试注入本地撤权失败（收口重试的故障注入）；nil 走
+	// Task 4 的 CloseAttempt。
+	arenaCloseAttempt func(attemptID int64) (int64, error)
+
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.

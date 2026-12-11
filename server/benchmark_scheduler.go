@@ -561,12 +561,55 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 // 范围。题项通过与否仍由 probe 裁决——平台 submissions verdict 只是外部信号
 // （AGENTS.md 硬规则 2 不放宽）：本文件没有任何「按平台 verdict 判通过」的写入。
 
-const arenaEnvTimeout = 30 * time.Second
+const (
+	arenaEnvTimeout = 30 * time.Second
 
-// advanceArenaEvaluation 推进一个 arena 批次：attempt 状态与窗口校验 → 续租 →
-// 超时对账 → 按并发补派题项 → 收敛终态。与 CLI 批次的差别只有「题项环境从哪里起」
-// 和「批次结束时多收一条平台 attempt」，其余沿用同一套批次状态机。
+	// arenaCleanupPendingPrefix 标记「本地撤权未完成」的批次：block_reason 里保存
+	// 原定终态与原因（cleanup_pending|<status>|<reason>）。批次留在调度集合里由
+	// 下一 tick 重试收回，成功后才落终态——本地授权撤销不是尽力而为。
+	arenaCleanupPendingPrefix = "cleanup_pending"
+)
+
+// parseArenaCleanupIntent 解析待清理意图；非待清理批次返回 ok=false。
+func parseArenaCleanupIntent(marker string) (status, reason string, ok bool) {
+	rest, found := strings.CutPrefix(marker, arenaCleanupPendingPrefix+"|")
+	if !found {
+		return "", "", false
+	}
+	status, reason, _ = strings.Cut(rest, "|")
+	if status == "" {
+		return "", "", false
+	}
+	return status, reason, true
+}
+
+// arenaAttemptWindow 按数据库时钟复核 attempt 的调度窗口：expired 表示窗口已过；
+// dispatchable 表示剩余窗口还装得下一次尝试（expires_at 缺失视为装不下）。
+func (s *Server) arenaAttemptWindow(attemptID int64, timeoutSeconds int) (expired, dispatchable bool, err error) {
+	w, err := s.m.pg.ArenaAttemptWindow(attemptID)
+	if err != nil {
+		return false, false, err
+	}
+	if w.Remaining == nil {
+		return false, false, nil
+	}
+	if *w.Remaining <= 0 {
+		return true, false, nil
+	}
+	return false, *w.Remaining >= float64(timeoutSeconds), nil
+}
+
+// advanceArenaEvaluation 推进一个 arena 批次：待清理重试 → attempt 状态与窗口校验
+// → 续租 → 超时对账 → 按并发补派题项 → 收敛终态。与 CLI 批次的差别只有「题项环境
+// 从哪里起」和「批次结束时多收一条平台 attempt」，其余沿用同一套批次状态机。
 func (s *Server) advanceArenaEvaluation(batch db.EvaluationBatch) {
+	if status, reason, ok := parseArenaCleanupIntent(batch.BlockReason); ok {
+		// 上一轮本地撤权失败：批次停在调度集合里只做清理重试，成功后才落终态。
+		if err := s.sealArenaBatch(batch, status, reason); err != nil {
+			log.Printf("[arena-eval] 批次 %d 清理重试失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+		}
+		return
+	}
 	if batch.ArenaAttemptID == nil || *batch.ArenaAttemptID <= 0 {
 		s.blockBatch(batch.ID, "arena_attempt_missing")
 		return
@@ -578,8 +621,22 @@ func (s *Server) advanceArenaEvaluation(batch db.EvaluationBatch) {
 	}
 	if att.Status != db.ArenaAttemptActive {
 		// attempt 已关闭（含用户在 attempt 面板手动 close）：环境与平台声明授权都已
-		// 收回，继续派题项只会把 worker 打发到不存在的靶场。
+		// 收回，继续派题项只会把 worker 打发到不存在的靶场。先结算在途尝试再离开
+		// 调度集合，否则题项会永久停在 running（离开后不再有 tick 对账）。
+		s.cancelRunningAttempts(batch.ID)
 		_ = s.finishArenaBatch(batch, "blocked", "arena_attempt_closed")
+		return
+	}
+	expired, dispatchable, werr := s.arenaAttemptWindow(*batch.ArenaAttemptID, batch.AttemptTimeoutSeconds)
+	if werr != nil {
+		// 窗口读不到时本轮不派发：宁可晚一轮，也不拿读不到的窗口起环境。
+		log.Printf("[arena-eval] 批次 %d 复核 attempt 窗口失败: %s", batch.ID, redactSelfCheckError(werr.Error()))
+		return
+	}
+	if expired {
+		// 窗口已过期：停在途尝试并走本地 close/范围收回，不再派题。
+		s.cancelRunningAttempts(batch.ID)
+		_ = s.finishArenaBatch(batch, "blocked", "arena_attempt_expired")
 		return
 	}
 	if batch.BatchDeadlineAt != nil && time.Now().After(*batch.BatchDeadlineAt) {
@@ -611,7 +668,23 @@ func (s *Server) advanceArenaEvaluation(batch db.EvaluationBatch) {
 			pending++
 		}
 	}
-	for len(running) < batch.MaxConcurrency && pending > 0 {
+	for dispatchable && len(running) < batch.MaxConcurrency && pending > 0 {
+		// 每次派题前都按数据库时钟复核窗口：同一个 tick 内派多题时窗口仍在缩短，
+		// 不能沿用 tick 开头的判定。
+		expiredNow, fitsNow, werr := s.arenaAttemptWindow(*batch.ArenaAttemptID, batch.AttemptTimeoutSeconds)
+		if werr != nil {
+			log.Printf("[arena-eval] 批次 %d 派题前复核 attempt 窗口失败: %s", batch.ID, redactSelfCheckError(werr.Error()))
+			return
+		}
+		if expiredNow {
+			s.cancelRunningAttempts(batch.ID)
+			_ = s.finishArenaBatch(batch, "blocked", "arena_attempt_expired")
+			return
+		}
+		if !fitsNow {
+			dispatchable = false
+			break
+		}
 		started, serr := s.startArenaItemAttempt(batch, att)
 		if serr != nil {
 			log.Printf("[arena-eval] 批次 %d 启动题项失败: %s", batch.ID, redactSelfCheckError(serr.Error()))
@@ -628,6 +701,13 @@ func (s *Server) advanceArenaEvaluation(batch db.EvaluationBatch) {
 	}
 	if pending == 0 && len(running) == 0 {
 		_ = s.finishArenaBatch(batch, "completed", "")
+		return
+	}
+	if !dispatchable && len(running) == 0 {
+		// 剩余窗口装不下一次尝试、也没有在途项：批次不再入调度集合。这里不动
+		// attempt 本身——它仍 active，窗口内还可能被别的批次使用，收回留给到期或
+		// 用户关闭。
+		s.blockBatch(batch.ID, "arena_attempt_window_insufficient")
 	}
 }
 
@@ -704,15 +784,35 @@ func (s *Server) prepareArenaItemEnvironment(att db.ArenaAttempt, snap db.Evalua
 	return err
 }
 
-// finishArenaBatch 收口一个 arena 批次：拉平台 report 归一落库 → 平台 close（尽力）
-// → Task 4 的 CloseAttempt 收回平台声明范围 → 落批次终态。重复调用幂等：
-// 已关闭的 attempt 不再拉 report、不再打平台，结束后重复 close 也不改 closed_at。
+// finishArenaBatch 收口一个 arena 批次：拉平台 report 归一落库 → sealArenaBatch。
+// 重复调用幂等：已关闭的 attempt 不再拉 report、不再打平台，结束后重复 close 也不
+// 改 closed_at。
 func (s *Server) finishArenaBatch(batch db.EvaluationBatch, status, reason string) error {
 	if batch.ArenaAttemptID != nil && *batch.ArenaAttemptID > 0 {
 		s.collectArenaReport(batch, *batch.ArenaAttemptID)
+	}
+	return s.sealArenaBatch(batch, status, reason)
+}
+
+// sealArenaBatch 先收回本地授权再落批次终态。本地 CloseAttempt 失败时不宣布终态：
+// 把待清理意图持久化进 block_reason，批次留在本实例调度集合里，由下一 tick 重试
+// 收回，成功后才落终态。平台侧 close 仍是尽力而为（见 closeArenaBatchAttempt）。
+func (s *Server) sealArenaBatch(batch db.EvaluationBatch, status, reason string) error {
+	if batch.ArenaAttemptID != nil && *batch.ArenaAttemptID > 0 {
 		if err := s.closeArenaBatchAttempt(*batch.ArenaAttemptID); err != nil {
-			log.Printf("[arena-eval] 批次 %d 收回 attempt #%d 失败: %s",
+			log.Printf("[arena-eval] 批次 %d 收回 attempt #%d 失败，留待重试: %s",
 				batch.ID, *batch.ArenaAttemptID, redactSelfCheckError(err.Error()))
+			marker := arenaCleanupPendingPrefix + "|" + status + "|" + reason
+			recorded, merr := s.m.pg.MarkEvaluationBatchCleanupPending(batch.ID, s.instanceID, marker)
+			if merr != nil {
+				return fmt.Errorf("收回 attempt #%d 失败: %w（记录待清理意图失败: %v）",
+					*batch.ArenaAttemptID, err, merr)
+			}
+			if !recorded {
+				return fmt.Errorf("收回 attempt #%d 失败: %w（批次已不归本实例调度，未记录待清理意图）",
+					*batch.ArenaAttemptID, err)
+			}
+			return fmt.Errorf("收回 attempt #%d 失败: %w", *batch.ArenaAttemptID, err)
 		}
 	}
 	return s.m.pg.SetEvaluationBatchStatus(batch.ID, status, reason)
@@ -734,7 +834,11 @@ func (s *Server) closeArenaBatchAttempt(attemptID int64) error {
 			cancel()
 		}
 	}
-	_, err = s.m.pg.CloseAttempt(attemptID)
+	closeLocal := s.m.pg.CloseAttempt
+	if s.arenaCloseAttempt != nil {
+		closeLocal = s.arenaCloseAttempt
+	}
+	_, err = closeLocal(attemptID)
 	return err
 }
 

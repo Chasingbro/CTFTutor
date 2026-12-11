@@ -476,6 +476,24 @@ func (d *DB) SetEvaluationArenaReport(batchID int64, report []byte) error {
 	return err
 }
 
+// MarkEvaluationBatchCleanupPending 记录「本地撤权未完成」的待清理意图：批次留在
+// 本实例的调度集合里（status='running'、无租约），下一 tick 只重试本地收回，成功
+// 后才落终态。原定终态与原因编码进 block_reason，不新增列。
+// 已被其它实例持有效租约的批次不接管（0 行），避免抢走对方正在推进的批次。
+func (d *DB) MarkEvaluationBatchCleanupPending(batchID int64, owner, marker string) (bool, error) {
+	res, err := d.Exec(`UPDATE evaluation_batches
+		SET status='running', scheduler_owner=$2, lease_expires_at=NULL, block_reason=$3
+		WHERE id=$1 AND status IN ('pending','running')
+		  AND (scheduler_owner IS NULL OR scheduler_owner='' OR scheduler_owner=$2
+		       OR lease_expires_at IS NULL OR lease_expires_at < now())`,
+		batchID, owner, marker)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // InterruptExpiredEvaluationBatches 回收调度租约过期的批次：不自动续跑，
 // 等待用户显式继续；已开始的尝试保持原状态由人工核对。
 func (d *DB) InterruptExpiredEvaluationBatches() ([]int64, error) {
