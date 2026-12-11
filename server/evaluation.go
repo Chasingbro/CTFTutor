@@ -388,8 +388,8 @@ func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if errors.Is(cerr, errArenaIntentSuperseded) {
-				// 期间有别处登记了更晚的意图：以那份意图为准收口，本次取消不覆盖。
-				writeErr(w, 409, "批次已被更晚的收口意图接管，本次取消未落定: "+cerr.Error())
+				// 期间有别处登记了更晚的意图，或批次已落定：以既有结果为准，本次取消不覆盖。
+				writeErr(w, 409, "批次已落定或被更晚的收口意图接管，本次取消未落定: "+cerr.Error())
 				return
 			}
 			writeErr(w, 500, "取消失败，待清理意图未登记: "+cerr.Error())

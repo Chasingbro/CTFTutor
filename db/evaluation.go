@@ -513,14 +513,21 @@ func (d *DB) SetEvaluationBatchStatusWithMarker(batchID int64, status, reason, m
 	return n > 0, err
 }
 
-// SetEvaluationBatchStatusIfNoCleanup 在批次没有待清理意图时落状态：陈旧调度者的
-// 终态/阻断写入不得覆盖意图（cleanupPrefix 为 marker 前缀，不含分隔符）。
+// SetEvaluationBatchStatusIfNoCleanup 在批次没有待清理意图、且仍处于可收口状态时落状态：
+// 陈旧调度者的终态/阻断写入不得覆盖意图（cleanupPrefix 为 marker 前缀，不含分隔符）。
+//
+// 只判 marker 不够：新意图收口后会清掉 marker，此时「没有 marker」只说明意图已被消费，
+// 不能反推「没有更新的意图」。因此写入还要求批次仍处于可收口状态（pending/running/
+// blocked/interrupted），已落定的 completed/canceled 不会被旧快照改回其它终态；同状态
+// 重写保留幂等（重复取消、重复阻断不报冲突）。普通批次的 SetEvaluationBatchStatus 不受影响。
 func (d *DB) SetEvaluationBatchStatusIfNoCleanup(batchID int64, status, reason, cleanupPrefix string) (bool, error) {
 	res, err := d.Exec(`UPDATE evaluation_batches
 		SET status=$2, block_reason=$3,
 		    ended_at=CASE WHEN $2 IN ('completed','canceled','interrupted') THEN now() ELSE ended_at END,
 		    lease_expires_at=NULL
-		WHERE id=$1 AND NOT starts_with(block_reason, $4)`, batchID, status, reason, cleanupPrefix+"|")
+		WHERE id=$1 AND NOT starts_with(block_reason, $4)
+		  AND (status=$2 OR status IN ('pending','running','blocked','interrupted'))`,
+		batchID, status, reason, cleanupPrefix+"|")
 	if err != nil {
 		return false, err
 	}
@@ -546,7 +553,12 @@ func (d *DB) SetEvaluationArenaReport(batchID int64, report []byte) error {
 // （status='running'、无租约），下一 tick 只重试本地收回；租约在其它实例手里时
 // 只写意图、保留有效 owner 与其状态，由对方或启动清扫接手。返回值表示意图是否
 // 落库——批次已终结或不存在时返回 false，调用方不得宣称已登记。
-func (d *DB) MarkEvaluationBatchCleanupPending(batchID int64, owner, marker string) (bool, error) {
+//
+// expectedMarker 是调用方观察到的意图版本：非空表示重试该既有意图，block_reason 必须
+// 仍精确等于它；为空表示这是一次新的意图登记，要求当前仍没有待清理意图
+// （cleanupPrefix 为 marker 前缀，不含分隔符）。版本不符返回 false——期间有更晚登记的
+// 意图或批次已落定终态，旧快照不得把旧意图写回。
+func (d *DB) MarkEvaluationBatchCleanupPending(batchID int64, owner, marker, expectedMarker, cleanupPrefix string) (bool, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return false, err
@@ -556,8 +568,10 @@ func (d *DB) MarkEvaluationBatchCleanupPending(batchID int64, owner, marker stri
 		SET status='running', scheduler_owner=$2, lease_expires_at=NULL, block_reason=$3
 		WHERE id=$1 AND status IN ('pending','running','interrupted','blocked')
 		  AND (scheduler_owner IS NULL OR scheduler_owner='' OR scheduler_owner=$2
-		       OR lease_expires_at IS NULL OR lease_expires_at < now())`,
-		batchID, owner, marker)
+		       OR lease_expires_at IS NULL OR lease_expires_at < now())
+		  AND (($4 <> '' AND block_reason=$4)
+		       OR ($4='' AND NOT starts_with(block_reason, $5)))`,
+		batchID, owner, marker, expectedMarker, cleanupPrefix+"|")
 	if err != nil {
 		return false, err
 	}
@@ -567,8 +581,10 @@ func (d *DB) MarkEvaluationBatchCleanupPending(batchID int64, owner, marker stri
 	}
 	if n == 0 {
 		res, err = tx.Exec(`UPDATE evaluation_batches SET block_reason=$2
-			WHERE id=$1 AND status IN ('pending','running','interrupted','blocked')`,
-			batchID, marker)
+			WHERE id=$1 AND status IN ('pending','running','interrupted','blocked')
+			  AND (($3 <> '' AND block_reason=$3)
+			       OR ($3='' AND NOT starts_with(block_reason, $4)))`,
+			batchID, marker, expectedMarker, cleanupPrefix+"|")
 		if err != nil {
 			return false, err
 		}

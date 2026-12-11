@@ -308,7 +308,7 @@ func TestArenaCleanupIntentAPIShowsRetryText(t *testing.T) {
 		t.Fatalf("claim batch: ok=%v err=%v", ok, err)
 	}
 	if ok, err := s.m.pg.MarkEvaluationBatchCleanupPending(batchID, s.instanceID,
-		arenaCleanupPendingPrefix+"|canceled|user_canceled"); err != nil || !ok {
+		arenaCleanupPendingPrefix+"|canceled|user_canceled", "", arenaCleanupPendingPrefix); err != nil || !ok {
 		t.Fatalf("登记待清理意图: ok=%v err=%v", ok, err)
 	}
 

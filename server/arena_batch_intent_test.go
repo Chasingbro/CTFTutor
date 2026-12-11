@@ -4,7 +4,9 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Chasingbro/ctftutor/db"
 )
@@ -161,8 +163,9 @@ func TestArenaStaleSchedulerCannotClaimItemAfterCleanupIntent(t *testing.T) {
 	}
 
 	// B：取消在途、本地撤权失败，意图落库（此时 A 的快照已经过期）。
+	// 登记时观察到的版本是「没有意图」。
 	if ok, err := s.m.pg.MarkEvaluationBatchCleanupPending(batchID, "arena-intent-b",
-		arenaCleanupPendingPrefix+"|canceled|user_canceled"); err != nil || !ok {
+		arenaCleanupPendingPrefix+"|canceled|user_canceled", "", arenaCleanupPendingPrefix); err != nil || !ok {
 		t.Fatalf("登记待清理意图: ok=%v err=%v", ok, err)
 	}
 
@@ -228,7 +231,7 @@ func TestArenaCleanupClaimUsesLatestIntent(t *testing.T) {
 
 	// A 登记的旧意图：completed。
 	if ok, err := s.m.pg.MarkEvaluationBatchCleanupPending(batchID, s.instanceID,
-		arenaCleanupPendingPrefix+"|completed|"); err != nil || !ok {
+		arenaCleanupPendingPrefix+"|completed|", "", arenaCleanupPendingPrefix); err != nil || !ok {
 		t.Fatalf("登记旧意图: ok=%v err=%v", ok, err)
 	}
 	stale, err := s.m.pg.EvaluationBatchByID(batchID)
@@ -239,9 +242,9 @@ func TestArenaCleanupClaimUsesLatestIntent(t *testing.T) {
 		t.Fatalf("旧意图 = %q, want completed", stale.BlockReason)
 	}
 
-	// B：用户取消，登记更晚的 canceled 意图。
+	// B：用户取消，登记更晚的 canceled 意图（观察到的版本是 A 的 completed 意图）。
 	if ok, err := s.m.pg.MarkEvaluationBatchCleanupPending(batchID, "arena-intent-b",
-		arenaCleanupPendingPrefix+"|canceled|user_canceled"); err != nil || !ok {
+		arenaCleanupPendingPrefix+"|canceled|user_canceled", stale.BlockReason, arenaCleanupPendingPrefix); err != nil || !ok {
 		t.Fatalf("登记新意图: ok=%v err=%v", ok, err)
 	}
 
@@ -336,4 +339,201 @@ func TestArenaBatchCreateReplayUsesDisplayReason(t *testing.T) {
 	if pending, _ := replay["cleanup_pending"].(bool); !pending {
 		t.Fatalf("重放 cleanup_pending = %v, want true", replay["cleanup_pending"])
 	}
+}
+
+// TestArenaCleanupRetryCannotResurrectSupersededIntent 覆盖 H1：旧意图的重试在本地撤权
+// 再次失败时，不得把旧 marker 重新写回、覆盖期间后登记的意图。交错顺序按复审反例固定：
+//
+//	A 认领 completed 意图 → A 的 close 阻塞 → B 取消、close 失败并登记 canceled →
+//	A 的 close 也失败 → A 放弃，下一 tick 按 canceled 收口。
+//
+// 交错用注入 close 的屏障（channel）固定，不依赖 sleep。主 UPDATE（同 owner / 无租约）
+// 与他实例有效租约下的 fallback 两条登记路径都要受版本保护。
+func TestArenaCleanupRetryCannotResurrectSupersededIntent(t *testing.T) {
+	cases := []struct {
+		name         string
+		foreignLease bool
+	}{
+		{"main_update", false},
+		{"fallback_foreign_lease", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, do, _, accountID := newArenaTestServer(t)
+			taskID := seedEvaluationTemplate(t, s, "flag{arena-intent-h1-"+tc.name+"}")
+			attemptID := arenaBatchBindAttempt(t, do, accountID, "comp-intent-h1-"+tc.name, []int64{taskID})
+			batchID, _ := arenaBatchCreate(t, do, attemptID, []int64{taskID}, 600, 3600)
+			if ok, err := s.m.pg.ClaimEvaluationBatch(batchID, s.instanceID, 0); err != nil || !ok {
+				t.Fatalf("claim batch: ok=%v err=%v", ok, err)
+			}
+			s.tickEvaluations()
+			if got := runningArenaBatchAttempts(t, s, batchID); len(got) != 1 {
+				t.Fatalf("在途尝试 = %d, want 1", len(got))
+			}
+
+			// 注入撤权失败：第 1 次是 A 的首次收口，第 2 次是 A 的重试（阻塞到 B 的
+			// 意图落库），第 3 次是 B 的取消；其后恢复真实 close。
+			var closeCalls atomic.Int32
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			s.arenaCloseAttempt = func(id int64) (int64, error) {
+				switch closeCalls.Add(1) {
+				case 1:
+					return 0, errors.New("injected local close failure (A 首次收口)")
+				case 2:
+					close(entered)
+					<-release
+					return 0, errors.New("injected local close failure (A 重试)")
+				case 3:
+					return 0, errors.New("injected local close failure (B 取消)")
+				}
+				return s.m.pg.CloseAttempt(id)
+			}
+
+			// A 的首次收口失败：completed 意图落库。
+			snap, err := s.m.pg.EvaluationBatchByID(batchID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.sealArenaBatch(snap, "completed", ""); err == nil {
+				t.Fatal("撤权失败时收口应报错")
+			}
+			completedMarker := arenaCleanupPendingPrefix + "|completed|"
+			if status, _, ok := parseArenaCleanupIntent(mustBatch(t, s, batchID).BlockReason); !ok || status != "completed" {
+				t.Fatalf("首次收口未登记 completed 意图: %q", mustBatch(t, s, batchID).BlockReason)
+			}
+
+			// A 认领该 completed 意图：重试路径持有的意图版本就是它。
+			if claimed, ok, cerr := s.m.pg.ClaimEvaluationBatchCleanup(batchID, s.instanceID, completedMarker); cerr != nil || !ok || claimed != completedMarker {
+				t.Fatalf("认领 completed 意图 = %q ok=%v err=%v", claimed, ok, cerr)
+			}
+			aSnap := mustBatch(t, s, batchID)
+			if aSnap.BlockReason != completedMarker {
+				t.Fatalf("认领后 A 的意图版本 = %q, want %q", aSnap.BlockReason, completedMarker)
+			}
+			if tc.foreignLease {
+				// 有效租约在别的实例手里：B 的登记只能走 fallback 分支。
+				if _, err := s.m.pg.Exec(`UPDATE evaluation_batches
+					SET scheduler_owner='arena-h1-foreign', lease_expires_at=now()+interval '5 minutes'
+					WHERE id=$1`, batchID); err != nil {
+					t.Fatalf("造他实例有效租约: %v", err)
+				}
+			}
+
+			// A 的重试收口：close 阻塞在屏障上。
+			aErr := make(chan error, 1)
+			go func() { aErr <- s.sealArenaBatch(aSnap, "completed", "") }()
+			select {
+			case <-entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("A 的重试收口没有进入 close")
+			}
+
+			// B：用户取消，本地撤权失败，canceled 意图落库。
+			if code, body := do("POST", "/api/ctf/evaluations/"+strconv.FormatInt(batchID, 10)+"/cancel", nil); code != 500 {
+				t.Fatalf("撤权失败时取消 = %d, want 500 (%v)", code, body)
+			}
+			if _, terminal := assertCleanupMarker(t, s, batchID); terminal != "canceled" {
+				t.Fatalf("B 的意图 = %q, want canceled", terminal)
+			}
+
+			// 放行 A：旧意图的重试必须放弃，不能把 completed 写回。
+			close(release)
+			select {
+			case err := <-aErr:
+				if !errors.Is(err, errArenaIntentSuperseded) {
+					t.Fatalf("旧意图重试 = %v, want errArenaIntentSuperseded", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("A 的重试收口没有返回")
+			}
+			after, err := s.m.pg.EvaluationBatchByID(batchID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status, _, ok := parseArenaCleanupIntent(after.BlockReason); !ok || status != "canceled" {
+				t.Fatalf("旧意图重试覆盖了新意图: status=%q block_reason=%q", after.Status, after.BlockReason)
+			}
+
+			// 下一 tick 按 canceled 收口：attempt 收回、平台声明范围清零。
+			s.tickEvaluations()
+			done, err := s.m.pg.EvaluationBatchByID(batchID)
+			if err != nil || done.Status != "canceled" {
+				t.Fatalf("按最新意图收口 = %+v, %v, want canceled", done, err)
+			}
+			closed, err := s.m.pg.GetAttempt(attemptID)
+			if err != nil || closed.Status != db.ArenaAttemptClosed || closed.ClosedAt == nil {
+				t.Fatalf("attempt 未收回: %+v, %v", closed, err)
+			}
+			if rows := arenaTaskScopeRows(t, s, taskID); rows != 0 {
+				t.Fatalf("收回后仍残留 %d 行平台声明范围", rows)
+			}
+		})
+	}
+}
+
+// TestArenaStaleSnapshotCannotOverwriteSettledCancel 覆盖 H2：意图被消费、marker 被清掉
+// 之后，「没有待清理意图」不等于「没有更新的意图」。旧的无 marker 快照不得把已落定的
+// canceled 改成 completed/blocked。
+func TestArenaStaleSnapshotCannotOverwriteSettledCancel(t *testing.T) {
+	s, do, _, accountID := newArenaTestServer(t)
+	taskID := seedEvaluationTemplate(t, s, "flag{arena-intent-h2}")
+	attemptID := arenaBatchBindAttempt(t, do, accountID, "comp-intent-h2", []int64{taskID})
+	batchID, _ := arenaBatchCreate(t, do, attemptID, []int64{taskID}, 600, 3600)
+	if ok, err := s.m.pg.ClaimEvaluationBatch(batchID, s.instanceID, 0); err != nil || !ok {
+		t.Fatalf("claim batch: ok=%v err=%v", ok, err)
+	}
+	s.tickEvaluations()
+
+	// A 持无 marker 的运行快照（此时还没有任何意图）。
+	stale := mustBatch(t, s, batchID)
+	if stale.Status != "running" {
+		t.Fatalf("前置批次状态 = %q, want running", stale.Status)
+	}
+	if _, _, marker := parseArenaCleanupIntent(stale.BlockReason); marker {
+		t.Fatalf("前置快照不应带意图: %q", stale.BlockReason)
+	}
+
+	// B：取消成功，本地撤权也成功，直接落 canceled——marker 从未留下。
+	path := "/api/ctf/evaluations/" + strconv.FormatInt(batchID, 10)
+	if code, body := do("POST", path+"/cancel", nil); code != 200 {
+		t.Fatalf("取消批次 = %d, want 200 (%v)", code, body)
+	}
+	settled, err := s.m.pg.EvaluationBatchByID(batchID)
+	if err != nil || settled.Status != "canceled" || settled.BlockReason != "user_canceled" {
+		t.Fatalf("取消后批次 = %+v, %v, want canceled/user_canceled", settled, err)
+	}
+
+	// A 的旧快照收口：不得把 canceled 改成 completed。
+	if err := s.sealArenaBatch(stale, "completed", ""); !errors.Is(err, errArenaIntentSuperseded) {
+		t.Fatalf("旧快照收口 = %v, want errArenaIntentSuperseded", err)
+	}
+	// A 的旧快照阻断：不得把 canceled 改成 blocked。
+	s.blockArenaBatch(batchID, "arena_attempt_expired")
+	after, err := s.m.pg.EvaluationBatchByID(batchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != "canceled" || after.BlockReason != "user_canceled" {
+		t.Fatalf("旧快照改了已落定终态: status=%q block_reason=%q", after.Status, after.BlockReason)
+	}
+
+	// 同状态重写保持幂等：重复取消不报冲突，也不改终态。
+	if code, body := do("POST", path+"/cancel", nil); code != 200 {
+		t.Fatalf("重复取消 = %d, want 200 (%v)", code, body)
+	}
+	final, err := s.m.pg.EvaluationBatchByID(batchID)
+	if err != nil || final.Status != "canceled" || final.BlockReason != "user_canceled" {
+		t.Fatalf("重复取消后批次 = %+v, %v, want canceled/user_canceled", final, err)
+	}
+}
+
+// mustBatch 读批次行，失败即终止用例。
+func mustBatch(t *testing.T, s *Server, batchID int64) db.EvaluationBatch {
+	t.Helper()
+	batch, err := s.m.pg.EvaluationBatchByID(batchID)
+	if err != nil {
+		t.Fatalf("读批次 %d: %v", batchID, err)
+	}
+	return batch
 }
