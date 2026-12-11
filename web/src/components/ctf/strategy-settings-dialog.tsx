@@ -103,12 +103,12 @@ export function StrategySettingsDialog({ taskId }: StrategySettingsDialogProps) 
         <Button
           type="button"
           variant="ghost"
-          size="sm"
-          className="h-7 gap-1 px-2 text-muted-foreground text-xs hover:text-foreground"
+          size="icon"
+          className="size-7 text-muted-foreground hover:text-foreground"
           title="外置赛马、分难度并发与离线策略设置（盘中可随时调整）"
+          aria-label="调度策略"
         >
           <SlidersHorizontal className="size-3.5" />
-          <span className="hidden sm:inline">调度策略</span>
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-lg">

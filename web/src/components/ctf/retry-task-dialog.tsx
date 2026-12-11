@@ -77,13 +77,13 @@ export function RetryTaskDialog({
         <Button
           type="button"
           variant="ghost"
-          size="sm"
+          size="icon"
           disabled={disabled}
-          className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+          className="size-7 text-muted-foreground hover:text-foreground"
           title="重试任务（支持换模型、换靶场地址、继续或覆盖历史）"
+          aria-label="重试任务"
         >
           <RotateCcw className="size-3.5" />
-          <span className="hidden sm:inline">重试</span>
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">

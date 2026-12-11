@@ -32,6 +32,7 @@ import { InterceptTab } from "@/app/(main)/function/tasks/detail/_tabs/intercept
 import { ReportTab } from "@/app/(main)/function/tasks/detail/_tabs/report-tab";
 import { AssistantPanelBody } from "@/components/assistant/assistant-sidebar";
 import { BenchmarkStatusBar } from "@/components/ctf/benchmark-status-bar";
+import { WorkspaceAuditPanel } from "@/components/ctf/workspace-audit-panel";
 import { ChallengeOverviewDashboard } from "@/components/ctf/challenge-overview-dashboard";
 import { FlagReviewCard, type FlagReviewRecord } from "@/components/ctf/flag-review-card";
 import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
@@ -90,6 +91,7 @@ const EXEC_SUB_TABS = [
   { value: "intel", label: "大屏情报图" },
   { value: "findings", label: "发现" },
   { value: "report", label: "报告" },
+  { value: "audit", label: "审计" },
 ] as const;
 const EXEC_SUB_VALUES = new Set<string>(EXEC_SUB_TABS.map((t) => t.value));
 
@@ -560,12 +562,12 @@ function CtfChallengeDetailContent({
                 <Button
                   type="button"
                   variant={interceptPendingCount > 0 ? "secondary" : "ghost"}
-                  size="sm"
-                  className="relative h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  size="icon"
+                  className="relative size-7 text-muted-foreground hover:text-foreground"
                   title="命令拦截审批"
+                  aria-label="命令拦截审批"
                 >
                   <ShieldAlert className="size-3.5" />
-                  <span className="hidden sm:inline">审批</span>
                   {interceptPendingCount > 0 ? (
                     <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold text-white">
                       {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
@@ -597,8 +599,8 @@ function CtfChallengeDetailContent({
           <Button
             type="button"
             variant="ghost"
-            size="sm"
-            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            size="icon"
+            className="size-7 text-muted-foreground hover:text-foreground"
             onClick={() => {
               const url = `/api/tasks/${encodeURIComponent(taskId)}/trace/export?format=jsonl`;
               const a = document.createElement("a");
@@ -609,9 +611,9 @@ function CtfChallengeDetailContent({
               a.remove();
             }}
             title="导出完整运行 Trace（JSONL）"
+            aria-label="导出完整运行 Trace（JSONL）"
           >
             <Download className="size-3.5" />
-            <span className="hidden sm:inline">导出 Trace</span>
           </Button>
           <Button
             type="button"
@@ -630,28 +632,27 @@ function CtfChallengeDetailContent({
           <Button
             type="button"
             variant={rightOpen && rightTab === "copilot" ? "secondary" : "ghost"}
-            size="sm"
-            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            size="icon"
+            className="size-7 text-muted-foreground hover:text-foreground"
             onClick={() => {
               if (rightOpen && rightTab === "copilot") setRightOpen(false);
               else openRightTab("copilot");
             }}
             title="右侧助手"
+            aria-label="右侧助手"
           >
             <Sparkles className="size-3.5" />
-            <span className="hidden sm:inline">助手</span>
           </Button>
           <Button
             type="button"
             variant={rightOpen ? "secondary" : "ghost"}
-            size="sm"
-            className="relative h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            size="icon"
+            className="relative size-7 text-muted-foreground hover:text-foreground"
             onClick={() => setRightOpen((v) => !v)}
             title={rightOpen ? "收起右侧信息面板" : "展开右侧信息面板"}
             aria-label={rightOpen ? "收起右侧信息面板" : "展开右侧信息面板"}
           >
             {rightOpen ? <PanelRightClose className="size-3.5" /> : <PanelRightOpen className="size-3.5" />}
-            <span className="hidden sm:inline">信息</span>
             {!rightOpen && hasAnyRightDot ? (
               <span className="absolute top-1 right-1 size-2 rounded-full bg-red-500" />
             ) : null}
@@ -766,6 +767,7 @@ function CtfChallengeDetailContent({
               ) : null}
               {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "report" ? <ReportTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "audit" ? <WorkspaceAuditPanel taskId={taskId} /> : null}
             </div>
           </div>
         </section>
