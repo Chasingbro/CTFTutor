@@ -2,22 +2,22 @@
 
 import * as React from "react";
 
-import { BarChart3, BookOpen, ChevronDown, ChevronUp, Loader2, RefreshCw, Search, Sparkles } from "lucide-react";
+import { BookOpen, Loader2, RefreshCw, Search, Sparkles } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
-import type { CtfKBNode, KBGlobalSearchResponse, KBUsageResponse } from "@/lib/types";
+import type { CtfKBNode, KBGlobalSearchResponse } from "@/lib/types";
 
 const CATEGORIES = ["", "web", "pwn", "rev", "crypto", "misc"] as const;
 
-// kind 优先级：概念/技法/工具在前，长尾启发式原子在后，避免 2000+ 原子淹没精编知识。
+// kind 优先级：概念/技能/工具在前，长尾启发式原子在后，避免 2000+ 原子淹没精编知识。
 const KIND_RANK: Record<string, number> = { concept: 0, technique: 1, tool: 2, heuristic: 3 };
 const KIND_LABEL: Record<string, string> = {
   concept: "概念",
-  technique: "技法",
+  technique: "技能",
   tool: "工具",
   heuristic: "原子",
 };
@@ -37,20 +37,6 @@ export default function KnowledgePage() {
   const [searching, setSearching] = React.useState(false);
   const [error, setError] = React.useState("");
   const [visible, setVisible] = React.useState(NODE_PAGE);
-  const [usage, setUsage] = React.useState<KBUsageResponse | null>(null);
-  const [usageOpen, setUsageOpen] = React.useState(true);
-
-  const loadUsage = React.useCallback(async () => {
-    try {
-      setUsage(await api.kbUsage());
-    } catch {
-      setUsage(null);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    void loadUsage();
-  }, [loadUsage]);
 
   const loadNodes = React.useCallback(async (cat: string) => {
     setLoadingNodes(true);
@@ -58,7 +44,7 @@ export default function KnowledgePage() {
     setVisible(NODE_PAGE);
     try {
       const list = await api.kbNodes(cat || undefined);
-      // 按 kind 优先级排序，再按 name，让精编知识（概念/技法/工具）排在原子之前。
+      // 按 kind 优先级排序，再按 name，让精编知识（概念/技能/工具）排在原子之前。
       const sorted = [...list].sort((a, b) => {
         const r = kindRank(a.kind) - kindRank(b.kind);
         if (r !== 0) return r;
@@ -189,7 +175,7 @@ export default function KnowledgePage() {
             onKeyDown={(e) => {
               if (e.key === "Enter") void runSearch(query);
             }}
-            placeholder="检索知识点 / 技法 / 历史步骤（如 SSTI、UPX、RSA 共模）"
+            placeholder="检索知识点 / 技能 / 历史步骤（如 SSTI、UPX、RSA 共模）"
             className="h-8"
             data-testid="kb-search-input"
           />
@@ -198,59 +184,6 @@ export default function KnowledgePage() {
           </Button>
         </div>
       </div>
-
-      {/* 调用统计框：AI 检索命中知识点的累计次数 + 按调用次数排序 */}
-      <Card className="shrink-0 p-3" data-testid="kb-usage-card">
-        <button
-          type="button"
-          onClick={() => setUsageOpen((v) => !v)}
-          className="flex w-full items-center justify-between text-sm font-medium"
-        >
-          <span className="flex items-center gap-1.5">
-            <BarChart3 className="size-4 text-primary" /> 调用统计
-            <span className="text-muted-foreground text-xs">
-              累计 {usage ? usage.total : "…"} 次
-            </span>
-          </span>
-          {usageOpen ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
-        </button>
-        {usageOpen ? (
-          <div className="mt-2">
-            {!usage || usage.nodes.length === 0 ? (
-              <p className="text-muted-foreground text-xs" data-testid="kb-usage-empty">
-                暂无调用记录。Agent 通过 search_local_kb / 外部 kb_search 命中知识点后会计入。
-              </p>
-            ) : (
-              <div className="max-h-40 space-y-1 overflow-y-auto pr-1" data-testid="kb-usage-list">
-                {usage.nodes
-                  .filter((n) => n.calls > 0)
-                  .slice(0, 20)
-                  .map((n, i) => (
-                    <div
-                      key={n.node_id}
-                      className="flex items-center justify-between gap-2 rounded border bg-muted/20 px-2 py-1 text-xs"
-                      data-testid="kb-usage-row"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="text-muted-foreground w-4 shrink-0 text-right">{i + 1}.</span>
-                        <span className="truncate">{n.name}</span>
-                        <Badge variant="outline" className="shrink-0 text-[9px]">
-                          {KIND_LABEL[n.kind] ?? n.kind}
-                        </Badge>
-                      </span>
-                      <span className="shrink-0 font-medium tabular-nums" data-testid="kb-usage-calls">
-                        {n.calls}
-                      </span>
-                    </div>
-                  ))}
-                {usage.nodes.every((n) => n.calls === 0) ? (
-                  <p className="text-muted-foreground text-xs">暂无被调用的知识点。</p>
-                ) : null}
-              </div>
-            )}
-          </div>
-        ) : null}
-      </Card>
 
       <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-3 xl:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
         {/* 左：概念节点 */}

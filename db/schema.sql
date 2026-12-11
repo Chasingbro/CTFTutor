@@ -899,19 +899,6 @@ CREATE TABLE IF NOT EXISTS skill_usage (
 CREATE INDEX IF NOT EXISTS idx_skill_usage_skill ON skill_usage(skill, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_skill_usage_task  ON skill_usage(task_id);
 
--- 知识点（kb_nodes）调用账本：AI 通过 search_local_kb / MCP kb_search 命中某个知识
--- 节点时记一行。只统计 Agent 调用，不含 UI 浏览。无外键，任务或节点删除后统计仍在。
-CREATE TABLE IF NOT EXISTS kb_node_usage (
-    id        BIGSERIAL PRIMARY KEY,
-    ts        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    node_id   TEXT NOT NULL,
-    task_id   BIGINT,
-    agent_key TEXT,
-    origin    TEXT NOT NULL DEFAULT '' -- search_local_kb | mcp_kb_search
-);
-CREATE INDEX IF NOT EXISTS idx_kb_node_usage_node ON kb_node_usage(node_id, ts DESC);
-CREATE INDEX IF NOT EXISTS idx_kb_node_usage_task ON kb_node_usage(task_id);
-
 -- 工具调用账本（见 db/tool_usage.go）。一次实际 CoreTool.Call 一行，只记归属维度，
 -- 不保存工具参数或返回内容。刻意不设外键，任务、会话或自定义工具删除后仍保留统计。
 CREATE TABLE IF NOT EXISTS tool_usage (

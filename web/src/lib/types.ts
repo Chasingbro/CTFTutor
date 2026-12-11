@@ -435,20 +435,6 @@ export interface SharedKBSkillHit {
   score: number;
 }
 
-export interface KBUsageNodeStat {
-  node_id: string;
-  name: string;
-  category: string;
-  kind: string;
-  calls: number;
-  last_used?: string;
-}
-
-export interface KBUsageResponse {
-  total: number;
-  nodes: KBUsageNodeStat[];
-}
-
 export interface KBGlobalSearchResponse {
   nodes: SharedKBNode[];
   steps: SharedKBStep[];

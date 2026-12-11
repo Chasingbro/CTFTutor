@@ -2199,7 +2199,7 @@ function IntelGraphWorkbenchInner({
                         onKeyDown={(e) => {
                           if (e.key === "Enter") void loadKBMatches(kbQuery);
                         }}
-                        placeholder="关键词筛选已发布技法…"
+                        placeholder="关键词筛选已发布技能…"
                         className="h-7 text-xs"
                       />
                       <Button
