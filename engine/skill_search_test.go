@@ -98,3 +98,26 @@ func TestSearchSkills_RespectsLimit(t *testing.T) {
 		t.Fatalf("limit=2 should cap results, got %d", len(got))
 	}
 }
+
+// TestSearchSkills_RejectsNoiseMatches 钉住相关性门槛：查询里的偶然 2-gram 重合
+// （如「不存在」切出「存在」在正文出现一次）不应产生命中——这是噪声，不是知识。
+func TestSearchSkills_RejectsNoiseMatches(t *testing.T) {
+	dir := t.TempDir()
+	d := filepath.Join(dir, "ctf-forensics")
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "## 识别证据类型\n先看协议分布，注意文件是否存在截断，再提取对象。\n"
+	if err := os.WriteFile(filepath.Join(d, "SKILL.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 「不存在的词zzz」只与正文共享一个偶然 2-gram「存在」，应判为无命中。
+	if got := SearchSkills(dir, "不存在的词zzz", 5); len(got) != 0 {
+		t.Fatalf("noise query should yield no hits, got %d: %+v", len(got), got)
+	}
+	// 真正的领域词仍应命中。
+	if got := SearchSkills(dir, "协议分布", 5); len(got) == 0 {
+		t.Fatalf("real query should hit, got none")
+	}
+}

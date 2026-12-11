@@ -49,6 +49,9 @@ func SearchSkills(skillsDir, query string, limit int) []SkillSearchHit {
 			continue
 		}
 		for _, ch := range splitMarkdownSkill(ent.Name(), string(raw)) {
+			if !relevantMatch(ch.Tokens, q) {
+				continue
+			}
 			sc := overlapScore(ch.Tokens, q)
 			if sc <= 0 {
 				continue
@@ -100,4 +103,51 @@ func overlapScore(tokens, query map[string]int) float64 {
 		sum += w * (1 + math.Log1p(float64(freq)))
 	}
 	return sum
+}
+
+// relevantMatch 是相关性门槛，挡住「偶然 2-gram 重合」的噪声命中：
+//  1. 命中任一 ASCII 强词元（≥3 字符，如 SSTI/UPX/pcap）即视为强信号直接放行——
+//     技术关键词不是噪声；
+//  2. 否则查询全是中文 2-gram，要求命中数 ≥2 且覆盖率 ≥1/3，避免「不存在」切出的
+//     「存在」单 2-gram 偶然命中正文。
+//
+// 这样「不存在的词zzz」只共享一个「存在」2-gram，被丢弃；「协议分布」「pcap 流量」
+// 「RSA 共模」等真正的领域查询仍稳定命中。
+func relevantMatch(tokens, query map[string]int) bool {
+	hit, asciiHit := 0, 0
+	for tok := range query {
+		if _, ok := tokens[tok]; !ok {
+			continue
+		}
+		hit++
+		if isASCIIWord(tok) && len(tok) >= 3 {
+			asciiHit++
+		}
+	}
+	if hit == 0 {
+		return false
+	}
+	if asciiHit > 0 {
+		return true
+	}
+	if len(query) == 1 {
+		return hit == 1
+	}
+	if hit < 2 {
+		return false
+	}
+	return float64(hit)/float64(len(query)) >= 1.0/3.0
+}
+
+// isASCIIWord 报告词元是否全为 ASCII 字母/数字（分词保留的技术关键词形态）。
+func isASCIIWord(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	for _, r := range tok {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
 }
