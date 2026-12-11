@@ -435,6 +435,25 @@ export interface SharedKBSkillHit {
   score: number;
 }
 
+export interface TaskKBHitSkill {
+  skill: string;
+  calls: number;
+}
+
+export interface TaskKBHitNode {
+  node_id: string;
+  name: string;
+  category: string;
+  kind: string;
+  calls: number;
+}
+
+export interface TaskKBHitsResponse {
+  total: number;
+  skill_hits: TaskKBHitSkill[];
+  node_hits: TaskKBHitNode[];
+}
+
 export interface KBGlobalSearchResponse {
   nodes: SharedKBNode[];
   steps: SharedKBStep[];

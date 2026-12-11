@@ -899,6 +899,17 @@ CREATE TABLE IF NOT EXISTS skill_usage (
 CREATE INDEX IF NOT EXISTS idx_skill_usage_skill ON skill_usage(skill, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_skill_usage_task  ON skill_usage(task_id);
 
+-- 任务内知识点命中账本：只记 search_local_kb 命中 kb_nodes 的节点，
+-- 供任务「会话」tab 展示当前任务命中的知识节点。task_id 维度聚合；
+-- 无外键，任务或节点删除后统计保留。
+CREATE TABLE IF NOT EXISTS task_kb_node_hits (
+    id        BIGSERIAL PRIMARY KEY,
+    ts        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    task_id   BIGINT NOT NULL,
+    node_id   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_kb_node_hits_task ON task_kb_node_hits(task_id, node_id);
+
 -- 工具调用账本（见 db/tool_usage.go）。一次实际 CoreTool.Call 一行，只记归属维度，
 -- 不保存工具参数或返回内容。刻意不设外键，任务、会话或自定义工具删除后仍保留统计。
 CREATE TABLE IF NOT EXISTS tool_usage (

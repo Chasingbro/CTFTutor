@@ -209,8 +209,70 @@ func (s *Server) registerKBPackRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/tasks/{id}/kb-pack", s.getKBPackHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/kb-pack/publish", s.publishKBPackHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/kb-pack/archive", s.archiveKBPackHandler)
+	// 任务「会话」tab：当前任务命中知识库的统计（命中技能 + 命中知识节点）。
+	mux.HandleFunc("GET /api/tasks/{id}/kb-hits", s.taskKBHitsHandler)
 	// 任务无关的全局知识检索：知识库查看页用（已发布节点 + 已发布步骤 + skills）。
 	mux.HandleFunc("GET /api/kb/search", s.kbSearchHandler)
+}
+
+// taskKBHitsView 是任务「会话」tab 的知识库命中统计：命中技能 + 命中知识节点。
+type taskKBHitsView struct {
+	Total     int                 `json:"total"`
+	SkillHits []taskKBHitSkillRow `json:"skill_hits"`
+	NodeHits  []taskKBHitNodeRow  `json:"node_hits"`
+}
+
+type taskKBHitSkillRow struct {
+	Skill string `json:"skill"`
+	Calls int    `json:"calls"`
+}
+
+type taskKBHitNodeRow struct {
+	NodeID   string `json:"node_id"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
+	Kind     string `json:"kind"`
+	Calls    int    `json:"calls"`
+}
+
+// taskKBHitsHandler 汇总当前任务命中的技能（skill_usage 按 task_id）与知识节点
+// （task_kb_node_hits 按 task_id），按命中次数降序。total = 技能命中 + 节点命中。
+func (s *Server) taskKBHitsHandler(w http.ResponseWriter, r *http.Request) {
+	taskID, ok := s.resolveKBPackTask(w, r)
+	if !ok {
+		return
+	}
+	skills, err := s.m.pg.SkillStatsByTask(taskID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取技能命中失败: "+err.Error())
+		return
+	}
+	nodeStats, err := s.m.pg.TaskKBNodeHitStats(taskID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取知识节点命中失败: "+err.Error())
+		return
+	}
+	view := taskKBHitsView{
+		SkillHits: make([]taskKBHitSkillRow, 0, len(skills)),
+		NodeHits:  make([]taskKBHitNodeRow, 0, len(nodeStats)),
+	}
+	for _, sk := range skills {
+		view.SkillHits = append(view.SkillHits, taskKBHitSkillRow{Skill: sk.Skill, Calls: sk.Calls})
+		view.Total += sk.Calls
+	}
+	for _, ns := range nodeStats {
+		row := taskKBHitNodeRow{NodeID: ns.NodeID, Calls: ns.Calls}
+		if node, _ := s.m.pg.GetKBNode(ns.NodeID); node != nil {
+			row.Name = node.Name
+			row.Category = node.Category
+			row.Kind = node.Kind
+		} else {
+			row.Name = ns.NodeID // 节点已删：退化显示 id
+		}
+		view.NodeHits = append(view.NodeHits, row)
+		view.Total += ns.Calls
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 // kbSearchHandler 提供任务无关的知识库检索：与 intel kb-matches 同源（DB+skills 合流），

@@ -50,6 +50,7 @@ import type {
   IntelGraphResponse,
   IntelKBMatchesResponse,
   KBGlobalSearchResponse,
+  TaskKBHitsResponse,
   UnifiedRunStatusResponse,
   CtfWeakNode,
   DailyTokenBucket,
@@ -1332,6 +1333,9 @@ export const api = {
     const s = qs.toString();
     return get<KBGlobalSearchResponse>(`/kb/search${s ? `?${s}` : ""}`);
   },
+  // 当前任务命中知识库统计（会话 tab）：命中技能 + 命中知识节点。
+  taskKBHits: (taskId: string | number) =>
+    get<TaskKBHitsResponse>(`/tasks/${encodeURIComponent(String(taskId))}/kb-hits`),
   taskRunStatus: (taskId: string | number) =>
     get<UnifiedRunStatusResponse>(`/tasks/${encodeURIComponent(String(taskId))}/runs/status`),
   agentConnSelfCheck: (connId: number | string) =>
