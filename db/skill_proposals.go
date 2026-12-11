@@ -161,6 +161,39 @@ func (d *DB) SetSkillProposalApplyBaseline(id int64, path, preBody, appliedSha s
 	return err
 }
 
+// SkillProposalHalfApplied 描述一条「磁盘已落盘、但状态未推进」的半应用提案：
+// 基线三列非空（表示改过盘），但状态仍是 proposed（没成功提交 applied）。
+// 用于启动对账识别崩溃窗口。
+type SkillProposalHalfApplied struct {
+	ID         int64
+	Skill      string
+	Path       string
+	PreBody    string
+	AppliedSHA string
+}
+
+// ListHalfAppliedSkillProposals 返回所有「已写基线、状态仍 proposed」的提案。
+// applied 成功后状态会离开 proposed，所以仍停在 proposed 且有基线的，只可能是
+// 改盘后、改状态前崩溃的残留。
+func (d *DB) ListHalfAppliedSkillProposals() ([]SkillProposalHalfApplied, error) {
+	rows, err := d.Query(`SELECT id, skill, skill_path, pre_apply_body, applied_body_sha256
+		FROM skill_proposals
+		WHERE status='proposed' AND applied_body_sha256 <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SkillProposalHalfApplied{}
+	for rows.Next() {
+		var h SkillProposalHalfApplied
+		if err := rows.Scan(&h.ID, &h.Skill, &h.Path, &h.PreBody, &h.AppliedSHA); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
 // SetSkillProposalState 只允许相邻合法迁移；不匹配返回 (false,nil)。
 // 存在性由调用方先行判定，所以「查不到当前状态」也是 (false,nil)；
 // 其他数据库错误必须原样上抛，不能伪装成「迁移被拒绝」。

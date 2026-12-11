@@ -175,3 +175,29 @@ func TestKbPackContainsSecret_RealTask(t *testing.T) {
 		t.Fatal("expected clean pack to pass")
 	}
 }
+
+// TestKbRedact_ShortBareBraceInFlagContext 钉住短裸花括号在 flag 上下文中的脱敏：
+// {abc12}（6 字符，低于 bareBraceFlagRe 的 8 字符门槛）单独不被识别，但当它紧邻
+// flag/答案/提交 等 flag 语义词时，必须按 flag 处理；普通集合记法不受影响。
+func TestKbRedact_ShortBareBraceInFlagContext(t *testing.T) {
+	cases := []struct {
+		in           string
+		wantRedacted bool
+		desc         string
+	}{
+		{"flag 是 {abc12}", true, "紧邻 flag 的短裸花括号"},
+		{"提交 {abc12} 即可", true, "紧邻 提交 的短裸花括号"},
+		{"答案是 {xyz78}", true, "紧邻 答案 的短裸花括号"},
+		{"集合取值 {abc12} 只是示例", false, "非 flag 上下文的同形串不应被误杀"},
+	}
+	for _, c := range cases {
+		out := kbRedact(c.in)
+		stillPresent := strings.Contains(out, "{abc12}") || strings.Contains(out, "{xyz78}")
+		if c.wantRedacted && stillPresent {
+			t.Fatalf("%s: 应脱敏但泄漏: %q -> %q", c.desc, c.in, out)
+		}
+		if !c.wantRedacted && !stillPresent {
+			t.Fatalf("%s: 不应脱敏但被脱敏: %q -> %q", c.desc, c.in, out)
+		}
+	}
+}

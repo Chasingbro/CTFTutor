@@ -231,6 +231,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.onIntentFinish = s.onRaceIntentFinish
 	s.engine.onCandidateFlag = s.onRaceCandidateFlag
 	go s.evaluationLoop()
+	// 启动即对账技能补丁的崩溃窗口：磁盘已落盘但状态未推进的半应用，还原到基线。
+	if err := s.reconcileSkillApplyState(); err != nil {
+		log.Printf("[skill-apply] 启动对账失败: %v", err)
+	}
 	// 服务关闭：停掉所有在跑的 CLI 进程树，否则停栈后仍有监听/写入。
 	go s.stopCLIOnShutdown()
 	// 启动即回收上一实例遗留的凭据副本与运行租约：执行不会自动复活，只会显示

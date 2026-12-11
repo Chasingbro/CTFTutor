@@ -94,12 +94,26 @@ var broadFlagRe = regexp.MustCompile(`\b[A-Za-z0-9][A-Za-z0-9_\-]{0,24}\{[^}\r\n
 // 要求 8+ 字符且不含空格，避免把代码块 {...} 或短集合记法误判为 flag。
 var bareBraceFlagRe = regexp.MustCompile(`\{[^\s{}]{8,200}\}`)
 
+// bareBraceAnyRe 匹配任意无空格的裸花括号（≥4 字符），仅在「flag 上下文」下使用：
+// 短于 8 字符的串单独不判定为 flag，但紧跟 flag / 提交 / 答案 等语义词时按 flag 处理。
+// 4 字符下限避免把 {ok} / {x} 这类正常短记法误杀。
+var bareBraceAnyRe = regexp.MustCompile(`\{[^\s{}]{4,200}\}`)
+
+// flagContextRe 是 flag 专属语义词；命中其一才把邻近的短裸花括号当作 flag 脱敏。
+// 刻意不含通用的 token / secret——它们在正常 API 文档里高频出现，会误伤合法内容。
+var flagContextRe = regexp.MustCompile(`(?i)(flag|提交|答案|口令|密钥)`)
+
 func kbRedact(s string) string {
 	if strings.TrimSpace(s) == "" {
 		return s
 	}
 	s = broadFlagRe.ReplaceAllString(s, "[REDACTED_FLAG]")
 	s = fusedFlagCandidateRe.ReplaceAllString(s, "[REDACTED_FLAG]")
+	// flag 上下文的短裸花括号（< 8 字符，bareBraceFlagRe 不覆盖）：仅当本行/本段
+	// 出现 flag / 提交 / 答案 等语义词时，把邻近裸花括号也按 flag 处理。
+	if flagContextRe.MatchString(s) {
+		s = bareBraceAnyRe.ReplaceAllString(s, "[REDACTED_FLAG]")
+	}
 	return redactToolText(s)
 }
 

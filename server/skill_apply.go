@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,14 +127,55 @@ func (s *Server) snapshotSkillFile(p *db.SkillProposal) (path, body string, err 
 }
 
 // applySkillProposalToDisk 把提案的补丁追加进 skills/<skill>/SKILL.md，并把
+// reconcileSkillApplyState 在服务启动时对账技能补丁的崩溃窗口：扫描「磁盘已落盘、
+// 但状态仍是 proposed」的提案（基线三列非空但状态未推进），把磁盘还原到 pre_apply_body。
+// 这样崩溃留下的半应用不会污染离线知识库（补丁未获 applied 认可）。
+//
+// 只还原「当前文件仍等于当初写入的 applied_body_sha256」的情况：若文件已被人工或
+// 后续改动覆盖，指纹不符，只记录不覆盖，避免抹掉新内容。
+func (s *Server) reconcileSkillApplyState() error {
+	list, err := s.m.pg.ListHalfAppliedSkillProposals()
+	if err != nil {
+		return err
+	}
+	for _, h := range list {
+		if strings.TrimSpace(h.Path) == "" {
+			continue
+		}
+		cur, rerr := os.ReadFile(h.Path)
+		if rerr != nil {
+			if errors.Is(rerr, os.ErrNotExist) {
+				// 文件没了：清掉基线，避免下次再被判半应用。
+				_ = s.m.pg.SetSkillProposalApplyBaseline(h.ID, "", "", "")
+				continue
+			}
+			log.Printf("[skill-apply] reconcile #%d 读取 %s 失败: %v", h.ID, h.Path, rerr)
+			continue
+		}
+		if bodySHA256(string(cur)) != h.AppliedSHA {
+			// 文件已被改动，不动它；清基线使其不再反复被判半应用。
+			log.Printf("[skill-apply] reconcile #%d 文件已被改动，跳过还原", h.ID)
+			_ = s.m.pg.SetSkillProposalApplyBaseline(h.ID, "", "", "")
+			continue
+		}
+		if werr := writeSkillBody(h.Path, h.PreBody); werr != nil {
+			log.Printf("[skill-apply] reconcile #%d 还原 %s 失败: %v", h.ID, h.Path, werr)
+			continue
+		}
+		// 还原后清基线，提案回到「从未应用」的干净状态。
+		_ = s.m.pg.SetSkillProposalApplyBaseline(h.ID, "", "", "")
+		log.Printf("[skill-apply] reconcile #%d 已还原崩溃窗口的半应用补丁", h.ID)
+	}
+	return nil
+}
+
 // applySkillProposalToDisk 把提案的补丁追加进 skills/<skill>/SKILL.md，并把
 // 回滚基线（路径 / 旧正文 / 写入后指纹）存进提案行。门禁已保证补丁形态合法，
 // 这里再做一次大小上限校验作为纵深防御。
 //
-// 已知限制（崩溃窗口）：本函数先写盘、写入基线，随后调用方再改 DB 状态。若进程
-// 在这两步之间崩溃，磁盘已追加补丁但状态仍是 proposed/applied 的旧值。单实例部署
-// 下可用回滚基线手工还原；不做崩溃恢复（需要落一份「进行中的改盘」wip 记录并在
-// 启动时对账），属后续增强，不在当前范围内静默掩盖。
+// 崩溃窗口：本函数先写盘、再写基线，随后调用方再改 DB 状态。若进程在「写盘后、
+// 改状态前」崩溃，磁盘已追加补丁但状态仍是 proposed。启动时 reconcileSkillApplyState
+// 会据此还原（基线非空 + 状态仍 proposed = 半应用）。
 func (s *Server) applySkillProposalToDisk(p *db.SkillProposal) error {
 	if len(p.Patch) > skillProposalApplyMaxBytes {
 		return fmt.Errorf("补丁超过 %d 字节上限", skillProposalApplyMaxBytes)
