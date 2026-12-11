@@ -593,7 +593,23 @@ func (s *Server) agentKBSearch(args json.RawMessage) (string, bool) {
 	if err != nil {
 		return "检索知识库失败", true
 	}
+	// 计量：外部 Agent 命中知识点即记（best-effort）。taskID 由调用方上下文带；此处
+	// 无法直接拿到会话任务，记 0 表示非任务归属，仍计入总数与排序。
+	if ids := kbNodeIDs(res.Nodes); len(ids) > 0 {
+		_ = s.m.pg.InsertKBNodeUsages(ids, 0, "agent-mcp", "mcp_kb_search")
+	}
 	return jsonText(res), false
+}
+
+// kbNodeIDs 提取合流结果里的节点 id，用于调用计量。
+func kbNodeIDs(nodes []db.SharedKBNode) []string {
+	out := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if n.ID != "" {
+			out = append(out, n.ID)
+		}
+	}
+	return out
 }
 
 func (s *Server) agentKBNeighbors(args json.RawMessage) (string, bool) {

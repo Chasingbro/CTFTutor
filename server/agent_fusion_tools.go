@@ -140,10 +140,12 @@ func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 						)
 						ORDER BY name
 						LIMIT $2`, pats, remain); err == nil {
+						var hitIDs []string
 						for rows.Next() {
 							var id, name, cat, aliases string
 							if rows.Scan(&id, &name, &cat, &aliases) == nil {
 								detail := strings.TrimSpace(cat + " " + aliases)
+								hitIDs = append(hitIDs, id)
 								hits = append(hits, kbHit{
 									Source:  "kb_concept",
 									Task:    id,
@@ -154,6 +156,10 @@ func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 							}
 						}
 						rows.Close()
+						// 计量：命中即记（best-effort，不阻塞检索返回）。
+						if len(hitIDs) > 0 {
+							_ = s.m.pg.InsertKBNodeUsages(hitIDs, taskID, "agent", "search_local_kb")
+						}
 					}
 				}
 

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Chasingbro/ctftutor/db"
 )
@@ -211,6 +212,70 @@ func (s *Server) registerKBPackRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/tasks/{id}/kb-pack/archive", s.archiveKBPackHandler)
 	// 任务无关的全局知识检索：知识库查看页用（已发布节点 + 已发布步骤 + skills）。
 	mux.HandleFunc("GET /api/kb/search", s.kbSearchHandler)
+	// 知识点调用统计：AI 检索命中 kb_nodes 的累计次数（供知识库页统计框与排序）。
+	mux.HandleFunc("GET /api/kb/usage", s.kbUsageHandler)
+}
+
+// kbUsageView 是知识点调用统计的对外聚合：总次数 + 每个节点按次数降序。
+type kbUsageView struct {
+	Total int                  `json:"total"`
+	Nodes []kbUsageNodeStatRow `json:"nodes"`
+}
+
+type kbUsageNodeStatRow struct {
+	NodeID   string     `json:"node_id"`
+	Name     string     `json:"name"`
+	Category string     `json:"category"`
+	Kind     string     `json:"kind"`
+	Calls    int        `json:"calls"`
+	LastUsed *time.Time `json:"last_used,omitempty"`
+}
+
+// kbUsageHandler 汇总知识点调用次数：以「已发布节点」为全集，左连接调用统计，
+// 让从未被调用过的节点也以 0 出现；按 calls 降序（再由 stats 保证稳定）。
+func (s *Server) kbUsageHandler(w http.ResponseWriter, r *http.Request) {
+	if _, ok := viewerFrom(r); !ok {
+		writeErr(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	stats, err := s.m.pg.KBNodeUsageStats()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取知识点统计失败: "+err.Error())
+		return
+	}
+	total, err := s.m.pg.KBNodeUsageTotal()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取知识点统计失败: "+err.Error())
+		return
+	}
+	// 已发布节点为全集（未调用的显示 0）。stats 已按次数降序，先铺已用节点再补 0。
+	seen := map[string]bool{}
+	out := make([]kbUsageNodeStatRow, 0, len(stats))
+	for _, st := range stats {
+		node, _ := s.m.pg.GetKBNode(st.NodeID)
+		if node == nil {
+			continue // 节点已删，统计保留但不展示（无名称可显示）
+		}
+		seen[st.NodeID] = true
+		out = append(out, kbUsageNodeStatRow{
+			NodeID: st.NodeID, Name: node.Name, Category: node.Category, Kind: node.Kind,
+			Calls: st.Calls, LastUsed: st.LastUsed,
+		})
+	}
+	// 补未调用节点（后台异步不现实，直接查全量已发布并按 name 排序，calls=0）。
+	if list, err := s.m.pg.ListPublishedKBNodes(""); err == nil {
+		zeros := make([]kbUsageNodeStatRow, 0)
+		for _, n := range list {
+			if seen[n.ID] {
+				continue
+			}
+			zeros = append(zeros, kbUsageNodeStatRow{
+				NodeID: n.ID, Name: n.Name, Category: n.Category, Kind: n.Kind, Calls: 0,
+			})
+		}
+		out = append(out, zeros...)
+	}
+	writeJSON(w, http.StatusOK, kbUsageView{Total: total, Nodes: out})
 }
 
 // kbSearchHandler 提供任务无关的知识库检索：与 intel kb-matches 同源（DB+skills 合流），
