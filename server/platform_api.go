@@ -1370,6 +1370,7 @@ func (s *Server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /mcp", s.agentMCP)
 	registerPlatformAdapterRoutes(mux, s)
 	registerPlatformVPNRoutes(mux, s)
+	registerArenaAttemptRoutes(mux, s)
 }
 
 // 平台模块错误（不来自平台 API 的本地错误）。

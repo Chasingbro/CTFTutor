@@ -68,6 +68,9 @@ type Server struct {
 	agentHubGWVal  *platformgateway.Gateway // agenthub 连接的独立熔断器（流水落 agent_connection_runs）
 	grantRate      map[int64]*rateWindow
 
+	// arenaClientFactory 供测试注入关闭限频的 Arena client；nil 走 arena.New 默认。
+	arenaClientFactory arenaClientFactoryFunc
+
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.

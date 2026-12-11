@@ -1,0 +1,333 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/arena"
+)
+
+// Cyber Arena attempt HTTP 层（计划 §3.4 / §4）。
+//
+// 可见性：owner 全通，其余只看得见自己创建的平台账号下的 attempt；不可见与
+// 不存在一律 404，避免用编号探测他人 attempt。
+//
+// create 的固定顺序：register（幂等，命中缓存不打平台）→ create attempt →
+// 读接入信息 → 落库 → 绑定题卡 → 平台声明的端点进 task_scope。接入信息读不到
+// 时不落库：重试会因平台 409 读回同一个 attempt，不会多烧配额。
+
+type arenaBindingReq struct {
+	TaskID      int64  `json:"task_id"`
+	ChallengeID string `json:"challenge_id"`
+	UniqueCode  string `json:"unique_code"`
+}
+
+type arenaCreateAttemptReq struct {
+	AccountID     int64             `json:"account_id"`
+	CompetitionID string            `json:"competition_id"`
+	Mode          string            `json:"mode"`
+	Name          string            `json:"name"`
+	Email         string            `json:"email"`
+	Bindings      []arenaBindingReq `json:"bindings"`
+}
+
+func registerArenaAttemptRoutes(mux *http.ServeMux, s *Server) {
+	mux.HandleFunc("GET /api/arena/attempts", s.arenaAttemptList)
+	mux.HandleFunc("POST /api/arena/attempts", s.arenaAttemptCreate)
+	mux.HandleFunc("POST /api/arena/attempts/{id}/environment/{action}", s.arenaAttemptEnvironment)
+	mux.HandleFunc("POST /api/arena/attempts/{id}/close", s.arenaAttemptClose)
+	mux.HandleFunc("POST /api/arena/attempts/{id}/scope/revoke", s.arenaAttemptScopeRevoke)
+}
+
+// arenaAccountVisible 校验平台账号对本请求可见，不可见按 404 处理。
+func (s *Server) arenaAccountVisible(w http.ResponseWriter, r *http.Request, accountID int64) bool {
+	v, ok := viewerFrom(r)
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "未授权")
+		return false
+	}
+	if accountID <= 0 {
+		writeErr(w, http.StatusBadRequest, "account_id 必须为正整数")
+		return false
+	}
+	if _, err := s.m.pg.PlatformAccountByID(accountID); err != nil {
+		writeErr(w, http.StatusNotFound, "平台账号不存在")
+		return false
+	}
+	if v.isOwner() {
+		return true
+	}
+	createdBy, err := s.arenaAccountCreator(accountID)
+	if err != nil || createdBy != v.ID {
+		writeErr(w, http.StatusNotFound, "平台账号不存在")
+		return false
+	}
+	return true
+}
+
+// arenaAttemptForRequest 解析路径里的 attempt 并校验账号可见性。
+func (s *Server) arenaAttemptForRequest(w http.ResponseWriter, r *http.Request) (db.ArenaAttempt, bool) {
+	id, err := parsePositiveID(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return db.ArenaAttempt{}, false
+	}
+	att, err := s.m.pg.GetAttempt(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "attempt 不存在")
+		return db.ArenaAttempt{}, false
+	}
+	if !s.arenaAccountVisible(w, r, att.AccountID) {
+		return db.ArenaAttempt{}, false
+	}
+	return att, true
+}
+
+// ensureArenaParticipant 先查缓存再报名：报名是幂等语义，但缓存命中不消耗限频。
+func (s *Server) ensureArenaParticipant(ctx context.Context, client *arena.Client, req arenaCreateAttemptReq) (db.ArenaParticipant, error) {
+	p, err := s.m.pg.GetParticipant(req.AccountID, req.CompetitionID)
+	switch {
+	case err == nil && p.ParticipantID != "":
+		return p, nil
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return db.ArenaParticipant{}, err
+	}
+	reg, err := client.RegisterParticipant(ctx, req.CompetitionID,
+		platform.ParticipantRequest{Name: strings.TrimSpace(req.Name), Email: strings.TrimSpace(req.Email)})
+	if err != nil {
+		return db.ArenaParticipant{}, err
+	}
+	if reg.ID == "" {
+		return db.ArenaParticipant{}, errors.New("平台未返回 participant 编号")
+	}
+	return s.m.pg.UpsertParticipant(req.AccountID, req.CompetitionID, reg.ID,
+		firstNonEmpty(reg.Name, req.Name), reg.Status)
+}
+
+// POST /api/arena/attempts
+func (s *Server) arenaAttemptCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	var req arenaCreateAttemptReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	req.CompetitionID = strings.TrimSpace(req.CompetitionID)
+	if req.CompetitionID == "" {
+		writeErr(w, http.StatusBadRequest, "competition_id 不能为空")
+		return
+	}
+	if !s.arenaAccountVisible(w, r, req.AccountID) {
+		return
+	}
+	client, _, err := s.arenaClientForAccount(req.AccountID)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "构造 Arena 客户端失败: "+err.Error())
+		return
+	}
+	ctx := r.Context()
+	participant, err := s.ensureArenaParticipant(ctx, client, req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "Arena 报名失败: "+err.Error())
+		return
+	}
+	att, err := client.CreateAttempt(ctx, req.CompetitionID,
+		platform.CreateAttemptRequest{ParticipantID: participant.ParticipantID})
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "创建 Arena attempt 失败: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(att.ID) == "" {
+		writeErr(w, http.StatusBadGateway, "Arena 创建 attempt 未返回编号")
+		return
+	}
+	acc, err := client.GetAttemptAccess(ctx, att.ID)
+	if err != nil {
+		// attempt 已在平台侧创建：不落库，让重试走 409 读回，不会多烧配额。
+		writeErr(w, http.StatusBadGateway, "attempt 已创建但读取接入信息失败，请重试: "+err.Error())
+		return
+	}
+	snapshot, err := arenaAccessSnapshot(acc)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "生成接入快照失败: "+err.Error())
+		return
+	}
+	row, err := s.m.pg.InsertAttempt(db.ArenaAttempt{
+		AccountID:     req.AccountID,
+		CompetitionID: req.CompetitionID,
+		ParticipantID: participant.ParticipantID,
+		AttemptRef:    att.ID,
+		Mode:          firstNonEmpty(att.Mode, req.Mode),
+		Status:        db.ArenaAttemptActive,
+		ExpiresAt:     parseArenaTime(att.ExpiresAt),
+		AccessRaw:     snapshot,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存 attempt 失败: "+err.Error())
+		return
+	}
+	taskIDs := make([]int64, 0, len(req.Bindings))
+	for _, b := range req.Bindings {
+		if err := s.bindArenaTask(b.TaskID, row, b.ChallengeID, b.UniqueCode); err != nil {
+			writeErr(w, http.StatusBadRequest, "绑定任务失败: "+err.Error())
+			return
+		}
+		taskIDs = append(taskIDs, b.TaskID)
+	}
+	hosts := arenaScopeHosts(acc)
+	added, err := s.addArenaScopes(taskIDs, row.ID, hosts)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "登记任务范围失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"attempt":     row,
+		"scope_hosts": hosts,
+		"scope_added": added,
+	})
+}
+
+// GET /api/arena/attempts?account_id=N
+func (s *Server) arenaAttemptList(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	accountID, err := parsePositiveID(r.URL.Query().Get("account_id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "account_id 必须为正整数")
+		return
+	}
+	if !s.arenaAccountVisible(w, r, accountID) {
+		return
+	}
+	rows, err := s.m.pg.ListAttemptsByAccount(accountID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取 attempt 失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"attempts": rows})
+}
+
+// POST /api/arena/attempts/{id}/environment/{action}，body {"challenge_id": "..."}
+func (s *Server) arenaAttemptEnvironment(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	att, ok := s.arenaAttemptForRequest(w, r)
+	if !ok {
+		return
+	}
+	action := strings.TrimSpace(r.PathValue("action"))
+	if action != platform.EnvironmentStart && action != platform.EnvironmentClose {
+		writeErr(w, http.StatusBadRequest, "action 只支持 start / close")
+		return
+	}
+	var body struct {
+		ChallengeID string `json:"challenge_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	challengeID := strings.TrimSpace(body.ChallengeID)
+	if challengeID == "" {
+		writeErr(w, http.StatusBadRequest, "challenge_id 不能为空（省略会结束整个 attempt）")
+		return
+	}
+	client, _, err := s.arenaClientForAccount(att.AccountID)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "构造 Arena 客户端失败: "+err.Error())
+		return
+	}
+	ctx := r.Context()
+	env, err := client.ControlEnvironment(ctx, att.AttemptRef, challengeID, action)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "环境操作失败: "+err.Error())
+		return
+	}
+	hosts := []string{}
+	added := 0
+	if action == platform.EnvironmentStart {
+		// 环境起来后端点才算可用：刷新快照并把端点补进已绑定任务的 scope。
+		if acc, aerr := client.GetAttemptAccess(ctx, att.AttemptRef); aerr == nil {
+			if snapshot, serr := arenaAccessSnapshot(acc); serr == nil {
+				_ = s.m.pg.UpdateAttemptAccess(att.ID, snapshot)
+			}
+			hosts = arenaScopeHosts(acc)
+		}
+		taskIDs, terr := s.m.pg.TasksBoundToArenaAttempt(att.ID)
+		if terr != nil {
+			writeErr(w, http.StatusInternalServerError, "读取绑定任务失败: "+terr.Error())
+			return
+		}
+		added, err = s.addArenaScopes(taskIDs, att.ID, hosts)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "登记任务范围失败: "+err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"environment": env,
+		"scope_hosts": hosts,
+		"scope_added": added,
+	})
+}
+
+// POST /api/arena/attempts/{id}/close
+//
+// 平台关闭失败也照常收口本地状态并收回范围：收回授权是安全动作，
+// 不能因为一次网络错误让平台声明的地址一直挂着。失败原因放在 warning 里。
+func (s *Server) arenaAttemptClose(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	att, ok := s.arenaAttemptForRequest(w, r)
+	if !ok {
+		return
+	}
+	var warning string
+	if client, _, err := s.arenaClientForAccount(att.AccountID); err != nil {
+		warning = "构造 Arena 客户端失败: " + err.Error()
+	} else if err := client.CloseAttempt(r.Context(), att.AttemptRef); err != nil {
+		warning = "平台关闭 attempt 失败: " + err.Error()
+	}
+	if err := s.m.pg.CloseAttempt(att.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存关闭状态失败: "+err.Error())
+		return
+	}
+	revoked, err := s.m.pg.RevokeArenaScope(att.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "收回任务范围失败: "+err.Error())
+		return
+	}
+	out := map[string]any{"closed": true, "revoked_rows": revoked}
+	if warning != "" {
+		out["warning"] = warning
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// POST /api/arena/attempts/{id}/scope/revoke —— 一键收回（不关 attempt）。
+func (s *Server) arenaAttemptScopeRevoke(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	att, ok := s.arenaAttemptForRequest(w, r)
+	if !ok {
+		return
+	}
+	revoked, err := s.m.pg.RevokeArenaScope(att.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "收回任务范围失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revoked_rows": revoked})
+}

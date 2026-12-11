@@ -41,6 +41,16 @@ type ChallengeCard struct {
 	Benchmark *BenchmarkEvalConfig `json:"benchmark,omitempty"`
 	// Strategy 外置解题策略配置（做题态度倾向、分难度并发路数、L1 Scout、网络隔离模式）。
 	Strategy *TaskStrategyConfig `json:"strategy,omitempty"`
+	// Arena 记录本题绑定的 Cyber Arena attempt（平台 attempt 响应声明靶场来源）；
+	// 多个任务可引用同一个 attempt_db_id（一次 attempt 服务整场比赛）。
+	Arena *ArenaAttemptRef `json:"arena,omitempty"`
+}
+
+// ArenaAttemptRef 是题卡里对 arena_attempts 的引用（不含任何凭据）。
+type ArenaAttemptRef struct {
+	AttemptDBID int64  `json:"attempt_db_id"`
+	ChallengeID string `json:"challenge_id"`
+	UniqueCode  string `json:"unique_code,omitempty"`
 }
 
 // TaskStrategyConfig 外置的调度与网络策略配置，开测前可指定、盘中可由设置抽屉或主 Agent 热切换。

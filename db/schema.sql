@@ -2826,3 +2826,63 @@ CREATE TABLE IF NOT EXISTS task_flag_review_events (
 );
 CREATE INDEX IF NOT EXISTS idx_task_flag_review_events_task
     ON task_flag_review_events(task_id, id DESC);
+
+-- =====================================================================
+-- R. 长亭 Cyber Arena participant 接入（2026-12-10，计划 §3.4 / §4）
+--
+-- attempt 是比赛级会话（平台配额按 attempt 计），一次 attempt 服务多个任务；
+-- 任务只通过题卡 arena 段引用 attempt_db_id，不复制 attempt 行。
+-- access_raw 只存端点与类型：WireGuard 私钥 / SOCKS5 密码永不入库
+-- （约束在 DB 层兜底，写入方仍必须先脱敏）。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS arena_participants (
+    id             BIGSERIAL PRIMARY KEY,
+    account_id     BIGINT NOT NULL REFERENCES platform_accounts(id) ON DELETE CASCADE,
+    competition_id TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    name           TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- participant 是 per-competition 的：同账号同比赛只缓存一行（register 幂等）。
+    UNIQUE (account_id, competition_id)
+);
+DROP TRIGGER IF EXISTS trg_arena_participants_upd ON arena_participants;
+CREATE TRIGGER trg_arena_participants_upd BEFORE UPDATE ON arena_participants
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS arena_attempts (
+    id               BIGSERIAL PRIMARY KEY,
+    account_id       BIGINT NOT NULL REFERENCES platform_accounts(id) ON DELETE CASCADE,
+    competition_id   TEXT NOT NULL,
+    participant_id   TEXT NOT NULL DEFAULT '',
+    attempt_ref      TEXT NOT NULL,          -- 平台 attempt 标识
+    mode             TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','closed')),
+    expires_at       TIMESTAMPTZ,
+    -- 已脱敏的 access（WireGuard/SOCKS5 端点，不含私钥/密码）。
+    access_raw       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    solver_token_ref TEXT NOT NULL DEFAULT '', -- 凭据引用（file:/env:），token 正文只在运行期注入
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    closed_at        TIMESTAMPTZ,
+    -- 脱敏兜底：任何以 private_key / preshared_key / password 为键的写入直接拒绝。
+    CONSTRAINT arena_attempts_access_raw_redacted CHECK (
+        access_raw::text !~ '"(private_key|preshared_key|password)"[[:space:]]*:'
+    ),
+    -- 终态与关闭时间必须同时成立，避免「closed 但没有 closed_at」的中间态。
+    CONSTRAINT arena_attempts_closed_consistent CHECK (
+        (status = 'active' AND closed_at IS NULL) OR (status = 'closed' AND closed_at IS NOT NULL)
+    ),
+    UNIQUE (account_id, competition_id, attempt_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_arena_attempts_account
+    ON arena_attempts(account_id, id DESC);
+
+-- 平台 attempt 响应声明的靶场地址进 task_scope（计划 §4）：行带 source='arena-attempt'
+-- 与 attempt_id，attempt close / 一键收回时按 attempt_id 删除。
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS attempt_id BIGINT;
+ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check;
+ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check
+    CHECK (source IN ('auto','agent','manual','arena-attempt'));
+CREATE INDEX IF NOT EXISTS idx_ts_attempt
+    ON task_scope(attempt_id) WHERE attempt_id IS NOT NULL;
