@@ -126,7 +126,7 @@ type solverFixture struct {
 
 func newSolverFixture(t *testing.T) *solverFixture {
 	t.Helper()
-	fx := &solverFixture{code: "arena-fixture-1", token: "tok-arena-fixture-7f3a", correct: "flag{arena_fixture_ok}"}
+	fx := &solverFixture{code: "arena-fixture-1", token: "arena-fixture-token", correct: "flag{arena_fixture_ok}"}
 	fx.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fx.mu.Lock()
 		fx.total++
@@ -387,7 +387,7 @@ func assertConfigMissing(t *testing.T, env map[string]string, wantVar string, fx
 
 // 平台在错误正文里回显凭据时，worker 输出仍不得带出 token（exit 1，不是 0/2）。
 func TestSolverModeTokenRedactedInErrorOutput(t *testing.T) {
-	const token = "{{SECRET_tok0arena}}"
+	const token = "arena-echoed-token"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
