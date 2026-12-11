@@ -261,6 +261,16 @@ func (s *Server) benchmarkTaskEnv(taskID int64) []string {
 	return out
 }
 
+// benchmarkPreparationNeeded 决定派题时是否走评测准备入口：无人评测任务按
+// benchmark.enabled，绑定 Arena 通道的普通任务按有效 attempt 通道（工具容器与出口环境）。
+func (s *Server) benchmarkPreparationNeeded(ctx context.Context, taskID int64, card db.ChallengeCard) bool {
+	if card.Benchmark != nil && card.Benchmark.Enabled {
+		return true
+	}
+	net, err := s.arenaNetworkForTask(ctx, taskID)
+	return err == nil && net.Kind() != ""
+}
+
 // PrepareBenchmarkContext 在内置 LLM 引擎或赛马启动前执行：
 // 1. VPN 联通预检（若配置了 preflight_url）；
 // 2. 加载绑定的平台适配器，拼装结构化无人评测指令块（绝不含明文 token）。

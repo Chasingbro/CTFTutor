@@ -302,10 +302,24 @@ func TestArenaTaskWithoutBenchmarkUsesContainer(t *testing.T) {
 		t.Fatalf("ALL_PROXY 未指向 attempt 通道: %v", env)
 	}
 
-	// 容器在跑时：docker_bash 走容器（DockerBashConfig 门禁）。
-	if _, err := s.EnsureBenchmarkWorkerContainer(context.Background(), taskID, 0); err != nil {
-		t.Fatalf("EnsureBenchmarkWorkerContainer: %v", err)
+	// 派题准备入口：绑定通道的普通任务进入准备入口并幂等拉起工具容器，但不产出提示词。
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		t.Fatalf("读题卡: %v", err)
 	}
+	if !s.benchmarkPreparationNeeded(context.Background(), taskID, card) {
+		t.Fatal("绑定 Arena 通道的题卡未进入派题准备入口")
+	}
+	if prompt, perr := s.PrepareBenchmarkContext(context.Background(), taskID, card); perr != nil {
+		t.Fatalf("PrepareBenchmarkContext: %v", perr)
+	} else if prompt != "" {
+		t.Fatalf("普通 Arena 任务不应产出评测提示词: %q", prompt)
+	}
+	if !docker.has(benchmarkWorkerContainerName(taskID)) {
+		t.Fatal("准备入口未拉起工具容器")
+	}
+
+	// 容器在跑时：docker_bash 走容器（DockerBashConfig 门禁）。
 	cfg := s.benchmarkDockerBashConfig(taskID)
 	if cfg.Container != benchmarkWorkerContainerName(taskID) || !cfg.KeepProxy {
 		t.Fatalf("无 benchmark 段的 Arena 任务配置 = %+v, want 容器 + KeepProxy", cfg)
@@ -318,5 +332,12 @@ func TestArenaTaskWithoutBenchmarkUsesContainer(t *testing.T) {
 	}
 	if env := s.benchmarkTaskEnv(plain); len(env) != 0 {
 		t.Fatalf("普通任务被误注入评测 env: %v", env)
+	}
+	plainCard, _, _, err := s.m.pg.TaskChallengeMeta(plain)
+	if err != nil {
+		t.Fatalf("读普通题卡: %v", err)
+	}
+	if s.benchmarkPreparationNeeded(context.Background(), plain, plainCard) {
+		t.Fatal("普通任务不应进入派题准备入口")
 	}
 }

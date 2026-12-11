@@ -922,10 +922,23 @@ func TestArenaToolChainLabEgress(t *testing.T) {
 		return c
 	}
 
-	// 生产准备入口：environment/start 准备通道并拉起工具容器；题卡没有 benchmark 段。
+	// 生产准备入口：environment/start 准备通道；派题前的准备入口（与 dispatch 同一
+	// 函数）拉起工具容器。题卡没有 benchmark 段，全部依赖 arena 绑定判定。
 	envPath := "/api/arena/attempts/" + strconv.FormatInt(attemptID, 10) + "/environment/start"
 	if code, body := do("POST", envPath, map[string]any{"challenge_id": "ch-r1"}); code != 200 {
 		t.Fatalf("environment/start: %d (%v)", code, body)
+	}
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		t.Fatalf("读题卡: %v", err)
+	}
+	if !s.benchmarkPreparationNeeded(ctx, taskID, card) {
+		t.Fatal("绑定 Arena 通道的题卡未进入准备入口")
+	}
+	if prompt, perr := s.PrepareBenchmarkContext(ctx, taskID, card); perr != nil {
+		t.Fatalf("PrepareBenchmarkContext: %v", perr)
+	} else if prompt != "" {
+		t.Fatalf("普通 Arena 任务不应产出评测提示词: %q", prompt)
 	}
 	cfg := s.benchmarkDockerBashConfig(taskID)
 	if cfg.Container != container || !cfg.KeepProxy {
