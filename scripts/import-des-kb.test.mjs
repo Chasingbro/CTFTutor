@@ -84,3 +84,51 @@ test("nodeToSQL 生成幂等 upsert，保留 source/human 与 aliases", () => {
   // aliases 用 ARRAY[...]
   assert.match(sql, /ARRAY\['k1','k2'\]/);
 });
+
+test("atomToNode 映射：id 原样、kind=heuristic、tags 进 aliases、condition 进 note", async () => {
+  const { atomToNode } = await import("./import-des-kb.mjs");
+  const atom = {
+    id: "a0206",
+    atom: "单字符逐位爆破比全密码字典快 16 倍。",
+    condition: "大量小 zip 套娃时",
+    domain: "crypto",
+    subcategory: "math",
+    tags: ["zip 套娃", "密码爆破"],
+    sources: ["某WP.full.md"],
+  };
+  const n = atomToNode(atom);
+  assert.equal(n.id, "a0206");
+  assert.equal(n.category, "crypto");
+  assert.equal(n.kind, "heuristic"); // 原子是启发式，区别于 technique
+  assert.equal(n.source, "human");
+  assert.equal(n.status, "published");
+  assert.deepEqual(n.aliases, ["zip 套娃", "密码爆破"]);
+  assert.match(n.material[0].note, /单字符逐位爆破/);
+  assert.match(n.material[0].note, /条件：大量小 zip/);
+  assert.equal(n.material[0].ref, "des-ctf-knowledge:a0206");
+});
+
+test("isOffTopicAtom 剔除明确非 CTF 领域的噪声", async () => {
+  const { isOffTopicAtom } = await import("./import-des-kb.mjs");
+  assert.equal(isOffTopicAtom("关系抽取联合模型: grte + GPLinker 互补"), true);
+  assert.equal(isOffTopicAtom("频繁子图挖掘的核心是减少比较次数"), true);
+  assert.equal(isOffTopicAtom("MMS 是工业自动化协议"), true);
+  // 正当 CTF 表述不误杀
+  assert.equal(isOffTopicAtom("OLLVM 是工业级混淆"), false);
+  assert.equal(isOffTopicAtom("zip 套娃逐字符爆破"), false);
+  assert.equal(isOffTopicAtom("现代 CTF WEB 越来越工业化"), false);
+});
+
+test("buildAtomPlan 跳过噪声与坏数据", async () => {
+  const { buildAtomPlan } = await import("./import-des-kb.mjs");
+  const items = [
+    { id: "a1", atom: "有效的 zip 爆破技巧", domain: "misc", tags: [] },
+    { id: "a2", atom: "关系抽取联合模型 grte", domain: "crypto", tags: [] }, // off-topic
+    { id: "", atom: "缺 id", domain: "web" },
+    { id: "a1", atom: "重复", domain: "web" }, // dup
+  ];
+  const plan = buildAtomPlan(items);
+  assert.equal(plan.nodes.length, 1);
+  assert.equal(plan.nodes[0].id, "a1");
+  assert.ok(plan.skipped.some((s) => s.reason === "off_topic"));
+});

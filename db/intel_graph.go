@@ -733,7 +733,10 @@ func (d *DB) SearchPublishedKB(category, query string, limit int) (*KBSearchResu
 		args = append(args, like)
 		idx++
 	}
-	q += fmt.Sprintf(` ORDER BY id LIMIT $%d`, idx)
+	// 排序优先级：concept/technique/tool 这类精编知识排在 heuristic 原子（长尾）之前，
+	// 避免导入大量原子后稀释首屏——同一关键词下先给用户精选卡，再给长尾启发式。
+	// 同优先级再按 id 稳定排序。
+	q += fmt.Sprintf(` ORDER BY CASE kind WHEN 'concept' THEN 0 WHEN 'technique' THEN 1 WHEN 'tool' THEN 2 ELSE 3 END, id LIMIT $%d`, idx)
 	args = append(args, limit)
 
 	rows, err := d.Query(q, args...)

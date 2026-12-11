@@ -128,11 +128,86 @@ function buildSQL(nodes) {
   return header + body + footer;
 }
 
+// ---------- 原子层（B 阶段）：atoms.json -> kb_nodes(kind=heuristic) ----------
+// 明显非 CTF 领域的原子（AI 竞赛/工业协议/知识图谱等）剔除；「工业级」「工业化」
+// 这类正当 CTF 表述不能误杀，所以只匹配明确的领域专名。
+const OFF_TOPIC_RE = /关系抽取|知识图谱|推荐系统|用户画像|频繁子图|grte|GPLinker|MMS \(Manufacturing|工业自动化协议/;
+
+export function isOffTopicAtom(text) {
+  return OFF_TOPIC_RE.test(String(text || ""));
+}
+
+// atomToNode 把一条技法原子映射成 kb_nodes 行：kind=heuristic，atom 文本 + 条件进 note，
+// tags 进 aliases（原子没有显式 keywords，tags 是最接近的检索信号）。
+export function atomToNode(a) {
+  const id = String(a.id || "").trim();
+  const tags = Array.isArray(a.tags) ? a.tags.filter((k) => typeof k === "string" && k.trim()) : [];
+  const parts = [];
+  if (a.atom) parts.push(String(a.atom).trim());
+  if (a.condition && String(a.condition).trim()) parts.push(`条件：${String(a.condition).trim()}`);
+  if (a.subcategory) parts.push(`子类：${a.subcategory}`);
+  return {
+    id,
+    name: String(a.atom || "").trim().slice(0, 80) || id, // 原子无独立 name，用正文前 80 字
+    category: mapDomainToCategory(a.domain),
+    kind: "heuristic",
+    status: "published",
+    source: "human",
+    aliases: tags,
+    material: [
+      {
+        kind: "doc",
+        ref: `des-ctf-knowledge:${id}`,
+        note: parts.join("\n\n").trim(),
+      },
+    ],
+    teaching: {},
+  };
+}
+
+// buildAtomPlan 过滤：缺 id/atom、重复、非 CTF 噪声。
+export function buildAtomPlan(items) {
+  const seen = new Set();
+  const nodes = [];
+  const skipped = [];
+  for (const a of items) {
+    const id = String(a?.id || "").trim();
+    const text = String(a?.atom || "").trim();
+    if (!id) {
+      skipped.push({ reason: "missing_id", item: a });
+      continue;
+    }
+    if (!text) {
+      skipped.push({ reason: "missing_atom", item: a });
+      continue;
+    }
+    if (seen.has(id)) {
+      skipped.push({ reason: "duplicate_id", item: a });
+      continue;
+    }
+    if (isOffTopicAtom(text)) {
+      skipped.push({ reason: "off_topic", item: a });
+      continue;
+    }
+    seen.add(id);
+    nodes.push(atomToNode(a));
+  }
+  return { nodes, skipped };
+}
+
 function loadTechniques(srcDir) {
   const file = path.join(srcDir, "techniques", "techniques.json");
   const raw = JSON.parse(fs.readFileSync(file, "utf8"));
   const arr = Array.isArray(raw) ? raw : Object.values(raw).find(Array.isArray);
   if (!arr) throw new Error("techniques.json 结构无法识别（未找到数组）");
+  return arr;
+}
+
+function loadAtoms(srcDir) {
+  const file = path.join(srcDir, "techniques", "atoms.json");
+  const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  const arr = Array.isArray(raw) ? raw : Object.values(raw).find(Array.isArray);
+  if (!arr) throw new Error("atoms.json 结构无法识别（未找到数组）");
   return arr;
 }
 
@@ -143,15 +218,18 @@ async function main() {
   const emitFile = emitIdx >= 0 ? args[emitIdx + 1] : "";
   const srcIdx = args.indexOf("--src");
   const srcDir = srcIdx >= 0 ? args[srcIdx + 1] : "D:/_Project/Des-CTF-Knowledge";
+  const layerIdx = args.indexOf("--layer");
+  const layer = layerIdx >= 0 ? args[layerIdx + 1] : "techniques"; // techniques | atoms
 
-  const items = loadTechniques(srcDir);
-  const plan = buildImportPlan(items);
+  const isAtoms = layer === "atoms";
+  const items = isAtoms ? loadAtoms(srcDir) : loadTechniques(srcDir);
+  const plan = isAtoms ? buildAtomPlan(items) : buildImportPlan(items);
 
   const byCat = {};
   for (const n of plan.nodes) byCat[n.category] = (byCat[n.category] || 0) + 1;
 
-  console.log(`来源：${srcDir}`);
-  console.log(`技法卡总数：${items.length}，待导入：${plan.nodes.length}，跳过：${plan.skipped.length}`);
+  console.log(`层：${layer === "atoms" ? "原子(heuristic)" : "技法卡(technique)"}，来源：${srcDir}`);
+  console.log(`总数：${items.length}，待导入：${plan.nodes.length}，跳过：${plan.skipped.length}`);
   console.log(`分类分布：${JSON.stringify(byCat)}`);
   if (plan.skipped.length) {
     const reasons = {};
