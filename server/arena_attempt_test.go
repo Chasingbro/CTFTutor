@@ -28,6 +28,10 @@ type fakeArena struct {
 	attemptRef string
 	wgEndpoint string
 	socksHost  string
+	// accessWireGuard 让 access 回包里带上 WireGuard 参数。默认关闭：通道准备会真起
+	// sidecar，指向不可达端点的假配置既拖慢用例、又会以 10/8 承载网段占用后续用例的
+	// 裁决。WireGuard 全链路由 arena_network_lab_test.go 的 WG lab 覆盖。
+	accessWireGuard bool
 
 	// 建题链路（P5）用：比赛 id 与题单条目。unique_code 放在题单条目里是
 	// P1 待校准假设（计划 §3.5），真实平台字段位置未确认。
@@ -49,6 +53,12 @@ type fakeArena struct {
 	solverHeaders  []string
 	solverSubmits  []string
 	solverCloses   int
+
+	// F4 屏障用：access 请求先把 accessEntered 通知出去，再阻塞到 accessRelease
+	// 被关闭（nil 表示不阻塞）；closeSignals 在平台 close 端点被调用时通知一次。
+	accessEntered chan struct{}
+	accessRelease chan struct{}
+	closeSignals  chan struct{}
 }
 
 // reportCount 返回 report 端点被调用的次数（P6 幂等断言用）。
@@ -125,21 +135,35 @@ func newFakeArena(t *testing.T) (*fakeArena, *httptest.Server) {
 		f.accessCalls++
 		wg, socks := f.wgEndpoint, f.socksHost
 		override := f.accessOverride
+		entered, release := f.accessEntered, f.accessRelease
+		withWG := f.accessWireGuard
 		f.mu.Unlock()
+		if entered != nil {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+		}
+		if release != nil {
+			<-release
+		}
 		if override != nil {
 			writeTestJSON(w, 200, override)
 			return
 		}
 		// 故意下发凭据字段：server 层必须丢弃，否则 DB 的脱敏 CHECK 会拒绝写入。
-		writeTestJSON(w, 200, map[string]any{
+		payload := map[string]any{
 			"attempt_id": r.PathValue("aid"),
-			"wireguard": map[string]any{
-				"endpoint": wg, "public_key": "pub", "address": "10.8.0.2/32", "private_key": "PRIVATE-DO-NOT-STORE",
-			},
 			"socks5": []map[string]any{
 				{"host": socks, "port": 1080, "username": "u", "password": "SOCKS-DO-NOT-STORE"},
 			},
-		})
+		}
+		if withWG {
+			payload["wireguard"] = map[string]any{
+				"endpoint": wg, "public_key": "pub", "address": "10.8.0.2/32", "private_key": "PRIVATE-DO-NOT-STORE",
+			}
+		}
+		writeTestJSON(w, 200, payload)
 	})
 	// solver 面（Task 8 interactive）：与 worker 侧假设的端点/字段一致。
 	mux.HandleFunc("GET /openapi/v1/challenges", func(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +194,14 @@ func newFakeArena(t *testing.T) (*fakeArena, *httptest.Server) {
 	mux.HandleFunc("POST /v1/attempts/{aid}/close", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.closeCalls++
+		sig := f.closeSignals
 		f.mu.Unlock()
+		if sig != nil {
+			select {
+			case sig <- struct{}{}:
+			default:
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /v1/attempts/{aid}/environment/{action}", func(w http.ResponseWriter, r *http.Request) {

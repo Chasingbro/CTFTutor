@@ -93,8 +93,14 @@ func (s *Server) EnsureBenchmarkWorkerContainer(ctx context.Context, taskID int6
 		if net.Sidecar != "" {
 			args = append(args, "--network", "container:"+net.Sidecar)
 		} else if net.ProxyURL != "" {
-			args = append(args, "-e", "ALL_PROXY")
-			dockerEnv = append(dockerEnv, "ALL_PROXY="+net.ProxyURL)
+			// 平台 API 留在 NO_PROXY 里直连：SOCKS5 出口只承载靶场流量，
+			// 求解面/评测平台仍走 eth0（与 solver 客户端的 Proxy:nil 一致）。
+			args = append(args, "-e", "ALL_PROXY", "-e", "all_proxy",
+				"-e", "NO_PROXY", "-e", "no_proxy")
+			noProxy := arenaNoProxy(s.arenaTaskPlatformHost(taskID))
+			dockerEnv = append(dockerEnv,
+				"ALL_PROXY="+net.ProxyURL, "all_proxy="+net.ProxyURL,
+				"NO_PROXY="+noProxy, "no_proxy="+noProxy)
 		}
 	}
 
@@ -185,7 +191,12 @@ func (s *Server) benchmarkDockerBashConfig(taskID int64) agent.DockerBashConfig 
 		if abs, aerr := filepath.Abs(hostWorkDir); aerr == nil {
 			hostWorkDir = abs
 		}
-		return agent.DockerBashConfig{Container: name, WorkDir: "/work", HostWorkDir: hostWorkDir}
+		cfg := agent.DockerBashConfig{Container: name, WorkDir: "/work", HostWorkDir: hostWorkDir}
+		// SOCKS5 通道把带凭据的出口注进容器 env；exec 时保留它，真实 Bash 才走同一出口。
+		if net, nerr := s.arenaNetworkForTask(ctx, taskID); nerr == nil && net.ProxyURL != "" {
+			cfg.KeepProxy = true
+		}
+		return cfg
 	}
 	return agent.DockerBashConfig{}
 }

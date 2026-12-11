@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -28,7 +30,15 @@ import (
 // docker CLI 侧用 `-e NAME`（继承 docker 进程自身环境）传值，值不出现在 argv，
 // 也不进日志、API 响应或事件流。
 
-const arenaInteractiveLabel = "interactive"
+const (
+	arenaInteractiveLabel = "interactive"
+	// arenaAttemptLabelKey / arenaTaskLabelKey 打在 interactive 容器上：收口按
+	// attempt 标签定位容器，任务行被删（题卡快照已不在）也照样能清。
+	arenaAttemptLabelKey = "arena-attempt-id"
+	arenaTaskLabelKey    = "arena-task-id"
+	// arenaDockerHostAlias 是容器内指代宿主的别名（Docker Desktop 自带解析，Linux 需 --add-host）。
+	arenaDockerHostAlias = "host.docker.internal"
+)
 
 func arenaInteractiveContainerName(taskID int64) string {
 	return fmt.Sprintf("ctftutor-arena-interactive-%d", taskID)
@@ -179,16 +189,33 @@ func runDockerCLIWithEnv(ctx context.Context, extraEnv []string, args ...string)
 }
 
 // startArenaInteractiveWorker 起 interactive worker 容器（同名容器先清理，幂等）。
-func (s *Server) startArenaInteractiveWorker(ctx context.Context, taskID int64, net arenaNetwork, env arenaInteractiveEnv) (string, error) {
+// 容器带 attempt/任务标签，收口不依赖任务行是否还在。
+func (s *Server) startArenaInteractiveWorker(ctx context.Context, attemptID, taskID int64, net arenaNetwork, env arenaInteractiveEnv) (string, error) {
 	name := arenaInteractiveContainerName(taskID)
 	_, _ = runDockerCLI(ctx, "rm", "-f", name)
-	args := []string{"run", "-d", "--name", name, "--restart", "no"}
-	if net.Sidecar != "" {
-		args = append(args, "--network", "container:"+net.Sidecar)
+	args := []string{"run", "-d", "--name", name, "--restart", "no",
+		"--label", arenaAttemptLabelKey + "=" + strconv.FormatInt(attemptID, 10),
+		"--label", arenaTaskLabelKey + "=" + strconv.FormatInt(taskID, 10),
 	}
-	// 环境里要用 host.docker.internal 指代宿主时显式映射 host-gateway：部分 Docker
-	// 版本不自动注入该名，Linux 上则本来就需要。
-	if env.referencesDockerHost() {
+	// 网络：共享 sidecar netns 时 docker 拒绝再传 --add-host（conflicting options:
+	// custom host-to-IP mapping and the network mode），宿主地址改写为该 netns 内
+	// 真实可达的等价地址（见 arenaHostGatewayAddr），并在 sidecar 围栏里按端口放通。
+	switch {
+	case net.Sidecar != "":
+		args = append(args, "--network", "container:"+net.Sidecar)
+		if env.referencesDockerHost() {
+			addr, aerr := s.arenaHostGatewayAddr(ctx, net.Sidecar)
+			if aerr != nil {
+				return "", aerr
+			}
+			if aerr := s.allowArenaHostEgress(ctx, net.Sidecar, addr, env.dockerHostPorts()); aerr != nil {
+				return "", aerr
+			}
+			env = env.rewriteDockerHost(addr)
+		}
+	case env.referencesDockerHost():
+		// 独立 netns：环境里要用 host.docker.internal 指代宿主时显式映射 host-gateway：
+		// 部分 Docker 版本不自动注入该名，Linux 上则本来就需要。
 		args = append(args, "--add-host", "host.docker.internal:host-gateway")
 	}
 	for _, kv := range env.Public {
@@ -202,6 +229,106 @@ func (s *Server) startArenaInteractiveWorker(ctx context.Context, taskID int64, 
 		return "", fmt.Errorf("启动 interactive worker 容器失败: %v: %s", err, redactArenaOutput(strings.TrimSpace(out), env.Extra))
 	}
 	return name, nil
+}
+
+// arenaHostGatewayAddr 给出「共享 netns 里可达宿主」的地址：先在 sidecar 内解析
+// 宿主别名（Docker Desktop 解析到宿主在 docker VM 里的地址，Linux 上是桥网关），
+// 解析不到再退到 sidecar 的网络网关。共享 netns 的容器不能再传 --add-host
+// （docker 拒绝自定义 host 映射与 container 网络模式并存），只能换地址。
+func (s *Server) arenaHostGatewayAddr(ctx context.Context, sidecar string) (string, error) {
+	if out, err := arenaDockerRun(ctx, "exec", sidecar, "getent", "ahostsv4", arenaDockerHostAlias); err == nil {
+		for _, f := range strings.Fields(out) {
+			if ip := net.ParseIP(f); ip != nil && ip.To4() != nil {
+				return ip.To4().String(), nil
+			}
+		}
+	}
+	out, err := arenaDockerRun(ctx, "inspect", "-f",
+		"{{range .NetworkSettings.Networks}}{{.Gateway}} {{end}}", sidecar)
+	if err != nil {
+		return "", fmt.Errorf("读取 sidecar %s 网络网关失败: %v: %s", sidecar, err, strings.TrimSpace(out))
+	}
+	for _, f := range strings.Fields(out) {
+		if ip := net.ParseIP(f); ip != nil && !ip.IsUnspecified() {
+			return f, nil
+		}
+	}
+	return "", fmt.Errorf("sidecar %s 既解析不到宿主别名也没有网络网关地址，无法为共享 netns 准备宿主出口", sidecar)
+}
+
+// dockerHostPorts 收集环境里指向宿主的 URL 端口：网关地址要按端口在 sidecar
+// 围栏里放通，否则私网目标会被围栏丢弃。
+func (e arenaInteractiveEnv) dockerHostPorts() []int {
+	seen := map[int]bool{}
+	var out []int
+	add := func(port int) {
+		if port <= 0 || port > 65535 || seen[port] {
+			return
+		}
+		seen[port] = true
+		out = append(out, port)
+	}
+	for _, kv := range append(append([]string{}, e.Public...), e.Extra...) {
+		if !strings.Contains(kv, arenaDockerHostAlias) {
+			continue
+		}
+		i := strings.Index(kv, "=")
+		if i <= 0 {
+			continue
+		}
+		u, err := url.Parse(strings.TrimSpace(kv[i+1:]))
+		if err != nil || u.Hostname() != arenaDockerHostAlias {
+			continue
+		}
+		if p := u.Port(); p != "" {
+			if n, cerr := strconv.Atoi(p); cerr == nil {
+				add(n)
+			}
+			continue
+		}
+		if u.Scheme == "https" {
+			add(443)
+		} else {
+			add(80)
+		}
+	}
+	return out
+}
+
+// rewriteDockerHost 把环境值里的宿主别名换成 netns 内可达的等价地址。
+func (e arenaInteractiveEnv) rewriteDockerHost(addr string) arenaInteractiveEnv {
+	rewrite := func(in []string) []string {
+		if len(in) == 0 {
+			return in
+		}
+		out := make([]string, len(in))
+		for i, kv := range in {
+			out[i] = strings.ReplaceAll(kv, arenaDockerHostAlias, addr)
+		}
+		return out
+	}
+	e.Public = rewrite(e.Public)
+	e.Extra = rewrite(e.Extra)
+	return e
+}
+
+// allowArenaHostEgress 在 sidecar 的出口围栏里放通宿主网关的指定端口。共享 netns
+// 的容器出站只受 sidecar 的 iptables 约束，围栏默认丢弃私网目标，不放通则模型/
+// 求解面根本到不了宿主（表现为容器起来但请求全超时）。规则幂等：先 -C 命中则跳过。
+func (s *Server) allowArenaHostEgress(ctx context.Context, sidecar, addr string, ports []int) error {
+	for _, port := range ports {
+		rule := []string{"-d", addr, "-p", "tcp", "--dport", strconv.Itoa(port), "-j", "ACCEPT"}
+		checkArgs := append([]string{"exec", sidecar, "iptables", "-C", "OUTPUT"}, rule...)
+		if _, err := arenaDockerRun(ctx, checkArgs...); err == nil {
+			continue
+		}
+		insertArgs := append([]string{"exec", sidecar, "iptables", "-I", "OUTPUT", "1"}, rule...)
+		out, err := arenaDockerRun(ctx, insertArgs...)
+		if err != nil {
+			return fmt.Errorf("放通 sidecar 到宿主 %s:%d 的出口失败: %v: %s", addr, port, err, strings.TrimSpace(out))
+		}
+	}
+	return nil
 }
 
 // referencesDockerHost 报告是否有环境值引用宿主别名（决定是否补 --add-host）。
@@ -252,6 +379,22 @@ func (s *Server) arenaAttemptInteractiveStart(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusConflict, "attempt 已关闭，不能启动 interactive worker")
 		return
 	}
+	// per-attempt 串行化：close 会持同一把锁，因此「通过预检 → 阻塞在远程 access →
+	// close 清零 → 醒来继续建容器」这条窗口被关掉；拿到锁后再复核一次状态，
+	// 排队期间被关掉的 attempt 直接拒绝。
+	release, lerr := s.m.pg.LockArenaAttempt(r.Context(), att.ID)
+	if lerr != nil {
+		writeErr(w, http.StatusInternalServerError, "串行化 attempt 启动失败: "+lerr.Error())
+		return
+	}
+	defer release()
+	if cur, gerr := s.m.pg.GetAttempt(att.ID); gerr != nil {
+		writeErr(w, http.StatusInternalServerError, "读取 attempt 失败: "+gerr.Error())
+		return
+	} else if cur.Status != db.ArenaAttemptActive {
+		writeErr(w, http.StatusConflict, "attempt 已关闭，不能启动 interactive worker")
+		return
+	}
 	if !s.canAccessTask(r, req.TaskID) {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
@@ -289,7 +432,7 @@ func (s *Server) arenaAttemptInteractiveStart(w http.ResponseWriter, r *http.Req
 	if raw, serr := arenaAccessSnapshot(acc); serr == nil {
 		_ = s.m.pg.UpdateAttemptAccess(att.ID, raw)
 	}
-	net, err := s.prepareArenaNetwork(ctx, att, acc)
+	net, err := s.prepareArenaNetworkLocked(ctx, att, acc)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "准备网络通道失败: "+err.Error())
 		return
@@ -299,7 +442,7 @@ func (s *Server) arenaAttemptInteractiveStart(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	name, err := s.startArenaInteractiveWorker(ctx, req.TaskID, net, env)
+	name, err := s.startArenaInteractiveWorker(ctx, att.ID, req.TaskID, net, env)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -317,7 +460,8 @@ func (s *Server) arenaAttemptInteractiveStop(w http.ResponseWriter, r *http.Requ
 	if !s.requirePlatform(w) {
 		return
 	}
-	if _, ok := s.arenaAttemptForRequest(w, r); !ok {
+	att, ok := s.arenaAttemptForRequest(w, r)
+	if !ok {
 		return
 	}
 	var req arenaInteractiveReq
@@ -329,10 +473,18 @@ func (s *Server) arenaAttemptInteractiveStop(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, "task_id 必须为正整数")
 		return
 	}
+	// 与 start 同一把锁：停容器不能与「正在创建的容器」交错，否则两边的 docker
+	// 操作会互相覆盖（先停后建留下跑着的容器，先建后停留下已删的容器）。
+	release, lerr := s.m.pg.LockArenaAttempt(r.Context(), att.ID)
+	if lerr != nil {
+		writeErr(w, http.StatusInternalServerError, "串行化 attempt 停止失败: "+lerr.Error())
+		return
+	}
+	defer release()
 	name := arenaInteractiveContainerName(req.TaskID)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	if out, err := runDockerCLI(ctx, "rm", "-f", name); err != nil && !strings.Contains(out, "No such container") {
+	if out, err := runDockerCLI(ctx, "rm", "-f", name); err != nil && !isNoSuchContainer(out) {
 		writeErr(w, http.StatusBadGateway, "停止 interactive worker 失败: "+strings.TrimSpace(out))
 		return
 	}

@@ -382,9 +382,12 @@ fi
 `, target)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := runDockerCLI(ctx, "exec",
-		"-e", "HTTP_PROXY=", "-e", "HTTPS_PROXY=", "-e", "ALL_PROXY=",
-		cfg.Container, "bash", "-lc", probeScript)
+	execArgs := []string{"exec"}
+	if !cfg.KeepProxy {
+		execArgs = append(execArgs, "-e", "HTTP_PROXY=", "-e", "HTTPS_PROXY=", "-e", "ALL_PROXY=")
+	}
+	execArgs = append(execArgs, cfg.Container, "bash", "-lc", probeScript)
+	out, err := runDockerCLI(ctx, execArgs...)
 	if err != nil && strings.TrimSpace(out) == "" {
 		return
 	}
@@ -793,6 +796,11 @@ func (s *Server) prepareArenaItemEnvironment(att db.ArenaAttempt, snap db.Evalua
 			_ = s.m.pg.UpdateAttemptAccess(att.ID, raw)
 		}
 		hosts = arenaScopeHosts(acc)
+		// 环境起来后才有可用端点：这里同时把通道准备一次（幂等复用 attempt
+		// 已登记的 sidecar/出口文件），否则派下去的题项没有任何可用工具出口。
+		if _, perr := s.prepareArenaNetwork(ctx, att, acc); perr != nil {
+			return fmt.Errorf("准备 Arena 网络通道失败: %w", perr)
+		}
 	}
 	taskIDs, terr := s.m.pg.TasksBoundToArenaAttempt(att.ID)
 	if terr != nil {

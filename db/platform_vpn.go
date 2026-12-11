@@ -144,6 +144,26 @@ func (d *DB) ListVPNConnectionsByTask(taskID int64) ([]VPNConnection, error) {
 	return out, rows.Err()
 }
 
+// ListVPNConnectionsByArenaAttempt 返回绑定到某 attempt 的全部一次性通道行。
+// attempt close 收口用它补查「连接行已建、通道登记缺失」的残留：进程在建行与
+// 登记之间退出时，只按 arena_channels 枚举会漏掉这条无主的 sidecar 与私钥。
+func (d *DB) ListVPNConnectionsByArenaAttempt(attemptID int64) ([]VPNConnection, error) {
+	rows, err := d.Query(`SELECT `+vpnSelectCols+` FROM vpn_connections WHERE arena_attempt_id = $1 ORDER BY id`, attemptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []VPNConnection{}
+	for rows.Next() {
+		c, err := scanVPN(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // ListActiveVPNConnections 返回 running/degraded 的连接，供 traffic 按 host 选路。
 func (d *DB) ListActiveVPNConnections() ([]VPNConnection, error) {
 	rows, err := d.Query(`SELECT ` + vpnSelectCols + ` FROM vpn_connections WHERE status IN ('running','degraded') ORDER BY id`)

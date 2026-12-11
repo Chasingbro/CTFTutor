@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -272,6 +273,33 @@ func lockArenaAttemptTx(tx *sql.Tx, attemptID int64) (string, error) {
 		return "", ErrArenaAttemptClosed
 	}
 	return competitionID, nil
+}
+
+// arenaAttemptLockKeyBase 是 attempt 级互斥的键空间基址；实际键 = base + attempt id。
+// 与其它 advisory lock 键空间（schema 迁移、技能提案、执行环境）互不重叠。
+const arenaAttemptLockKeyBase = int64(0x4172_6e54) // "ArnT"
+
+// LockArenaAttempt 用 PostgreSQL 会话级 advisory lock 串行化同一 attempt 的
+// 准备/启动/关闭：进程内互斥只能同实例生效，跨实例部署下 start 与 close 会各自
+// 通过预检再各自落地。锁钉在单独 checkout 的连接上，release 必须由同一个会话执行。
+// 调用方在返回的释放函数上 defer 一次即可（连接关闭也会释放锁）。
+func (d *DB) LockArenaAttempt(ctx context.Context, attemptID int64) (func(), error) {
+	if attemptID <= 0 {
+		return func() {}, nil
+	}
+	conn, err := d.DB.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key := arenaAttemptLockKeyBase + attemptID
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, key); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("arena attempt lock: %w", err)
+	}
+	return func() {
+		_, _ = conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, key)
+		_ = conn.Close()
+	}, nil
 }
 
 // CloseAttempt 把 attempt 置为终态并删除它登记过的范围行，返回删除行数。

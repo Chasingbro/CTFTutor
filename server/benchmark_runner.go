@@ -217,6 +217,14 @@ func (s *Server) benchmarkTaskEnv(taskID int64) []string {
 				envMap["NO_PROXY"] = noProxy
 				envMap["no_proxy"] = noProxy
 			}
+		} else if net, nerr := s.arenaNetworkForTask(context.Background(), taskID); nerr == nil && net.ProxyURL != "" {
+			// Arena SOCKS5 通道：宿主机工具链没有容器 env，出口按同一份登记注入；
+			// 平台 API 留在 NO_PROXY 直连（与容器侧、solver 客户端的直连一致）。
+			socksH := strings.Replace(net.ProxyURL, "socks5://", "socks5h://", 1)
+			envMap["ALL_PROXY"] = socksH
+			envMap["all_proxy"] = socksH
+			envMap["NO_PROXY"] = arenaNoProxy(s.arenaTaskPlatformHost(taskID))
+			envMap["no_proxy"] = envMap["NO_PROXY"]
 		} else {
 			// 宿主机直连 VPN 模式：放行 10.0.0.0/8 等内网段直连，避免被本机 HTTP 代理拦截返回 502。
 			envMap["NO_PROXY"] = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost"
@@ -267,6 +275,16 @@ func (s *Server) PrepareBenchmarkContext(ctx context.Context, taskID int64, card
 	if vpnConnID > 0 && s.m != nil && s.m.pg != nil {
 		if conn, verr := s.m.pg.VPNConnectionByID(vpnConnID); verr == nil && conn.Kind != "host" {
 			if _, cerr := s.EnsureBenchmarkWorkerContainer(ctx, taskID, vpnConnID); cerr != nil {
+				return "", cerr
+			}
+			dockerWorkerReady = true
+		}
+	}
+	if !dockerWorkerReady && s.m != nil && s.m.pg != nil {
+		// Arena 绑定的题没有通用 VPN 通道：出站登记在 arena_channels 上，同一入口
+		// 按任务解析通道并拉起工具容器。未绑定 attempt 的任务得到空视图，行为不变。
+		if net, nerr := s.arenaNetworkForTask(ctx, taskID); nerr == nil && net.Kind() != "" {
+			if _, cerr := s.EnsureBenchmarkWorkerContainer(ctx, taskID, 0); cerr != nil {
 				return "", cerr
 			}
 			dockerWorkerReady = true

@@ -349,11 +349,17 @@ func (s *Server) arenaAttemptEnvironment(w http.ResponseWriter, r *http.Request)
 	added := 0
 	if action == platform.EnvironmentStart {
 		// 环境起来后端点才算可用：刷新快照并把端点补进已绑定任务的 scope。
+		// 端点可用之后立刻准备通道（幂等复用已登记的 sidecar/出口文件）：环境起停
+		// 会重新下发端点，生产工具链要在同一时机拿到出口，而不是等 interactive 启动。
 		if acc, aerr := client.GetAttemptAccess(ctx, att.AttemptRef); aerr == nil {
 			if snapshot, serr := arenaAccessSnapshot(acc); serr == nil {
 				_ = s.m.pg.UpdateAttemptAccess(att.ID, snapshot)
 			}
 			hosts = arenaScopeHosts(acc)
+			if _, perr := s.prepareArenaNetwork(ctx, att, acc); perr != nil {
+				writeErr(w, http.StatusBadGateway, "准备网络通道失败: "+perr.Error())
+				return
+			}
 		}
 		taskIDs, terr := s.m.pg.TasksBoundToArenaAttempt(att.ID)
 		if terr != nil {

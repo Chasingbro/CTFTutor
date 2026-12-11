@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/platform"
 )
@@ -755,4 +757,188 @@ func buildArenaWorkerLabImage(t *testing.T) string {
 		_, _ = dockerRunOutput(t, c, nil, "rmi", "-f", tag)
 	})
 	return tag
+}
+
+// ---------- R1 修复轮的容器化验收 ----------
+
+// recordingHandler 记录请求路径并把 JSON 回给调用方（假平台 API 的最小面）。
+type recordingHandler struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (h *recordingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	h.paths = append(h.paths, r.URL.Path)
+	h.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "status": "ok"})
+}
+
+func (h *recordingHandler) seen() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.paths...)
+}
+
+// TestArenaToolChainLabEgress 覆盖 F3：经**生产入口**（EnsureBenchmarkWorkerContainer
+// + docker_bash 执行链）完成请求——靶场流量走 SOCKS5 通道，平台 API 走 NO_PROXY 直连。
+func TestArenaToolChainLabEgress(t *testing.T) {
+	if os.Getenv("CTF_ARENA_LAB") != "1" {
+		t.Skip("容器化验收默认关闭：CTF_ARENA_LAB=1 + 独立测试库时运行")
+	}
+	image := requireArenaDocker(t)
+	s, do, _, accountID := newArenaTestServer(t)
+	taskID := createArenaTestTask(t, do)
+	code, out := do("POST", "/api/arena/attempts", map[string]any{
+		"account_id": accountID, "competition_id": "comp-r1-toolchain",
+		"bindings": []map[string]any{{"task_id": taskID, "challenge_id": "ch-r1", "unique_code": "UC-R1-TOOL"}},
+	})
+	if code != 201 {
+		t.Fatalf("create attempt: %d (%v)", code, out)
+	}
+	attemptID := int64(out["attempt"].(map[string]any)["id"].(float64))
+	att, err := s.m.pg.GetAttempt(attemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.Exec(`UPDATE tasks SET challenge_card = jsonb_set(COALESCE(challenge_card,'{}'::jsonb),
+'{benchmark}', '{"enabled":true}'::jsonb) WHERE id=$1`, taskID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 平台 API 的假端点必须让容器可达，同时保持宿主可解析：绑到 0.0.0.0 的双 URL 服务。
+	platformFake := &recordingHandler{}
+	_, platformDockerURL := dualURLServer(t, platformFake)
+	if _, err := s.m.pg.Exec(`UPDATE platform_accounts SET base_url=$2 WHERE id=$1`, accountID, platformDockerURL); err != nil {
+		t.Fatal(err)
+	}
+
+	socks := newSocks5Fixture(t, arenaLabSocksUser, arenaLabSocksPass)
+	target := &targetFixture{}
+	targetLocalURL, _ := dualURLServer(t, target.handler())
+	if u, perr := url.Parse(targetLocalURL); perr == nil {
+		socks.dialTo = u.Host
+	}
+	// 通道出口：容器内的 host.docker.internal 指向宿主 fixture。
+	if err := s.prepareArenaSocksChannel(att, platform.SOCKS5Endpoint{
+		Host: arenaLabDockerHost, Port: socks.port,
+		Username: arenaLabSocksUser, Password: arenaLabSocksPass,
+	}); err != nil {
+		t.Fatalf("prepare socks channel: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	t.Cleanup(func() {
+		s.StopBenchmarkWorkerContainer(context.Background(), taskID)
+		_, _ = s.closeArenaAttemptChain(context.Background(), attemptID)
+	})
+	t.Setenv("CTF_TOOL_IMAGE", image)
+
+	container, err := s.EnsureBenchmarkWorkerContainer(ctx, taskID, 0)
+	if err != nil {
+		t.Fatalf("EnsureBenchmarkWorkerContainer: %v", err)
+	}
+	cfg := s.benchmarkDockerBashConfig(taskID)
+	if cfg.Container != container || !cfg.KeepProxy {
+		t.Fatalf("工具容器配置 = %+v, want container=%s KeepProxy=true", cfg, container)
+	}
+	tool := agent.NewDockerBash(cfg, nil)
+	call := func(command string) (string, error) {
+		res, cerr := tool.Call(ctx, json.RawMessage(`{"command":`+strconv.Quote(command)+`,"timeout_ms":30000}`), nil)
+		if cerr != nil {
+			return "", cerr
+		}
+		var b strings.Builder
+		for _, block := range res.Content {
+			b.WriteString(block.Text)
+		}
+		if res.IsError {
+			return b.String(), fmt.Errorf("tool error: %s", b.String())
+		}
+		return b.String(), nil
+	}
+
+	// 靶场：只有 SOCKS5 通道能到（容器内 10.99.99.99 无路由）。
+	targetURL := "http://10.99.99.99:8080/flag"
+	targetOut, err := call("curl -sS --max-time 20 " + targetURL)
+	if err != nil {
+		t.Fatalf("docker_bash 调用失败: %v", err)
+	}
+	if !strings.Contains(targetOut, "arena-target-ok") {
+		t.Fatalf("靶场正文未回（输出 %q）", targetOut)
+	}
+	if paths, _ := target.seen(); len(paths) != 1 || paths[0] != "/flag" {
+		t.Fatalf("靶场请求路径 = %v, want [/flag]", paths)
+	}
+	auths, targets := socks.seen()
+	if len(auths) == 0 || auths[0] != arenaLabSocksUser+":"+arenaLabSocksPass {
+		t.Fatalf("SOCKS5 认证凭据 = %v", auths)
+	}
+	if len(targets) == 0 || !strings.HasPrefix(targets[0], "10.99.99.99:") {
+		t.Fatalf("SOCKS5 CONNECT 目标 = %v, want 10.99.99.99:8080", targets)
+	}
+
+	// 平台 API：经 NO_PROXY 直连（若走 SOCKS 会被 fixture 转给靶场，平台侧就收不到）。
+	platformURL := platformDockerURL + "/openapi/v1/challenges"
+	codeOut, err := call("curl -sS --max-time 20 -o /dev/null -w '%{http_code}' " + platformURL)
+	if err != nil {
+		t.Fatalf("平台 API 调用失败: %v", err)
+	}
+	if strings.TrimSpace(codeOut) != "200" {
+		t.Fatalf("平台 API HTTP = %q, want 200（NO_PROXY 直连）", codeOut)
+	}
+	if paths := platformFake.seen(); len(paths) != 1 || paths[0] != "/openapi/v1/challenges" {
+		t.Fatalf("平台侧收到的路径 = %v，want 直连命中 /openapi/v1/challenges", paths)
+	}
+	t.Log("[arena-lab] PASS F3：工具容器经 SOCKS5 到靶场、平台 API 直连")
+}
+
+// TestArenaInteractiveStopFailureLab 覆盖 F2 的容器侧：真实 interactive 容器在
+// docker 停止失败时不许被宣称清掉，恢复后重试必须清零。
+func TestArenaInteractiveStopFailureLab(t *testing.T) {
+	if os.Getenv("CTF_ARENA_LAB") != "1" {
+		t.Skip("容器化验收默认关闭：CTF_ARENA_LAB=1 + 独立测试库时运行")
+	}
+	image := requireArenaDocker(t)
+	s, do, _, accountID := newArenaTestServer(t)
+	taskID := createArenaTestTask(t, do)
+	code, out := do("POST", "/api/arena/attempts", map[string]any{
+		"account_id": accountID, "competition_id": "comp-r1-stoplab",
+		"bindings": []map[string]any{{"task_id": taskID, "challenge_id": "ch-r1", "unique_code": "UC-R1-STOP"}},
+	})
+	if code != 201 {
+		t.Fatalf("create attempt: %d (%v)", code, out)
+	}
+	attemptID := int64(out["attempt"].(map[string]any)["id"].(float64))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	container := arenaInteractiveContainerName(taskID)
+	dockerMust(t, ctx, "run", "-d", "--name", container, "--restart", "no",
+		"--label", arenaAttemptLabelKey+"="+strconv.FormatInt(attemptID, 10),
+		"--entrypoint", "tail", image, "-f", "/dev/null")
+	t.Cleanup(func() { dockerRemove(t, container) })
+
+	orig := arenaDockerRun
+	t.Cleanup(func() { arenaDockerRun = orig })
+	arenaDockerRun = func(context.Context, ...string) (string, error) {
+		return "", errors.New("injected docker daemon failure")
+	}
+	if _, err := s.closeArenaAttemptChain(context.Background(), attemptID); err == nil {
+		t.Fatal("docker 停止失败时 close 必须报错")
+	}
+	if out, err := dockerRunOutput(t, ctx, nil, "inspect", "-f", "{{.State.Running}}", container); err != nil || strings.TrimSpace(out) != "true" {
+		t.Fatalf("注入失败后容器应仍在运行: %v: %s", err, out)
+	}
+
+	arenaDockerRun = orig
+	if _, err := s.closeArenaAttemptChain(context.Background(), attemptID); err != nil {
+		t.Fatalf("docker 恢复后重试 close: %v", err)
+	}
+	if out, err := dockerRunOutput(t, ctx, nil, "inspect", container); err == nil {
+		t.Fatalf("重试后容器仍在: %s", out)
+	}
+	t.Log("[arena-lab] PASS F2：停止失败不宣称成功，重试按 attempt 标签清零")
 }
