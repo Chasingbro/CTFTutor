@@ -24,6 +24,7 @@ import (
 	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/arena"
 )
 
 // Task 8 的容器化验收：SOCKS5 出口、WireGuard sidecar netns、interactive worker
@@ -531,6 +532,104 @@ HTTPServer(("10.99.0.1",8080),H).serve_forever()
 	assertArenaChannelsCleared(t, s, att.ID)
 }
 
+// TestArenaWireGuardPrepareFailureRecoveryLab 覆盖 F1：经生产 prepare 入口（含
+// vpnSupervisor.Start）注入 sidecar 启动失败 → 登记/配置先落地的残留可被识别 →
+// 不 close 时重试在同一行上重建 sidecar 并恢复可用 → close 后残留清零、
+// 终态 attempt 拒绝再准备。
+func TestArenaWireGuardPrepareFailureRecoveryLab(t *testing.T) {
+	if os.Getenv("CTF_VPN_LAB") != "1" {
+		t.Skip("WireGuard 演练默认关闭：CTF_VPN_LAB=1 + 独立测试库时运行")
+	}
+	requireArenaDocker(t)
+	sidecarImage := strings.TrimSpace(os.Getenv("CTF_VPN_SIDECAR_IMAGE"))
+	if sidecarImage == "" {
+		sidecarImage = vpnSidecarImageDefault
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if out, err := dockerRunOutput(t, ctx, nil, "image", "inspect", sidecarImage); err != nil {
+		t.Fatalf("sidecar 镜像 %s 不可用: %v: %s", sidecarImage, err, out)
+	}
+	// wg-quick 只接受合法 base64 私钥：用 sidecar 镜像自带的 wg 生成。
+	key := func(gen, stdin string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "-i", "--entrypoint", "wg", sidecarImage, gen)
+		if stdin != "" {
+			cmd.Stdin = strings.NewReader(stdin)
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("wg %s: %v: %s", gen, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	srvPriv := key("genkey", "")
+	srvPub := key("pubkey", srvPriv)
+	cliPriv := key("genkey", "")
+
+	s, _, _, accountID := newArenaTestServer(t)
+	att, err := s.m.pg.InsertAttempt(db.ArenaAttempt{
+		AccountID: accountID, CompetitionID: "comp-lab-wg-recover",
+		AttemptRef: "att-lab-wg-recover-" + serverUniqueSuffix(), Mode: "interactive",
+	})
+	if err != nil {
+		t.Fatalf("insert attempt: %v", err)
+	}
+	t.Cleanup(func() { _ = s.teardownArenaChannels(context.Background(), att.ID) })
+	access := platform.AttemptAccess{WireGuard: &platform.WireGuardConfig{
+		Endpoint: "127.0.0.1:51820", PublicKey: srvPub,
+		Address: "10.99.0.3/32", PrivateKey: cliPriv,
+	}}
+
+	// 1) docker 不可见 → 生产 prepare 在 vpnSupervisor.Start 内失败（sidecar 启动失败）。
+	origPath := os.Getenv("PATH")
+	t.Setenv("PATH", t.TempDir())
+	if _, err := s.prepareArenaNetwork(ctx, att, access); err == nil {
+		t.Fatal("sidecar 启动失败时 prepare 必须报错")
+	}
+	t.Setenv("PATH", origPath)
+	connID := mustArenaChannelVPNID(t, s, att.ID)
+	cfgDir := s.vpnSup().configDir(connID)
+	if _, err := os.Stat(filepath.Join(cfgDir, arenaWireGuardConfigFile)); err != nil {
+		t.Fatalf("失败后配置文件应作为重试依据保留: %v", err)
+	}
+
+	// 2) 不 close 直接重试：同一连接行复用，sidecar 真正起来，通道可用。
+	net, err := s.prepareArenaNetwork(ctx, att, access)
+	if err != nil {
+		t.Fatalf("恢复 prepare: %v", err)
+	}
+	if net.Sidecar == "" {
+		t.Fatalf("恢复后通道视图缺少 sidecar: %+v", net)
+	}
+	if again := mustArenaChannelVPNID(t, s, att.ID); again != connID {
+		t.Fatalf("重试建了新行 %d，want 复用 %d（attempt 唯一索引）", again, connID)
+	}
+	t.Cleanup(func() { dockerRemove(t, net.Sidecar) })
+	running, err := s.m.pg.GetAttempt(att.ID)
+	if err != nil || running.Status != db.ArenaAttemptActive {
+		t.Fatalf("恢复后 attempt = %+v, %v", running, err)
+	}
+	if got := mustArenaChannelVPNID(t, s, att.ID); got != connID {
+		t.Fatalf("恢复后通道指向 #%d, want %d", got, connID)
+	}
+
+	// 3) close：sidecar、配置目录、登记全部清零；终态 attempt 拒绝再准备。
+	if _, err := s.closeArenaAttemptChain(ctx, att.ID); err != nil {
+		t.Fatalf("close chain: %v", err)
+	}
+	if out, err := dockerRunOutput(t, ctx, nil, "inspect", net.Sidecar); err == nil {
+		t.Fatalf("close 后 sidecar 仍在: %s", out)
+	}
+	if _, err := os.Stat(cfgDir); !os.IsNotExist(err) {
+		t.Fatalf("close 后配置目录仍存在: %v", err)
+	}
+	assertArenaChannelsCleared(t, s, att.ID)
+	if _, err := s.prepareArenaNetwork(ctx, att, access); !errors.Is(err, db.ErrArenaAttemptClosed) {
+		t.Fatalf("终态 attempt 再准备 = %v, want ErrArenaAttemptClosed", err)
+	}
+}
+
 func mustArenaChannelVPNID(t *testing.T, s *Server, attemptID int64) int64 {
 	t.Helper()
 	ch, err := s.m.pg.ArenaChannelByKind(attemptID, db.ArenaChannelWireGuard)
@@ -761,28 +860,10 @@ func buildArenaWorkerLabImage(t *testing.T) string {
 
 // ---------- R1 修复轮的容器化验收 ----------
 
-// recordingHandler 记录请求路径并把 JSON 回给调用方（假平台 API 的最小面）。
-type recordingHandler struct {
-	mu    sync.Mutex
-	paths []string
-}
-
-func (h *recordingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.mu.Lock()
-	h.paths = append(h.paths, r.URL.Path)
-	h.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "status": "ok"})
-}
-
-func (h *recordingHandler) seen() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]string(nil), h.paths...)
-}
-
-// TestArenaToolChainLabEgress 覆盖 F3：经**生产入口**（EnsureBenchmarkWorkerContainer
-// + docker_bash 执行链）完成请求——靶场流量走 SOCKS5 通道，平台 API 走 NO_PROXY 直连。
+// TestArenaToolChainLabEgress 覆盖 F3+N1：全程走生产入口——真实建题、绑 attempt、
+// environment/start 准备通道并拉起工具容器（不手工开 benchmark.enabled、不手工
+// Ensure），随后 docker_bash 完成请求：靶场流量走 SOCKS5 通道，平台 API 走
+// NO_PROXY 直连。收口直接 close，不手工先停工具容器，断言容器随之消失。
 func TestArenaToolChainLabEgress(t *testing.T) {
 	if os.Getenv("CTF_ARENA_LAB") != "1" {
 		t.Skip("容器化验收默认关闭：CTF_ARENA_LAB=1 + 独立测试库时运行")
@@ -798,18 +879,11 @@ func TestArenaToolChainLabEgress(t *testing.T) {
 		t.Fatalf("create attempt: %d (%v)", code, out)
 	}
 	attemptID := int64(out["attempt"].(map[string]any)["id"].(float64))
-	att, err := s.m.pg.GetAttempt(attemptID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.m.pg.Exec(`UPDATE tasks SET challenge_card = jsonb_set(COALESCE(challenge_card,'{}'::jsonb),
-'{benchmark}', '{"enabled":true}'::jsonb) WHERE id=$1`, taskID); err != nil {
-		t.Fatal(err)
-	}
 
-	// 平台 API 的假端点必须让容器可达，同时保持宿主可解析：绑到 0.0.0.0 的双 URL 服务。
-	platformFake := &recordingHandler{}
-	_, platformDockerURL := dualURLServer(t, platformFake)
+	// 平台 API 就是账号 base_url：另起一份监听 0.0.0.0 的假 Arena，宿主可解析、
+	// 容器可经 host.docker.internal 直连，协议面与生产同一份。
+	dual := &fakeArena{attemptRef: "att-1"}
+	_, platformDockerURL := startDualFakeArena(t, dual)
 	if _, err := s.m.pg.Exec(`UPDATE platform_accounts SET base_url=$2 WHERE id=$1`, accountID, platformDockerURL); err != nil {
 		t.Fatal(err)
 	}
@@ -820,29 +894,47 @@ func TestArenaToolChainLabEgress(t *testing.T) {
 	if u, perr := url.Parse(targetLocalURL); perr == nil {
 		socks.dialTo = u.Host
 	}
-	// 通道出口：容器内的 host.docker.internal 指向宿主 fixture。
-	if err := s.prepareArenaSocksChannel(att, platform.SOCKS5Endpoint{
-		Host: arenaLabDockerHost, Port: socks.port,
-		Username: arenaLabSocksUser, Password: arenaLabSocksPass,
-	}); err != nil {
-		t.Fatalf("prepare socks channel: %v", err)
+	// access 下发 SOCKS5 通道（容器内的 host.docker.internal 指向宿主 fixture）：
+	// 通道准备由 environment/start 的生产入口完成，测试不直接调 prepare。
+	dual.mu.Lock()
+	dual.accessOverride = map[string]any{
+		"attempt_id": "att-1",
+		"socks5": []map[string]any{{
+			"host": arenaLabDockerHost, "port": socks.port,
+			"username": arenaLabSocksUser, "password": arenaLabSocksPass,
+		}},
 	}
+	dual.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	t.Cleanup(func() {
-		s.StopBenchmarkWorkerContainer(context.Background(), taskID)
-		_, _ = s.closeArenaAttemptChain(context.Background(), attemptID)
-	})
+	container := benchmarkWorkerContainerName(taskID)
+	t.Cleanup(func() { dockerRemove(t, container) })
 	t.Setenv("CTF_TOOL_IMAGE", image)
+	// environment/start 由本进程用账号 base_url 调平台；Docker Desktop 的宿主别名会
+	// 被本机代理劫持（502），测试客户端显式直连（与求解面客户端的 Proxy:nil 一致）。
+	s.arenaClientFactory = func(baseURL, token string) *arena.Client {
+		c := arena.New(baseURL, token, &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: &http.Transport{Proxy: nil},
+		})
+		c.MinInterval = 0
+		return c
+	}
 
-	container, err := s.EnsureBenchmarkWorkerContainer(ctx, taskID, 0)
-	if err != nil {
-		t.Fatalf("EnsureBenchmarkWorkerContainer: %v", err)
+	// 生产准备入口：environment/start 准备通道并拉起工具容器；题卡没有 benchmark 段。
+	envPath := "/api/arena/attempts/" + strconv.FormatInt(attemptID, 10) + "/environment/start"
+	if code, body := do("POST", envPath, map[string]any{"challenge_id": "ch-r1"}); code != 200 {
+		t.Fatalf("environment/start: %d (%v)", code, body)
 	}
 	cfg := s.benchmarkDockerBashConfig(taskID)
 	if cfg.Container != container || !cfg.KeepProxy {
 		t.Fatalf("工具容器配置 = %+v, want container=%s KeepProxy=true", cfg, container)
+	}
+	// N1：工具容器带 attempt 标签，close 才能在不依赖任务行的前提下定位它。
+	if labels := dockerMust(t, ctx, "inspect", "-f",
+		`{{index .Config.Labels "`+arenaAttemptLabelKey+`"}}`, container); labels != strconv.FormatInt(attemptID, 10) {
+		t.Fatalf("工具容器的 attempt 标签 = %q, want %d", labels, attemptID)
 	}
 	tool := agent.NewDockerBash(cfg, nil)
 	call := func(command string) (string, error) {
@@ -889,10 +981,23 @@ func TestArenaToolChainLabEgress(t *testing.T) {
 	if strings.TrimSpace(codeOut) != "200" {
 		t.Fatalf("平台 API HTTP = %q, want 200（NO_PROXY 直连）", codeOut)
 	}
-	if paths := platformFake.seen(); len(paths) != 1 || paths[0] != "/openapi/v1/challenges" {
-		t.Fatalf("平台侧收到的路径 = %v，want 直连命中 /openapi/v1/challenges", paths)
+	dual.mu.Lock()
+	hits := len(dual.solverHeaders)
+	dual.mu.Unlock()
+	if hits != 1 {
+		t.Fatalf("平台侧收到 %d 次 /openapi/v1/challenges，want 1（直连命中）", hits)
 	}
 	t.Log("[arena-lab] PASS F3：工具容器经 SOCKS5 到靶场、平台 API 直连")
+
+	// N1：直接 close（不手工先停工具容器），容器必须随之消失且登记清零。
+	if _, err := s.closeArenaAttemptChain(ctx, attemptID); err != nil {
+		t.Fatalf("close chain: %v", err)
+	}
+	if out, err := dockerRunOutput(t, ctx, nil, "inspect", container); err == nil {
+		t.Fatalf("close 后工具容器仍在: %s", out)
+	}
+	assertArenaChannelsCleared(t, s, attemptID)
+	t.Log("[arena-lab] PASS N1：close 直接回收带标签的工具容器")
 }
 
 // TestArenaInteractiveStopFailureLab 覆盖 F2 的容器侧：真实 interactive 容器在

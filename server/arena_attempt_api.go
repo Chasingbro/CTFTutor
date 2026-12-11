@@ -371,6 +371,17 @@ func (s *Server) arenaAttemptEnvironment(w http.ResponseWriter, r *http.Request)
 			arenaScopeWriteError(w, err)
 			return
 		}
+		// 通道就绪后同一时机拉起各绑定任务的工具容器（幂等）：docker_bash 从这次
+		// 环境启动起就走容器出口，而不是等 interactive 或无人评测入口再补。
+		for _, taskID := range taskIDs {
+			if net, nerr := s.arenaNetworkForTask(ctx, taskID); nerr != nil || net.Kind() == "" {
+				continue
+			}
+			if _, cerr := s.EnsureBenchmarkWorkerContainer(ctx, taskID, 0); cerr != nil {
+				writeErr(w, http.StatusBadGateway, "准备评测工具容器失败: "+cerr.Error())
+				return
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"environment": env,

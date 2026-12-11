@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -84,6 +86,30 @@ func (f *fakeArena) counts() (register, create, access, closeCalls, env int) {
 func newFakeArena(t *testing.T) (*fakeArena, *httptest.Server) {
 	t.Helper()
 	f := &fakeArena{attemptRef: "att-1", wgEndpoint: "10.8.0.1:51820", socksHost: "10.8.0.1", compID: "comp-1"}
+	srv := httptest.NewServer(fakeArenaMux(f))
+	f.baseURL = srv.URL
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+// startDualFakeArena 在同一份假 Arena 处理逻辑上监听 0.0.0.0，同时给出宿主与容器
+// 可达的两个基址：容器内的 host.docker.internal 与宿主解析到同一端口的两种写法。
+func startDualFakeArena(t *testing.T, f *fakeArena) (localURL, dockerURL string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: fakeArenaMux(f)}}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	port := ln.Addr().(*net.TCPAddr).Port
+	f.baseURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+	return f.baseURL, fmt.Sprintf("http://%s:%d", arenaLabDockerHost, port)
+}
+
+// fakeArenaMux 组装假 Arena 的完整路由（REST + solver 面）。
+func fakeArenaMux(f *fakeArena) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/competitions", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -217,10 +243,7 @@ func newFakeArena(t *testing.T) (*fakeArena, *httptest.Server) {
 			"challenge_id": r.URL.Query().Get("challengeId"), "status": status,
 		})
 	})
-	srv := httptest.NewServer(mux)
-	f.baseURL = srv.URL
-	t.Cleanup(srv.Close)
-	return f, srv
+	return mux
 }
 
 func writeTestJSON(w http.ResponseWriter, code int, v any) {

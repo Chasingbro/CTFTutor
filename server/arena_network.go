@@ -539,10 +539,11 @@ func (s *Server) teardownArenaSidecar(ctx context.Context, connID int64) error {
 	return nil
 }
 
-// stopArenaInteractiveContainers 移除该 attempt 下所有本地 interactive worker 容器。
+// stopArenaAttemptContainers 移除该 attempt 下所有本地容器：interactive worker 与
+// 评测工具容器（bench-worker）都带 attempt 标签。
 // 主路径按 attempt 标签定位（任务行被删也照样能清），另按绑定任务名兜底覆盖未打
 // 标签的旧容器；任何一次移除失败都返回错误——收口链据此留待重试，不能宣称已清理。
-func (s *Server) stopArenaInteractiveContainers(ctx context.Context, attemptID int64) error {
+func (s *Server) stopArenaAttemptContainers(ctx context.Context, attemptID int64) error {
 	if s.m == nil || s.m.pg == nil || attemptID <= 0 {
 		return nil
 	}
@@ -561,7 +562,7 @@ func (s *Server) stopArenaInteractiveContainers(ctx context.Context, attemptID i
 	case errors.Is(err, exec.ErrNotFound):
 		// 本机没有 docker：不存在由本进程创建的容器。
 	default:
-		errs = append(errs, fmt.Errorf("按标签定位 interactive 容器失败: %v: %s", err, strings.TrimSpace(out)))
+		errs = append(errs, fmt.Errorf("按标签定位 attempt 容器失败: %v: %s", err, strings.TrimSpace(out)))
 	}
 	taskIDs, terr := s.m.pg.TasksBoundToArenaAttempt(attemptID)
 	if terr != nil {
@@ -569,6 +570,9 @@ func (s *Server) stopArenaInteractiveContainers(ctx context.Context, attemptID i
 	} else {
 		for _, taskID := range taskIDs {
 			if rerr := removeArenaContainer(ctx, arenaInteractiveContainerName(taskID)); rerr != nil {
+				errs = append(errs, rerr)
+			}
+			if rerr := removeArenaContainer(ctx, benchmarkWorkerContainerName(taskID)); rerr != nil {
 				errs = append(errs, rerr)
 			}
 		}
@@ -606,7 +610,7 @@ func (s *Server) closeArenaAttemptChain(ctx context.Context, attemptID int64) (i
 		defer release()
 	}
 	var errs []error
-	if cerr := s.stopArenaInteractiveContainers(ctx, attemptID); cerr != nil {
+	if cerr := s.stopArenaAttemptContainers(ctx, attemptID); cerr != nil {
 		errs = append(errs, cerr)
 	}
 	if terr := s.teardownArenaChannels(ctx, attemptID); terr != nil {
