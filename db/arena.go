@@ -673,3 +673,25 @@ ORDER BY id`, strconv.FormatInt(attemptID, 10))
 	}
 	return out, rows.Err()
 }
+
+// TasksBoundToArenaAttemptIncludingDeleted 同 TasksBoundToArenaAttempt，但不排除
+// 软删除的任务：收口按任务名兜底回收容器时，软删任务的容器名照旧有效，不能因为
+// deleted_at 非空而漏掉（否则 close 会宣称成功、容器却带着出口凭据留下）。
+func (d *DB) TasksBoundToArenaAttemptIncludingDeleted(attemptID int64) ([]int64, error) {
+	rows, err := d.Query(`SELECT id FROM tasks
+WHERE challenge_card->'arena'->>'attempt_db_id' = $1
+ORDER BY id`, strconv.FormatInt(attemptID, 10))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}

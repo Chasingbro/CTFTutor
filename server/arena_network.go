@@ -542,7 +542,8 @@ func (s *Server) teardownArenaSidecar(ctx context.Context, connID int64) error {
 // stopArenaAttemptContainers 移除该 attempt 下所有本地容器：interactive worker 与
 // 评测工具容器（bench-worker）都带 attempt 标签。
 // 主路径按 attempt 标签定位（任务行被删也照样能清），另按绑定任务名兜底覆盖未打
-// 标签的旧容器；任何一次移除失败都返回错误——收口链据此留待重试，不能宣称已清理。
+// 标签的旧容器——任务已软删除时容器名不变，兜底枚举必须包含软删行；任何一次移除
+// 失败都返回错误——收口链据此留待重试，不能宣称已清理。
 func (s *Server) stopArenaAttemptContainers(ctx context.Context, attemptID int64) error {
 	if s.m == nil || s.m.pg == nil || attemptID <= 0 {
 		return nil
@@ -564,7 +565,7 @@ func (s *Server) stopArenaAttemptContainers(ctx context.Context, attemptID int64
 	default:
 		errs = append(errs, fmt.Errorf("按标签定位 attempt 容器失败: %v: %s", err, strings.TrimSpace(out)))
 	}
-	taskIDs, terr := s.m.pg.TasksBoundToArenaAttempt(attemptID)
+	taskIDs, terr := s.m.pg.TasksBoundToArenaAttemptIncludingDeleted(attemptID)
 	if terr != nil {
 		errs = append(errs, fmt.Errorf("查询 attempt 绑定任务失败: %w", terr))
 	} else {

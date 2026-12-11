@@ -85,9 +85,14 @@ func (s *Server) EnsureBenchmarkWorkerContainer(ctx context.Context, taskID int6
 			return "", fmt.Errorf("%w：attempt #%d 已关闭，拒绝创建评测工具容器", db.ErrArenaAttemptClosed, arenaAttemptID)
 		}
 	}
-	// 若同名容器已在运行，先校验是否健康可用。
+	// 若同名容器已在运行，先校验是否健康可用。Arena 路径还要求标签与本轮
+	// attempt/task 一致：升级前遗留的无标签容器不能被直接复用（close 会按标签
+	// 定位不到它，任务软删后名称兜底也可能失效），Docker 标签不可原地更新，
+	// 只能删掉按新标签重建。非 Arena 路径保持原有复用语义。
 	if out, err := benchmarkDockerRun(ctx, "inspect", "-f", "{{.State.Running}}", name); err == nil && strings.TrimSpace(out) == "true" {
-		return name, nil
+		if arenaAttemptID <= 0 || s.arenaWorkerContainerLabeled(ctx, name, arenaAttemptID, taskID) {
+			return name, nil
+		}
 	}
 	_, _ = benchmarkDockerRun(ctx, "rm", "-f", name)
 
@@ -173,6 +178,20 @@ func (s *Server) EnsureBenchmarkWorkerContainer(ctx context.Context, taskID int6
 		return "", fmt.Errorf("评测工具容器就绪检查失败: %v: %s", err, strings.TrimSpace(out))
 	}
 	return name, nil
+}
+
+// arenaWorkerContainerLabeled 检查已存在的同名工具容器是否带着本轮 attempt/task
+// 标签。无标签（升级前遗留）或标签不符都返回 false，调用方据此删除重建；inspect
+// 本身失败同样按「不可复用」处理，宁可重建也不复用来源不明的容器。
+func (s *Server) arenaWorkerContainerLabeled(ctx context.Context, name string, attemptID, taskID int64) bool {
+	out, err := benchmarkDockerRun(ctx, "inspect", "-f",
+		`{{index .Config.Labels "`+arenaAttemptLabelKey+`"}}|{{index .Config.Labels "`+arenaTaskLabelKey+`"}}`,
+		name)
+	if err != nil {
+		return false
+	}
+	want := strconv.FormatInt(attemptID, 10) + "|" + strconv.FormatInt(taskID, 10)
+	return strings.TrimSpace(out) == want
 }
 
 // StopBenchmarkWorkerContainer 停止并移除任务专属的工具容器（幂等）。
