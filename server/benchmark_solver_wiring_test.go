@@ -37,7 +37,10 @@ func newFakeTSecBenchPlatform(t *testing.T) *fakeTSecBenchPlatform {
 	f := &fakeTSecBenchPlatform{
 		listStatus: http.StatusOK,
 		listBody:   `[]`,
-		startBody:  `{"container_addr":["10.1.2.3:8080"]}`,
+		// start 默认不回 container_addr：prepareBenchmarkWorkerRun 在地址非空时会起
+		// 后台 runDeterministicL1Scout，经真实 Docker（inspect/exec）探活，测试无法隔离
+		// 该执行边界。地址解析语义由 platform/solver 的单测覆盖，服务端集成用例只验接线。
+		startBody: `{}`,
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("BENCHMARK_TOKEN"); got != benchmarkWiringToken {
