@@ -55,3 +55,28 @@ func ids(nodes []SharedKBNode) []string {
 	}
 	return out
 }
+
+// TestSearchPublishedKB_ExposesKind 检索结果要带上 kind，前端据此区分技法卡/原子。
+func TestSearchPublishedKB_ExposesKind(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer d.Close()
+	_, _ = d.Exec(`DELETE FROM kb_nodes WHERE id IN ('zz-kind-card','zz-kind-atom')`)
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM kb_nodes WHERE id IN ('zz-kind-card','zz-kind-atom')`) })
+	_ = d.UpsertKBNode(KBNode{ID: "zz-kind-card", Name: "zzkind 卡", Category: "web", Kind: "technique", Status: "published"})
+	_ = d.UpsertKBNode(KBNode{ID: "zz-kind-atom", Name: "zzkind 原子", Category: "web", Kind: "heuristic", Status: "published"})
+
+	res, err := d.SearchPublishedKB("", "zzkind", 10)
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	got := map[string]string{}
+	for _, n := range res.Nodes {
+		got[n.ID] = n.Kind
+	}
+	if got["zz-kind-card"] != "technique" || got["zz-kind-atom"] != "heuristic" {
+		t.Fatalf("kind not exposed: %+v", got)
+	}
+}

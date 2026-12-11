@@ -410,6 +410,7 @@ export interface SharedKBNode {
   id: string;
   name: string;
   category: string;
+  kind?: string;
   material?: SharedKBMaterial[];
 }
 

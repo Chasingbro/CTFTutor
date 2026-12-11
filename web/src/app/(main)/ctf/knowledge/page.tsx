@@ -13,6 +13,21 @@ import type { CtfKBNode, KBGlobalSearchResponse } from "@/lib/types";
 
 const CATEGORIES = ["", "web", "pwn", "rev", "crypto", "misc"] as const;
 
+// kind 优先级：概念/技法/工具在前，长尾启发式原子在后，避免 2000+ 原子淹没精编知识。
+const KIND_RANK: Record<string, number> = { concept: 0, technique: 1, tool: 2, heuristic: 3 };
+const KIND_LABEL: Record<string, string> = {
+  concept: "概念",
+  technique: "技法",
+  tool: "工具",
+  heuristic: "原子",
+};
+function kindRank(kind?: string): number {
+  return KIND_RANK[kind ?? ""] ?? 4;
+}
+
+// 左列一次最多渲染的节点数；其余用「加载更多」增量展开，避免 2500+ DOM 卡顿。
+const NODE_PAGE = 60;
+
 export default function KnowledgePage() {
   const [category, setCategory] = React.useState<string>("");
   const [query, setQuery] = React.useState("");
@@ -21,13 +36,21 @@ export default function KnowledgePage() {
   const [loadingNodes, setLoadingNodes] = React.useState(true);
   const [searching, setSearching] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [visible, setVisible] = React.useState(NODE_PAGE);
 
   const loadNodes = React.useCallback(async (cat: string) => {
     setLoadingNodes(true);
     setError("");
+    setVisible(NODE_PAGE);
     try {
       const list = await api.kbNodes(cat || undefined);
-      setNodes(list);
+      // 按 kind 优先级排序，再按 name，让精编知识（概念/技法/工具）排在原子之前。
+      const sorted = [...list].sort((a, b) => {
+        const r = kindRank(a.kind) - kindRank(b.kind);
+        if (r !== 0) return r;
+        return a.name.localeCompare(b.name, "zh");
+      });
+      setNodes(sorted);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载知识节点失败");
       setNodes([]);
@@ -73,20 +96,40 @@ export default function KnowledgePage() {
         </p>
       );
     }
-    return nodes.map((n) => (
-      <div key={n.id} className="rounded border bg-muted/20 p-2" data-testid="kb-node-row">
-        <div className="flex items-center justify-between gap-1">
-          <span className="font-medium text-foreground text-sm">{n.name}</span>
-          <Badge variant="secondary" className="text-[9px]">
-            {n.category}
-          </Badge>
-        </div>
-        {n.aliases.length > 0 ? (
-          <p className="text-muted-foreground mt-1 text-[11px]">别名：{n.aliases.join("、")}</p>
+    return (
+      <>
+        {nodes.slice(0, visible).map((n) => (
+          <div key={n.id} className="rounded border bg-muted/20 p-2" data-testid="kb-node-row">
+            <div className="flex items-start justify-between gap-1">
+              <span className="font-medium text-foreground text-sm break-all">{n.name}</span>
+              <div className="flex shrink-0 gap-1">
+                <Badge variant="outline" className="text-[9px]">
+                  {KIND_LABEL[n.kind] ?? n.kind}
+                </Badge>
+                <Badge variant="secondary" className="text-[9px]">
+                  {n.category}
+                </Badge>
+              </div>
+            </div>
+            {n.aliases.length > 0 ? (
+              <p className="text-muted-foreground mt-1 line-clamp-2 text-[11px]">别名：{n.aliases.join("、")}</p>
+            ) : null}
+          </div>
+        ))}
+        {nodes.length > visible ? (
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full"
+            onClick={() => setVisible((v) => v + NODE_PAGE)}
+            data-testid="kb-load-more"
+          >
+            加载更多（{visible}/{nodes.length}）
+          </Button>
         ) : null}
-      </div>
-    ));
-  }, [loadingNodes, nodes]);
+      </>
+    );
+  }, [loadingNodes, nodes, visible]);
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
@@ -223,11 +266,18 @@ export default function KnowledgePage() {
                     <div className="space-y-1.5">
                       {result.nodes.map((n) => (
                         <div key={n.id} className="rounded border bg-muted/20 p-2" data-testid="kb-search-node-row">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-foreground text-xs font-medium">{n.name}</span>
-                            <Badge variant="secondary" className="text-[9px]">
-                              {n.category}
-                            </Badge>
+                          <div className="flex items-start justify-between gap-1">
+                            <span className="text-foreground text-xs font-medium break-all">{n.name}</span>
+                            <div className="flex shrink-0 gap-1">
+                              {n.kind ? (
+                                <Badge variant="outline" className="text-[9px]">
+                                  {KIND_LABEL[n.kind] ?? n.kind}
+                                </Badge>
+                              ) : null}
+                              <Badge variant="secondary" className="text-[9px]">
+                                {n.category}
+                              </Badge>
+                            </div>
                           </div>
                         </div>
                       ))}

@@ -675,6 +675,7 @@ type SharedKBNode struct {
 	ID       string       `json:"id"`
 	Name     string       `json:"name"`
 	Category string       `json:"category"`
+	Kind     string       `json:"kind"`
 	Material []KBMaterial `json:"material,omitempty"`
 }
 
@@ -718,7 +719,7 @@ func (d *DB) SearchPublishedKB(category, query string, limit int) (*KBSearchResu
 	query = strings.TrimSpace(query)
 
 	// 1. Strictly published kb_nodes.
-	q := `SELECT id, name, category, material FROM kb_nodes WHERE status='published'`
+	q := `SELECT id, name, category, kind, material FROM kb_nodes WHERE status='published'`
 	args := []any{}
 	idx := 1
 	if category != "" {
@@ -752,7 +753,7 @@ func (d *DB) SearchPublishedKB(category, query string, limit int) (*KBSearchResu
 	for rows.Next() {
 		var n SharedKBNode
 		var rawMat []byte
-		if err := rows.Scan(&n.ID, &n.Name, &n.Category, &rawMat); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &n.Category, &n.Kind, &rawMat); err != nil {
 			return nil, err
 		}
 		var mats []KBMaterial
