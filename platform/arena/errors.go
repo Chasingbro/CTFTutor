@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/Chasingbro/ctftutor/platform"
 )
 
 // PlatformError 是 Arena 的归一化错误。
@@ -61,6 +63,18 @@ func parseError(status int, raw []byte) *PlatformError {
 		e.Retryable = status == 429 || status >= 500
 	}
 	return e
+}
+
+// redactPlatformError 用 creds 给平台来源的错误字段脱敏后再出界：网关或平台
+// 可能在 title/detail/message 里回显调用方发送的 PAT（计划 §4）。
+func redactPlatformError(e *PlatformError, creds map[string]string) *PlatformError {
+	if e == nil || len(creds) == 0 {
+		return e
+	}
+	safe := *e
+	safe.Code = platform.Snippet([]byte(e.Code), 0, creds)
+	safe.Message = platform.Snippet([]byte(e.Message), 0, creds)
+	return &safe
 }
 
 func firstNonEmpty(vals ...string) string {

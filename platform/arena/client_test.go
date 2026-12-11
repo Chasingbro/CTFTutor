@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,8 +121,8 @@ func TestCreateAttemptDuplicateReadsBackExisting(t *testing.T) {
 				t.Errorf("limit 未上送: %s", r.URL.RawQuery)
 			}
 			writeJSON(w, 200, map[string]any{"items": []map[string]any{
-				{"id": "a-old", "competition_id": "comp0", "status": "closed"},
-				{"id": "a-live", "competition_id": "comp1", "status": "active"},
+				{"id": "a-old", "competition_id": "comp0", "participant_id": "p1", "status": "closed"},
+				{"id": "a-live", "competition_id": "comp1", "participant_id": "p1", "status": "active"},
 			}})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -148,6 +150,33 @@ func TestCreateAttempt409WithoutExistingFails(t *testing.T) {
 	})
 	if _, err := c.CreateAttempt(context.Background(), "comp1", platform.CreateAttemptRequest{ParticipantID: "p1"}); err == nil {
 		t.Fatal("409 且读不回既有 attempt 时应报错，不能假装成功")
+	}
+}
+
+// 409 读回必须同时匹配比赛、participant 与 active 状态：同比赛其他 participant
+// 的 attempt 不能被误当成幂等结果。
+func TestCreateAttempt409IgnoresOtherParticipant(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			writeJSON(w, 409, map[string]any{"title": "Conflict"})
+		case r.Method == http.MethodGet:
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{
+				{"id": "a-other", "competition_id": "comp1", "participant_id": "p2", "status": "active"},
+				{"id": "a-mine-closed", "competition_id": "comp1", "participant_id": "p1", "status": "closed"},
+				{"id": "a-nopid", "competition_id": "comp1", "status": "active"},
+			}})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	})
+	got, err := c.CreateAttempt(context.Background(), "comp1", platform.CreateAttemptRequest{ParticipantID: "p1"})
+	if err == nil {
+		t.Fatalf("没有参与者匹配的 active attempt 时应保留冲突错误, got %+v", got)
+	}
+	var pe *PlatformError
+	if !errors.As(err, &pe) || pe.HTTPStatus != 409 {
+		t.Fatalf("应返回原始 409 冲突, got %v", err)
 	}
 }
 
@@ -196,6 +225,82 @@ func TestControlEnvironmentStartDuplicateReadsBack(t *testing.T) {
 	}
 }
 
+// start 的 409 只有在该题环境确实 running 时才算幂等成功；回带与读回都是
+// 已关闭状态时必须保留冲突。
+func TestControlEnvironmentStartRejectsClosed(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			writeJSON(w, 409, map[string]any{"id": "env-c1", "challenge_id": "c1", "status": "closed"})
+		case http.MethodGet:
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{
+				{"id": "env-c1", "challenge_id": "c1", "status": "closed"},
+			}})
+		}
+	})
+	env, err := c.ControlEnvironment(context.Background(), "a1", "c1", platform.EnvironmentStart)
+	if err == nil {
+		t.Fatalf("环境已 closed 时 start 不能算成功, got %+v", env)
+	}
+}
+
+// close 的 409 只有在该题环境已非 running（closed/absent）时才算成功。
+func TestControlEnvironmentCloseRejectsRunning(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			writeJSON(w, 409, map[string]any{"id": "env-c1", "challenge_id": "c1", "status": "running"})
+		case http.MethodGet:
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{
+				{"id": "env-c1", "challenge_id": "c1", "status": "running"},
+			}})
+		}
+	})
+	env, err := c.ControlEnvironment(context.Background(), "a1", "c1", platform.EnvironmentClose)
+	if err == nil {
+		t.Fatalf("环境仍 running 时 close 不能算成功, got %+v", env)
+	}
+}
+
+// close 的 409 + 读回列表里已没有该题环境（absent）= 已关闭，幂等成功。
+func TestControlEnvironmentCloseAbsentIsSuccess(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			writeJSON(w, 409, map[string]any{"title": "Conflict"})
+		case http.MethodGet:
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{
+				{"id": "env-c2", "challenge_id": "c2", "status": "running"},
+			}})
+		}
+	})
+	env, err := c.ControlEnvironment(context.Background(), "a1", "c1", platform.EnvironmentClose)
+	if err != nil {
+		t.Fatalf("该题环境已不存在时 close 应幂等成功: %v", err)
+	}
+	if env.ChallengeID != "c1" || env.AttemptID != "a1" {
+		t.Fatalf("返回的环境应带 attempt/challenge 身份: %+v", env)
+	}
+}
+
+// close 的 409 + 读回该题为 closed = 已关闭，幂等成功。
+func TestControlEnvironmentCloseClosedIsSuccess(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			writeJSON(w, 409, map[string]any{"id": "env-c1", "challenge_id": "c1", "status": "running"})
+		case http.MethodGet:
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{
+				{"id": "env-c1", "challenge_id": "c1", "status": "closed"},
+			}})
+		}
+	})
+	env, err := c.ControlEnvironment(context.Background(), "a1", "c1", platform.EnvironmentClose)
+	if err != nil || env.Status != "closed" {
+		t.Fatalf("读回已 closed 应幂等成功: %+v err=%v", env, err)
+	}
+}
+
 // challengeID 为空会结束整个 attempt，必须在发请求前拒绝。
 func TestControlEnvironmentRejectsEmptyChallengeAndUnknownAction(t *testing.T) {
 	var calls int32
@@ -216,9 +321,7 @@ func TestControlEnvironmentRejectsEmptyChallengeAndUnknownAction(t *testing.T) {
 
 func TestSubmitRejectedIsResultNotError(t *testing.T) {
 	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/attempts/a1/submissions" {
-			t.Errorf("path=%s", r.URL.Path)
-		}
+		assertSubmitShape(t, r)
 		writeJSON(w, 200, map[string]any{"accepted": false, "is_solved": false, "message": "rejected"})
 	})
 	res, err := c.SubmitFlag(context.Background(), "a1", "c1", "flag{bad}", "")
@@ -230,16 +333,40 @@ func TestSubmitRejectedIsResultNotError(t *testing.T) {
 	}
 }
 
+// assertSubmitShape 锁住交旗请求形状：POST + JSON + 精确 body（challengeId/flag）。
+func assertSubmitShape(t *testing.T, r *http.Request) {
+	t.Helper()
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/attempts/a1/submissions" {
+		t.Errorf("交旗请求形状不对: %s %s", r.Method, r.URL.Path)
+	}
+	if ct := r.Header.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("交旗 Content-Type=%q", ct)
+	}
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		t.Fatalf("交旗 body 解析失败: %v", err)
+	}
+	if len(body) != 2 || body["challengeId"] != "c1" || body["flag"] != "flag{bad}" {
+		t.Errorf("交旗 body 不对: %v", body)
+	}
+}
+
 func TestSubmitDuplicateIsIdempotentSuccess(t *testing.T) {
+	var posts int32
 	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&posts, 1)
+		assertSubmitShape(t, r)
 		writeJSON(w, 409, map[string]any{"title": "Conflict", "detail": "flag 已提交"})
 	})
-	res, err := c.SubmitFlag(context.Background(), "a1", "c1", "flag{x}", "")
+	res, err := c.SubmitFlag(context.Background(), "a1", "c1", "flag{bad}", "")
 	if err != nil {
 		t.Fatalf("409 duplicate 应幂等成功: %v", err)
 	}
 	if res.Message != "duplicate" {
 		t.Fatalf("应标记 duplicate: %+v", res)
+	}
+	if n := atomic.LoadInt32(&posts); n != 1 {
+		t.Fatalf("409 后不应重发，POST 次数=%d", n)
 	}
 }
 
@@ -313,7 +440,7 @@ func TestEndpointShapes(t *testing.T) {
 }
 
 func TestChallengeMapping(t *testing.T) {
-	var limits []string
+	var limits, pages []string
 	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/competitions":
@@ -323,6 +450,7 @@ func TestChallengeMapping(t *testing.T) {
 			writeJSON(w, 200, map[string]any{"items": []map[string]any{{"id": "comp1", "name": "长亭杯"}}})
 		case "/v1/competitions/comp1/challenges":
 			limits = append(limits, r.URL.Query().Get("limit"))
+			pages = append(pages, r.URL.Query().Get("page"))
 			writeJSON(w, 200, map[string]any{
 				"items": []map[string]any{
 					{"id": "c1", "name": "Web1", "description": "找 flag", "category": "web", "difficulty": "easy", "points": 100},
@@ -355,9 +483,40 @@ func TestChallengeMapping(t *testing.T) {
 	if _, err := c.ChallengeDetail(context.Background(), "comp1", "nope"); err == nil {
 		t.Fatal("题目不存在应报错，不能返回零值")
 	}
-	// 题单分页参数按调用方上送；ChallengeDetail 走整页扫描（limit=200）。
-	if strings.Join(limits, ",") != "2,200,200" {
+	// 题单分页参数按调用方上送；ChallengeDetail 从第 1 页起逐页扫描（limit=200），
+	// 未命中时按 total=5/page_size=2 一路扫到第 3 页。
+	if strings.Join(limits, ",") != "2,200,200,200,200" {
 		t.Fatalf("题单 limit 上送不对: %v", limits)
+	}
+	if strings.Join(pages, ",") != "1,1,1,2,3" {
+		t.Fatalf("题单 page 上送不对: %v", pages)
+	}
+}
+
+// 目标题只在第二页：断言 page 参数递增且能取到详细。
+func TestChallengeDetailScansPages(t *testing.T) {
+	var pages []string
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/competitions/comp1/challenges" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		pageNo := r.URL.Query().Get("page")
+		pages = append(pages, pageNo)
+		if r.URL.Query().Get("limit") != "200" {
+			t.Errorf("detail 扫描 limit=%s", r.URL.Query().Get("limit"))
+		}
+		items := []map[string]any{{"id": "c1", "name": "Web1", "points": 100}}
+		if pageNo == "2" {
+			items = []map[string]any{{"id": "c999", "name": "OnlyOnPage2", "points": 500}}
+		}
+		writeJSON(w, 200, map[string]any{"items": items, "page": 2, "page_size": 1, "total": 2})
+	})
+	ch, err := c.ChallengeDetail(context.Background(), "comp1", "c999")
+	if err != nil || ch.ID != "c999" || ch.Points != 500 {
+		t.Fatalf("第二页的题应能取到: %+v err=%v", ch, err)
+	}
+	if strings.Join(pages, ",") != "1,2" {
+		t.Fatalf("应逐页查找且命中即停: %v", pages)
 	}
 }
 
@@ -379,6 +538,81 @@ func TestRateLimitDefaultInterval(t *testing.T) {
 	if elapsed := time.Since(start); elapsed < 180*time.Millisecond {
 		t.Fatalf("限频未生效，两次请求耗时 %v", elapsed)
 	}
+}
+
+// recorder 记录服务端实际收到请求的时刻，用于断言到达间隔。
+type arrivalRecorder struct {
+	mu   sync.Mutex
+	when []time.Time
+}
+
+func (a *arrivalRecorder) record() {
+	a.mu.Lock()
+	a.when = append(a.when, time.Now())
+	a.mu.Unlock()
+}
+
+func (a *arrivalRecorder) snapshot() []time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]time.Time(nil), a.when...)
+}
+
+// assertMinArrivalSpacing 按时间排序后断言相邻到达间隔不小于 want。
+func assertMinArrivalSpacing(t *testing.T, arrivals []time.Time, want time.Duration) {
+	t.Helper()
+	if len(arrivals) != 3 {
+		t.Fatalf("应记录 3 次到达, got %d", len(arrivals))
+	}
+	times := append([]time.Time(nil), arrivals...)
+	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
+	for i := 1; i < len(times); i++ {
+		if gap := times[i].Sub(times[i-1]); gap < want {
+			t.Fatalf("第 %d/%d 笔到达间隔 %v < %v（到达 %v）", i+1, len(times), gap, want, times)
+		}
+	}
+}
+
+// 串行三笔：按「实际放行时刻」推进时隙，第三笔也必须等满间隔。
+func TestRateLimitSerialSpacing(t *testing.T) {
+	rec := &arrivalRecorder{}
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		rec.record()
+		writeJSON(w, 200, map[string]any{"id": "a1"})
+	})
+	c.MinInterval = DefaultMinInterval
+	for i := 0; i < 3; i++ {
+		if _, err := c.GetAttempt(context.Background(), "a1"); err != nil {
+			t.Fatalf("第 %d 笔: %v", i+1, err)
+		}
+	}
+	assertMinArrivalSpacing(t, rec.snapshot(), DefaultMinInterval-20*time.Millisecond)
+}
+
+// 并发三笔：锁内预留互不重叠的时隙，到达时刻不得重合。
+func TestRateLimitConcurrentSlots(t *testing.T) {
+	rec := &arrivalRecorder{}
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		rec.record()
+		writeJSON(w, 200, map[string]any{"id": "a1"})
+	})
+	c.MinInterval = DefaultMinInterval
+	var wg sync.WaitGroup
+	errs := make([]error, 3)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = c.GetAttempt(context.Background(), "a1")
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("第 %d 笔: %v", i+1, err)
+		}
+	}
+	assertMinArrivalSpacing(t, rec.snapshot(), DefaultMinInterval-20*time.Millisecond)
 }
 
 func TestRateLimitHonoursContextCancel(t *testing.T) {
@@ -406,6 +640,63 @@ func TestDryRunReportsAuthFailure(t *testing.T) {
 	}
 	if rep.OK || len(rep.Steps) != 1 || rep.Steps[0].HTTPStatus != 401 || rep.Steps[0].Err == "" {
 		t.Fatalf("体检结果: %+v", rep)
+	}
+}
+
+// redactingClient 用给定假 PAT 起客户端：错误正文里会回显该 token。
+func redactingClient(t *testing.T, token string, h http.HandlerFunc) *Client {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, token, srv.Client())
+	c.MinInterval = 0
+	return c
+}
+
+// 平台在错误正文回显 PAT 时，结构化错误不得带原值（计划 §4）。
+func TestPlatformErrorRedactsToken(t *testing.T) {
+	const token = "pat-" + "0123456789abcdef" // 假 PAT，仅用于回显脱敏断言
+	c := redactingClient(t, token, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 400, map[string]any{
+			"code":    "invalid_token",
+			"message": "token " + token + " 无效",
+			"detail":  "upstream echoed " + token,
+		})
+	})
+	_, err := c.GetAttempt(context.Background(), "a1")
+	var pe *PlatformError
+	if !errors.As(err, &pe) {
+		t.Fatalf("want *PlatformError, got %#v", err)
+	}
+	if pe.HTTPStatus != 400 || pe.Code != "invalid_token" {
+		t.Fatalf("归一字段被破坏: %+v", pe)
+	}
+	if strings.Contains(pe.Message, token) || strings.Contains(pe.Error(), token) {
+		t.Fatalf("错误回显未脱敏: %q", pe.Error())
+	}
+	if !strings.Contains(pe.Message, "***") {
+		t.Fatalf("应保留脱敏占位: %q", pe.Message)
+	}
+}
+
+// DryRun 的 ProbeStep.Err 同样不能带出 PAT 原文。
+func TestDryRunRedactsToken(t *testing.T) {
+	const token = "pat-" + "0123456789abcdef" // 假 PAT，仅用于回显脱敏断言
+	c := redactingClient(t, token, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 502, map[string]any{
+			"title":  "Bad Gateway",
+			"detail": "upstream got Bearer " + token,
+		})
+	})
+	rep, err := c.DryRun(context.Background())
+	if err != nil {
+		t.Fatalf("DryRun 不返回调用错误: %v", err)
+	}
+	if rep.OK || len(rep.Steps) != 1 {
+		t.Fatalf("体检结果: %+v", rep)
+	}
+	if strings.Contains(rep.Steps[0].Err, token) || !strings.Contains(rep.Steps[0].Err, "***") {
+		t.Fatalf("体检错误未脱敏: %q", rep.Steps[0].Err)
 	}
 }
 

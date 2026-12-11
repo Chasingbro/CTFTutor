@@ -72,18 +72,25 @@ func New(baseURL, token string, hc *http.Client) *Client {
 }
 
 // throttle 全局串行化请求节奏：平台限频按账号计，不区分端点。
+//
+// 放行时刻按「锁内预留时隙」计算：第 n 次调用拿到 max(now, last+MinInterval)，
+// 并立刻把它写回 last。因此时隙互不重叠，串行与并发调用都保证相邻请求的
+// 到达间隔 ≥ MinInterval；等待在锁外进行，期间响应 ctx 取消。
 func (c *Client) throttle(ctx context.Context) error {
 	if c.MinInterval <= 0 {
 		return nil
 	}
 	c.mu.Lock()
-	last, now := c.last, time.Now()
-	c.last = now
-	c.mu.Unlock()
-	if last.IsZero() {
-		return nil
+	slot := time.Now()
+	if !c.last.IsZero() {
+		if next := c.last.Add(c.MinInterval); next.After(slot) {
+			slot = next
+		}
 	}
-	d := c.MinInterval - now.Sub(last)
+	c.last = slot
+	c.mu.Unlock()
+
+	d := time.Until(slot)
 	if d <= 0 {
 		return nil
 	}
@@ -95,6 +102,12 @@ func (c *Client) throttle(ctx context.Context) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+// credsForRedaction 是出界错误的脱敏字典：平台/网关可能在错误正文里回显
+// 调用方发送的 PAT（计划 §4），出界前必须替换掉。
+func (c *Client) credsForRedaction() map[string]string {
+	return map[string]string{"pat": c.token}
 }
 
 // do 发请求并把响应体解到 out；>=400 统一成 *PlatformError。
@@ -142,7 +155,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 		if out != nil {
 			_ = json.Unmarshal(raw, out)
 		}
-		return raw, parseError(resp.StatusCode, raw)
+		return raw, redactPlatformError(parseError(resp.StatusCode, raw), c.credsForRedaction())
 	}
 	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
 		return raw, nil
@@ -177,7 +190,8 @@ func (c *Client) RegisterParticipant(ctx context.Context, competitionID string, 
 }
 
 // CreateAttempt 建 attempt。409 表示同一 participant 已有 attempt（配额默认 1），
-// 此时读回既有 attempt 而不是再建一次。
+// 此时读回既有 attempt 而不是再建一次。读回必须同时确认比赛、participant 与 active
+// 状态：同比赛其他 participant 的 attempt、或已结束的 attempt 都不能当成本次结果。
 func (c *Client) CreateAttempt(ctx context.Context, competitionID string, req platform.CreateAttemptRequest) (platform.Attempt, error) {
 	var out platform.Attempt
 	body := map[string]string{"participantId": req.ParticipantID}
@@ -188,7 +202,7 @@ func (c *Client) CreateAttempt(ctx context.Context, competitionID string, req pl
 	if !isDuplicate(err) {
 		return platform.Attempt{}, err
 	}
-	if out.ID != "" {
+	if out.ID != "" && reusableAttempt(out, competitionID, req.ParticipantID) {
 		return out, nil
 	}
 	list, lerr := c.ListMyAttempts(ctx, 50)
@@ -196,11 +210,21 @@ func (c *Client) CreateAttempt(ctx context.Context, competitionID string, req pl
 		return platform.Attempt{}, err
 	}
 	for _, a := range list {
-		if a.CompetitionID == competitionID && a.Status == platform.AttemptActive {
+		if reusableAttempt(a, competitionID, req.ParticipantID) {
 			return a, nil
 		}
 	}
+	// 确认不了是「本次 participant 的既有 attempt」时保留原始冲突，不猜测。
 	return platform.Attempt{}, err
+}
+
+// reusableAttempt 判断 409 回带/读回的 attempt 是否可以当成本次创建的幂等结果。
+// participant_id 未回带时无法确认身份，一并视为不匹配。
+func reusableAttempt(a platform.Attempt, competitionID, participantID string) bool {
+	return a.CompetitionID == competitionID &&
+		a.Status == platform.AttemptActive &&
+		participantID != "" &&
+		a.ParticipantID == participantID
 }
 
 func (c *Client) GetAttempt(ctx context.Context, attemptID string) (platform.Attempt, error) {
@@ -255,8 +279,9 @@ func (c *Client) ControlEnvironment(ctx context.Context, attemptID, challengeID,
 	if !isDuplicate(err) {
 		return platform.Environment{}, err
 	}
-	// 重复 start：平台回 409，读回该题已有环境（幂等键 = challengeID）。
-	if out.ID != "" {
+	// 409 只在「目标状态已经满足」时才算幂等成功，而不是「对象存在」：
+	// start 要求该题环境 running，close 要求该题环境已非 running。
+	if out.ChallengeID == challengeID && environmentSatisfies(out.Status, action) {
 		return out, nil
 	}
 	envs, lerr := c.ListEnvironments(ctx, attemptID)
@@ -265,10 +290,30 @@ func (c *Client) ControlEnvironment(ctx context.Context, attemptID, challengeID,
 	}
 	for _, e := range envs {
 		if e.ChallengeID == challengeID {
-			return e, nil
+			if environmentSatisfies(e.Status, action) {
+				return e, nil
+			}
+			// 该题环境存在但不满足目标状态：保留冲突，不宣告成功。
+			return platform.Environment{}, err
 		}
 	}
+	// close 时列表里已没有该题环境（absent）同样视为已关闭；start 时不存在即无法确认。
+	if action == platform.EnvironmentClose {
+		return platform.Environment{AttemptID: attemptID, ChallengeID: challengeID}, nil
+	}
 	return platform.Environment{}, err
+}
+
+// environmentSatisfies 判断环境状态是否已满足 action 的目标。
+// 状态枚举为假设值（types.go）：P1 实测确认后集中修正。
+func environmentSatisfies(status, action string) bool {
+	switch action {
+	case platform.EnvironmentStart:
+		return status == environmentRunning
+	case platform.EnvironmentClose:
+		return status != environmentRunning
+	}
+	return false
 }
 
 // ---------------------------------------------------------------- access / report
@@ -354,18 +399,27 @@ func (c *Client) ListChallenges(ctx context.Context, collectionID string, cq pla
 	return toPage(out, collectionID), nil
 }
 
-// ChallengeDetail 没有单题端点，取整页后按 id 挑选；找不到返回错误而不是零值。
+// challengeDetailPageLimit 是 ChallengeDetail 逐页扫描时的页大小。
+const challengeDetailPageLimit = 200
+
+// ChallengeDetail 没有单题端点，逐页扫描题单按 id 挑选，直到命中或页数耗尽；
+// 找不到返回错误而不是零值。
 func (c *Client) ChallengeDetail(ctx context.Context, collectionID, challengeID string) (platform.Challenge, error) {
-	page, err := c.ListChallenges(ctx, collectionID, platform.ChallengeQuery{Limit: 200})
-	if err != nil {
-		return platform.Challenge{}, err
-	}
-	for _, ch := range page.Items {
-		if ch.ID == challengeID {
-			return ch, nil
+	for pageNo := 1; ; pageNo++ {
+		page, err := c.ListChallenges(ctx, collectionID, platform.ChallengeQuery{Page: pageNo, Limit: challengeDetailPageLimit})
+		if err != nil {
+			return platform.Challenge{}, err
+		}
+		for _, ch := range page.Items {
+			if ch.ID == challengeID {
+				return ch, nil
+			}
+		}
+		// TotalPage 缺失（平台没回 page_size/total）时只能认定单页。
+		if pageNo >= page.TotalPage || len(page.Items) == 0 {
+			return platform.Challenge{}, fmt.Errorf("arena: 比赛 %s 题单里没有题目 %s", collectionID, challengeID)
 		}
 	}
-	return platform.Challenge{}, fmt.Errorf("arena: 比赛 %s 题单里没有题目 %s", collectionID, challengeID)
 }
 
 // OpenAttachment 不支持：Arena 附件走 Handouts（attempt 维度、JSON+base64），

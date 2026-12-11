@@ -52,6 +52,11 @@ type Handout struct {
 	ContentBase64 string `json:"content_base64"`
 }
 
+// environmentRunning 是单题环境「已启动」的状态标记。平台没有公开枚举，
+// 这里按「start 后 running、close 后非 running（closed/absent）」建模；
+// P1 实测确认后集中修正这一处，并同步 client.go 的 environmentSatisfies。
+const environmentRunning = "running"
+
 // participantBody 是报名请求的线格式。平台字段名未实测，只上送非空项。
 func participantBody(req platform.ParticipantRequest) map[string]string {
 	b := map[string]string{}
