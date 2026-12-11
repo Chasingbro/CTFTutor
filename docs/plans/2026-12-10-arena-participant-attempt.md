@@ -164,19 +164,53 @@ Arena 靶场地址来自平台响应，**不在用户登记的 `task_scope` 里*
 
 ## 5. 分阶段任务（十阶段，串行，配额只在 P10 用）
 
-| 阶段 | 内容 | 落点 | 验证 |
-|---|---|---|---|
-| P1 契约实测 | 真实 token 打只读端点 + MCP tools/list：register REST 路径、attempt/access/report 字段、model-proxy 协议与发现方式、handouts 里 unique_code 位置 | 临时脚本，结果写回本文 §2 | 记录真实响应结构，不用猜 |
-| P2 可选能力接口 + Arena client | `platform/optional.go`、`platform/arena/` | 新文件 | 假服务器契约测试：两套错误信封、401/403、409 幂等、rejected |
-| P3 solver 抽象收敛 benchmark | `platform/solver/`、改 `benchmark_scheduler.go` | 改 1 处调用点 | `go test ./server/` benchmark 用例不回归；TSecBench 路径实跑 |
-| P4 attempt 数据模型 + scope 登记/收回 | `arena_attempts` / `arena_participants` 表、`ChallengeCard.arena` 段、`server/arena_attempt.go` + API | schema 幂等建表 + 新文件 | 独立库：一个 attempt 服务多任务；越界目标仍被拒；close 后 scope 行消失 |
-| P5 建题链路 | Arena adapter 入平台账号页、`pull/preview`+`pull/commit`、题卡 `arena` 段 | `server/platform_*` 接线 | 假服务器拉题 → 草稿 → 建卡 → 指派全链路；现有 CTF2 路径不回归 |
-| P6 评测批次融合 | `runtime_kind='arena'` 批次、report 归一、批次绑定 attempt 窗口 | `server/benchmark_*` 接线 | fixture 批次全生命周期 + 窗口不足阻断；指标页与现有批次同页 |
-| P7 worker solver 模式 + 模型出口 | solver supervisor、model-proxy provider、自带 key 兜底、`docs/arena-image-contract.md` | worker/ + cmd 分支 + 新文档 | 本地 fixture：镜像起 → 领题 → 交 flag → 正常退出；缺 env 项 exit 2 |
-| P8 网络双通道 + interactive | SOCKS5 dialer 接 Arena access；容器化 WireGuard 控制面（Arena 专用，不动通用网关）；interactive 本地起容器注入 token | `platform/vpn` 扩展 + 新 WG 控制文件 | fixture：SOCKS5 通道通；WG 握手建立（本地 WG 服务 fixture）；容器经通道可达靶场 |
-| P9 前端 | 平台账号页 Arena 区块（账号/比赛/题单/attempt 面板/范围收回） | `web/src/app/(main)/ctf/platform/` | `tsc --noEmit` + biome + 浏览器实测建 attempt/看环境/启停/收回 |
-| P10 线上接口级验收 | 真实 token | 无代码 | 列表比赛/题目 → register → create attempt → 交一次 flag（rejected 也算通）；配额 1 不重试 |
-| P11 文档收尾 | AGENTS.md 合规表（已改）、`docs/index.md`、`PROJECT_STATE.md`、`docs/architecture.md` | 4 处 | `node scripts/check-docs.mjs` 0 error |
+### Task 1 — P1 契约实测
+
+真实 token 打只读端点 + MCP `tools/list`：register REST 路径、attempt/access/report 字段、model-proxy 协议与发现方式、handouts 里 unique_code 位置。落点：临时脚本，结果写回本文 §2。验证：记录真实响应结构，不用猜。**硬约束：禁止 create attempt / 任何写操作**（配额留给 P10）。
+
+### Task 2 — P2 可选能力接口 + Arena typed client
+
+`platform/optional.go`、`platform/arena/` 新文件。验证：假服务器契约测试覆盖两套错误信封、401/403、409 幂等、rejected。
+
+### Task 3 — P3 solver 抽象收敛 benchmark
+
+`platform/solver/`、改 `benchmark_scheduler.go` 一处调用点。验证：`go test ./server/` benchmark 用例不回归；TSecBench 路径实跑。
+
+### Task 4 — P4 attempt 数据模型 + scope 登记/收回
+
+`arena_attempts` / `arena_participants` 表、`ChallengeCard.arena` 段、`server/arena_attempt.go` + API。验证：独立库一个 attempt 服务多任务；越界目标仍被拒；close 后 scope 行消失。
+
+### Task 5 — P5 建题链路
+
+Arena adapter 入平台账号页、`pull/preview`+`pull/commit`、题卡 `arena` 段。验证：假服务器拉题 → 草稿 → 建卡 → 指派全链路；现有 CTF2 路径不回归。
+
+### Task 6 — P6 评测批次融合
+
+`runtime_kind='arena'` 批次、report 归一、批次绑定 attempt 窗口。验证：fixture 批次全生命周期 + 窗口不足阻断；指标页与现有批次同页。
+
+### Task 7 — P7 worker solver 模式 + 模型出口
+
+solver supervisor、model-proxy provider、自带 key 兜底、`docs/arena-image-contract.md`。验证：本地 fixture 镜像起 → 领题 → 交 flag → 正常退出；缺 env 项 exit 2。
+
+### Task 8 — P8 网络双通道 + interactive
+
+SOCKS5 dialer 接 Arena access；容器化 WireGuard 控制面（Arena 专用，不动通用网关）；interactive 本地起容器注入 token。验证：fixture SOCKS5 通道通；WG 握手建立；容器经通道可达靶场。
+
+### Task 9 — P9 前端
+
+平台账号页 Arena 区块（账号/比赛/题单/attempt 面板/范围收回）。验证：`tsc --noEmit` + biome + 浏览器实测建 attempt/看环境/启停/收回。
+
+### Task 10 — GPT 全分支终审
+
+用户要求的独立审计轮：GPT（【示例】代码审查员，passion8/gpt-6.1-sol）对全分支 diff 做 Symptom→Source→Consequence→Remedy 审查，verdict 必须明确；发现项进入修复轮。
+
+### Task 11 — P10 线上接口级验收
+
+真实 token：列表比赛/题目 → register → create attempt → 交一次 flag（rejected 也算通）；配额 1 不重试。**需用户提供 token 并授权后执行**。
+
+### Task 12 — P11 文档收尾
+
+AGENTS.md 合规表（已改）、`docs/index.md`、`PROJECT_STATE.md`、`docs/architecture.md`。验证：`node scripts/check-docs.mjs` 0 error。
 
 P10 用掉唯一份额度后，attempt 保持开启直到手动关闭或过期；不在同一 attempt 上反复提交。
 
