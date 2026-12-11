@@ -563,6 +563,106 @@ func TestArenaConcurrentFirstBindingIsSerialized(t *testing.T) {
 	}
 }
 
+// TestArenaBindingLockAllowsScopeForeignKey 覆盖 R2-1：题卡保护锁用
+// FOR NO KEY UPDATE，不再与并发写 task_scope 时父行外键校验申请的 KEY SHARE 冲突。
+// 受控交错：A=ApplyArenaBindings 停在任务行锁内的 Validate 钩子上（此时已持锁、
+// 尚未登记范围）；B 用与 db/task_scope.go 相同的语句向同 task 插入同一 scope key，
+// 必须能在 A 仍持锁时提交，而不是被父行锁挡住。B 提交后 A 继续登记同一 key，应得到
+// ErrArenaScopeConflict 并整批回滚：题卡零新增、零 arena 范围、manual 行原样。
+func TestArenaBindingLockAllowsScopeForeignKey(t *testing.T) {
+	d := openTestDB(t)
+	defer d.Close()
+	accountID := arenaTestAccount(t, d)
+	attempt := newArenaTestAttempt(t, d, accountID, "fk-lock")
+	task, err := d.CreateTask("arena fk lock", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM task_scope WHERE task_id=$1`, task.ID)
+		_, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
+	})
+
+	const host = "203.0.113.61"
+	type bindResult struct {
+		added int
+		err   error
+	}
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	bindDone := make(chan bindResult, 1)
+	go func() {
+		added, err := d.ApplyArenaBindings(ArenaBindingPlan{
+			AttemptID: attempt.ID,
+			Bindings:  []ArenaBinding{{TaskID: task.ID, ChallengeID: "ch-fk-lock"}},
+			Hosts:     []string{host},
+			Validate: func(int64) error {
+				close(locked)
+				<-release
+				return nil
+			},
+		})
+		bindDone <- bindResult{added: added, err: err}
+	}()
+	<-locked // A 已持题卡保护锁，且还未登记范围
+
+	bDone := make(chan error, 1)
+	go func() {
+		// 与 db/task_scope.go 的手工 writer 同一条语句：插入行后外键校验要拿父行 KEY SHARE。
+		_, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, reason)
+VALUES ($1,'ip',$2::cidr,'manual','人工登记') ON CONFLICT DO NOTHING`, task.ID, host+"/32")
+		bDone <- err
+	}()
+	bErr := func() error {
+		select {
+		case err := <-bDone:
+			return err
+		case <-time.After(10 * time.Second):
+			return errors.New("timeout: manual 范围写入被题卡保护锁阻塞")
+		}
+	}()
+	if bErr != nil {
+		// 放开 A 让用例收敛：旧 FOR UPDATE 下两侧会互相等待，再由数据库选一个中止。
+		close(release)
+		select {
+		case <-bindDone:
+		case <-time.After(15 * time.Second):
+		}
+		t.Fatalf("%v（应不阻塞：外键 KEY SHARE 与 FOR NO KEY UPDATE 兼容）", bErr)
+	}
+
+	close(release)
+	res := <-bindDone
+	if !errors.Is(res.err, ErrArenaScopeConflict) {
+		t.Fatalf("同 key 已被 manual 占用时应返回 ErrArenaScopeConflict：added=%d err=%v", res.added, res.err)
+	}
+	if res.added != 0 {
+		t.Fatalf("冲突时 added=%d, want 0", res.added)
+	}
+	if card := arenaTaskCard(t, d, task.ID); card != nil {
+		t.Fatalf("冲突回滚后题卡仍被写入: %+v", card)
+	}
+	if rows, err := d.ListArenaScopes(attempt.ID); err != nil || len(rows) != 0 {
+		t.Fatalf("冲突回滚后残留 %d 行 arena scope, %v", len(rows), err)
+	}
+	var (
+		n      int
+		source string
+		reason string
+		netTxt string
+	)
+	if err := d.QueryRow(`SELECT count(*), min(source), min(COALESCE(reason,'')), min(net::text) FROM task_scope WHERE task_id=$1`, task.ID).
+		Scan(&n, &source, &reason, &netTxt); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("task_scope 行数 = %d, want 1（仅 manual）", n)
+	}
+	if source != "manual" || reason != "人工登记" || netTxt != host+"/32" {
+		t.Fatalf("manual 行被改动: source=%q reason=%q net=%q", source, reason, netTxt)
+	}
+}
+
 // TestArenaScopeConflictsRejected 覆盖 I3：唯一键不含 attempt_id/source，同 key 被
 // 其它来源占用时必须明确拒绝并保持不变，而不是静默 DO NOTHING 吞掉本次关联。
 func TestArenaScopeConflictsRejected(t *testing.T) {

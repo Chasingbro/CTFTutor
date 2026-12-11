@@ -196,13 +196,18 @@ WHERE id=$1`, taskID, nullJSON(cardJSON), mode, ownerID)
 // 「读题卡 → 判断是否已绑 → 写回」是原子的：行锁让并发首次绑定在同一任务上串行，
 // 后到者能看到先提交的 arena 段而不是都读到空值。行不存在（含已软删）返回
 // ErrArenaTaskNotFound。
+//
+// 用 FOR NO KEY UPDATE 而不是 FOR UPDATE：绑定从不改 tasks 的主键，所以不需要
+// 更强的锁，但必须放过 KEY SHARE——并发写 task_scope 的会话在外键校验时会拿父行
+// 的 KEY SHARE，FOR UPDATE 会挡住它，形成「持锁方等唯一索引、插 scope 方等父行」
+// 的单任务锁环。NO KEY UPDATE 仍与其它绑定的同模式锁以及题卡 UPDATE 互斥。
 func lockTaskChallengeCardTx(tx *sql.Tx, taskID int64) (ChallengeCard, error) {
 	var (
 		raw  []byte
 		card ChallengeCard
 	)
 	err := tx.QueryRow(`SELECT challenge_card FROM tasks
-WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&raw)
+WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE`, taskID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChallengeCard{}, fmt.Errorf("%w: task #%d", ErrArenaTaskNotFound, taskID)
 	}
