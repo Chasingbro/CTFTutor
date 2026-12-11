@@ -16,6 +16,7 @@ import (
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/platform"
 	"github.com/Chasingbro/ctftutor/platform/align"
+	"github.com/Chasingbro/ctftutor/platform/arena"
 	"github.com/Chasingbro/ctftutor/platform/credential"
 	"github.com/Chasingbro/ctftutor/platform/ctf2"
 	"github.com/Chasingbro/ctftutor/platform/gateway"
@@ -110,32 +111,39 @@ func (s *Server) platformBaseURL() string {
 // platformToken 解出账号 token：credential_enc 优先，否则 credential_ref（env:NAME / file:/abs）
 // 兼容用户从平台页面整段粘贴的 "Bearer xxx" / 引号包裹形态。
 func (s *Server) platformToken(a db.PlatformAccount) (string, error) {
-	var tok string
+	raw, err := s.platformTokenRaw(a)
+	if err != nil {
+		return "", err
+	}
+	return normalizeToken(raw), nil
+}
+
+// platformTokenRaw 返回凭据原文，不做 ctf2 的「首个空白截断」归一：Arena 的 PAT
+// 需要另一套归一（剥掉全部空白），由调用方决定（见 normalizeArenaToken）。
+func (s *Server) platformTokenRaw(a db.PlatformAccount) (string, error) {
 	if strings.TrimSpace(a.CredentialEnc) != "" {
 		creds, err := s.credsForAccount(a)
 		if err != nil {
 			return "", err
 		}
-		tok = strings.TrimSpace(creds["api_token"])
+		tok := strings.TrimSpace(creds["api_token"])
 		if tok == "" {
 			return "", errPlatformNoCredential
 		}
-	} else {
-		ref := strings.TrimSpace(a.CredentialRef)
-		switch {
-		case strings.HasPrefix(ref, "env:"):
-			tok = os.Getenv(strings.TrimPrefix(ref, "env:"))
-		case strings.HasPrefix(ref, "file:"):
-			b, err := os.ReadFile(strings.TrimPrefix(ref, "file:"))
-			if err != nil {
-				return "", err
-			}
-			tok = string(b)
-		default:
-			return "", errPlatformNoCredential
-		}
+		return tok, nil
 	}
-	return normalizeToken(tok), nil
+	ref := strings.TrimSpace(a.CredentialRef)
+	switch {
+	case strings.HasPrefix(ref, "env:"):
+		return os.Getenv(strings.TrimPrefix(ref, "env:")), nil
+	case strings.HasPrefix(ref, "file:"):
+		b, err := os.ReadFile(strings.TrimPrefix(ref, "file:"))
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	}
+	return "", errPlatformNoCredential
 }
 
 // normalizeToken 兼容从平台页面整段粘贴的形态：
@@ -331,10 +339,14 @@ func (s *Server) pgListPlatformAccounts(w http.ResponseWriter, r *http.Request) 
 		baseURL := strings.TrimSpace(row.BaseURL)
 		effective := baseURL
 		if effective == "" {
-			// ctf2 的模板地址不在 spec 里，实际出站地址是 platformBaseURL()。
-			if row.Platform == "ctf2" || row.Platform == "" {
+			switch row.Platform {
+			case "ctf2", "":
+				// ctf2 的模板地址不在 spec 里，实际出站地址是 platformBaseURL()。
 				effective = s.platformBaseURL()
-			} else {
+			case arena.AdapterKey:
+				// arena 同样没有 spec 适配器行，模板地址就是它自己的线上基址。
+				effective = arena.DefaultBaseURL
+			default:
 				effective = specBaseFor(row)
 			}
 		}
@@ -388,10 +400,14 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "identity_kind 不支持: "+req.IdentityKind)
 		return
 	}
-	ad, err := s.m.pg.PlatformAdapterByKey(req.AdapterKey)
-	if err != nil {
-		writeErr(w, 422, "未知适配器: "+req.AdapterKey)
-		return
+	var ad db.PlatformAdapter
+	var err error
+	if req.AdapterKey != arena.AdapterKey {
+		ad, err = s.m.pg.PlatformAdapterByKey(req.AdapterKey)
+		if err != nil {
+			writeErr(w, 422, "未知适配器: "+req.AdapterKey)
+			return
+		}
 	}
 	baseURL := strings.TrimSpace(req.BaseURL)
 	if baseURL != "" {
@@ -406,6 +422,12 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 	}
 	token := strings.TrimSpace(req.Token)
 	ref := strings.TrimSpace(req.CredentialRef)
+	// Arena 的 PAT 只走 credential_ref（file:/env:），凭据正文不入库；token/credentials
+	// 入口在这里显式拒绝，而不是让空 spec 报「适配器配置无效」。
+	if req.AdapterKey == arena.AdapterKey && (token != "" || len(req.Credentials) > 0) {
+		writeErr(w, 422, "arena 账号请用 credential_ref 提供 PAT（如 env:ARENA_PAT 或 file:/abs/path）")
+		return
+	}
 	sources := 0
 	if token != "" {
 		sources++
@@ -423,8 +445,8 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 	enc := ""
 	switch {
 	case ref != "":
-		if req.AdapterKey != "ctf2" {
-			writeErr(w, 422, "仅 ctf2 账号支持凭据引用，其他平台请直接粘贴凭据")
+		if !refCredentialAllowed(req.AdapterKey) {
+			writeErr(w, 422, "仅 ctf2/arena 账号支持凭据引用，其他平台请直接粘贴凭据")
 			return
 		}
 	case token != "":
@@ -481,12 +503,24 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	v, _ := viewerFrom(r)
-	id, err := s.m.pg.CreatePlatformAccount(req.Label, req.IdentityKind, enc, ref, baseURL, ad.ID, v.ID)
+	// arena 没有 platform_adapters 行，platform 列必须显式给（否则反查落到 ctf2 兜底，
+	// 出站客户端分派会把 Arena 端点当 spec 适配器处理）。
+	platformKey := ""
+	if req.AdapterKey == arena.AdapterKey {
+		platformKey = arena.AdapterKey
+	}
+	id, err := s.m.pg.CreatePlatformAccountFor(platformKey, req.Label, req.IdentityKind, enc, ref, baseURL, ad.ID, v.ID)
 	if err != nil {
 		writeErr(w, 400, "创建失败: "+err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"id": id, "adapter_key": req.AdapterKey, "configured": true})
+}
+
+// refCredentialAllowed：允许用 credential_ref（file:/env:）提供凭据的适配器。
+// 这两类账号的凭据正文不落库；spec 适配器仍要求直接粘贴字段集合。
+func refCredentialAllowed(key string) bool {
+	return key == "ctf2" || key == arena.AdapterKey
 }
 
 type accountLinkedTask struct {
@@ -761,6 +795,10 @@ func (s *Server) pgUpdatePlatformAccount(w http.ResponseWriter, r *http.Request)
 	enc := old.CredentialEnc
 	ref := old.CredentialRef
 	ad, adErr := s.adapterForAccount(old)
+	if key == arena.AdapterKey && (token != "" || len(creds) > 0) {
+		writeErr(w, 422, "arena 账号请用 credential_ref 提供 PAT（如 env:ARENA_PAT 或 file:/abs/path）")
+		return
+	}
 	switch {
 	case token != "":
 		if key == "ctf2" {
@@ -822,8 +860,8 @@ func (s *Server) pgUpdatePlatformAccount(w http.ResponseWriter, r *http.Request)
 		}
 		ref = ""
 	case requestedRef != "":
-		if key != "ctf2" {
-			writeErr(w, 422, "仅 ctf2 账号支持凭据引用，其他平台请直接粘贴凭据")
+		if !refCredentialAllowed(key) {
+			writeErr(w, 422, "仅 ctf2/arena 账号支持凭据引用，其他平台请直接粘贴凭据")
 			return
 		}
 		ref = requestedRef
@@ -1233,9 +1271,15 @@ func (s *Server) pgPlatformChallengeList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ground := r.PathValue("ground")
-	cli, _, err := s.platformClientFor(id)
+	cli, acct, err := s.platformClientFor(id)
 	if err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	// Arena 的题单挂在比赛下：缺 ground 拼出来的路径打不到平台端点，
+	// 直接按参数错误回，而不是让平台 404 变成 502。
+	if s.adapterKeyFor(acct) == arena.AdapterKey && strings.TrimSpace(ground) == "" {
+		writeErr(w, 400, "arena 需要提供比赛 id（ground）")
 		return
 	}
 	q := r.URL.Query()

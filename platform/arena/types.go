@@ -10,6 +10,10 @@ import (
 // 单对象端点假设为裸对象；这些形状都未实测（计划 §2「待实测补证」），
 // 假服务器契约测试按同一假设断言，P1 实测后集中改这一处。
 
+// AdapterKey 是 Arena 在 platform_accounts.platform / 账本 remote_key 前缀里的键。
+// 与 client.go 的 arenaAdapterKey 同值，导出供 server 分派与账号 API 复用。
+const AdapterKey = arenaAdapterKey
+
 // items 是列端点信封。
 type items[T any] struct {
 	Items []T `json:"items"`
@@ -23,6 +27,10 @@ type competition struct {
 
 // challenge 是题单条目。description 形态未实测，按 ctf2 的做法用 RawMessage
 // 承接，再由 platform.RawToString 归一。
+//
+// UniqueCode 是「P1 待校准」字段：计划 §3.5 要求题卡来源段带 unique_code，但真实
+// 平台把它放在题单/详情响应的哪个字段未经确认；这里按题单条目顶层 unique_code
+// 读取，字段位置确定后集中改这一处（server 侧从账本 raw_payload 取，不另建通路）。
 type challenge struct {
 	ID                 string          `json:"id"`
 	Name               string          `json:"name"`
@@ -33,6 +41,7 @@ type challenge struct {
 	MaxAttempts        int             `json:"max_attempts"`
 	IsSolved           bool            `json:"is_solved"`
 	FlagCompletionMode string          `json:"flag_completion_mode"`
+	UniqueCode         string          `json:"unique_code"`
 }
 
 type challengePage struct {
@@ -84,6 +93,9 @@ func toPage(p challengePage, collectionID string) platform.ChallengePage {
 }
 
 func toChallenge(ch challenge, collectionID string) platform.Challenge {
+	// Raw 保留线上条目原文（含 unique_code 等中立 DTO 装不下的字段）：server 预览层
+	// 把它整段落进账本 raw_payload，建题时从那里派生题卡来源段。
+	raw, _ := json.Marshal(ch)
 	return platform.Challenge{
 		ID:                 ch.ID,
 		Name:               ch.Name,
@@ -96,5 +108,6 @@ func toChallenge(ch challenge, collectionID string) platform.Challenge {
 		Points:             ch.Points,
 		MaxAttempts:        ch.MaxAttempts,
 		IsSolved:           ch.IsSolved,
+		Raw:                raw,
 	}
 }

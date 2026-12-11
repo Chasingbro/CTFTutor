@@ -28,15 +28,27 @@ var (
 // isArenaAccount 只认 adapter=arena（或存量行 platform='arena'）的账号，
 // 避免把 ctf2 账号当作 Arena 端点打出去。
 func (s *Server) isArenaAccount(a db.PlatformAccount) bool {
-	if a.Platform == "arena" {
+	if a.Platform == arena.AdapterKey {
 		return true
 	}
 	if a.AdapterID > 0 {
-		if ad, err := s.m.pg.PlatformAdapterByID(a.AdapterID); err == nil && ad.Key == "arena" {
+		if ad, err := s.m.pg.PlatformAdapterByID(a.AdapterID); err == nil && ad.Key == arena.AdapterKey {
 			return true
 		}
 	}
 	return false
+}
+
+// normalizeArenaToken 归一 Arena PAT：整行粘贴常见带换行/空格/Bearer 前缀/引号，
+// 平台按整串比对，所以必须剥掉全部空白。不复用 normalizeToken——它会在首个空白处
+// 截断（对按行折行的 PAT 会截出半截 token）。
+func normalizeArenaToken(raw string) string {
+	tok := strings.TrimSpace(raw)
+	tok = strings.Trim(tok, `"'`)
+	if len(tok) > 7 && strings.EqualFold(tok[:7], "Bearer ") {
+		tok = strings.TrimSpace(tok[7:])
+	}
+	return strings.Join(strings.Fields(tok), "")
 }
 
 // arenaClientForAccount 构造账号专属 Arena client。token 只在此进程内出现，
@@ -52,9 +64,13 @@ func (s *Server) arenaClientForAccount(accountID int64) (*arena.Client, db.Platf
 	if !s.isArenaAccount(a) {
 		return nil, a, errPlatformNotArena
 	}
-	tok, err := s.platformToken(a)
+	raw, err := s.platformTokenRaw(a)
 	if err != nil {
 		return nil, a, err
+	}
+	tok := normalizeArenaToken(raw)
+	if tok == "" {
+		return nil, a, errPlatformNoCredential
 	}
 	base := strings.TrimSpace(a.BaseURL)
 	if base == "" {

@@ -48,10 +48,12 @@ type ChallengeCard struct {
 }
 
 // ArenaAttemptRef 是题卡里对 arena_attempts 的引用（不含任何凭据）。
+// CompetitionID 由建题链路（P5）写入来源；AttemptDBID 0 表示「来源已知、尚未绑定 attempt」。
 type ArenaAttemptRef struct {
-	AttemptDBID int64  `json:"attempt_db_id"`
-	ChallengeID string `json:"challenge_id"`
-	UniqueCode  string `json:"unique_code,omitempty"`
+	AttemptDBID   int64  `json:"attempt_db_id"`
+	CompetitionID string `json:"competition_id,omitempty"`
+	ChallengeID   string `json:"challenge_id"`
+	UniqueCode    string `json:"unique_code,omitempty"`
 }
 
 // TaskStrategyConfig 外置的调度与网络策略配置，开测前可指定、盘中可由设置抽屉或主 Agent 热切换。

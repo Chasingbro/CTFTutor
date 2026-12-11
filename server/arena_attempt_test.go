@@ -28,6 +28,11 @@ type fakeArena struct {
 	attemptRef string
 	wgEndpoint string
 	socksHost  string
+
+	// 建题链路（P5）用：比赛 id 与题单条目。unique_code 放在题单条目里是
+	// P1 待校准假设（计划 §3.5），真实平台字段位置未确认。
+	compID     string
+	challenges []map[string]any
 }
 
 func (f *fakeArena) counts() (register, create, access, closeCalls, env int) {
@@ -38,8 +43,23 @@ func (f *fakeArena) counts() (register, create, access, closeCalls, env int) {
 
 func newFakeArena(t *testing.T) (*fakeArena, *httptest.Server) {
 	t.Helper()
-	f := &fakeArena{attemptRef: "att-1", wgEndpoint: "10.8.0.1:51820", socksHost: "10.8.0.1"}
+	f := &fakeArena{attemptRef: "att-1", wgEndpoint: "10.8.0.1:51820", socksHost: "10.8.0.1", compID: "comp-1"}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/competitions", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		comp := f.compID
+		f.mu.Unlock()
+		writeTestJSON(w, 200, map[string]any{"items": []map[string]any{{"id": comp, "name": "长亭杯"}}})
+	})
+	mux.HandleFunc("GET /v1/competitions/{cid}/challenges", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		chals := make([]map[string]any, len(f.challenges))
+		copy(chals, f.challenges)
+		f.mu.Unlock()
+		writeTestJSON(w, 200, map[string]any{
+			"items": chals, "page": 1, "page_size": len(chals), "total": len(chals),
+		})
+	})
 	mux.HandleFunc("POST /v1/competitions/{cid}/participants", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.registerCalls++

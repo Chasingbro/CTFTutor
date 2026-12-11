@@ -709,3 +709,32 @@ func TestOpenAttachmentUnsupported(t *testing.T) {
 		t.Fatalf("want ErrCapabilityUnsupported, got %v", err)
 	}
 }
+
+// 题单条目原文必须保留在 neutral Challenge.Raw 里：建题链路从账本 raw_payload
+// 派生题卡 arena 来源段（含 unique_code）。unique_code 的字段位置是 P1 待校准假设。
+func TestChallengeDetailKeepsWirePayload(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/competitions/comp1/challenges" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		writeJSON(w, 200, map[string]any{
+			"items": []map[string]any{
+				{"id": "c1", "name": "Web1", "description": "找 flag", "unique_code": "UC-1"},
+			},
+			"page": 1, "page_size": 1, "total": 1,
+		})
+	})
+	ch, err := c.ChallengeDetail(context.Background(), "comp1", "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		UniqueCode string `json:"unique_code"`
+	}
+	if err := json.Unmarshal(ch.Raw, &wire); err != nil {
+		t.Fatalf("Raw 不是合法 JSON: %v (%s)", err, ch.Raw)
+	}
+	if wire.UniqueCode != "UC-1" {
+		t.Fatalf("Raw 未保留 unique_code: %s", ch.Raw)
+	}
+}

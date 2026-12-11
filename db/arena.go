@@ -365,6 +365,20 @@ func (d *DB) ApplyArenaBindings(plan ArenaBindingPlan) (int, error) {
 			if err := setTaskChallengeCardTx(tx, b.TaskID, card); err != nil {
 				return 0, err
 			}
+		case card.Arena.AttemptDBID == 0:
+			// 建题链路（P5）先写入来源段（competition/challenge/unique_code），
+			// 此时 attempt 未建。这里只补 attempt 引用：题号/unique_code 仅在为空时
+			// 用请求值补，不覆盖 commit 已写入的值，来源信息保持不动。
+			card.Arena.AttemptDBID = plan.AttemptID
+			if v := strings.TrimSpace(b.ChallengeID); card.Arena.ChallengeID == "" && v != "" {
+				card.Arena.ChallengeID = v
+			}
+			if v := strings.TrimSpace(b.UniqueCode); card.Arena.UniqueCode == "" && v != "" {
+				card.Arena.UniqueCode = v
+			}
+			if err := setTaskChallengeCardTx(tx, b.TaskID, card); err != nil {
+				return 0, err
+			}
 		case card.Arena.AttemptDBID == plan.AttemptID:
 			// 同一 attempt 重复绑定：幂等，不重写题卡。
 		default:
