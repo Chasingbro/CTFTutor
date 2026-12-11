@@ -198,8 +198,12 @@ func (s *Server) arenaAttemptBatchCreate(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, "读取批次失败: "+err.Error())
 		return
 	}
+	// 幂等重放会返回原批次，可能已经处于待清理：响应与列表/详情共用展示映射，
+	// 不把内部 marker 裸串交给调用方。
+	view := evaluationBatchForAPI(batch)
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"batch_id": batchID, "status": batch.Status, "block_reason": batch.BlockReason,
+		"batch_id": batchID, "status": view.Status, "block_reason": view.BlockReason,
+		"cleanup_pending": view.CleanupPending,
 	})
 }
 

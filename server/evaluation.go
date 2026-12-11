@@ -387,6 +387,11 @@ func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 500, "取消已登记，本地撤权未完成将自动重试: "+cerr.Error())
 				return
 			}
+			if errors.Is(cerr, errArenaIntentSuperseded) {
+				// 期间有别处登记了更晚的意图：以那份意图为准收口，本次取消不覆盖。
+				writeErr(w, 409, "批次已被更晚的收口意图接管，本次取消未落定: "+cerr.Error())
+				return
+			}
 			writeErr(w, 500, "取消失败，待清理意图未登记: "+cerr.Error())
 			return
 		}
@@ -448,7 +453,9 @@ type evaluationBatchView struct {
 }
 
 func evaluationBatchForAPI(batch db.EvaluationBatch) evaluationBatchView {
-	view := evaluationBatchView{EvaluationBatch: batch}
+	// 外层同名字段会遮蔽嵌入结构体的 block_reason，必须显式复制：普通原因
+	// （scheduler_lost、窗口不足等）原样透出，只有 cleanup 意图换成可读文案。
+	view := evaluationBatchView{EvaluationBatch: batch, BlockReason: batch.BlockReason}
 	if status, _, ok := parseArenaCleanupIntent(batch.BlockReason); ok {
 		view.CleanupPending = true
 		view.BlockReason = "撤权待重试（待落终态：" + status + "）"
@@ -941,7 +948,7 @@ func (s *Server) startEvaluation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !dispatchable {
-			s.blockBatch(id, "arena_attempt_window_insufficient")
+			s.blockArenaBatch(id, "arena_attempt_window_insufficient")
 			writeErr(w, 409, "剩余窗口不足以容纳一次尝试，批次已阻断")
 			return
 		}

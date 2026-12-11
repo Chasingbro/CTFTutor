@@ -231,6 +231,21 @@ func (d *DB) CreateEvaluationBatch(req CreateEvaluationBatchReq) (int64, error) 
 // 返回尝试与题项快照；批次不可调度（非 pending/running、已过截止、并发已满、
 // 没有待运行题项）返回 ErrBatchNotRunnable。
 func (d *DB) ClaimEvaluationAttempt(batchID int64) (EvaluationAttempt, EvaluationItem, error) {
+	return d.claimEvaluationAttempt(batchID, "")
+}
+
+// ClaimEvaluationAttemptArena 是 arena 批次的题项认领接缝：在同一个批次行锁事务里
+// 复核持久化的待清理意图（cleanupPrefix 为 marker 前缀），命中即拒绝。旧调度者手里
+// 只有「意图登记之前」的批次快照，光靠内存检查拦不住它；把判定放进认领事务后，取消
+// 意图一旦落库就再也领不到新题。普通批次仍走 ClaimEvaluationAttempt，SQL 语义不变。
+func (d *DB) ClaimEvaluationAttemptArena(batchID int64, cleanupPrefix string) (EvaluationAttempt, EvaluationItem, error) {
+	if cleanupPrefix == "" {
+		return EvaluationAttempt{}, EvaluationItem{}, fmt.Errorf("arena 认领缺少待清理意图前缀")
+	}
+	return d.claimEvaluationAttempt(batchID, cleanupPrefix)
+}
+
+func (d *DB) claimEvaluationAttempt(batchID int64, cleanupPrefix string) (EvaluationAttempt, EvaluationItem, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return EvaluationAttempt{}, EvaluationItem{}, err
@@ -244,10 +259,27 @@ func (d *DB) ClaimEvaluationAttempt(batchID int64) (EvaluationAttempt, Evaluatio
 		maxConc     int
 		open        bool
 	)
-	err = tx.QueryRow(`SELECT status, max_concurrency,
+	if cleanupPrefix == "" {
+		err = tx.QueryRow(`SELECT status, max_concurrency,
 			(batch_deadline_at IS NULL OR batch_deadline_at > now())
 		FROM evaluation_batches WHERE id=$1 FOR UPDATE`, batchID).
-		Scan(&batchStatus, &maxConc, &open)
+			Scan(&batchStatus, &maxConc, &open)
+	} else {
+		var (
+			runtimeKind    string
+			cleanupPending bool
+		)
+		err = tx.QueryRow(`SELECT status, max_concurrency,
+			(batch_deadline_at IS NULL OR batch_deadline_at > now()),
+			runtime_kind, starts_with(block_reason, $2)
+		FROM evaluation_batches WHERE id=$1 FOR UPDATE`, batchID, cleanupPrefix+"|").
+			Scan(&batchStatus, &maxConc, &open, &runtimeKind, &cleanupPending)
+		if err == nil {
+			if runtimeKind != RuntimeKindArena || cleanupPending {
+				return EvaluationAttempt{}, EvaluationItem{}, ErrBatchNotRunnable
+			}
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return EvaluationAttempt{}, EvaluationItem{}, ErrBatchNotRunnable
 	}
@@ -465,6 +497,37 @@ func (d *DB) SetEvaluationBatchStatus(batchID int64, status, reason string) erro
 	return err
 }
 
+// SetEvaluationBatchStatusWithMarker 是 arena 收口的意图版本条件写：只有 block_reason
+// 仍精确等于本次认领到的 marker 时才落状态。返回 false 表示期间有更晚登记的意图，
+// 调用方必须重新读取并交给该意图的路径收口，不能拿旧快照覆盖。
+func (d *DB) SetEvaluationBatchStatusWithMarker(batchID int64, status, reason, marker string) (bool, error) {
+	res, err := d.Exec(`UPDATE evaluation_batches
+		SET status=$2, block_reason=$3,
+		    ended_at=CASE WHEN $2 IN ('completed','canceled','interrupted') THEN now() ELSE ended_at END,
+		    lease_expires_at=NULL
+		WHERE id=$1 AND block_reason=$4`, batchID, status, reason, marker)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// SetEvaluationBatchStatusIfNoCleanup 在批次没有待清理意图时落状态：陈旧调度者的
+// 终态/阻断写入不得覆盖意图（cleanupPrefix 为 marker 前缀，不含分隔符）。
+func (d *DB) SetEvaluationBatchStatusIfNoCleanup(batchID int64, status, reason, cleanupPrefix string) (bool, error) {
+	res, err := d.Exec(`UPDATE evaluation_batches
+		SET status=$2, block_reason=$3,
+		    ended_at=CASE WHEN $2 IN ('completed','canceled','interrupted') THEN now() ELSE ended_at END,
+		    lease_expires_at=NULL
+		WHERE id=$1 AND NOT starts_with(block_reason, $4)`, batchID, status, reason, cleanupPrefix+"|")
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // SetEvaluationArenaReport 保存 arena 批次归一后的平台 report（计划 §3.6）。
 // 归一在 server 层完成（字段映射集中一处），这里只落 JSON：report 字段名未经
 // 真实平台确认（P1 待校准），换映射不需要改表。
@@ -520,19 +583,24 @@ func (d *DB) MarkEvaluationBatchCleanupPending(batchID int64, owner, marker stri
 }
 
 // ClaimEvaluationBatchCleanup 认领一条待清理意图：接管调度权但不派题，只用于重试
-// 本地撤权。重启后的新实例与跨实例取消遗留意向都走这条路径；没有待清理标记的批次
-// 不会被选中，因此不会误伤普通执行批次。
-func (d *DB) ClaimEvaluationBatchCleanup(batchID int64, owner, prefix string) (bool, error) {
-	res, err := d.Exec(`UPDATE evaluation_batches
+// 本地撤权。marker 必须与批次当前 block_reason 精确相等——这是意图的版本条件，
+// 发现时读到的旧意图（例如 completed）不能认领已被用户改成 canceled 的行。返回
+// 认领到的 marker（即当前意图），调用方用它落终态，不再使用过期快照。
+func (d *DB) ClaimEvaluationBatchCleanup(batchID int64, owner, marker string) (string, bool, error) {
+	var claimed string
+	err := d.QueryRow(`UPDATE evaluation_batches
 		SET status='running', scheduler_owner=$2, lease_expires_at=NULL
-		WHERE id=$1 AND runtime_kind=$3 AND starts_with(block_reason, $4)
-		  AND status IN ('pending','running','interrupted','blocked')`,
-		batchID, owner, RuntimeKindArena, prefix+"|")
-	if err != nil {
-		return false, err
+		WHERE id=$1 AND runtime_kind=$3 AND block_reason=$4
+		  AND status IN ('pending','running','interrupted','blocked')
+		RETURNING block_reason`,
+		batchID, owner, RuntimeKindArena, marker).Scan(&claimed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return "", false, err
+	}
+	return claimed, true, nil
 }
 
 // ListArenaCleanupPendingBatches 列出带待清理意图的 arena 批次：不看调度 owner 与

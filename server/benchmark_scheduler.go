@@ -602,6 +602,10 @@ func (e *arenaCleanupRecordedError) Error() string {
 
 func (e *arenaCleanupRecordedError) Unwrap() error { return e.cause }
 
+// errArenaIntentSuperseded 表示收口/阻断时发现批次已带更晚登记的意图：本次写入放弃，
+// 由下一 tick 按最新意图收口（后登记意图优先）。
+var errArenaIntentSuperseded = errors.New("批次已有更晚登记的收口意图，本次写入放弃")
+
 // arenaAttemptWindow 按数据库时钟复核 attempt 的调度窗口：expired 表示窗口已过；
 // dispatchable 表示剩余窗口还装得下一次尝试（expires_at 缺失视为装不下）。
 func (s *Server) arenaAttemptWindow(attemptID int64, timeoutSeconds int) (expired, dispatchable bool, err error) {
@@ -628,12 +632,12 @@ func (s *Server) advanceArenaEvaluation(batch db.EvaluationBatch) {
 		return
 	}
 	if batch.ArenaAttemptID == nil || *batch.ArenaAttemptID <= 0 {
-		s.blockBatch(batch.ID, "arena_attempt_missing")
+		s.blockArenaBatch(batch.ID, "arena_attempt_missing")
 		return
 	}
 	att, err := s.m.pg.GetAttempt(*batch.ArenaAttemptID)
 	if err != nil {
-		s.blockBatch(batch.ID, "arena_attempt_unavailable")
+		s.blockArenaBatch(batch.ID, "arena_attempt_unavailable")
 		return
 	}
 	if att.Status != db.ArenaAttemptActive {
@@ -724,7 +728,7 @@ func (s *Server) advanceArenaEvaluation(batch db.EvaluationBatch) {
 		// 剩余窗口装不下一次尝试、也没有在途项：批次不再入调度集合。这里不动
 		// attempt 本身——它仍 active，窗口内还可能被别的批次使用，收回留给到期或
 		// 用户关闭。
-		s.blockBatch(batch.ID, "arena_attempt_window_insufficient")
+		s.blockArenaBatch(batch.ID, "arena_attempt_window_insufficient")
 	}
 }
 
@@ -747,7 +751,7 @@ func (s *Server) reconcileArenaAttempt(attempt db.EvaluationAttempt) {
 // startArenaItemAttempt 领取一个待运行题项并起环境：环境起不来时题项按 error 结算，
 // 不把「环境没起来」留成一次看起来正常的运行。
 func (s *Server) startArenaItemAttempt(batch db.EvaluationBatch, att db.ArenaAttempt) (bool, error) {
-	attempt, item, err := s.m.pg.ClaimEvaluationAttempt(batch.ID)
+	attempt, item, err := s.m.pg.ClaimEvaluationAttemptArena(batch.ID, arenaCleanupPendingPrefix)
 	if err != nil {
 		if errors.Is(err, db.ErrBatchNotRunnable) {
 			return false, nil
@@ -826,15 +830,18 @@ func (s *Server) retryArenaCleanupPending() map[int64]bool {
 		return handled
 	}
 	for _, batch := range batches {
-		claimed, cerr := s.m.pg.ClaimEvaluationBatchCleanup(batch.ID, s.instanceID, arenaCleanupPendingPrefix)
+		// 认领按快照里的 marker 精确匹配：发现之后若有人登记了更新的意图，
+		// 认领失败，下一个 tick 会按最新意图收口，旧意图不会覆盖它。
+		claimed, ok, cerr := s.m.pg.ClaimEvaluationBatchCleanup(batch.ID, s.instanceID, batch.BlockReason)
 		if cerr != nil {
 			log.Printf("[arena-eval] 批次 %d 认领待清理意图失败: %s", batch.ID, redactSelfCheckError(cerr.Error()))
 			continue
 		}
-		if !claimed {
+		if !ok {
 			continue
 		}
 		handled[batch.ID] = true
+		batch.BlockReason = claimed
 		s.retryArenaCleanup(batch)
 	}
 	return handled
@@ -854,6 +861,10 @@ func (s *Server) retryArenaCleanup(batch db.EvaluationBatch) {
 // sealArenaBatch 先收回本地授权再落批次终态。本地 CloseAttempt 失败时不宣布终态：
 // 把待清理意图持久化进 block_reason，由下一次 tick（含新实例的启动清扫）重试收回，
 // 成功后才落终态。平台侧 close 仍是尽力而为（见 closeArenaBatchAttempt）。
+//
+// 落终态带意图版本条件：batch 快照里的 marker 是本次收口依据，写入时要求它仍未变；
+// 快照没有 marker 时则要求期间没有新意图登记。任一条件不成立都说明有更晚的意图，
+// 本次写入放弃（errArenaIntentSuperseded），由该意图的路径收口。
 func (s *Server) sealArenaBatch(batch db.EvaluationBatch, status, reason string) error {
 	if batch.ArenaAttemptID != nil && *batch.ArenaAttemptID > 0 {
 		if err := s.closeArenaBatchAttempt(*batch.ArenaAttemptID); err != nil {
@@ -872,7 +883,35 @@ func (s *Server) sealArenaBatch(batch db.EvaluationBatch, status, reason string)
 			return &arenaCleanupRecordedError{attemptID: *batch.ArenaAttemptID, cause: err}
 		}
 	}
-	return s.m.pg.SetEvaluationBatchStatus(batch.ID, status, reason)
+	var (
+		written bool
+		werr    error
+	)
+	if _, _, isMarker := parseArenaCleanupIntent(batch.BlockReason); isMarker {
+		written, werr = s.m.pg.SetEvaluationBatchStatusWithMarker(batch.ID, status, reason, batch.BlockReason)
+	} else {
+		written, werr = s.m.pg.SetEvaluationBatchStatusIfNoCleanup(batch.ID, status, reason, arenaCleanupPendingPrefix)
+	}
+	if werr != nil {
+		return werr
+	}
+	if !written {
+		return errArenaIntentSuperseded
+	}
+	return nil
+}
+
+// blockArenaBatch 是 arena 批次的阻断写入：批次已带待清理意图时放弃本次阻断，
+// 不让陈旧调度者把「待落终态」覆盖成阻断原因。
+func (s *Server) blockArenaBatch(batchID int64, reason string) {
+	written, err := s.m.pg.SetEvaluationBatchStatusIfNoCleanup(batchID, "blocked", reason, arenaCleanupPendingPrefix)
+	if err != nil {
+		log.Printf("[arena-eval] 批次 %d 阻断失败: %s", batchID, redactSelfCheckError(err.Error()))
+		return
+	}
+	if !written {
+		log.Printf("[arena-eval] 批次 %d 已有待清理意图，本次阻断 %q 放弃", batchID, reason)
+	}
 }
 
 // closeArenaBatchAttempt 走 Task 4 的 close 路径收回 attempt：平台关闭尽力而为
