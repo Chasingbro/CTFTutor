@@ -48,4 +48,9 @@ type StartResult struct {
 type ListResult struct {
 	StatusCode int
 	Challenges []ChallengeStatus
+	// Parsed 标记 200 响应的正文解析成功。解析成功的 JSON null 同样是成功：
+	// 此时 Challenges 为 nil 且 Parsed 为 true，调用方据此保留「下发 null」
+	// 的既有语义；解析失败则 Parsed 为 false、Challenges 也为 nil，调用方
+	// 沿用它原来的空列表语义。两者不可只靠 Challenges 区分。
+	Parsed bool
 }

@@ -93,7 +93,7 @@ func (c *TSecBench) Close(ctx context.Context, uniqueCode string) (int, error) {
 }
 
 // List 拉取全部题目状态。非 200 与解析失败都不返回 error，
-// 由调用方按 StatusCode 与 Challenges 是否为空分别处理。
+// 由调用方按 StatusCode、Parsed 与 Challenges 分别处理。
 func (c *TSecBench) List(ctx context.Context) (ListResult, error) {
 	code, body, err := c.do(ctx, http.MethodGet, pathChallenges)
 	if err != nil {
@@ -104,6 +104,7 @@ func (c *TSecBench) List(ctx context.Context) (ListResult, error) {
 		var list []ChallengeStatus
 		if json.Unmarshal(body, &list) == nil {
 			res.Challenges = list
+			res.Parsed = true
 		}
 	}
 	return res, nil

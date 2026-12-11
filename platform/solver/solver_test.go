@@ -61,8 +61,9 @@ func TestTSecBenchStartRequestShape(t *testing.T) {
 	if gotToken != "tok-123" || gotAuth != "Bearer tok-123" {
 		t.Fatalf("headers = BENCHMARK_TOKEN:%q Authorization:%q", gotToken, gotAuth)
 	}
-	// 请求级超时 15s：Transport 观测到的剩余时间应贴近 15s（留执行抖动余量）。
-	if probe.left < 10*time.Second || probe.left > 15*time.Second {
+	// 请求级超时 15s：Transport 观测到的剩余时间应收紧在 14–16s（锁住常量本身，
+	// 而不是只验证「有一个不超过 15s 的 deadline」）。
+	if probe.left < 14*time.Second || probe.left > 16*time.Second {
 		t.Fatalf("request deadline left = %v, want ~15s", probe.left)
 	}
 	if res.StatusCode != http.StatusOK {
@@ -88,6 +89,52 @@ func TestNewTSecBenchDefaultClient(t *testing.T) {
 	}
 	if tr.Proxy != nil {
 		t.Fatalf("transport.Proxy must be nil to bypass local proxy")
+	}
+}
+
+// 父上下文更短的 deadline 必须被继承：15s 请求超时不能把 10s 父 ctx 拉长。
+func TestTSecBenchRequestDeadlineInheritsShorterParent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	probe := &deadlineProbe{}
+	sc := NewTSecBench(srv.URL, "tok-123", &http.Client{Transport: probe})
+	parent, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := sc.Start(parent, "c-06"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if probe.left > 10*time.Second || probe.left < 9*time.Second {
+		t.Fatalf("request deadline left = %v, want inherited ~10s", probe.left)
+	}
+}
+
+// uniqueCode 必须经 QueryEscape：空格/+/&/? 都不能原样进入查询串。
+func TestTSecBenchQueryEscape(t *testing.T) {
+	var gotStartQuery, gotCloseQuery string
+	sc, _ := newTestSolver(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/openapi/v1/challenges/start":
+			gotStartQuery = r.URL.RawQuery
+		case "/openapi/v1/challenges/close":
+			gotCloseQuery = r.URL.RawQuery
+		}
+		_, _ = io.WriteString(w, `{}`)
+	})
+	const code = "c 06+x&y?z"
+	const wantQuery = "unique_code=c+06%2Bx%26y%3Fz"
+	if _, err := sc.Start(context.Background(), code); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := sc.Close(context.Background(), code); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if gotStartQuery != wantQuery {
+		t.Fatalf("start query = %q, want %q", gotStartQuery, wantQuery)
+	}
+	if gotCloseQuery != wantQuery {
+		t.Fatalf("close query = %q, want %q", gotCloseQuery, wantQuery)
 	}
 }
 
@@ -162,6 +209,9 @@ func TestTSecBenchListParsesDTO(t *testing.T) {
 	if res.StatusCode != http.StatusOK || len(res.Challenges) != 2 {
 		t.Fatalf("res = status %d, %d challenges", res.StatusCode, len(res.Challenges))
 	}
+	if !res.Parsed {
+		t.Fatalf("Parsed = false for a well-formed challenge list")
+	}
 	if c := res.Challenges[0]; c.UniqueCode != "c-06" || c.Description != "签到题" || c.Difficulty != "easy" ||
 		c.TotalScore != 100 || c.FlagCount != 1 || c.CorrectFlagCount != 1 || !c.IsCompleted ||
 		c.ContainerStatus != "stopped" || c.ActiveWorker != "" {
@@ -198,20 +248,43 @@ func TestTSecBenchListNonOKAndBadJSON(t *testing.T) {
 			if res.Challenges != nil {
 				t.Fatalf("Challenges should be nil, got %v", res.Challenges)
 			}
+			if res.Parsed {
+				t.Fatalf("Parsed = true, want false for %s", name)
+			}
 		})
 	}
 }
 
-func TestTSecBenchResponseReadLimit(t *testing.T) {
+// 正文是合法 JSON null：解析成功（Parsed=true）但 Challenges 为 nil，
+// 调用方据此区分「平台下发 null」与「解析失败」。
+func TestTSecBenchListNullBody(t *testing.T) {
 	sc, _ := newTestSolver(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(strings.Repeat("A", maxResponseBytes+1024)))
+		_, _ = io.WriteString(w, "null")
+	})
+	res, err := sc.List(context.Background())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if res.StatusCode != http.StatusOK || !res.Parsed {
+		t.Fatalf("res = status %d parsed %v, want 200/true", res.StatusCode, res.Parsed)
+	}
+	if res.Challenges != nil {
+		t.Fatalf("Challenges = %v, want nil for JSON null", res.Challenges)
+	}
+}
+
+func TestTSecBenchResponseReadLimit(t *testing.T) {
+	// 独立数值锁定 512KiB 契约：不引用生产常量，常量改了这里就要失败。
+	const wantLimit = 512 * 1024
+	sc, _ := newTestSolver(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("A", wantLimit+1024)))
 	})
 	res, err := sc.Start(context.Background(), "c-06")
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if len(res.Body) != maxResponseBytes {
-		t.Fatalf("body length = %d, want %d", len(res.Body), maxResponseBytes)
+	if len(res.Body) != wantLimit {
+		t.Fatalf("body length = %d, want %d", len(res.Body), wantLimit)
 	}
 }
 

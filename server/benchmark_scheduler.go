@@ -194,6 +194,12 @@ func (s *Server) benchmarkPlatformCreds(card db.ChallengeCard) (baseURL, token s
 	return strings.TrimRight(baseURL, "/"), token
 }
 
+// solverForCreds 是 benchmark 调度器唯一的 Solver 构造边界：调用链（start/close/list）
+// 只持有 solver.Solver 接口，具体平台的实现选择收敛在这里。目前只交付 TSecBench。
+func solverForCreds(baseURL, token string) solver.Solver {
+	return solver.NewTSecBench(baseURL, token, nil)
+}
+
 // prepareBenchmarkWorkerRun 在 Worker 开始执行意图前挂载：
 //  1. 按难度的单题硬熔断预算（MaxTurns + MaxDuration）；
 //  2. 若意图绑定了具体题号（如 c-06），经引用计数租约确定性启动题目容器；
@@ -225,7 +231,7 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 	if baseURL == "" || token == "" {
 		return budgetCtx, noop
 	}
-	sc := solver.NewTSecBench(baseURL, token, nil)
+	sc := solverForCreds(baseURL, token)
 
 	key := benchmarkLeaseKey{taskID: taskID, uniqueCode: meta.UniqueCode}
 	configuredCap := card.Benchmark.MaxActiveChallenges
@@ -438,12 +444,15 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 
 	baseURL, token := s.benchmarkPlatformCreds(card)
 	if baseURL != "" && token != "" {
-		listRes, cerr := solver.NewTSecBench(baseURL, token, nil).List(r.Context())
+		listRes, cerr := solverForCreds(baseURL, token).List(r.Context())
 		if cerr != nil {
 			fetchError = "拉取平台实时进度失败: " + cerr.Error()
 		} else if listRes.StatusCode != http.StatusOK {
 			fetchError = fmt.Sprintf("平台进度接口返回 HTTP %d", listRes.StatusCode)
-		} else if rawList := listRes.Challenges; rawList != nil {
+		} else if listRes.Parsed {
+			// 解析成功即采用平台原文：JSON null 解析出的 nil 切片原样赋回，
+			// 保持旧实现下发 null 的形状；解析失败则保留初始化的空切片（下发 []）。
+			rawList := listRes.Challenges
 			for i := range rawList {
 				c := &rawList[i]
 				fc := c.FlagCount
