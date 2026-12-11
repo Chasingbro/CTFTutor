@@ -67,13 +67,8 @@ func (s *Server) arenaClientForAccount(accountID int64) (*arena.Client, db.Platf
 	return arena.New(base, tok, nil), a, nil
 }
 
-// arenaAccountCreator 返回账号创建者；0 表示无（历史行/系统建）。
-func (s *Server) arenaAccountCreator(accountID int64) (int64, error) {
-	var createdBy int64
-	err := s.m.pg.QueryRow(`SELECT COALESCE(created_by,0) FROM platform_accounts WHERE id=$1`, accountID).
-		Scan(&createdBy)
-	return createdBy, err
-}
+// errArenaRebindForbidden 表示任务已绑定到另一个 attempt：本轮不支持改绑。
+var errArenaRebindForbidden = errors.New("任务已绑定其它 arena attempt，本轮不支持改绑")
 
 // arenaScopeHosts 从平台接入信息里取出要登记进 task_scope 的主机。
 // 只认平台下发的端点，不接受调用方追加地址：WireGuard endpoint 与 SOCKS5 出口
@@ -141,8 +136,21 @@ func parseArenaTime(raw string) *time.Time {
 	return nil
 }
 
+// arenaTaskExists 确认任务存在（GetTask 对缺失行返回 nil, nil）。
+func (s *Server) arenaTaskExists(taskID int64) (bool, error) {
+	task, err := s.m.pg.GetTask(taskID)
+	if err != nil {
+		return false, err
+	}
+	return task != nil, nil
+}
+
 // bindArenaTask 把 attempt 写进题卡 arena 段。任务不存在返回错误（UPDATE 影响
 // 0 行时 TaskChallengeMeta 读不出错误，这里显式校验）。
+//
+// 本轮只允许绑定到同一 attempt：改绑到另一个 attempt 需要同事务删旧来源的
+// task_scope，否则题卡指向 B 而 A 的地址授权仍留着（旧地址重分配后就成了
+// 非当前靶场的许可）。同一 attempt 重复绑定是幂等操作。
 func (s *Server) bindArenaTask(taskID int64, attempt db.ArenaAttempt, challengeID, uniqueCode string) error {
 	if taskID <= 0 {
 		return errors.New("task_id 必须为正整数")
@@ -150,12 +158,20 @@ func (s *Server) bindArenaTask(taskID int64, attempt db.ArenaAttempt, challengeI
 	if strings.TrimSpace(challengeID) == "" {
 		return errors.New("challenge_id 不能为空")
 	}
-	if _, err := s.m.pg.GetTask(taskID); err != nil {
-		return fmt.Errorf("任务 #%d 不存在: %w", taskID, err)
+	if ok, err := s.arenaTaskExists(taskID); err != nil {
+		return err
+	} else if !ok {
+		return fmt.Errorf("任务 #%d 不存在", taskID)
 	}
 	card, _, ownerID, err := s.m.pg.TaskChallengeMeta(taskID)
 	if err != nil {
 		return err
+	}
+	if card.Arena != nil {
+		if card.Arena.AttemptDBID != attempt.ID {
+			return errArenaRebindForbidden
+		}
+		return nil
 	}
 	card.Arena = &db.ArenaAttemptRef{
 		AttemptDBID: attempt.ID,
@@ -165,21 +181,10 @@ func (s *Server) bindArenaTask(taskID int64, attempt db.ArenaAttempt, challengeI
 	return s.m.pg.SetTaskChallengeMeta(taskID, &card, nil, ownerID)
 }
 
-// addArenaScopes 把接入端点登记到任务范围，返回新增行数与端点清单。
+// addArenaScopes 把接入端点登记到任务范围，返回新增行数。
+// 登记在 db 层按 attempt 行锁串行化：attempt 已关闭或地址已被其它来源占用时整体失败。
 func (s *Server) addArenaScopes(taskIDs []int64, attemptID int64, hosts []string) (int, error) {
-	added := 0
-	for _, taskID := range taskIDs {
-		for _, host := range hosts {
-			ok, err := s.m.pg.AddArenaScope(taskID, attemptID, host)
-			if err != nil {
-				return added, err
-			}
-			if ok {
-				added++
-			}
-		}
-	}
-	return added, nil
+	return s.m.pg.AddArenaScopes(taskIDs, attemptID, hosts)
 }
 
 // parsePositiveID 解析路径/查询参数里的正整数编号（attempt、账号）。

@@ -2881,8 +2881,22 @@ CREATE INDEX IF NOT EXISTS idx_arena_attempts_account
 -- 平台 attempt 响应声明的靶场地址进 task_scope（计划 §4）：行带 source='arena-attempt'
 -- 与 attempt_id，attempt close / 一键收回时按 attempt_id 删除。
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS attempt_id BIGINT;
-ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check;
-ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check
-    CHECK (source IN ('auto','agent','manual','arena-attempt'));
+-- source CHECK 只在存量定义缺少 arena-attempt 时才重建：每次启动无条件 DROP/ADD
+-- 会对存量 task_scope 重新校验并持锁扫描，重放也不再是幂等的「无操作」。
+DO $$
+DECLARE cdef text;
+BEGIN
+    SELECT pg_get_constraintdef(c.oid) INTO cdef
+      FROM pg_constraint c
+      JOIN pg_class t ON t.oid = c.conrelid
+      JOIN pg_namespace n ON n.oid = t.relnamespace
+     WHERE n.nspname = current_schema() AND t.relname = 'task_scope'
+       AND c.conname = 'task_scope_source_check';
+    IF cdef IS NULL OR position('arena-attempt' in cdef) = 0 THEN
+        ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check;
+        ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check
+            CHECK (source IN ('auto','agent','manual','arena-attempt'));
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS idx_ts_attempt
     ON task_scope(attempt_id) WHERE attempt_id IS NOT NULL;

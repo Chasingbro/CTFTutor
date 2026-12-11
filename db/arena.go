@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Cyber Arena attempt 持久层（计划 §3.4）。attempt 是比赛级会话，一次 attempt
@@ -19,6 +21,17 @@ const (
 
 	// TaskScopeSourceArena 标记「由平台 attempt 响应声明」的范围行。
 	TaskScopeSourceArena = "arena-attempt"
+)
+
+var (
+	// ErrArenaAttemptClosed 表示 attempt 已进入终态。终态之后任何新的范围登记都必须
+	// 失败，否则 close 收回的授权可以被重试重新挂回来。
+	ErrArenaAttemptClosed = errors.New("arena attempt 已关闭")
+
+	// ErrArenaScopeConflict 表示同一个 (task,kind,domain,net) 已被其它来源或其它
+	// attempt 占用。uq_task_scope_v2 不含 source/attempt_id，静默 DO NOTHING 会把
+	// 本次 attempt 的来源关联吞掉，之后收回别处又会连带删掉这一行。
+	ErrArenaScopeConflict = errors.New("task scope 已被其它来源占用")
 )
 
 // ArenaParticipant 是 arena_participants 的一行：per-competition 报名缓存。
@@ -177,41 +190,157 @@ func (d *DB) UpdateAttemptAccess(id int64, raw []byte) error {
 	return err
 }
 
-// CloseAttempt 把 attempt 置为终态。幂等：已关闭的行保持原 closed_at。
-func (d *DB) CloseAttempt(id int64) error {
-	_, err := d.Exec(`UPDATE arena_attempts
+// lockArenaAttemptTx 在事务内锁住 attempt 行并确认它仍是 active。
+// 行锁让「登记范围」与「关闭并收回」互斥，消除 close 先删完、在途请求后写入的窗口。
+func lockArenaAttemptTx(tx *sql.Tx, attemptID int64) error {
+	var status string
+	err := tx.QueryRow(`SELECT status FROM arena_attempts WHERE id=$1 FOR UPDATE`, attemptID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("arena attempt #%d 不存在", attemptID)
+	}
+	if err != nil {
+		return err
+	}
+	if status != ArenaAttemptActive {
+		return ErrArenaAttemptClosed
+	}
+	return nil
+}
+
+// CloseAttempt 把 attempt 置为终态并删除它登记过的范围行，返回删除行数。
+// 状态更新与范围删除必须同锁同事务：否则 close 与在途的范围登记交错时，
+// 终态 attempt 下会残留平台声明地址的授权。幂等：已关闭的行保持原 closed_at。
+func (d *DB) CloseAttempt(id int64) (int64, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var status string
+	err = tx.QueryRow(`SELECT status FROM arena_attempts WHERE id=$1 FOR UPDATE`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("arena attempt #%d 不存在", id)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if status != ArenaAttemptClosed {
+		if _, err := tx.Exec(`UPDATE arena_attempts
 SET status=$2, closed_at=COALESCE(closed_at, now())
-WHERE id=$1`, id, ArenaAttemptClosed)
-	return err
+WHERE id=$1`, id, ArenaAttemptClosed); err != nil {
+			return 0, err
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM task_scope WHERE attempt_id=$1 AND source=$2`,
+		id, TaskScopeSourceArena)
+	if err != nil {
+		return 0, err
+	}
+	revoked, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return revoked, nil
 }
 
 // AddArenaScope 把平台声明的靶场地址登记到任务范围（source='arena-attempt'）。
 // host 允许裸域名/裸 IP/CIDR；带端口的 host:port 只取 host。返回是否新增一行。
 func (d *DB) AddArenaScope(taskID, attemptID int64, host string) (bool, error) {
-	if taskID <= 0 || attemptID <= 0 {
-		return false, errors.New("arena scope: task_id / attempt_id 均不能为空")
-	}
-	kind, domain, network, err := classifyArenaScopeHost(host)
+	added, err := d.AddArenaScopes([]int64{taskID}, attemptID, []string{host})
 	if err != nil {
 		return false, err
 	}
-	var domainVal, netVal any
-	if domain != "" {
-		domainVal = domain
+	return added > 0, nil
+}
+
+// AddArenaScopes 在同一个 attempt 行锁事务内登记多任务/多端点的范围行。
+// attempt 非 active 直接返回 ErrArenaAttemptClosed；同一 key 已被其它来源或其它
+// attempt 占用返回 ErrArenaScopeConflict 并整体回滚，而不是静默跳过。
+func (d *DB) AddArenaScopes(taskIDs []int64, attemptID int64, hosts []string) (int, error) {
+	if attemptID <= 0 {
+		return 0, errors.New("arena scope: attempt_id 不能为空")
 	}
-	if network != "" {
-		netVal = network
+	for _, taskID := range taskIDs {
+		if taskID <= 0 {
+			return 0, errors.New("arena scope: task_id 不能为空")
+		}
 	}
-	res, err := d.Exec(`INSERT INTO task_scope(task_id, kind, domain, net, source, reason, attempt_id)
-VALUES ($1,$2,$3,$4::cidr,$5,$6,$7)
-ON CONFLICT DO NOTHING`,
-		taskID, kind, domainVal, netVal, TaskScopeSourceArena,
-		fmt.Sprintf("平台 attempt #%d 声明", attemptID), attemptID)
+	if len(taskIDs) == 0 || len(hosts) == 0 {
+		return 0, nil
+	}
+	planned := make([]arenaScopeRow, 0, len(taskIDs)*len(hosts))
+	for _, taskID := range taskIDs {
+		for _, host := range hosts {
+			kind, domain, network, err := classifyArenaScopeHost(host)
+			if err != nil {
+				return 0, err
+			}
+			planned = append(planned, arenaScopeRow{taskID: taskID, kind: kind, domain: domain, network: network})
+		}
+	}
+	tx, err := d.Begin()
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	defer func() { _ = tx.Rollback() }()
+	if err := lockArenaAttemptTx(tx, attemptID); err != nil {
+		return 0, err
+	}
+	added := 0
+	for _, row := range planned {
+		var (
+			existID      int64
+			existSource  string
+			existAttempt int64
+		)
+		var domainVal, netVal any
+		if row.domain != "" {
+			domainVal = row.domain
+		}
+		if row.network != "" {
+			netVal = row.network
+		}
+		err := tx.QueryRow(`SELECT id, source, COALESCE(attempt_id,0) FROM task_scope
+WHERE task_id=$1 AND kind=$2 AND domain IS NOT DISTINCT FROM $3
+  AND net IS NOT DISTINCT FROM $4::cidr
+FOR UPDATE`, row.taskID, row.kind, domainVal, netVal).
+			Scan(&existID, &existSource, &existAttempt)
+		switch {
+		case err == nil:
+			if existSource == TaskScopeSourceArena && existAttempt == attemptID {
+				continue // 同一 attempt 重复登记：幂等，不新增行。
+			}
+			return 0, fmt.Errorf("%w: task #%d %s 已由 source=%s attempt=%d 占用",
+				ErrArenaScopeConflict, row.taskID, row.kind, existSource, existAttempt)
+		case errors.Is(err, sql.ErrNoRows):
+		default:
+			return 0, err
+		}
+		_, err = tx.Exec(`INSERT INTO task_scope(task_id, kind, domain, net, source, reason, attempt_id)
+VALUES ($1,$2,$3,$4::cidr,$5,$6,$7)`,
+			row.taskID, row.kind, domainVal, netVal, TaskScopeSourceArena,
+			fmt.Sprintf("平台 attempt #%d 声明", attemptID), attemptID)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return 0, fmt.Errorf("%w: task #%d %s", ErrArenaScopeConflict, row.taskID, row.kind)
+			}
+			return 0, err
+		}
+		added++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return added, nil
+}
+
+// arenaScopeRow 是待插入的一行范围（已归一化的 kind/domain/net）。
+type arenaScopeRow struct {
+	taskID  int64
+	kind    string
+	domain  string
+	network string
 }
 
 // classifyArenaScopeHost 把平台下发的地址映射成 task_scope 的 kind/domain/net。
