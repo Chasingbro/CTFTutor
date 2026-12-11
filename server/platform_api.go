@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -146,28 +147,51 @@ func (s *Server) platformTokenRaw(a db.PlatformAccount) (string, error) {
 	return "", errPlatformNoCredential
 }
 
-// validateCredentialRef 在持久化前校验凭据引用格式：只接受 env:NAME（变量名非空
-// 且不含空白）与 file:/绝对路径（路径非空）。裸 PAT、未知 scheme、空引用目标一律
-// 拒绝——字段叫 ref 并不阻止正文被原样落库，解析端再拒绝就太晚了。只看引用字符串
-// 本身，不读取、不回显引用目标的内容。
-func validateCredentialRef(ref string) error {
-	const hint = "只支持 env:NAME 或 file:/绝对路径，凭据正文不入库"
+const credentialRefHint = "只支持 env:NAME 或 file:路径，凭据正文不入库"
+
+// validateCredentialRefFormat 是凭据引用的通用安全层：只接受 env:NAME（变量名非空
+// 且不含空白）与 file:路径（路径非空）。裸 PAT、未知 scheme、空引用目标一律拒绝——
+// 字段叫 ref 并不阻止正文被原样落库，解析端再拒绝就太晚了。只看引用字符串本身，
+// 不读取、不回显引用目标的内容。
+func validateCredentialRefFormat(ref string) error {
 	if name, ok := strings.CutPrefix(ref, "env:"); ok {
 		switch {
 		case name == "":
-			return fmt.Errorf("env: 后缺少变量名（%s）", hint)
+			return fmt.Errorf("env: 后缺少变量名（%s）", credentialRefHint)
 		case strings.ContainsAny(name, " \t\r\n"):
-			return fmt.Errorf("env: 变量名不能含空白（%s）", hint)
+			return fmt.Errorf("env: 变量名不能含空白（%s）", credentialRefHint)
 		}
 		return nil
 	}
 	if p, ok := strings.CutPrefix(ref, "file:"); ok {
-		if !strings.HasPrefix(p, "/") {
-			return fmt.Errorf("file: 后必须是绝对路径（%s）", hint)
+		if p == "" {
+			return fmt.Errorf("file: 后缺少路径（%s）", credentialRefHint)
 		}
 		return nil
 	}
-	return errors.New(hint)
+	return errors.New(credentialRefHint)
+}
+
+// validateArenaCredentialRef 在通用层之上追加 Arena 专属约束：file: 必须是当前运行
+// 平台意义上的绝对路径（Windows 上 D:\ 与 D:/ 都算，POSIX 上以 / 开头）。
+// ctf2 的解析器历来直接把后缀交给 os.ReadFile，相对路径可用，因此不施加这条限制。
+func validateArenaCredentialRef(ref string) error {
+	if err := validateCredentialRefFormat(ref); err != nil {
+		return err
+	}
+	if p, ok := strings.CutPrefix(ref, "file:"); ok && !filepath.IsAbs(p) {
+		return fmt.Errorf("file: 后必须是绝对路径（%s）", credentialRefHint)
+	}
+	return nil
+}
+
+// validateAccountCredentialRef 按适配器分派引用校验：Arena 走加严层，其余（ctf2）
+// 只过通用安全层，保留其历史可用的 file: 形态。
+func validateAccountCredentialRef(adapterKey, ref string) error {
+	if adapterKey == arena.AdapterKey {
+		return validateArenaCredentialRef(ref)
+	}
+	return validateCredentialRefFormat(ref)
 }
 
 // normalizeToken 兼容从平台页面整段粘贴的形态：
@@ -473,7 +497,7 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 			writeErr(w, 422, "仅 ctf2/arena 账号支持凭据引用，其他平台请直接粘贴凭据")
 			return
 		}
-		if err := validateCredentialRef(ref); err != nil {
+		if err := validateAccountCredentialRef(req.AdapterKey, ref); err != nil {
 			writeErr(w, 422, "credential_ref 不合法: "+err.Error())
 			return
 		}
@@ -892,7 +916,7 @@ func (s *Server) pgUpdatePlatformAccount(w http.ResponseWriter, r *http.Request)
 			writeErr(w, 422, "仅 ctf2/arena 账号支持凭据引用，其他平台请直接粘贴凭据")
 			return
 		}
-		if err := validateCredentialRef(requestedRef); err != nil {
+		if err := validateAccountCredentialRef(key, requestedRef); err != nil {
 			writeErr(w, 422, "credential_ref 不合法: "+err.Error())
 			return
 		}
