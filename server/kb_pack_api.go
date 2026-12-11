@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Chasingbro/ctftutor/db"
@@ -202,12 +203,40 @@ type kbPackView struct {
 	Steps []db.KBStep `json:"steps"`
 }
 
-// registerKBPackRoutes 挂知识包抽取/查询/发布路由（owner 限定）。
+// registerKBPackRoutes 挂知识包抽取/查询/发布路由（owner 限定）与全局知识检索。
 func (s *Server) registerKBPackRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/tasks/{id}/kb-pack/extract", s.extractKBPackHandler)
 	mux.HandleFunc("GET /api/tasks/{id}/kb-pack", s.getKBPackHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/kb-pack/publish", s.publishKBPackHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/kb-pack/archive", s.archiveKBPackHandler)
+	// 任务无关的全局知识检索：知识库查看页用（已发布节点 + 已发布步骤 + skills）。
+	mux.HandleFunc("GET /api/kb/search", s.kbSearchHandler)
+}
+
+// kbSearchHandler 提供任务无关的知识库检索：与 intel kb-matches 同源（DB+skills 合流），
+// 但不绑定具体任务，供全局知识库查看页使用。query 为空时只返回已发布节点（含全部概念）。
+func (s *Server) kbSearchHandler(w http.ResponseWriter, r *http.Request) {
+	if _, ok := viewerFrom(r); !ok {
+		writeErr(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	category := strings.TrimSpace(r.URL.Query().Get("category"))
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit := 20
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			limit = v
+		}
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	res, err := s.searchPublishedKBMerged(category, query, limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "检索知识库失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // resolveKBPackTask 解析路径里的任务 id 并做归属校验：用仓库既有的

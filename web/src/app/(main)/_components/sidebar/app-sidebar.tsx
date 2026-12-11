@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { ChevronRight, Cpu, Plug, Settings2, SlidersHorizontal } from "lucide-react";
+import { BookOpen, ChevronRight, Cpu, Plug, Settings2, SlidersHorizontal } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useShallow } from "zustand/react/shallow";
@@ -30,6 +30,7 @@ const SETTINGS_PATHS = [
   "/system/",
   "/ctf/agent-hub",
   "/ctf/evaluations",
+  "/ctf/knowledge",
 ];
 
 function isSettingsRoute(pathname: string) {
@@ -60,7 +61,8 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 
   const isPlatform = normalizedPath === "/ctf/platform";
   const isLLM = normalizedPath === "/system/llm";
-  const isAllSettings = inSettings && !isPlatform && !isLLM;
+  const isKnowledge = normalizedPath === "/ctf/knowledge";
+  const isAllSettings = inSettings && !isPlatform && !isLLM && !isKnowledge;
 
   return (
     <Sidebar {...props} variant="sidebar" collapsible="offcanvas" className="border-r">
@@ -105,6 +107,19 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               >
                 <Plug className="size-3.5 shrink-0" />
                 <span>平台接入</span>
+              </Link>
+              <Link
+                prefetch={false}
+                href="/ctf/knowledge"
+                className={cn(
+                  "flex items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors",
+                  isKnowledge
+                    ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                    : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
+                )}
+              >
+                <BookOpen className="size-3.5 shrink-0" />
+                <span>知识库</span>
               </Link>
               <Link
                 prefetch={false}

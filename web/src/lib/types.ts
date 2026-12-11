@@ -425,6 +425,21 @@ export interface IntelKBMatchesResponse {
   steps: SharedKBStep[];
 }
 
+// 知识库查看页的 skills 命中（来自本地 skills playbook 检索）。
+export interface SharedKBSkillHit {
+  chunk_id: string;
+  skill_name: string;
+  heading: string;
+  snippet: string;
+  score: number;
+}
+
+export interface KBGlobalSearchResponse {
+  nodes: SharedKBNode[];
+  steps: SharedKBStep[];
+  skills: SharedKBSkillHit[];
+}
+
 export interface TaskAgentSessionSummary {
   session_id: number;
   connection_id: number;
@@ -885,6 +900,9 @@ export interface Settings {
   // worker/主 agent/对话)由 noa 接管上下文压缩,取代内置 compaction;每 run 读一次,对
   // 之后启动的 run 生效。
   noa_compaction?: boolean;
+  // ---- 评测复盘（retro）：独立评审 profile 与自动应用技能补丁 ----
+  reviewer_profile_id?: number; // llm_profiles.id；0 / 缺失 = 未配置
+  auto_skill_apply?: boolean; // 默认 false；开启后复盘产出的技能补丁免人工确认直接落地
   // ---- 复习提醒（渠道本身是独立资源，见 /api/notify/*）----
   notify_enabled?: boolean; // 提醒总开关，默认开；用于维护期一键止血
   // ---- 后台功能开关（与服务自检清单共用事实源）----

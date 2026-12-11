@@ -49,6 +49,7 @@ import type {
   CtfUserSummary,
   IntelGraphResponse,
   IntelKBMatchesResponse,
+  KBGlobalSearchResponse,
   UnifiedRunStatusResponse,
   CtfWeakNode,
   DailyTokenBucket,
@@ -1322,6 +1323,15 @@ export const api = {
     get<IntelKBMatchesResponse>(
       `/tasks/${encodeURIComponent(String(taskId))}/intel/kb-matches${q ? `?q=${encodeURIComponent(q)}` : ""}`,
     ),
+  // 任务无关的全局知识库检索（知识库查看页）：已发布节点 + 已发布步骤 + skills 命中。
+  kbSearch: (params: { q?: string; category?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.category) qs.set("category", params.category);
+    if (params.limit) qs.set("limit", String(params.limit));
+    const s = qs.toString();
+    return get<KBGlobalSearchResponse>(`/kb/search${s ? `?${s}` : ""}`);
+  },
   taskRunStatus: (taskId: string | number) =>
     get<UnifiedRunStatusResponse>(`/tasks/${encodeURIComponent(String(taskId))}/runs/status`),
   agentConnSelfCheck: (connId: number | string) =>
