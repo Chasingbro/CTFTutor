@@ -33,6 +33,25 @@ type fakeArena struct {
 	// P1 待校准假设（计划 §3.5），真实平台字段位置未确认。
 	compID     string
 	challenges []map[string]any
+
+	// 评测批次融合（P6）用：attempt report 的内容与调用计数。report 字段名同样是
+	// P1 待校准假设（计划 §3.6），fixture 驱动归一层。
+	reportCalls int
+	report      map[string]any
+}
+
+// reportCount 返回 report 端点被调用的次数（P6 幂等断言用）。
+func (f *fakeArena) reportCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reportCalls
+}
+
+// setReport 设置 report 端点回包；字段名按 platform.AttemptReport 的假设形状。
+func (f *fakeArena) setReport(rep map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.report = rep
 }
 
 func (f *fakeArena) counts() (register, create, access, closeCalls, env int) {
@@ -78,6 +97,17 @@ func newFakeArena(t *testing.T) (*fakeArena, *httptest.Server) {
 			"mode": "hosted_agent", "status": "active",
 			"expires_at": "2030-01-02T03:04:05Z", "created_at": "2026-12-10T00:00:00Z",
 		})
+	})
+	mux.HandleFunc("GET /v1/attempts/{aid}/report", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.reportCalls++
+		rep := f.report
+		f.mu.Unlock()
+		if rep == nil {
+			writeTestJSON(w, 200, map[string]any{"attempt_id": r.PathValue("aid")})
+			return
+		}
+		writeTestJSON(w, 200, rep)
 	})
 	mux.HandleFunc("GET /v1/attempts/{aid}/access", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

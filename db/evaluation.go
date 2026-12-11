@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -14,6 +15,10 @@ func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
 // 设计约束见 docs/plans/2026-11-19-solve-run-dual-mode.md（KTD7/KTD10）。
 
 const DefaultEvaluationLeaseTTL = 2 * time.Minute
+
+// RuntimeKindArena 标记绑定平台 attempt 的评测批次（计划 §3.6）。这批批次的
+// 题项由 arena 调度推进（环境经 attempt environment 入口起停），不走本机 CLI。
+const RuntimeKindArena = "arena"
 
 var (
 	ErrBatchNotRunnable  = errors.New("批次当前不可调度")
@@ -41,6 +46,9 @@ type EvaluationBatch struct {
 	WorkerLimit           int        `json:"worker_limit"`
 	RoleSnapshot          []byte     `json:"-"`
 	Budget                []byte     `json:"-"`
+	// ArenaAttemptID 只在 runtime_kind='arena' 的批次上有值（计划 §3.6）：
+	// 批次生命周期绑定这条平台 attempt，结束即走 Task 4 的 close 路径收回范围。
+	ArenaAttemptID *int64 `json:"arena_attempt_id"`
 }
 
 type EvaluationItem struct {
@@ -83,6 +91,16 @@ type EvaluationItemSnapshot struct {
 	Attachments    []string          `json:"attachments"`
 	Scope          []EvaluationScope `json:"scope"`
 	SnapshotSHA256 string            `json:"snapshot_sha256"`
+	// Arena 是 arena 批次的题项来源段：环境启动与交卷都按这条引用还原
+	// (attempt, challenge)，其余批次为 nil。
+	Arena *EvaluationArenaRef `json:"arena,omitempty"`
+}
+
+// EvaluationArenaRef 冻结 arena 题项对 attempt/challenge 的引用（不含凭据）。
+type EvaluationArenaRef struct {
+	AttemptDBID int64  `json:"attempt_db_id"`
+	ChallengeID string `json:"challenge_id"`
+	UniqueCode  string `json:"unique_code,omitempty"`
 }
 
 // EvaluationScope 是任务授权范围的冻结副本（只存可重建 allowlist 的字段）。
@@ -107,6 +125,41 @@ type CreateEvaluationBatchReq struct {
 	RoleSnapshot          json.RawMessage
 	Budget                json.RawMessage
 	Items                 []EvaluationItemSnapshot
+	// ArenaAttemptID > 0 表示这是绑定平台 attempt 的 arena 批次：创建时校验
+	// attempt 仍 active 且窗口装得下一次尝试，否则批次直接落 blocked。
+	ArenaAttemptID int64
+}
+
+// arenaBatchWindowTx 判定 arena 批次能否在 attempt 窗口内跑完一次尝试，返回批次
+// 初始状态与阻断原因。expires_at 缺失视为窗口不可验证而不是无限期（与
+// parseArenaTime 的约定一致）；剩余窗口按数据库时钟计算，避免宿主时钟偏移。
+func arenaBatchWindowTx(tx *sql.Tx, attemptID int64, attemptTimeoutSeconds int) (string, string, error) {
+	var (
+		status    string
+		expires   sql.NullTime
+		remaining sql.NullFloat64
+	)
+	err := tx.QueryRow(`SELECT status, expires_at, EXTRACT(EPOCH FROM (expires_at - now()))
+		FROM arena_attempts WHERE id=$1 FOR UPDATE`, attemptID).
+		Scan(&status, &expires, &remaining)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", fmt.Errorf("arena 评测批次：attempt #%d 不存在", attemptID)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if status != ArenaAttemptActive {
+		return "", "", fmt.Errorf("%w: attempt #%d", ErrArenaAttemptClosed, attemptID)
+	}
+	if !expires.Valid || !remaining.Valid {
+		return "blocked", fmt.Sprintf("arena attempt #%d 未声明 expires_at，无法校验评测窗口", attemptID), nil
+	}
+	left := int64(remaining.Float64)
+	if left < int64(attemptTimeoutSeconds) {
+		return "blocked", fmt.Sprintf("arena attempt #%d 剩余窗口 %d 秒，小于单次尝试时限 %d 秒，批次已阻断",
+			attemptID, left, attemptTimeoutSeconds), nil
+	}
+	return "pending", "", nil
 }
 
 // CreateEvaluationBatch 在同一事务里写批次与冻结题项；请求幂等键命中时返回原批次。
@@ -140,15 +193,23 @@ func (d *DB) CreateEvaluationBatch(req CreateEvaluationBatchReq) (int64, error) 
 	if len(budget) == 0 {
 		budget = json.RawMessage(`{}`)
 	}
+	status, blockReason := "pending", ""
+	if req.ArenaAttemptID > 0 {
+		var werr error
+		status, blockReason, werr = arenaBatchWindowTx(tx, req.ArenaAttemptID, req.AttemptTimeoutSeconds)
+		if werr != nil {
+			return 0, werr
+		}
+	}
 	err = tx.QueryRow(`INSERT INTO evaluation_batches(owner_id,title,status,connection_id,runtime_kind,
 			max_concurrency,max_attempts,attempt_timeout_seconds,batch_deadline_at,request_id,
-			strategy,worker_limit,role_snapshot,budget)
-		VALUES ($1,$2,'pending',$3,$4,$5,$6,$7,
-			CASE WHEN $8 > 0 THEN now()+make_interval(secs => $8) ELSE NULL END,$9,
-			$10,$11,$12,$13) RETURNING id`,
-		req.OwnerID, req.Title, req.ConnectionID, req.RuntimeKind, req.MaxConcurrency, req.MaxAttempts,
+			strategy,worker_limit,role_snapshot,budget,arena_attempt_id,block_reason)
+		VALUES ($1,$2,$3,NULLIF($4,0),$5,$6,$7,$8,
+			CASE WHEN $9 > 0 THEN now()+make_interval(secs => $9) ELSE NULL END,$10,
+			$11,$12,$13,$14,NULLIF($15,0),$16) RETURNING id`,
+		req.OwnerID, req.Title, status, req.ConnectionID, req.RuntimeKind, req.MaxConcurrency, req.MaxAttempts,
 		req.AttemptTimeoutSeconds, req.BatchSeconds, req.RequestID,
-		strategy, req.WorkerLimit, roleSnapshot, budget).Scan(&batchID)
+		strategy, req.WorkerLimit, roleSnapshot, budget, req.ArenaAttemptID, blockReason).Scan(&batchID)
 	if err != nil {
 		return 0, err
 	}
@@ -319,12 +380,12 @@ func (d *DB) EvaluationBatchByID(id int64) (EvaluationBatch, error) {
 	var b EvaluationBatch
 	err := d.QueryRow(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
 		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
-		started_at,ended_at,created_at,strategy,worker_limit,role_snapshot,budget
+		started_at,ended_at,created_at,strategy,worker_limit,role_snapshot,budget,arena_attempt_id
 		FROM evaluation_batches WHERE id=$1`, id).
 		Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind, &b.MaxConcurrency,
 			&b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt, &b.SchedulerOwner, &b.LeaseExpiresAt,
 			&b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt, &b.Strategy, &b.WorkerLimit,
-			&b.RoleSnapshot, &b.Budget)
+			&b.RoleSnapshot, &b.Budget, &b.ArenaAttemptID)
 	return b, err
 }
 
@@ -335,7 +396,7 @@ func (d *DB) ListEvaluationBatches(ownerIDs []int64) ([]EvaluationBatch, error) 
 	}
 	rows, err := d.Query(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
 		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
-		started_at,ended_at,created_at,strategy,worker_limit,role_snapshot,budget FROM evaluation_batches
+		started_at,ended_at,created_at,strategy,worker_limit,role_snapshot,budget,arena_attempt_id FROM evaluation_batches
 		WHERE owner_id = ANY($1) ORDER BY id DESC LIMIT 100`, ownerIDs)
 	if err != nil {
 		return nil, err
@@ -347,7 +408,7 @@ func (d *DB) ListEvaluationBatches(ownerIDs []int64) ([]EvaluationBatch, error) 
 		if err := rows.Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind,
 			&b.MaxConcurrency, &b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt,
 			&b.SchedulerOwner, &b.LeaseExpiresAt, &b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt,
-			&b.Strategy, &b.WorkerLimit, &b.RoleSnapshot, &b.Budget); err != nil {
+			&b.Strategy, &b.WorkerLimit, &b.RoleSnapshot, &b.Budget, &b.ArenaAttemptID); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -401,6 +462,17 @@ func (d *DB) SetEvaluationBatchStatus(batchID int64, status, reason string) erro
 		    ended_at=CASE WHEN $2 IN ('completed','canceled','interrupted') THEN now() ELSE ended_at END,
 		    lease_expires_at=NULL
 		WHERE id=$1`, batchID, status, reason)
+	return err
+}
+
+// SetEvaluationArenaReport 保存 arena 批次归一后的平台 report（计划 §3.6）。
+// 归一在 server 层完成（字段映射集中一处），这里只落 JSON：report 字段名未经
+// 真实平台确认（P1 待校准），换映射不需要改表。
+func (d *DB) SetEvaluationArenaReport(batchID int64, report []byte) error {
+	if len(report) == 0 {
+		report = []byte(`{}`)
+	}
+	_, err := d.Exec(`UPDATE evaluation_batches SET arena_report=$2::jsonb WHERE id=$1`, batchID, string(report))
 	return err
 }
 
@@ -478,7 +550,7 @@ func (d *DB) RunningAttemptsForBatch(batchID int64) ([]EvaluationAttempt, error)
 func (d *DB) ListOwnedRunningBatches(owner string) ([]EvaluationBatch, error) {
 	rows, err := d.Query(`SELECT id,owner_id,title,status,connection_id,runtime_kind,max_concurrency,max_attempts,
 		attempt_timeout_seconds,batch_deadline_at,scheduler_owner,lease_expires_at,block_reason,
-		started_at,ended_at,created_at,strategy,worker_limit,role_snapshot,budget FROM evaluation_batches
+		started_at,ended_at,created_at,strategy,worker_limit,role_snapshot,budget,arena_attempt_id FROM evaluation_batches
 		WHERE status='running' AND scheduler_owner=$1 ORDER BY id`, owner)
 	if err != nil {
 		return nil, err
@@ -490,7 +562,7 @@ func (d *DB) ListOwnedRunningBatches(owner string) ([]EvaluationBatch, error) {
 		if err := rows.Scan(&b.ID, &b.OwnerID, &b.Title, &b.Status, &b.ConnectionID, &b.RuntimeKind,
 			&b.MaxConcurrency, &b.MaxAttempts, &b.AttemptTimeoutSeconds, &b.BatchDeadlineAt,
 			&b.SchedulerOwner, &b.LeaseExpiresAt, &b.BlockReason, &b.StartedAt, &b.EndedAt, &b.CreatedAt,
-			&b.Strategy, &b.WorkerLimit, &b.RoleSnapshot, &b.Budget); err != nil {
+			&b.Strategy, &b.WorkerLimit, &b.RoleSnapshot, &b.Budget, &b.ArenaAttemptID); err != nil {
 			return nil, err
 		}
 		out = append(out, b)

@@ -44,6 +44,7 @@ func registerArenaAttemptRoutes(mux *http.ServeMux, s *Server) {
 	mux.HandleFunc("POST /api/arena/attempts/{id}/environment/{action}", s.arenaAttemptEnvironment)
 	mux.HandleFunc("POST /api/arena/attempts/{id}/close", s.arenaAttemptClose)
 	mux.HandleFunc("POST /api/arena/attempts/{id}/scope/revoke", s.arenaAttemptScopeRevoke)
+	mux.HandleFunc("POST /api/arena/attempts/{id}/evaluations", s.arenaAttemptBatchCreate)
 }
 
 // arenaOwnerOnly 要求调用者是 owner：非 owner 一律 404，不用 403 暴露编号存在。

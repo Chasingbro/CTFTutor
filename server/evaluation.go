@@ -376,6 +376,13 @@ func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cancelRunningAttempts(id)
+	if batch.ArenaAttemptID != nil {
+		// arena 批次取消即收口：平台 attempt 与它声明的范围随批次一起收回，
+		// 否则取消后的任务仍拿着平台地址的授权。
+		if cerr := s.closeArenaBatchAttempt(*batch.ArenaAttemptID); cerr != nil {
+			log.Printf("[evaluation] 批次 %d 取消后收回 arena attempt 失败: %s", id, redactSelfCheckError(cerr.Error()))
+		}
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -487,6 +494,12 @@ func (s *Server) tickEvaluations() error {
 		return err
 	}
 	for _, batch := range batches {
+		// arena 批次的题项环境在平台侧起停，推进逻辑在 benchmark 调度一侧
+		// （advanceArenaEvaluation，计划 §3.6）；CLI 批次仍走本机 spawn 路径。
+		if batch.RuntimeKind == db.RuntimeKindArena {
+			s.advanceArenaEvaluation(batch)
+			continue
+		}
 		s.advanceEvaluation(batch)
 	}
 	return nil

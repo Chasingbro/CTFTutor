@@ -2878,6 +2878,15 @@ CREATE TABLE IF NOT EXISTS arena_attempts (
 CREATE INDEX IF NOT EXISTS idx_arena_attempts_account
     ON arena_attempts(account_id, id DESC);
 
+-- Arena 评测批次（计划 §3.6）：runtime_kind='arena' 的批次绑定平台 attempt，
+-- 整场 report 归一后落在同一行，与 TSecBench 批次共用指标读接口。
+-- 列只对 arena 批次有意义；ADD COLUMN IF NOT EXISTS 保证「重启即迁移」幂等。
+ALTER TABLE evaluation_batches ADD COLUMN IF NOT EXISTS arena_attempt_id BIGINT
+    REFERENCES arena_attempts(id) ON DELETE SET NULL;
+ALTER TABLE evaluation_batches ADD COLUMN IF NOT EXISTS arena_report JSONB NOT NULL DEFAULT '{}'::jsonb;
+CREATE INDEX IF NOT EXISTS idx_evaluation_batches_arena_attempt
+    ON evaluation_batches(arena_attempt_id) WHERE arena_attempt_id IS NOT NULL;
+
 -- 平台 attempt 响应声明的靶场地址进 task_scope（计划 §4）：行带 source='arena-attempt'
 -- 与 attempt_id，attempt close / 一键收回时按 attempt_id 删除。
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS attempt_id BIGINT;

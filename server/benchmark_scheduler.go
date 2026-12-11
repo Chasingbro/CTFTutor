@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
 	"github.com/Chasingbro/ctftutor/platform/solver"
 )
 
@@ -550,4 +552,217 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 		"flags":                 flags,
 		"fetch_error":           fetchError,
 	})
+}
+
+// ---------- arena 评测批次调度（计划 §3.6） ----------
+//
+// runtime_kind='arena' 的批次绑定一条平台 attempt：题项环境经 Task 4 的 attempt
+// environment 入口起停，批次收敛时走 Task 4 的 close 路径收回 attempt 与平台声明
+// 范围。题项通过与否仍由 probe 裁决——平台 submissions verdict 只是外部信号
+// （AGENTS.md 硬规则 2 不放宽）：本文件没有任何「按平台 verdict 判通过」的写入。
+
+const arenaEnvTimeout = 30 * time.Second
+
+// advanceArenaEvaluation 推进一个 arena 批次：attempt 状态与窗口校验 → 续租 →
+// 超时对账 → 按并发补派题项 → 收敛终态。与 CLI 批次的差别只有「题项环境从哪里起」
+// 和「批次结束时多收一条平台 attempt」，其余沿用同一套批次状态机。
+func (s *Server) advanceArenaEvaluation(batch db.EvaluationBatch) {
+	if batch.ArenaAttemptID == nil || *batch.ArenaAttemptID <= 0 {
+		s.blockBatch(batch.ID, "arena_attempt_missing")
+		return
+	}
+	att, err := s.m.pg.GetAttempt(*batch.ArenaAttemptID)
+	if err != nil {
+		s.blockBatch(batch.ID, "arena_attempt_unavailable")
+		return
+	}
+	if att.Status != db.ArenaAttemptActive {
+		// attempt 已关闭（含用户在 attempt 面板手动 close）：环境与平台声明授权都已
+		// 收回，继续派题项只会把 worker 打发到不存在的靶场。
+		_ = s.finishArenaBatch(batch, "blocked", "arena_attempt_closed")
+		return
+	}
+	if batch.BatchDeadlineAt != nil && time.Now().After(*batch.BatchDeadlineAt) {
+		s.cancelRunningAttempts(batch.ID)
+		_ = s.finishArenaBatch(batch, "completed", "batch_deadline")
+		return
+	}
+	if ok, cerr := s.m.pg.ClaimEvaluationBatch(batch.ID, s.instanceID, db.DefaultEvaluationLeaseTTL); cerr != nil || !ok {
+		return
+	}
+	running, err := s.m.pg.RunningAttemptsForBatch(batch.ID)
+	if err != nil {
+		return
+	}
+	for _, attempt := range running {
+		s.reconcileArenaAttempt(attempt)
+	}
+	running, err = s.m.pg.RunningAttemptsForBatch(batch.ID)
+	if err != nil {
+		return
+	}
+	items, err := s.m.pg.ListBatchItems(batch.ID)
+	if err != nil {
+		return
+	}
+	pending := 0
+	for _, item := range items {
+		if item.Status == "pending" {
+			pending++
+		}
+	}
+	for len(running) < batch.MaxConcurrency && pending > 0 {
+		started, serr := s.startArenaItemAttempt(batch, att)
+		if serr != nil {
+			log.Printf("[arena-eval] 批次 %d 启动题项失败: %s", batch.ID, redactSelfCheckError(serr.Error()))
+			return
+		}
+		if !started {
+			return
+		}
+		pending--
+		running, err = s.m.pg.RunningAttemptsForBatch(batch.ID)
+		if err != nil {
+			return
+		}
+	}
+	if pending == 0 && len(running) == 0 {
+		_ = s.finishArenaBatch(batch, "completed", "")
+	}
+}
+
+// reconcileArenaAttempt 处理 arena 尝试的超时。arena 题项没有本机 CLI 会话可对账：
+// 通过与失败由外部求解端（P7 worker）结算；这里只保证越过时限的尝试不会永久挂着。
+// 一旦 P7 挂上了会话，停止进程仍走 CLI 批次的既有路径。
+func (s *Server) reconcileArenaAttempt(attempt db.EvaluationAttempt) {
+	if attempt.DeadlineAt == nil || time.Now().Before(*attempt.DeadlineAt) {
+		return
+	}
+	if attempt.SessionID != nil {
+		s.reconcileAttempt(attempt)
+		return
+	}
+	if won, _ := s.m.pg.FinishEvaluationAttempt(attempt.ID, "timeout", "attempt_timeout"); won {
+		_ = s.m.pg.FinishEvaluationItem(attempt.ItemID, "timeout")
+	}
+}
+
+// startArenaItemAttempt 领取一个待运行题项并起环境：环境起不来时题项按 error 结算，
+// 不把「环境没起来」留成一次看起来正常的运行。
+func (s *Server) startArenaItemAttempt(batch db.EvaluationBatch, att db.ArenaAttempt) (bool, error) {
+	attempt, item, err := s.m.pg.ClaimEvaluationAttempt(batch.ID)
+	if err != nil {
+		if errors.Is(err, db.ErrBatchNotRunnable) {
+			return false, nil
+		}
+		return false, err
+	}
+	var snap db.EvaluationItemSnapshot
+	if err := json.Unmarshal(item.Snapshot, &snap); err != nil {
+		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "snapshot_corrupt")
+		return true, nil
+	}
+	if err := s.prepareArenaItemEnvironment(att, snap); err != nil {
+		log.Printf("[arena-eval] 批次 %d 题项 %q 环境启动失败: %s", batch.ID, item.Name, redactSelfCheckError(err.Error()))
+		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "arena_environment_failed")
+		return true, nil
+	}
+	return true, nil
+}
+
+// prepareArenaItemEnvironment 经 Task 4 的 attempt environment 入口启动题项环境，
+// 刷新接入端点，并把平台声明地址重新登记到该 attempt 下的任务 scope。登记按
+// attempt 行锁串行化且对同一 attempt 幂等；attempt 已关闭时整体失败。
+func (s *Server) prepareArenaItemEnvironment(att db.ArenaAttempt, snap db.EvaluationItemSnapshot) error {
+	if snap.Arena == nil || strings.TrimSpace(snap.Arena.ChallengeID) == "" {
+		return errArenaItemChallengeMissing
+	}
+	client, _, err := s.arenaClientForAccount(att.AccountID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), arenaEnvTimeout)
+	defer cancel()
+	if _, err := client.ControlEnvironment(ctx, att.AttemptRef, snap.Arena.ChallengeID, platform.EnvironmentStart); err != nil {
+		return err
+	}
+	hosts := []string{}
+	if acc, aerr := client.GetAttemptAccess(ctx, att.AttemptRef); aerr == nil {
+		if raw, serr := arenaAccessSnapshot(acc); serr == nil {
+			_ = s.m.pg.UpdateAttemptAccess(att.ID, raw)
+		}
+		hosts = arenaScopeHosts(acc)
+	}
+	taskIDs, terr := s.m.pg.TasksBoundToArenaAttempt(att.ID)
+	if terr != nil {
+		return terr
+	}
+	if len(taskIDs) == 0 && snap.SourceTaskID > 0 {
+		taskIDs = []int64{snap.SourceTaskID}
+	}
+	_, err = s.addArenaScopes(taskIDs, att.ID, hosts)
+	return err
+}
+
+// finishArenaBatch 收口一个 arena 批次：拉平台 report 归一落库 → 平台 close（尽力）
+// → Task 4 的 CloseAttempt 收回平台声明范围 → 落批次终态。重复调用幂等：
+// 已关闭的 attempt 不再拉 report、不再打平台，结束后重复 close 也不改 closed_at。
+func (s *Server) finishArenaBatch(batch db.EvaluationBatch, status, reason string) error {
+	if batch.ArenaAttemptID != nil && *batch.ArenaAttemptID > 0 {
+		s.collectArenaReport(batch, *batch.ArenaAttemptID)
+		if err := s.closeArenaBatchAttempt(*batch.ArenaAttemptID); err != nil {
+			log.Printf("[arena-eval] 批次 %d 收回 attempt #%d 失败: %s",
+				batch.ID, *batch.ArenaAttemptID, redactSelfCheckError(err.Error()))
+		}
+	}
+	return s.m.pg.SetEvaluationBatchStatus(batch.ID, status, reason)
+}
+
+// closeArenaBatchAttempt 走 Task 4 的 close 路径收回 attempt：平台关闭尽力而为
+// （网络错误只告警，不能因此让平台声明地址一直挂着），本地终态与范围收回必须成功。
+func (s *Server) closeArenaBatchAttempt(attemptID int64) error {
+	att, err := s.m.pg.GetAttempt(attemptID)
+	if err != nil {
+		return err
+	}
+	if att.Status == db.ArenaAttemptActive {
+		if client, _, cerr := s.arenaClientForAccount(att.AccountID); cerr == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), arenaEnvTimeout)
+			if err := client.CloseAttempt(ctx, att.AttemptRef); err != nil {
+				log.Printf("[arena-eval] 平台关闭 attempt #%d 失败: %s", attemptID, redactSelfCheckError(err.Error()))
+			}
+			cancel()
+		}
+	}
+	_, err = s.m.pg.CloseAttempt(attemptID)
+	return err
+}
+
+// collectArenaReport 只对仍 active 的 attempt 拉一次 report：关闭后再拉平台会拒绝，
+// 重放时也无需重复消耗限频。失败只告警——批次终态不依赖平台成绩。
+func (s *Server) collectArenaReport(batch db.EvaluationBatch, attemptID int64) {
+	att, err := s.m.pg.GetAttempt(attemptID)
+	if err != nil || att.Status != db.ArenaAttemptActive {
+		return
+	}
+	client, _, err := s.arenaClientForAccount(att.AccountID)
+	if err != nil {
+		log.Printf("[arena-eval] 批次 %d 构造 arena 客户端失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), arenaEnvTimeout)
+	defer cancel()
+	rep, err := client.GetAttemptReport(ctx, att.AttemptRef)
+	if err != nil {
+		log.Printf("[arena-eval] 批次 %d 拉取 attempt report 失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+		return
+	}
+	raw, err := json.Marshal(normalizeArenaAttemptReport(rep))
+	if err != nil {
+		log.Printf("[arena-eval] 批次 %d report 归一序列化失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+		return
+	}
+	if err := s.m.pg.SetEvaluationArenaReport(batch.ID, raw); err != nil {
+		log.Printf("[arena-eval] 批次 %d report 落库失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+	}
 }
