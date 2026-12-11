@@ -6,6 +6,7 @@ import {
   Activity,
   Bell,
   Bot,
+  Cpu,
   FileText,
   Gauge,
   Network,
@@ -32,6 +33,7 @@ type SettingsNavItem = {
 
 const SETTINGS_HUB_ITEMS: SettingsNavItem[] = [
   { id: "settings", label: "系统配置", href: "/system/settings", icon: SlidersHorizontal },
+  { id: "model-policy", label: "Agent 模型策略", href: "/system/model-policy", icon: Cpu },
   { id: "agent-hub", label: "智能体", href: "/ctf/agent-hub", icon: Bot },
   { id: "evaluations", label: "评测中心", href: "/ctf/evaluations", icon: Gauge },
   { id: "agents", label: "Agent 编排", href: "/system/agents", icon: Workflow },

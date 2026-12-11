@@ -36,6 +36,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/ctf/agent-hub": "全部设置 · 智能体",
   "/ctf/evaluations": "全部设置 · 评测中心",
   "/system/llm": "全部设置 · LLM 配置",
+  "/system/model-policy": "全部设置 · Agent 模型策略",
   "/system/settings": "全部设置 · 系统配置",
   "/system/agents": "全部设置 · Agent 编排",
   "/system/mcp": "全部设置 · MCP 服务",

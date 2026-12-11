@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { BookOpen, Loader2, RefreshCw, Search, Sparkles } from "lucide-react";
 
+import { KnowledgeSettingsNav } from "@/components/system/knowledge-settings-nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -133,6 +134,7 @@ export default function KnowledgePage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
+      <KnowledgeSettingsNav />
       <header className="flex shrink-0 flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">

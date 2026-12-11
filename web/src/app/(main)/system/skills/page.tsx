@@ -15,6 +15,7 @@ import {
   AlertTriangleIcon,
 } from "lucide-react";
 
+import { KnowledgeSettingsNav } from "@/components/system/knowledge-settings-nav";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -702,6 +703,9 @@ export default function SkillsPage() {
 
   return (
     <div data-content-padding="false" className="flex flex-1 flex-col overflow-hidden">
+      <div className="shrink-0 px-4 pt-2 lg:px-6">
+        <KnowledgeSettingsNav />
+      </div>
       <div className="flex items-center gap-3 border-b px-4 py-2.5 lg:px-6">
         <div className="flex flex-col gap-0.5">
           <h1 className="text-sm font-semibold leading-tight">Skill</h1>
