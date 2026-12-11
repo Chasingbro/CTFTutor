@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform/solver"
 )
 
 // ---------- 无人评测确定性调度器（容器租约 + 难度熔断 + L1 快扫 + 实时战况） ----------
@@ -195,31 +194,6 @@ func (s *Server) benchmarkPlatformCreds(card db.ChallengeCard) (baseURL, token s
 	return strings.TrimRight(baseURL, "/"), token
 }
 
-// callBenchmarkPlatformAPI 直接调用平台 API（禁用本机代理劫持），用于确定性 start/close/list。
-func callBenchmarkPlatformAPI(ctx context.Context, method, fullURL, token string) (int, []byte, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, method, fullURL, nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	if token != "" {
-		req.Header.Set("BENCHMARK_TOKEN", token)
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	cli := &http.Client{
-		Timeout:   15 * time.Second,
-		Transport: &http.Transport{Proxy: nil},
-	}
-	resp, err := cli.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-	return resp.StatusCode, body, nil
-}
-
 // prepareBenchmarkWorkerRun 在 Worker 开始执行意图前挂载：
 //  1. 按难度的单题硬熔断预算（MaxTurns + MaxDuration）；
 //  2. 若意图绑定了具体题号（如 c-06），经引用计数租约确定性启动题目容器；
@@ -251,6 +225,7 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 	if baseURL == "" || token == "" {
 		return budgetCtx, noop
 	}
+	sc := solver.NewTSecBench(baseURL, token, nil)
 
 	key := benchmarkLeaseKey{taskID: taskID, uniqueCode: meta.UniqueCode}
 	configuredCap := card.Benchmark.MaxActiveChallenges
@@ -286,21 +261,16 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 	}
 
 	if firstAcquire {
-		startURL := fmt.Sprintf("%s/openapi/v1/challenges/start?unique_code=%s", baseURL, url.QueryEscape(meta.UniqueCode))
-		code, body, serr := callBenchmarkPlatformAPI(ctx, http.MethodPost, startURL, token)
-		if serr == nil && code == http.StatusOK {
-			var parsed struct {
-				ContainerAddr []string `json:"container_addr"`
-			}
-			_ = json.Unmarshal(body, &parsed)
-			if len(parsed.ContainerAddr) > 0 {
+		startRes, serr := sc.Start(ctx, meta.UniqueCode)
+		if serr == nil && startRes.StatusCode == http.StatusOK {
+			if len(startRes.ContainerAddr) > 0 {
 				var collisionPeers []string
 				globalBenchmarkLeases.mu.Lock()
-				entry.addrs = parsed.ContainerAddr
+				entry.addrs = startRes.ContainerAddr
 				if globalBenchmarkLeases.ipUsage[taskID] == nil {
 					globalBenchmarkLeases.ipUsage[taskID] = map[string]map[string]string{}
 				}
-				for _, addr := range parsed.ContainerAddr {
+				for _, addr := range startRes.ContainerAddr {
 					ip := extractHostFromAddr(addr)
 					if ip == "" {
 						continue
@@ -320,17 +290,17 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 				// BUG-5 同 IP 多题复用告警：写入本题目局部黑板，防端口/目标混淆。
 				if len(collisionPeers) > 0 && t.Store != nil {
 					_, _ = t.Store.AddNode(db.KindFact, map[string]any{
-						"summary":       fmt.Sprintf("⚠️ 同 IP 多题复用告警：%s 目标地址为 %s，同 IP 上存在其他题 %s，请严格只访问本题端口，切勿混淆或关闭其他题容器！", meta.UniqueCode, strings.Join(parsed.ContainerAddr, ", "), strings.Join(collisionPeers, ", ")),
+						"summary":       fmt.Sprintf("⚠️ 同 IP 多题复用告警：%s 目标地址为 %s，同 IP 上存在其他题 %s，请严格只访问本题端口，切勿混淆或关闭其他题容器！", meta.UniqueCode, strings.Join(startRes.ContainerAddr, ", "), strings.Join(collisionPeers, ", ")),
 						"challenge_key": "chal:" + meta.UniqueCode,
 						"confidence":    "observed",
 					}, 9, db.StateFactConfirmed, "scheduler", nil)
 				}
 				// 后台执行 15 秒确定性 L1 横向快扫（容器内原生走 tun0），结果写入统一情报图。
-				go s.runDeterministicL1Scout(taskID, t, intent.ID, meta.UniqueCode, parsed.ContainerAddr)
+				go s.runDeterministicL1Scout(taskID, t, intent.ID, meta.UniqueCode, startRes.ContainerAddr)
 			}
 		} else {
 			// 自动探测平台真实硬上限（如 max active challenge instances reached (3)）并永久降 Cap！
-			if m := maxActiveCapRe.FindStringSubmatch(string(body)); len(m) > 1 {
+			if m := maxActiveCapRe.FindStringSubmatch(string(startRes.Body)); len(m) > 1 {
 				var learned int
 				if _, scanErr := fmt.Sscanf(m[1], "%d", &learned); scanErr == nil && learned > 0 {
 					globalBenchmarkLeases.mu.Lock()
@@ -365,10 +335,9 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 		globalBenchmarkLeases.mu.Unlock()
 
 		if shouldClose {
-			closeURL := fmt.Sprintf("%s/openapi/v1/challenges/close?unique_code=%s", baseURL, url.QueryEscape(meta.UniqueCode))
 			closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			code, _, cerr := callBenchmarkPlatformAPI(closeCtx, http.MethodPost, closeURL, token)
+			code, cerr := sc.Close(closeCtx, meta.UniqueCode)
 			if cerr != nil {
 				log.Printf("[benchmark-lease] task=%d close %s failed: %v", taskID, meta.UniqueCode, cerr)
 			} else {
@@ -426,19 +395,6 @@ fi
 
 // ---------- GET /api/tasks/{id}/benchmark/status — 实时战况与已拿 Flag 汇总 ----------
 
-type benchmarkChallengeStatus struct {
-	UniqueCode       string   `json:"unique_code"`
-	Description      string   `json:"description,omitempty"`
-	Difficulty       string   `json:"difficulty,omitempty"`
-	TotalScore       int      `json:"total_score"`
-	FlagCount        int      `json:"flag_count"`
-	CorrectFlagCount int      `json:"correct_flag_count"`
-	IsCompleted      bool     `json:"is_completed"`
-	ContainerStatus  string   `json:"container_status,omitempty"`
-	ContainerAddr    []string `json:"container_addr,omitempty"`
-	ActiveWorker     string   `json:"active_worker,omitempty"`
-}
-
 func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) {
 	task, ok := s.taskForRequest(w, r)
 	if !ok {
@@ -476,43 +432,40 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	challenges := []benchmarkChallengeStatus{}
+	challenges := []solver.ChallengeStatus{}
 	var solvedCount, totalScore, activeContainers, totalFlags, totalCorrectFlags int
 	fetchError := ""
 
 	baseURL, token := s.benchmarkPlatformCreds(card)
 	if baseURL != "" && token != "" {
-		code, body, cerr := callBenchmarkPlatformAPI(r.Context(), http.MethodGet, baseURL+"/openapi/v1/challenges", token)
+		listRes, cerr := solver.NewTSecBench(baseURL, token, nil).List(r.Context())
 		if cerr != nil {
 			fetchError = "拉取平台实时进度失败: " + cerr.Error()
-		} else if code != http.StatusOK {
-			fetchError = fmt.Sprintf("平台进度接口返回 HTTP %d", code)
-		} else {
-			var rawList []benchmarkChallengeStatus
-			if jerr := json.Unmarshal(body, &rawList); jerr == nil {
-				for i := range rawList {
-					c := &rawList[i]
-					fc := c.FlagCount
-					if fc <= 0 {
-						fc = 1
-					}
-					totalFlags += fc
-					totalCorrectFlags += c.CorrectFlagCount
-					if c.IsCompleted {
-						solvedCount++
-						totalScore += c.TotalScore
-					}
-					if strings.EqualFold(c.ContainerStatus, "running") || len(c.ContainerAddr) > 0 {
-						activeContainers++
-					}
-					if wName, exists := activeByCode[strings.ToLower(c.UniqueCode)]; exists {
-						c.ActiveWorker = wName
-					}
-					// 保留完整 UTF-8 题面（禁止按字节截断产生乱码），前端行内省略并支持悬停/点击查看与复制。
-					c.Description = strings.ToValidUTF8(strings.TrimSpace(c.Description), "")
+		} else if listRes.StatusCode != http.StatusOK {
+			fetchError = fmt.Sprintf("平台进度接口返回 HTTP %d", listRes.StatusCode)
+		} else if rawList := listRes.Challenges; rawList != nil {
+			for i := range rawList {
+				c := &rawList[i]
+				fc := c.FlagCount
+				if fc <= 0 {
+					fc = 1
 				}
-				challenges = rawList
+				totalFlags += fc
+				totalCorrectFlags += c.CorrectFlagCount
+				if c.IsCompleted {
+					solvedCount++
+					totalScore += c.TotalScore
+				}
+				if strings.EqualFold(c.ContainerStatus, "running") || len(c.ContainerAddr) > 0 {
+					activeContainers++
+				}
+				if wName, exists := activeByCode[strings.ToLower(c.UniqueCode)]; exists {
+					c.ActiveWorker = wName
+				}
+				// 保留完整 UTF-8 题面（禁止按字节截断产生乱码），前端行内省略并支持悬停/点击查看与复制。
+				c.Description = strings.ToValidUTF8(strings.TrimSpace(c.Description), "")
 			}
+			challenges = rawList
 		}
 	}
 
