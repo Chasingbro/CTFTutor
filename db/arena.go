@@ -38,6 +38,11 @@ var (
 	// 收回旧 attempt 的范围行，本轮不做；绑定事务整体回滚，题卡保持原值。
 	ErrArenaTaskRebindForbidden = errors.New("任务已绑定其它 arena attempt，本轮不支持改绑")
 
+	// ErrArenaSourceMismatch 表示建题写入的来源段（比赛/题号/unique_code）与本次
+	// 绑定请求或目标 attempt 的身份不一致。绑定会照原样把它记进题卡并据目标 attempt
+	// 登记 scope，来源与实际上下文矛盾的题卡不能生成。
+	ErrArenaSourceMismatch = errors.New("题卡来源与绑定 attempt 不一致")
+
 	// ErrArenaTaskNotFound 表示待绑定的任务不存在或已软删。
 	ErrArenaTaskNotFound = errors.New("任务不存在")
 )
@@ -215,21 +220,23 @@ func (d *DB) UpdateAttemptAccess(id int64, raw []byte) error {
 	return err
 }
 
-// lockArenaAttemptTx 在事务内锁住 attempt 行并确认它仍是 active。
-// 行锁让「登记范围」与「关闭并收回」互斥，消除 close 先删完、在途请求后写入的窗口。
-func lockArenaAttemptTx(tx *sql.Tx, attemptID int64) error {
-	var status string
-	err := tx.QueryRow(`SELECT status FROM arena_attempts WHERE id=$1 FOR UPDATE`, attemptID).Scan(&status)
+// lockArenaAttemptTx 在事务内锁住 attempt 行并确认它仍是 active，返回它的比赛 id。
+// 行锁让「登记范围」与「关闭并收回」互斥，消除 close 先删完、在途请求后写入的窗口；
+// 比赛 id 与状态同一次读取，绑定用它核验来源身份而不必另开查询。
+func lockArenaAttemptTx(tx *sql.Tx, attemptID int64) (string, error) {
+	var status, competitionID string
+	err := tx.QueryRow(`SELECT status, competition_id FROM arena_attempts WHERE id=$1 FOR UPDATE`, attemptID).
+		Scan(&status, &competitionID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("arena attempt #%d 不存在", attemptID)
+		return "", fmt.Errorf("arena attempt #%d 不存在", attemptID)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if status != ArenaAttemptActive {
-		return ErrArenaAttemptClosed
+		return "", ErrArenaAttemptClosed
 	}
-	return nil
+	return competitionID, nil
 }
 
 // CloseAttempt 把 attempt 置为终态并删除它登记过的范围行，返回删除行数。
@@ -302,7 +309,7 @@ func (d *DB) AddArenaScopes(taskIDs []int64, attemptID int64, hosts []string) (i
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := lockArenaAttemptTx(tx, attemptID); err != nil {
+	if _, err := lockArenaAttemptTx(tx, attemptID); err != nil {
 		return 0, err
 	}
 	added, err := insertArenaScopeRows(tx, planned, attemptID)
@@ -342,7 +349,8 @@ func (d *DB) ApplyArenaBindings(plan ArenaBindingPlan) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := lockArenaAttemptTx(tx, plan.AttemptID); err != nil {
+	attemptCompetition, err := lockArenaAttemptTx(tx, plan.AttemptID)
+	if err != nil {
 		return 0, err
 	}
 	for _, b := range bindings {
@@ -367,8 +375,12 @@ func (d *DB) ApplyArenaBindings(plan ArenaBindingPlan) (int, error) {
 			}
 		case card.Arena.AttemptDBID == 0:
 			// 建题链路（P5）先写入来源段（competition/challenge/unique_code），
-			// 此时 attempt 未建。这里只补 attempt 引用：题号/unique_code 仅在为空时
-			// 用请求值补，不覆盖 commit 已写入的值，来源信息保持不动。
+			// 此时 attempt 未建。0→非0 是真正的绑定：来源必须与目标 attempt 及请求
+			// 同一身份，否则题卡来源与 attempt 上下文自相矛盾（scope 也会按错误比赛
+			// 登记）。冲突整批回滚，不覆盖来源去掩盖不一致。
+			if err := CheckArenaSourceMatches(attemptCompetition, card.Arena, b); err != nil {
+				return 0, err
+			}
 			card.Arena.AttemptDBID = plan.AttemptID
 			if v := strings.TrimSpace(b.ChallengeID); card.Arena.ChallengeID == "" && v != "" {
 				card.Arena.ChallengeID = v
@@ -394,6 +406,33 @@ func (d *DB) ApplyArenaBindings(plan ArenaBindingPlan) (int, error) {
 		return 0, err
 	}
 	return added, nil
+}
+
+// CheckArenaSourceMatches 核验「建题写入的来源段」与本次绑定是否同一身份：比赛、
+// 题号、unique_code 任一双方已知且不等即拒绝。unique_code 只在双方都非空时比较
+// （建题链路可能没取到它，单边缺失不算冲突）。
+//
+// 绑定在事务内复核；调用方也可以在平台调用之前先跑一遍，避免为一次注定失败的
+// 绑定消耗平台副作用。预检读到的值可能在事务前被改动，事务内那次才算数。
+func CheckArenaSourceMatches(attemptCompetitionID string, card *ArenaAttemptRef, b ArenaBinding) error {
+	if card == nil {
+		return nil
+	}
+	attemptComp := strings.TrimSpace(attemptCompetitionID)
+	if src := strings.TrimSpace(card.CompetitionID); src != "" && attemptComp != "" && src != attemptComp {
+		return fmt.Errorf("%w: task #%d 来源比赛 %q 与 attempt 比赛 %q 不一致",
+			ErrArenaSourceMismatch, b.TaskID, src, attemptComp)
+	}
+	reqChallenge := strings.TrimSpace(b.ChallengeID)
+	if src := strings.TrimSpace(card.ChallengeID); src != "" && reqChallenge != "" && src != reqChallenge {
+		return fmt.Errorf("%w: task #%d 来源题号 %q 与绑定请求 %q 不一致",
+			ErrArenaSourceMismatch, b.TaskID, src, reqChallenge)
+	}
+	srcCode, reqCode := strings.TrimSpace(card.UniqueCode), strings.TrimSpace(b.UniqueCode)
+	if srcCode != "" && reqCode != "" && srcCode != reqCode {
+		return fmt.Errorf("%w: task #%d 来源 unique_code 与绑定请求不一致", ErrArenaSourceMismatch, b.TaskID)
+	}
+	return nil
 }
 
 // normalizeArenaBindings 校验并去重绑定请求，按 task_id 升序返回：同一批次内

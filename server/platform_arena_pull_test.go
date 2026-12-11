@@ -224,6 +224,107 @@ FROM platform_accounts WHERE id=$1`, acctID).Scan(&platform, &adapterID, &credEn
 	}
 }
 
+// TestArenaAccountCredentialRefValidation 覆盖 I1：PAT 只能经 credential_ref 引用，
+// 创建与更新都必须在持久化前校验引用格式。裸 PAT、未知 scheme、空引用目标、相对
+// 路径一律 422，且不得新增账号或改动既有行。
+func TestArenaAccountCredentialRefValidation(t *testing.T) {
+	s, do := newCTFTestServer(t)
+	if err := s.m.pg.SetSetting("platform.enabled", "1"); err != nil {
+		t.Fatal(err)
+	}
+	label := "arena-ref-" + serverUniqueSuffix()
+	for _, ref := range []string{
+		"arena_pat_9f3c2d",       // 裸 PAT
+		"Bearer arena_pat_9f3c",  // 整段粘贴
+		"vault:secret/arena-pat", // 未知 scheme
+		"env:",                   // 空引用目标
+		"env:MY PAT",             // 变量名含空白
+		"file:",                  // 空路径
+		"file:relative/path",     // 相对路径
+	} {
+		code, out := do("POST", "/api/platform/accounts", map[string]any{
+			"label": label, "adapter_key": "arena", "identity_kind": "pat", "credential_ref": ref,
+		})
+		if code != 422 {
+			t.Fatalf("credential_ref=%q 应 422（正文不入库）: %d %v", ref, code, out)
+		}
+	}
+	var created int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM platform_accounts WHERE label=$1`, label).Scan(&created); err != nil {
+		t.Fatal(err)
+	}
+	if created != 0 {
+		t.Fatalf("被拒的 credential_ref 仍新增了 %d 个账号", created)
+	}
+
+	// 合法引用（env: / file:/绝对路径）照常通过。
+	code, out := do("POST", "/api/platform/accounts", map[string]any{
+		"label": label, "adapter_key": "arena", "identity_kind": "pat", "credential_ref": "env:CTF_ARENA_TEST_PAT",
+	})
+	if code != 200 {
+		t.Fatalf("合法 credential_ref 应通过: %d %v", code, out)
+	}
+	acctID := int64(out["id"].(float64))
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM platform_accounts WHERE id=$1`, acctID) })
+
+	// 更新走同一套校验：拒绝时原行的引用必须保持原值。
+	code, out = do("PUT", fmt.Sprintf("/api/platform/accounts/%d", acctID), map[string]any{
+		"credential_ref": "file:relative/pat",
+	})
+	if code != 422 {
+		t.Fatalf("更新到非法 credential_ref 应 422: %d %v", code, out)
+	}
+	var ref string
+	if err := s.m.pg.QueryRow(`SELECT credential_ref FROM platform_accounts WHERE id=$1`, acctID).Scan(&ref); err != nil {
+		t.Fatal(err)
+	}
+	if ref != "env:CTF_ARENA_TEST_PAT" {
+		t.Fatalf("被拒更新改动了既有 credential_ref: %q", ref)
+	}
+}
+
+// TestArenaAttemptRejectsMismatchedSourceBeforePlatformCall 覆盖 I2 的预检：
+// 建题写入的来源比赛与本次 attempt 比赛不一致时，必须在报名/建 attempt 之前拒绝，
+// 题卡、scope 与平台调用计数都不变。
+func TestArenaAttemptRejectsMismatchedSourceBeforePlatformCall(t *testing.T) {
+	s, do, fake, accountID := newArenaTestServer(t)
+	taskID := createArenaTestTask(t, do)
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card.Arena = &db.ArenaAttemptRef{CompetitionID: "comp-2", ChallengeID: "ch-9"}
+	if err := s.m.pg.SetTaskChallengeMeta(taskID, &card, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := do("POST", "/api/arena/attempts", map[string]any{
+		"account_id": accountID, "competition_id": "comp-1",
+		"bindings": []map[string]any{{"task_id": taskID, "challenge_id": "ch-9"}},
+	})
+	if code != http.StatusConflict {
+		t.Fatalf("来源比赛冲突应 409: %d %v", code, out)
+	}
+	if reg, create, access, closeCalls, env := fake.counts(); reg+create+access+closeCalls+env != 0 {
+		t.Fatalf("来源冲突不得消耗平台副作用: register=%d create=%d access=%d close=%d env=%d",
+			reg, create, access, closeCalls, env)
+	}
+	var attempts int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM arena_attempts WHERE account_id=$1`, accountID).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 0 {
+		t.Fatalf("被拒的绑定仍落了 %d 行 attempt", attempts)
+	}
+	got, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Arena == nil || got.Arena.AttemptDBID != 0 || got.Arena.CompetitionID != "comp-2" || got.Arena.ChallengeID != "ch-9" {
+		t.Fatalf("被拒后来源段被改动: %+v", got.Arena)
+	}
+}
+
 // arenaDoAs 用任意令牌发一次请求，供越权断言复用。
 func arenaDoAs(t *testing.T, s *Server, tok, method, path string, body any) (int, map[string]any) {
 	t.Helper()

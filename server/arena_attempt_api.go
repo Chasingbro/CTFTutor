@@ -108,6 +108,8 @@ func arenaScopeWriteError(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "attempt 已关闭，不能再登记任务范围")
 	case errors.Is(err, db.ErrArenaTaskRebindForbidden):
 		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, db.ErrArenaSourceMismatch):
+		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, db.ErrArenaScopeConflict):
 		writeErr(w, http.StatusConflict, "任务范围已被其它来源占用: "+err.Error())
 	case errors.Is(err, db.ErrArenaTaskNotFound):
@@ -171,6 +173,18 @@ func (s *Server) arenaAttemptCreate(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(b.ChallengeID) == "" {
 			writeErr(w, http.StatusBadRequest, "challenge_id 不能为空")
 			return
+		}
+		// 来源身份预检：0→非0 绑定会保留建题写入的比赛/题号/unique_code，与本次
+		// attempt 的比赛或请求题号冲突时注定在事务里回滚。这里先挡住，避免为一次
+		// 必然失败的绑定消耗平台报名与建 attempt；事务内仍会复核，这次读不算数。
+		if card, _, _, cerr := s.m.pg.TaskChallengeMeta(b.TaskID); cerr == nil &&
+			card.Arena != nil && card.Arena.AttemptDBID == 0 {
+			if err := db.CheckArenaSourceMatches(req.CompetitionID, card.Arena, db.ArenaBinding{
+				TaskID: b.TaskID, ChallengeID: b.ChallengeID, UniqueCode: b.UniqueCode,
+			}); err != nil {
+				arenaScopeWriteError(w, err)
+				return
+			}
 		}
 	}
 	client, _, err := s.arenaClientForAccount(req.AccountID)

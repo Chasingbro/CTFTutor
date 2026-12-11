@@ -146,6 +146,30 @@ func (s *Server) platformTokenRaw(a db.PlatformAccount) (string, error) {
 	return "", errPlatformNoCredential
 }
 
+// validateCredentialRef 在持久化前校验凭据引用格式：只接受 env:NAME（变量名非空
+// 且不含空白）与 file:/绝对路径（路径非空）。裸 PAT、未知 scheme、空引用目标一律
+// 拒绝——字段叫 ref 并不阻止正文被原样落库，解析端再拒绝就太晚了。只看引用字符串
+// 本身，不读取、不回显引用目标的内容。
+func validateCredentialRef(ref string) error {
+	const hint = "只支持 env:NAME 或 file:/绝对路径，凭据正文不入库"
+	if name, ok := strings.CutPrefix(ref, "env:"); ok {
+		switch {
+		case name == "":
+			return fmt.Errorf("env: 后缺少变量名（%s）", hint)
+		case strings.ContainsAny(name, " \t\r\n"):
+			return fmt.Errorf("env: 变量名不能含空白（%s）", hint)
+		}
+		return nil
+	}
+	if p, ok := strings.CutPrefix(ref, "file:"); ok {
+		if !strings.HasPrefix(p, "/") {
+			return fmt.Errorf("file: 后必须是绝对路径（%s）", hint)
+		}
+		return nil
+	}
+	return errors.New(hint)
+}
+
 // normalizeToken 兼容从平台页面整段粘贴的形态：
 // "Bearer xxx" / "CTF2_AGENT_TOKEN: xxx" / 引号包裹 / 多余换行。
 func normalizeToken(raw string) string {
@@ -447,6 +471,10 @@ func (s *Server) pgCreatePlatformAccount(w http.ResponseWriter, r *http.Request)
 	case ref != "":
 		if !refCredentialAllowed(req.AdapterKey) {
 			writeErr(w, 422, "仅 ctf2/arena 账号支持凭据引用，其他平台请直接粘贴凭据")
+			return
+		}
+		if err := validateCredentialRef(ref); err != nil {
+			writeErr(w, 422, "credential_ref 不合法: "+err.Error())
 			return
 		}
 	case token != "":
@@ -862,6 +890,10 @@ func (s *Server) pgUpdatePlatformAccount(w http.ResponseWriter, r *http.Request)
 	case requestedRef != "":
 		if !refCredentialAllowed(key) {
 			writeErr(w, 422, "仅 ctf2/arena 账号支持凭据引用，其他平台请直接粘贴凭据")
+			return
+		}
+		if err := validateCredentialRef(requestedRef); err != nil {
+			writeErr(w, 422, "credential_ref 不合法: "+err.Error())
 			return
 		}
 		ref = requestedRef
