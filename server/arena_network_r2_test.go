@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,9 @@ import (
 
 // Task 8 修复轮 R2：Arena 评测工具容器纳入 attempt 收口（N1）与普通 Arena 任务
 // 不依赖 benchmark.enabled（F3）的单元验收。真容器链在 arena_network_lab_test.go。
+
+// fakeLabelTemplate 匹配 docker inspect -f 里的单个标签占位。
+var fakeLabelTemplate = regexp.MustCompile(`\{\{index \.Config\.Labels "([^"]+)"\}\}`)
 
 // fakeArenaDocker 是工具容器生命周期的最小 docker 替身：记录创建参数（含标签）、
 // 按名/按标签枚举、可注入指定容器的删除失败。
@@ -85,6 +89,17 @@ func (f *fakeArenaDocker) cli(_ context.Context, args ...string) (string, error)
 			msg := "Error: No such object: " + name
 			return msg, errors.New(msg)
 		}
+		// 标签模板（-f '{{index .Config.Labels "k"}}|...'）按容器实际标签回填；
+		// 缺失标签按 docker 的 <no value> 呈现，供复用前的标签校验断言。
+		if len(args) >= 3 && args[1] == "-f" && strings.Contains(args[2], ".Config.Labels") {
+			return fakeLabelTemplate.ReplaceAllStringFunc(args[2], func(m string) string {
+				match := fakeLabelTemplate.FindStringSubmatch(m)
+				if v, ok := f.labels[name][match[1]]; ok {
+					return v
+				}
+				return "<no value>"
+			}) + "\n", nil
+		}
 		return "true\n", nil
 	case "rm":
 		name := args[len(args)-1]
@@ -141,6 +156,26 @@ func (f *fakeArenaDocker) label(name, key string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.labels[name][key]
+}
+
+// seedRunning 预置一个已运行的同名容器（labels 为空模拟升级前遗留的无标签容器）。
+func (f *fakeArenaDocker) seedRunning(name string, labels map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	f.byName[name] = fmt.Sprintf("cid-%d", f.nextID)
+	cp := map[string]string{}
+	for k, v := range labels {
+		cp[k] = v
+	}
+	f.labels[name] = cp
+}
+
+// dropLabels 抹掉容器标签，模拟 close 时遇到的无标签遗留容器（生产里来自旧版本）。
+func (f *fakeArenaDocker) dropLabels(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.labels[name] = map[string]string{}
 }
 
 // TestArenaBenchWorkerContainerLabeledAndClosed 覆盖 N1：工具容器带 attempt 标签；
@@ -340,4 +375,88 @@ func TestArenaTaskWithoutBenchmarkUsesContainer(t *testing.T) {
 	if s.benchmarkPreparationNeeded(context.Background(), plain, plainCard) {
 		t.Fatal("普通任务不应进入派题准备入口")
 	}
+}
+
+// TestArenaBenchWorkerLegacyUnlabeledContainerRebuilt 覆盖 N1 残留：升级前遗留的
+// 同名无标签 running 容器不能被直接复用——Docker 标签不可原地更新，必须先删掉
+// 再按本轮 attempt/task 标签重建，否则 close 按标签定位不到它。
+func TestArenaBenchWorkerLegacyUnlabeledContainerRebuilt(t *testing.T) {
+	s, do, _, accountID := newArenaTestServer(t)
+	att, taskID := createR1ArenaAttempt(t, s, do, accountID, "comp-r3-legacy")
+	if err := s.prepareArenaSocksChannel(att, platform.SOCKS5Endpoint{
+		Host: "10.8.0.1", Port: 1080, Username: "u", Password: "p",
+	}); err != nil {
+		t.Fatalf("prepare socks channel: %v", err)
+	}
+	docker := newFakeArenaDocker()
+	docker.install(t)
+
+	name := benchmarkWorkerContainerName(taskID)
+	docker.seedRunning(name, nil) // 升级前遗留：running 但没有 attempt/task 标签
+
+	if got, err := s.EnsureBenchmarkWorkerContainer(context.Background(), taskID, 0); err != nil {
+		t.Fatalf("EnsureBenchmarkWorkerContainer: %v", err)
+	} else if got != name {
+		t.Fatalf("容器名 = %q, want %q", got, name)
+	}
+	if docker.runHits != 1 {
+		t.Fatalf("无标签旧容器应被删除重建，实际创建 %d 次", docker.runHits)
+	}
+	if got := docker.label(name, arenaAttemptLabelKey); got != strconv.FormatInt(att.ID, 10) {
+		t.Fatalf("重建后 attempt 标签 = %q, want %d", got, att.ID)
+	}
+	if got := docker.label(name, arenaTaskLabelKey); got != strconv.FormatInt(taskID, 10) {
+		t.Fatalf("重建后任务标签 = %q, want %d", got, taskID)
+	}
+
+	// 任务软删后 close：按标签回收，任务行消失不影响结果。
+	if _, err := s.m.pg.Exec(`UPDATE tasks SET deleted_at=now() WHERE id=$1`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.closeArenaAttemptChain(context.Background(), att.ID); err != nil {
+		t.Fatalf("close chain: %v", err)
+	}
+	if docker.has(name) {
+		t.Fatalf("close 后工具容器仍在: %s", name)
+	}
+	assertArenaChannelsCleared(t, s, att.ID)
+}
+
+// TestArenaBenchWorkerSoftDeletedTaskNameFallback 覆盖 N1 的另一半：close 的任务名
+// 兜底必须覆盖已软删除的绑定任务。抹掉容器标签模拟「按标签定位不到」的旧容器，
+// 只剩任务名兜底可回收；任务软删除后仍有容器名可循。
+func TestArenaBenchWorkerSoftDeletedTaskNameFallback(t *testing.T) {
+	s, do, _, accountID := newArenaTestServer(t)
+	att, taskID := createR1ArenaAttempt(t, s, do, accountID, "comp-r3-softdel")
+	if err := s.prepareArenaSocksChannel(att, platform.SOCKS5Endpoint{
+		Host: "10.8.0.1", Port: 1080, Username: "u", Password: "p",
+	}); err != nil {
+		t.Fatalf("prepare socks channel: %v", err)
+	}
+	docker := newFakeArenaDocker()
+	docker.install(t)
+
+	name, err := s.EnsureBenchmarkWorkerContainer(context.Background(), taskID, 0)
+	if err != nil {
+		t.Fatalf("EnsureBenchmarkWorkerContainer: %v", err)
+	}
+	docker.dropLabels(name) // 旧版本容器：标签枚举不到，只能按任务名兜底
+
+	if _, err := s.m.pg.Exec(`UPDATE tasks SET deleted_at=now() WHERE id=$1`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if bound, err := s.m.pg.TasksBoundToArenaAttempt(att.ID); err != nil || len(bound) != 0 {
+		t.Fatalf("软删后存活绑定 = %v, %v（兜底必须不依赖它）", bound, err)
+	}
+	if incl, err := s.m.pg.TasksBoundToArenaAttemptIncludingDeleted(att.ID); err != nil || len(incl) != 1 || incl[0] != taskID {
+		t.Fatalf("含软删绑定 = %v, %v, want [%d]", incl, err, taskID)
+	}
+
+	if _, err := s.closeArenaAttemptChain(context.Background(), att.ID); err != nil {
+		t.Fatalf("close chain: %v", err)
+	}
+	if docker.has(name) {
+		t.Fatalf("close 未按任务名兜底回收软删任务的容器: %s", name)
+	}
+	assertArenaChannelsCleared(t, s, att.ID)
 }
