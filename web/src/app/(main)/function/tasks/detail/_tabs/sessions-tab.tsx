@@ -58,6 +58,7 @@ import { buildDiagnosticDigest } from "@/lib/diagnostic-digest";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
 import { logFocusResponseApplies, resolveLogFocus, sessionIdForKey } from "@/lib/task-log-focus";
+import { auditActivity, summarizeAudit } from "@/lib/task-system-audit";
 import type { ProgressLogTarget } from "@/lib/task-progress";
 import type {
   Activity,
@@ -840,9 +841,10 @@ export function SessionsTab({
             if (reqTokenRef.current[key] !== token) return;
             systemItems = mergeBySeq(
               systemItems,
-              page.items.filter(
-                (item) => item.worker === "system" || item.kind === "llm_switch" || item.kind === "llm_failover",
-              ),
+              page.items.flatMap((item) => {
+                const event = auditActivity(item);
+                return event ? [event] : [];
+              }),
             );
             if (page.items.length < SYSTEM_SCAN_PAGE || page.cursor <= since) break;
             since = page.cursor;
@@ -1128,7 +1130,16 @@ export function SessionsTab({
               });
           }
           const k = sessionKeyOf(a);
+          const audit = auditActivity(a);
           setStore((prev) => {
+            if (audit) {
+              const system = prev.system ?? emptyState();
+              prev = {
+                ...prev,
+                system: { ...system, items: mergeBySeq(system.items, [audit]), lastTs: audit.ts },
+              };
+            }
+            if (k === "system") return prev;
             const cur = prev[k] ?? emptyState();
             const activeK = activeKeyRef.current;
             // Merge into sessions that are loaded, actively loading, or the current
@@ -2275,6 +2286,36 @@ export function SessionsTab({
                       重试
                     </Button>
                     <DiagnosticCopyButton build={copyLoadedDigest} />
+                  </div>
+                ) : isSystem ? (
+                  <div className="space-y-2 text-xs">
+                    <p className="text-muted-foreground">仅统计已有记录；未观测到不代表没有异常。</p>
+                    {summarizeAudit(activity).map(({ event, count }) => (
+                      <div key={event.seq} className="flex flex-wrap items-center gap-2 rounded-md border p-2">
+                        <span className="font-medium">{event.summary}</span>
+                        {event.tool ? <span>{event.tool}</span> : null}
+                        <time dateTime={event.ts}>{new Date(event.ts).toLocaleString()}</time>
+                        <span>{count} 次</span>
+                        {sessionKeyOf(event) !== "system" && sessionIdForKey(sessionKeyOf(event)) ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              const key = sessionKeyOf(event);
+                              const id = sessionIdForKey(key);
+                              if (!id) return;
+                              setLogFocus({ requestId: Date.now(), key, seq: event.seq, status: "pending" });
+                              approvalCloseRef.current();
+                              setActiveId(id);
+                              setListOpen(false);
+                            }}
+                          >
+                            查看原事件 #{event.seq}
+                          </Button>
+                        ) : null}
+                      </div>
+                    ))}
+                    {!activity.length ? <p className="text-muted-foreground">暂无已记录的审计事件。</p> : null}
                   </div>
                 ) : activity.length ? (
                   <Transcript
