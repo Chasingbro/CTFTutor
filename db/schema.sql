@@ -2909,3 +2909,45 @@ BEGIN
 END $$;
 CREATE INDEX IF NOT EXISTS idx_ts_attempt
     ON task_scope(attempt_id) WHERE attempt_id IS NOT NULL;
+
+-- =====================================================================
+-- S. Arena 网络通道（2026-12-10，Task 8）
+--
+-- access 下发的 SOCKS5 / WireGuard 通道按 attempt 登记一行。凭据正文
+-- （SOCKS5 口令、WireGuard 私钥）只进 secrets/ 下 gitignored 的临时文件，
+-- 表里只有端点与文件名引用；attempt close 时与平台声明范围一并收回。
+-- WireGuard 通道复用 vpn_connections 行承载 sidecar，行上带 arena_attempt_id
+-- 以示它是 attempt 专属的一次性通道（ephemeral=true，不进通用生命周期循环）。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS arena_channels (
+    id                BIGSERIAL PRIMARY KEY,
+    attempt_id        BIGINT NOT NULL REFERENCES arena_attempts(id) ON DELETE CASCADE,
+    kind              TEXT NOT NULL CHECK (kind IN ('socks5','wireguard')),
+    endpoint          TEXT NOT NULL DEFAULT '',
+    secret_ref        TEXT NOT NULL DEFAULT '',
+    vpn_connection_id BIGINT REFERENCES vpn_connections(id) ON DELETE SET NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- 引用只能是 secrets 目录内的裸文件名：拒绝绝对路径与 .. 越目录读取。
+    CONSTRAINT arena_channels_secret_ref_bare CHECK (secret_ref !~ '[/\\]' AND position('..' in secret_ref) = 0),
+    UNIQUE (attempt_id, kind)
+);
+
+ALTER TABLE vpn_connections ADD COLUMN IF NOT EXISTS arena_attempt_id BIGINT
+    REFERENCES arena_attempts(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_vpn_connections_arena_attempt
+    ON vpn_connections(arena_attempt_id) WHERE arena_attempt_id IS NOT NULL;
+-- 原有 account_id UNIQUE 表达「每个平台账号一条长期连接」；Arena 临时通道按
+-- attempt 计数，同账号可有多条。唯一性收窄为「非 arena 行仍按账号唯一、arena
+-- 行按 attempt 唯一」，两段都用部分唯一索引兜住。
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'vpn_connections'::regclass
+                  AND conname = 'vpn_connections_account_id_key') THEN
+        ALTER TABLE vpn_connections DROP CONSTRAINT vpn_connections_account_id_key;
+    END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_vpn_connections_account_singleton
+    ON vpn_connections(account_id) WHERE arena_attempt_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_vpn_connections_arena_attempt
+    ON vpn_connections(arena_attempt_id) WHERE arena_attempt_id IS NOT NULL;

@@ -38,12 +38,15 @@ type VPNConnection struct {
 	ProbeTarget     string     `json:"probe_target"`
 	Ephemeral       bool       `json:"ephemeral,omitempty"`
 	BoundTaskID     int64      `json:"bound_task_id,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	// ArenaAttemptID 非零表示这是 Arena attempt 专属的一次性通道（Task 8）：
+	// 同一平台账号可有多条，生命周期由 attempt close 收口而不是任务生命周期。
+	ArenaAttemptID int64     `json:"arena_attempt_id,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 const vpnSelectCols = `id,account_id,kind,label,config_ref,array_to_string(allowed_cidrs,','),
-	status,socks_addr,container_name,last_error_code,last_handshake_at,refcount,split_tunnel,probe_target,ephemeral,COALESCE(bound_task_id,0),created_at,updated_at`
+	status,socks_addr,container_name,last_error_code,last_handshake_at,refcount,split_tunnel,probe_target,ephemeral,COALESCE(bound_task_id,0),COALESCE(arena_attempt_id,0),created_at,updated_at`
 
 type vpnScanner interface{ Scan(...any) error }
 
@@ -52,7 +55,8 @@ func scanVPN(s vpnScanner) (VPNConnection, error) {
 	var cidrCSV string
 	err := s.Scan(&c.ID, &c.AccountID, &c.Kind, &c.Label, &c.ConfigRef, &cidrCSV,
 		&c.Status, &c.SocksAddr, &c.ContainerName, &c.LastErrorCode, &c.LastHandshakeAt,
-		&c.Refcount, &c.SplitTunnel, &c.ProbeTarget, &c.Ephemeral, &c.BoundTaskID, &c.CreatedAt, &c.UpdatedAt)
+		&c.Refcount, &c.SplitTunnel, &c.ProbeTarget, &c.Ephemeral, &c.BoundTaskID,
+		&c.ArenaAttemptID, &c.CreatedAt, &c.UpdatedAt)
 	if cidrCSV != "" {
 		c.AllowedCIDRs = strings.Split(cidrCSV, ",")
 	} else {
@@ -77,9 +81,22 @@ func (d *DB) VPNConnectionByID(id int64) (VPNConnection, error) {
 	return c, err
 }
 
+// CreateArenaVPNConnection 建一条 Arena attempt 专属的一次性 WireGuard 通道：
+// ephemeral=true（不进通用生命周期循环的自动启停）、绑定 arena_attempt_id、
+// 不绑任务（bound_task_id 留空——回收只由 attempt close 收口链负责）。
+func (d *DB) CreateArenaVPNConnection(accountID, attemptID int64, label, configRef string, cidrs []string) (int64, error) {
+	var id int64
+	err := d.QueryRow(`INSERT INTO vpn_connections(account_id,kind,label,config_ref,allowed_cidrs,ephemeral,arena_attempt_id)
+		VALUES ($1,'wireguard',$2,$3,COALESCE(string_to_array(NULLIF($4,''),','),'{}'),TRUE,$5) RETURNING id`,
+		accountID, label, configRef, strings.Join(cidrs, ","), attemptID).Scan(&id)
+	return id, err
+}
+
 // VPNConnectionByAccount 供出站注入按账号查连接；无连接返回 ErrNotFound（调用方据此走直连）。
+// Arena attempt 专属通道不是账号级出口，必须排除：同一账号可能同时有多条 arena 通道。
 func (d *DB) VPNConnectionByAccount(accountID int64) (VPNConnection, error) {
-	c, err := scanVPN(d.QueryRow(`SELECT `+vpnSelectCols+` FROM vpn_connections WHERE account_id=$1`, accountID))
+	c, err := scanVPN(d.QueryRow(`SELECT `+vpnSelectCols+` FROM vpn_connections
+WHERE account_id=$1 AND arena_attempt_id IS NULL`, accountID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
 	}

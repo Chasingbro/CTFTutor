@@ -21,6 +21,11 @@ const (
 	EnvLLMAPIKey  = "ARENA_LLM_API_KEY"
 	EnvLLMBaseURL = "ARENA_LLM_BASE_URL"
 	EnvLLMModel   = "ARENA_LLM_MODEL"
+
+	// EnvInteractive 标记「本容器由 CTFTutor 在本机 docker 里起」（interactive 模式）。
+	// 与 hosted_agent 的差别只在启动入口，solver 链路完全一致；该标记只用于日志
+	// 归因，不改变任何行为，也不是进入 solver 模式的触发条件。
+	EnvInteractive = "ARENA_INTERACTIVE"
 )
 
 // 模型出口模式。

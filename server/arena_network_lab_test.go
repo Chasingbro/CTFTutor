@@ -1,0 +1,758 @@
+package server
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
+)
+
+// Task 8 的容器化验收：SOCKS5 出口、WireGuard sidecar netns、interactive worker
+// 全链路，全部本地 fixture（假靶场 + 假 solver 面 + 假模型出口），不触真实 Arena。
+//
+// 门禁：CTF_ARENA_LAB=1（SOCKS5 / interactive）与 CTF_VPN_LAB=1（WireGuard），
+// 两者都还需要独立测试库（CTF_PG_DSN）。镜像缺失直接 fail，不静默 skip。
+
+const (
+	arenaLabDockerHost = "host.docker.internal"
+	arenaLabSocksUser  = "arena-lab-socks-user"
+	arenaLabSocksPass  = "arena-lab-socks-pass"
+)
+
+// requireArenaDocker 判活 docker daemon 并返回工具镜像名。
+func requireArenaDocker(t *testing.T) string {
+	t.Helper()
+	if out, err := exec.Command("docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
+		t.Fatalf("docker daemon 不可用: %v: %s", err, out)
+	}
+	image := strings.TrimSpace(os.Getenv("CTF_ARENA_LAB_IMAGE"))
+	if image == "" {
+		image = benchmarkToolImage() // 默认 ctf-toolbox-slim:local：自带 curl
+	}
+	if out, err := exec.Command("docker", "image", "inspect", image).CombinedOutput(); err != nil {
+		t.Fatalf("工具镜像 %s 不可用: %v: %s", image, err, out)
+	}
+	return image
+}
+
+// dualURLServer 监听 0.0.0.0，同时给出宿主侧与容器侧两个基址：测试进程用前者，
+// 容器用 host.docker.internal 访问同一端口。
+func dualURLServer(t *testing.T, h http.Handler) (localURL, dockerURL string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: h}}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse server url: %v", err)
+	}
+	port := u.Port()
+	return "http://127.0.0.1:" + port, "http://" + arenaLabDockerHost + ":" + port
+}
+
+func dockerRunOutput(t *testing.T, ctx context.Context, extraEnv []string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	if extraEnv != nil {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func dockerMust(t *testing.T, ctx context.Context, args ...string) string {
+	t.Helper()
+	out, err := dockerRunOutput(t, ctx, nil, args...)
+	if err != nil {
+		t.Fatalf("docker %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(out)
+}
+
+func dockerRemove(t *testing.T, names ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	args := append([]string{"rm", "-f"}, names...)
+	_, _ = dockerRunOutput(t, ctx, nil, args...)
+}
+
+// ---------- SOCKS5 fixture（RFC 1928 + 用户名/口令认证 RFC 1929） ----------
+
+type socks5Fixture struct {
+	port int
+	// dialTo 是真实目标（宿主回环地址）：容器内的 host.docker.internal 在宿主进程
+	// 里不可解析，fixture 统一转发到这里，同时记录容器请求的目标串做断言。
+	dialTo string
+
+	mu      sync.Mutex
+	auths   []string
+	targets []string
+	trace   []string
+}
+
+func (f *socks5Fixture) recordTrace(s string) {
+	f.mu.Lock()
+	f.trace = append(f.trace, s)
+	f.mu.Unlock()
+}
+
+func (f *socks5Fixture) traceLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.trace...)
+}
+
+func newSocks5Fixture(t *testing.T, user, pass string) *socks5Fixture {
+	t.Helper()
+	ln, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("socks5 listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	f := &socks5Fixture{port: ln.Addr().(*net.TCPAddr).Port}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go f.serve(conn, user, pass)
+		}
+	}()
+	return f
+}
+
+func (f *socks5Fixture) recordAuth(s string) {
+	f.mu.Lock()
+	f.auths = append(f.auths, s)
+	f.mu.Unlock()
+}
+
+func (f *socks5Fixture) recordTarget(s string) {
+	f.mu.Lock()
+	f.targets = append(f.targets, s)
+	f.mu.Unlock()
+}
+
+func (f *socks5Fixture) seen() ([]string, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.auths...), append([]string(nil), f.targets...)
+}
+
+// serve 处理一次 SOCKS5 会话：强制用户名/口令认证，只接受 CONNECT。
+func (f *socks5Fixture) serve(conn net.Conn, user, pass string) {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+
+	head := make([]byte, 2)
+	if _, err := io.ReadFull(conn, head); err != nil || head[0] != 5 {
+		return
+	}
+	methods := make([]byte, int(head[1]))
+	if _, err := io.ReadFull(conn, methods); err != nil {
+		return
+	}
+	offersUserPass := false
+	for _, m := range methods {
+		if m == 0x02 {
+			offersUserPass = true
+		}
+	}
+	if !offersUserPass {
+		_, _ = conn.Write([]byte{5, 0xff})
+		return
+	}
+	if _, err := conn.Write([]byte{5, 0x02}); err != nil {
+		return
+	}
+	// RFC 1929：ver(1) ulen user plen pass
+	ah := make([]byte, 2)
+	if _, err := io.ReadFull(conn, ah); err != nil || ah[0] != 1 {
+		return
+	}
+	u := make([]byte, int(ah[1]))
+	if _, err := io.ReadFull(conn, u); err != nil {
+		return
+	}
+	pl := make([]byte, 1)
+	if _, err := io.ReadFull(conn, pl); err != nil {
+		return
+	}
+	p := make([]byte, int(pl[0]))
+	if _, err := io.ReadFull(conn, p); err != nil {
+		return
+	}
+	f.recordAuth(string(u) + ":" + string(p))
+	if string(u) != user || string(p) != pass {
+		_, _ = conn.Write([]byte{1, 1})
+		return
+	}
+	if _, err := conn.Write([]byte{1, 0}); err != nil {
+		return
+	}
+
+	req := make([]byte, 4)
+	if _, err := io.ReadFull(conn, req); err != nil || req[0] != 5 || req[1] != 1 {
+		return
+	}
+	var host string
+	switch req[3] {
+	case 1:
+		b := make([]byte, 4)
+		if _, err := io.ReadFull(conn, b); err != nil {
+			return
+		}
+		host = net.IP(b).String()
+	case 3:
+		l := make([]byte, 1)
+		if _, err := io.ReadFull(conn, l); err != nil {
+			return
+		}
+		b := make([]byte, int(l[0]))
+		if _, err := io.ReadFull(conn, b); err != nil {
+			return
+		}
+		host = string(b)
+	case 4:
+		b := make([]byte, 16)
+		if _, err := io.ReadFull(conn, b); err != nil {
+			return
+		}
+		host = net.IP(b).String()
+	default:
+		return
+	}
+	pb := make([]byte, 2)
+	if _, err := io.ReadFull(conn, pb); err != nil {
+		return
+	}
+	port := int(binary.BigEndian.Uint16(pb))
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	f.recordTarget(addr)
+
+	// 容器内解析出的目标地址在宿主进程里不一定可达（host.docker.internal 的
+	// docker 网关 IP 就是这样）：fixture 统一把流量转给真实目标地址。
+	dialAddr := f.dialTo
+	if dialAddr == "" {
+		dialAddr = addr
+	}
+	upstream, err := net.DialTimeout("tcp", dialAddr, 5*time.Second)
+	if err != nil {
+		f.recordTrace("dial " + dialAddr + ": " + err.Error())
+		_, _ = conn.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer upstream.Close()
+	if _, err := conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
+	done := make(chan struct{}, 1)
+	go func() {
+		_, _ = io.Copy(upstream, conn)
+		done <- struct{}{}
+	}()
+	_, _ = io.Copy(conn, upstream)
+	<-done
+}
+
+// targetFixture 是假靶场：记录请求路径与 Authorization 头，回固定正文。
+type targetFixture struct {
+	mu    sync.Mutex
+	paths []string
+	auths []string
+}
+
+func (f *targetFixture) handler() http.Handler { return http.HandlerFunc(f.serveHTTP) }
+
+func (f *targetFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.paths = append(f.paths, r.URL.Path)
+	f.auths = append(f.auths, r.Header.Get("Authorization"))
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = io.WriteString(w, "arena-target-ok")
+}
+
+func (f *targetFixture) seen() ([]string, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.paths...), append([]string(nil), f.auths...)
+}
+
+// TestArenaSocksLabEgress：本地 SOCKS5（带认证）+ 假靶场，容器经 ALL_PROXY 出站，
+// 断言靶场收到的路径与 SOCKS5 侧使用的凭据。
+func TestArenaSocksLabEgress(t *testing.T) {
+	if os.Getenv("CTF_ARENA_LAB") != "1" {
+		t.Skip("容器化验收默认关闭：CTF_ARENA_LAB=1 + 独立测试库时运行")
+	}
+	image := requireArenaDocker(t)
+	s, do, _, accountID := newArenaTestServer(t)
+	taskID := createArenaTestTask(t, do)
+	code, out := do("POST", "/api/arena/attempts", map[string]any{
+		"account_id": accountID, "competition_id": "comp-lab-socks",
+		"bindings": []map[string]any{{"task_id": taskID, "challenge_id": "ch-lab", "unique_code": "UC-LAB-SOCKS"}},
+	})
+	if code != 201 {
+		t.Fatalf("create attempt: %d (%v)", code, out)
+	}
+	attemptID := int64(out["attempt"].(map[string]any)["id"].(float64))
+	att, err := s.m.pg.GetAttempt(attemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	socks := newSocks5Fixture(t, arenaLabSocksUser, arenaLabSocksPass)
+	target := &targetFixture{}
+	targetLocalURL, targetDockerURL := dualURLServer(t, target.handler())
+	if u, perr := url.Parse(targetLocalURL); perr == nil {
+		socks.dialTo = u.Host
+	}
+
+	ep := platform.SOCKS5Endpoint{
+		Host: arenaLabDockerHost, Port: socks.port,
+		Username: arenaLabSocksUser, Password: arenaLabSocksPass,
+	}
+	if err := s.prepareArenaSocksChannel(att, ep); err != nil {
+		t.Fatalf("prepare socks channel: %v", err)
+	}
+	net, err := s.arenaNetworkForTask(context.Background(), taskID)
+	if err != nil || net.ProxyURL == "" || net.Sidecar != "" {
+		t.Fatalf("任务通道 = %+v, %v", net, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	out2, err := dockerRunOutput(t, ctx, []string{"ALL_PROXY=" + net.ProxyURL, "all_proxy=" + net.ProxyURL},
+		"run", "--rm", "--add-host", arenaLabDockerHost+":host-gateway",
+		"-e", "ALL_PROXY", "-e", "all_proxy",
+		"--entrypoint", "curl", image, "-sS", "--max-time", "20", targetDockerURL+"/flag")
+	if err != nil {
+		t.Fatalf("容器经 ALL_PROXY 出站失败: %v: %s (trace %v)", err, out2, socks.traceLog())
+	}
+	if !strings.Contains(out2, "arena-target-ok") {
+		t.Fatalf("靶场正文未回: %q", out2)
+	}
+	paths, _ := target.seen()
+	if len(paths) != 1 || paths[0] != "/flag" {
+		t.Fatalf("靶场请求路径 = %v, want [/flag]", paths)
+	}
+	auths, targets := socks.seen()
+	if len(auths) == 0 || auths[0] != arenaLabSocksUser+":"+arenaLabSocksPass {
+		t.Fatalf("SOCKS5 认证凭据 = %v", auths)
+	}
+	if len(targets) == 0 {
+		t.Fatal("SOCKS5 未收到 CONNECT 目标")
+	}
+	targetPort := ""
+	if u, perr := url.Parse(targetLocalURL); perr == nil {
+		targetPort = u.Port()
+	}
+	if !strings.HasSuffix(targets[0], ":"+targetPort) {
+		t.Fatalf("SOCKS5 CONNECT 目标 = %v, want 端口 %s", targets, targetPort)
+	}
+	t.Logf("[arena-lab] PASS SOCKS5：容器经 ALL_PROXY 命中 %s，SOCKS 凭据 %q 已使用", paths[0], "username:password")
+}
+
+// TestArenaWireGuardLab：照 TestVPNLifecycleLab 拓扑（dockerized WG server peer +
+// 靶场挂其 netns），断言 sidecar 握手非零、容器共享 netns 后可达靶场，close 收回。
+func TestArenaWireGuardLab(t *testing.T) {
+	if os.Getenv("CTF_VPN_LAB") != "1" {
+		t.Skip("WireGuard 演练默认关闭：CTF_VPN_LAB=1 + 独立测试库时运行")
+	}
+	toolImage := requireArenaDocker(t)
+	sidecarImage := strings.TrimSpace(os.Getenv("CTF_VPN_SIDECAR_IMAGE"))
+	if sidecarImage == "" {
+		sidecarImage = vpnSidecarImageDefault
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	if out, err := dockerRunOutput(t, ctx, nil, "image", "inspect", sidecarImage); err != nil {
+		t.Fatalf("sidecar 镜像 %s 不可用: %v: %s", sidecarImage, err, out)
+	}
+
+	suffix := serverUniqueSuffix()
+	srvName := "arena-wglab-srv-" + suffix
+	tgtName := "arena-wglab-tgt-" + suffix
+	dockerRemove(t, srvName, tgtName)
+	t.Cleanup(func() { dockerRemove(t, srvName, tgtName) })
+
+	wgKey := func(gen, stdin string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "-i", "--entrypoint", "wg", sidecarImage, gen)
+		if stdin != "" {
+			cmd.Stdin = strings.NewReader(stdin)
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("wg %s: %v: %s", gen, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	srvPriv := wgKey("genkey", "")
+	srvPub := wgKey("pubkey", srvPriv)
+	cliPriv := wgKey("genkey", "")
+	cliPub := wgKey("pubkey", cliPriv)
+
+	dockerMust(t, ctx, "run", "-d", "--name", srvName, "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun",
+		"-e", "SRV_PRIV="+srvPriv, "-e", "CLI_PUB="+cliPub, "--entrypoint", "sh", sidecarImage, "-c", `
+set -e
+cat > /run/wg0.conf <<EOF
+[Interface]
+PrivateKey = $SRV_PRIV
+Address = 10.99.0.1/24
+ListenPort = 51820
+[Peer]
+PublicKey = $CLI_PUB
+AllowedIPs = 10.99.0.3/32
+EOF
+wg-quick up /run/wg0.conf
+exec sleep infinity`)
+	srvIP := dockerMust(t, ctx, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", srvName)
+	dockerMust(t, ctx, "run", "-d", "--name", tgtName, "--network", "container:"+srvName, "--entrypoint", "python", "python:3.12-slim", "-c", `
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ("REMOTE_ADDR=%s\n" % self.client_address[0]).encode()
+        self.send_response(200); self.send_header("Content-Length",str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self,*a): pass
+HTTPServer(("10.99.0.1",8080),H).serve_forever()
+`)
+
+	s, _, _, accountID := newArenaTestServer(t)
+	att, err := s.m.pg.InsertAttempt(db.ArenaAttempt{
+		AccountID: accountID, CompetitionID: "comp-lab-wg",
+		AttemptRef: "att-lab-wg-" + suffix, Mode: "interactive",
+	})
+	if err != nil {
+		t.Fatalf("insert attempt: %v", err)
+	}
+	t.Cleanup(func() { _ = s.teardownArenaChannels(context.Background(), att.ID) })
+
+	net, err := s.prepareArenaNetwork(ctx, att, platform.AttemptAccess{
+		WireGuard: &platform.WireGuardConfig{
+			Endpoint: srvIP + ":51820", PublicKey: srvPub,
+			Address: "10.99.0.3/32", PrivateKey: cliPriv,
+		},
+	})
+	if err != nil {
+		t.Fatalf("prepare wireguard channel: %v", err)
+	}
+	if net.Sidecar == "" {
+		t.Fatalf("通道视图缺少 sidecar: %+v", net)
+	}
+	t.Cleanup(func() { dockerRemove(t, net.Sidecar) })
+
+	// 握手：wg show 的 last-handshake 必须非零（对照 vpn_lifecycle_lab 的同款断言）。
+	handshakeOK := false
+	deadline := time.Now().Add(120 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err := dockerRunOutput(t, ctx, nil, "exec", net.Sidecar, "wg", "show", "wg0", "latest-handshakes")
+		if err == nil {
+			if ts := parseHandshakeTimestamp(out); ts > 0 {
+				handshakeOK = true
+				break
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	if !handshakeOK {
+		logs, _ := dockerRunOutput(t, ctx, nil, "logs", "--tail", "20", net.Sidecar)
+		t.Fatalf("WireGuard 始终未建立握手；sidecar 日志:\n%s", logs)
+	}
+
+	// 容器内 curl：与 interactive worker 同一种共享 netns 的形态。
+	// 靶场 python 进程与隧道路由都要时间，按固定间隔重试到超时。
+	probeErr := ""
+	probeDeadline := time.Now().Add(120 * time.Second)
+	for {
+		out, err := dockerRunOutput(t, ctx, nil, "run", "--rm", "--network", "container:"+net.Sidecar,
+			"--entrypoint", "curl", toolImage, "-sS", "--max-time", "10", "http://10.99.0.1:8080/")
+		if err == nil && strings.Contains(out, "REMOTE_ADDR=10.99.0.3") {
+			t.Logf("[arena-lab] 靶场回显: %s", strings.TrimSpace(out))
+			break
+		}
+		probeErr = fmt.Sprintf("%v: %s", err, strings.TrimSpace(out))
+		if time.Now().After(probeDeadline) {
+			logs, _ := dockerRunOutput(t, ctx, nil, "logs", "--tail", "20", tgtName)
+			t.Fatalf("容器内访问靶场失败（%s）；靶场日志:\n%s", probeErr, logs)
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Log("[arena-lab] PASS WireGuard：握手非零，共享 netns 的容器可达 10.99.0.1:8080")
+
+	// close 收回：sidecar 停、配置删除、登记清零；重复 close 幂等。
+	cfgDir := s.vpnSup().configDir(mustArenaChannelVPNID(t, s, att.ID))
+	revoked, err := s.closeArenaAttemptChain(context.Background(), att.ID)
+	if err != nil {
+		t.Fatalf("close chain: %v", err)
+	}
+	_ = revoked
+	if out, err := dockerRunOutput(t, ctx, nil, "inspect", net.Sidecar); err == nil {
+		t.Fatalf("close 后 sidecar 仍在: %s", out)
+	}
+	if _, err := os.Stat(cfgDir); !os.IsNotExist(err) {
+		t.Fatalf("close 后 sidecar 配置目录仍存在: %v", err)
+	}
+	assertArenaChannelsCleared(t, s, att.ID)
+	closed, err := s.m.pg.GetAttempt(att.ID)
+	if err != nil || closed.Status != db.ArenaAttemptClosed {
+		t.Fatalf("attempt 状态 = %+v, %v", closed, err)
+	}
+	if _, err := s.closeArenaAttemptChain(context.Background(), att.ID); err != nil {
+		t.Fatalf("重复 close: %v", err)
+	}
+	assertArenaChannelsCleared(t, s, att.ID)
+}
+
+func mustArenaChannelVPNID(t *testing.T, s *Server, attemptID int64) int64 {
+	t.Helper()
+	ch, err := s.m.pg.ArenaChannelByKind(attemptID, db.ArenaChannelWireGuard)
+	if err != nil || ch.VPNConnectionID <= 0 {
+		t.Fatalf("WireGuard 通道登记缺失: %+v %v", ch, err)
+	}
+	return ch.VPNConnectionID
+}
+
+func assertArenaChannelsCleared(t *testing.T, s *Server, attemptID int64) {
+	t.Helper()
+	var channels int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM arena_channels WHERE attempt_id=$1`, attemptID).Scan(&channels); err != nil {
+		t.Fatal(err)
+	}
+	if channels != 0 {
+		t.Fatalf("通道登记残留 %d 行", channels)
+	}
+	var conns int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM vpn_connections WHERE arena_attempt_id=$1`, attemptID).Scan(&conns); err != nil {
+		t.Fatal(err)
+	}
+	if conns != 0 {
+		t.Fatalf("arena sidecar 登记残留 %d 行", conns)
+	}
+}
+
+// TestArenaInteractiveLab：fake solver 面 + fake 模型出口 → 本地起 worker 容器 →
+// 领题 → LLM → 交 flag → exit 0，且 token 不出现在容器输出里。
+func TestArenaInteractiveLab(t *testing.T) {
+	if os.Getenv("CTF_ARENA_LAB") != "1" {
+		t.Skip("容器化验收默认关闭：CTF_ARENA_LAB=1 + 独立测试库时运行")
+	}
+	requireArenaDocker(t)
+	image := buildArenaWorkerLabImage(t)
+
+	s, do, fake, accountID := newArenaTestServer(t)
+	const (
+		solverToken = "arena-lab-solver-token"
+		uniqueCode  = "UC-LAB-INTERACTIVE"
+		wantFlag    = "flag{arena_lab_interactive}"
+	)
+	fake.mu.Lock()
+	fake.accessOverride = map[string]any{"attempt_id": "att-1"} // 无 WG / SOCKS5：容器直连
+	fake.solverCode = uniqueCode
+	fake.solverCorrect = wantFlag
+	fake.mu.Unlock()
+
+	taskID := createArenaTestTask(t, do)
+	code, out := do("POST", "/api/arena/attempts", map[string]any{
+		"account_id": accountID, "competition_id": "comp-lab-interactive",
+		"mode": "interactive",
+		"bindings": []map[string]any{{
+			"task_id": taskID, "challenge_id": "ch-lab", "unique_code": uniqueCode,
+		}},
+	})
+	if code != 201 {
+		t.Fatalf("create attempt: %d (%v)", code, out)
+	}
+	attemptID := int64(out["attempt"].(map[string]any)["id"].(float64))
+	t.Setenv("CTF_ARENA_LAB_SOLVER_TOKEN", solverToken)
+	if _, err := s.m.pg.Exec(`UPDATE arena_attempts SET solver_token_ref=$2 WHERE id=$1`,
+		attemptID, "env:CTF_ARENA_LAB_SOLVER_TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	// 题卡走 solve + 自动验证：interactive 入口只接受 solve 模式。
+	if _, err := s.m.pg.Exec(`UPDATE tasks SET mode='solve', challenge_card=jsonb_set(COALESCE(challenge_card,'{}'::jsonb),'{verify_mode}', to_jsonb('auto'::text)) WHERE id=$1`, taskID); err != nil {
+		t.Fatal(err)
+	}
+
+	// solver 面与模型出口都要从容器可达：用 host.docker.internal 的端口。
+	fakeURLPort := ""
+	if u, err := url.Parse(fakeServerURL(fake)); err == nil {
+		fakeURLPort = u.Port()
+	}
+	if fakeURLPort == "" {
+		t.Fatal("无法解析 fake arena 端口")
+	}
+	dockerBase := "http://" + arenaLabDockerHost + ":" + fakeURLPort
+	t.Setenv("CTF_ARENA_SOLVER_BASE_URL", dockerBase)
+	t.Setenv("CTF_ARENA_WORKER_IMAGE", image)
+
+	modelText := "Solved. The flag is " + wantFlag
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		writeFrame := func(v any) {
+			raw, _ := json.Marshal(v)
+			fmt.Fprintf(w, "data: %s\n\n", raw)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		writeFrame(map[string]any{"choices": []map[string]any{{
+			"index": 0, "delta": map[string]any{"role": "assistant", "content": modelText}, "finish_reason": nil,
+		}}})
+		writeFrame(map[string]any{
+			"choices": []map[string]any{{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 21, "completion_tokens": 9},
+		})
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	t.Cleanup(model.Close)
+	modelURL, err := url.Parse(model.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARENA_MODEL_PROXY_URL", "http://"+arenaLabDockerHost+":"+modelURL.Port()+"/v1")
+	t.Setenv("ARENA_MODEL_PROXY_MODEL", "arena-lab-model")
+
+	path := "/api/arena/attempts/" + strconv.FormatInt(attemptID, 10) + "/interactive/start"
+	code, out = do("POST", path, map[string]any{"task_id": taskID})
+	if code != 201 {
+		t.Fatalf("interactive start: %d (%v)", code, out)
+	}
+	container, _ := out["container"].(string)
+	if container == "" {
+		t.Fatalf("响应缺少 container: %v", out)
+	}
+	t.Cleanup(func() { dockerRemove(t, container) })
+	if _, leaked := out["token"]; leaked {
+		t.Fatalf("响应回显了 token 字段: %v", out)
+	}
+	if body, _ := json.Marshal(out); strings.Contains(string(body), solverToken) {
+		t.Fatalf("响应回显了 token 值: %s", body)
+	}
+
+	// 等容器自行退出（solver 链路完成即退出）。
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	exitCode := -1
+	for {
+		running, code, ok := arenaInteractiveContainerStatus(ctx, taskID)
+		if ok && !running {
+			exitCode = code
+			break
+		}
+		if ctx.Err() != nil {
+			logs, _ := dockerRunOutput(t, ctx, nil, "logs", "--tail", "40", container)
+			t.Fatalf("interactive worker 未在时限内退出；日志:\n%s", logs)
+		}
+		time.Sleep(time.Second)
+	}
+	logsRaw, err := dockerRunOutput(t, context.Background(), nil, "logs", container)
+	if err != nil {
+		t.Fatalf("读容器日志失败: %v: %s", err, logsRaw)
+	}
+	if exitCode != 0 {
+		t.Fatalf("interactive worker 退出码 = %d, want 0；日志:\n%s", exitCode, logsRaw)
+	}
+	if strings.Contains(logsRaw, solverToken) {
+		t.Fatalf("token 出现在容器日志里:\n%s", logsRaw)
+	}
+	if !strings.Contains(logsRaw, `event=solve.mode mode="interactive"`) {
+		t.Fatalf("ARENA_INTERACTIVE 契约未生效（日志缺 solve.mode=interactive）:\n%s", logsRaw)
+	}
+	if !strings.Contains(logsRaw, "event=flag.accepted") {
+		t.Fatalf("未看到交 flag 成功事件:\n%s", logsRaw)
+	}
+
+	fake.mu.Lock()
+	headers := append([]string(nil), fake.solverHeaders...)
+	submits := append([]string(nil), fake.solverSubmits...)
+	closes := fake.solverCloses
+	fake.mu.Unlock()
+	if len(headers) == 0 || headers[0] != solverToken {
+		t.Fatalf("solver 面收到的 BENCHMARK_TOKEN 不符")
+	}
+	if len(submits) != 1 || submits[0] != wantFlag {
+		t.Fatalf("提交的 flag = %v", submits)
+	}
+	if closes != 1 {
+		t.Fatalf("关闭环境调用 = %d, want 1", closes)
+	}
+	t.Log("[arena-lab] PASS interactive：领题 → LLM → 交 flag → exit 0，token 未外泄")
+}
+
+// fakeServerURL 取 fake arena 的基址（测试账号的 base_url 就是它）。
+func fakeServerURL(f *fakeArena) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.baseURL
+}
+
+// buildArenaWorkerLabImage 用本机交叉编译的 worker 二进制做一个最小镜像：
+// 从工具镜像复制（自带 shell/curl、无需联网拉依赖），入口即 worker 二进制。
+func buildArenaWorkerLabImage(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		t.Skipf("交叉编译未覆盖的平台: %s", runtime.GOOS)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ctftutor-worker")
+	build := exec.Command("go", "build", "-o", bin, "../cmd/ctftutor-worker")
+	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("交叉编译 worker 失败: %v: %s", err, out)
+	}
+	base := strings.TrimSpace(os.Getenv("CTF_ARENA_LAB_IMAGE"))
+	if base == "" {
+		base = benchmarkToolImage()
+	}
+	dockerfile := fmt.Sprintf("FROM %s\nCOPY ctftutor-worker /opt/arena/ctftutor-worker\nENTRYPOINT [\"/opt/arena/ctftutor-worker\"]\n", base)
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(dockerfile), 0o600); err != nil {
+		t.Fatalf("写 Dockerfile: %v", err)
+	}
+	tag := "arena-worker-lab:" + serverUniqueSuffix()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if out, err := dockerRunOutput(t, ctx, nil, "build", "-t", tag, dir); err != nil {
+		t.Fatalf("构建 lab worker 镜像失败: %v: %s", err, out)
+	}
+	t.Cleanup(func() {
+		c, cc := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cc()
+		_, _ = dockerRunOutput(t, c, nil, "rmi", "-f", tag)
+	})
+	return tag
+}

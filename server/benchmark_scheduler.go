@@ -935,11 +935,9 @@ func (s *Server) closeArenaBatchAttempt(attemptID int64) error {
 			cancel()
 		}
 	}
-	closeLocal := s.m.pg.CloseAttempt
-	if s.arenaCloseAttempt != nil {
-		closeLocal = s.arenaCloseAttempt
-	}
-	_, err = closeLocal(attemptID)
+	// 本地撤权与网络通道拆除同走 closeArenaAttemptChain：Task 6 的收口重试
+	// 因此也会补拆 sidecar / 凭据文件 / interactive 容器。
+	_, err = s.closeArenaAttemptChain(context.Background(), attemptID)
 	return err
 }
 

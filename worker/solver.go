@@ -33,6 +33,9 @@ type SolverSupervisorConfig struct {
 	Provider      llm.Provider
 	SystemPrompt  []string
 	ContextWindow int
+	// Interactive 标记本容器由 CTFTutor 在本机 docker 里起（ARENA_INTERACTIVE=1），
+	// 只影响启动日志里的归因字段，不改链路行为。
+	Interactive bool
 	// Log 为空时写 os.Stderr；日志一律单行、前缀 "arena-solver "，不含 token/flag。
 	Log *log.Logger
 }
@@ -78,6 +81,11 @@ func NewSolverSupervisor(cfg SolverSupervisorConfig) (*SolverSupervisor, error) 
 // 关闭环境失败）才返回 error；flag 被判 rejected 属正常结果，不返回 error。
 // 环境关闭一旦拿到题目就必须执行，因此用 defer 兜住提前返回的路径。
 func (s *SolverSupervisor) Run(ctx context.Context) (err error) {
+	mode := "hosted"
+	if s.cfg.Interactive {
+		mode = "interactive"
+	}
+	s.log.Printf("event=solve.mode mode=%q", mode)
 	ch, err := s.cfg.Channel.Challenge(ctx, s.cfg.Challenge)
 	if err != nil {
 		s.log.Printf("event=challenge.pull.failed code=%q err=%q", s.cfg.Challenge, err.Error())

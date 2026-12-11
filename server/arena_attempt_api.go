@@ -45,6 +45,8 @@ func registerArenaAttemptRoutes(mux *http.ServeMux, s *Server) {
 	mux.HandleFunc("POST /api/arena/attempts/{id}/close", s.arenaAttemptClose)
 	mux.HandleFunc("POST /api/arena/attempts/{id}/scope/revoke", s.arenaAttemptScopeRevoke)
 	mux.HandleFunc("POST /api/arena/attempts/{id}/evaluations", s.arenaAttemptBatchCreate)
+	mux.HandleFunc("POST /api/arena/attempts/{id}/interactive/start", s.arenaAttemptInteractiveStart)
+	mux.HandleFunc("POST /api/arena/attempts/{id}/interactive/stop", s.arenaAttemptInteractiveStop)
 }
 
 // arenaOwnerOnly 要求调用者是 owner：非 owner 一律 404，不用 403 暴露编号存在。
@@ -375,6 +377,8 @@ func (s *Server) arenaAttemptEnvironment(w http.ResponseWriter, r *http.Request)
 //
 // 平台关闭失败也照常收口本地状态并收回范围：收回授权是安全动作，
 // 不能因为一次网络错误让平台声明的地址一直挂着。失败原因放在 warning 里。
+// 本地状态落定后接着拆网络通道（sidecar / 凭据文件 / interactive 容器）：
+// 与 Task 6 收口链共用同一个入口，这里不另起一套回收。
 func (s *Server) arenaAttemptClose(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatform(w) {
 		return
@@ -389,10 +393,14 @@ func (s *Server) arenaAttemptClose(w http.ResponseWriter, r *http.Request) {
 	} else if err := client.CloseAttempt(r.Context(), att.AttemptRef); err != nil {
 		warning = "平台关闭 attempt 失败: " + err.Error()
 	}
-	revoked, err := s.m.pg.CloseAttempt(att.ID)
+	revoked, err := s.closeArenaAttemptChain(r.Context(), att.ID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "保存关闭状态失败: "+err.Error())
-		return
+		var netErr *arenaChannelTeardownError
+		if !errors.As(err, &netErr) {
+			writeErr(w, http.StatusInternalServerError, "保存关闭状态失败: "+err.Error())
+			return
+		}
+		warning = strings.TrimSpace(warning + " " + err.Error())
 	}
 	out := map[string]any{"closed": true, "revoked_rows": revoked}
 	if warning != "" {

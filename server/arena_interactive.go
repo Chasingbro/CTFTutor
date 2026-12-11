@@ -1,0 +1,357 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform/arena"
+	"github.com/Chasingbro/ctftutor/worker"
+)
+
+// ---------- Arena interactive 模式：本地起 worker 容器（Task 8） ----------
+//
+// interactive 与 hosted_agent 共用同一份 solver 代码与同一镜像契约
+// （docs/arena-image-contract.md），差别只在这个启动入口：hosted 由平台在自己的
+// 集群里按镜像契约注入环境，interactive 由 CTFTutor 在本机 docker 里起同一容器。
+//
+// 容器只做三件事：向 solver 面领题、调模型、交 flag；不碰本地库、不写任务状态。
+// 凭据（solver token、模型 key、SOCKS5 口令）只经进程环境进入容器：
+// docker CLI 侧用 `-e NAME`（继承 docker 进程自身环境）传值，值不出现在 argv，
+// 也不进日志、API 响应或事件流。
+
+const arenaInteractiveLabel = "interactive"
+
+func arenaInteractiveContainerName(taskID int64) string {
+	return fmt.Sprintf("ctftutor-arena-interactive-%d", taskID)
+}
+
+// arenaWorkerImage 是 interactive 容器用的镜像：与 hosted_agent 交给平台的同一份
+// worker 镜像。镜像名属部署事实（P1），由 CTF_ARENA_WORKER_IMAGE 注入。
+func arenaWorkerImage() string {
+	if v := strings.TrimSpace(os.Getenv("CTF_ARENA_WORKER_IMAGE")); v != "" {
+		return v
+	}
+	return "ctftutor-worker:latest"
+}
+
+// arenaInteractiveEnv 是容器环境的两段：public 直接写在 docker 命令行上（不含
+// 凭据），secret 只用变量名传递，值由 docker CLI 自身的环境继承。
+type arenaInteractiveEnv struct {
+	Public []string // NAME=VALUE
+	Secret []string // NAME（值取自 extraEnv）
+	Extra  []string // NAME=VALUE，供 docker CLI 进程环境继承
+}
+
+// arenaSolverToken 解析 attempt 登记的 solver token 凭据引用。
+// 与平台账号凭据同一套引用语义（env:/file:），正文只在本进程内出现。
+func arenaSolverToken(att db.ArenaAttempt) (string, error) {
+	ref := strings.TrimSpace(att.SolverTokenRef)
+	switch {
+	case ref == "":
+		return "", errors.New("attempt 未登记 solver token 凭据引用（solver_token_ref 为空）")
+	case strings.HasPrefix(ref, "env:"):
+		name := strings.TrimSpace(strings.TrimPrefix(ref, "env:"))
+		if name == "" {
+			return "", errors.New("solver token 引用的 env: 后缺少变量名")
+		}
+		v := strings.TrimSpace(os.Getenv(name))
+		if v == "" {
+			return "", fmt.Errorf("solver token 环境变量 %s 未设置", name)
+		}
+		return v, nil
+	case strings.HasPrefix(ref, "file:"):
+		path := strings.TrimSpace(strings.TrimPrefix(ref, "file:"))
+		if path == "" {
+			return "", errors.New("solver token 引用的 file: 后缺少路径")
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("读取 solver token 文件失败: %w", err)
+		}
+		v := strings.TrimSpace(string(b))
+		if v == "" {
+			return "", errors.New("solver token 文件为空")
+		}
+		return v, nil
+	}
+	return "", errors.New("solver token 引用只支持 env:NAME 或 file:路径")
+}
+
+// arenaSolverAPIBase 是 worker 的 ARENA_SOLVER_API_BASE：平台根基址，/openapi/v1
+// 前缀由 worker 侧客户端自己拼（solver 面的路径是它的内部事实）。solver 面与
+// /v1 是否同源属 P1 待校准项（计划 §2）；本地容器访问宿主的地址通常与后端不同，
+// 用 CTF_ARENA_SOLVER_BASE_URL 覆盖。
+func arenaSolverAPIBase(account db.PlatformAccount) string {
+	if v := strings.TrimSpace(os.Getenv("CTF_ARENA_SOLVER_BASE_URL")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	base := strings.TrimSpace(account.BaseURL)
+	if base == "" {
+		base = arena.DefaultBaseURL
+	}
+	return strings.TrimRight(base, "/")
+}
+
+// arenaInteractiveModelEnv 组装模型出口环境，取值来自本进程环境——与 hosted
+// 场景平台注入的是同一组变量名（worker/solver_env.go 是唯一 owner）。
+// 出口①优先；缺项只报该出口的缺失项，不静默回退。
+func arenaInteractiveModelEnv() (public, secret, extra []string, err error) {
+	get := func(k string) string { return strings.TrimSpace(os.Getenv(k)) }
+	addPublic := func(k string) { public = append(public, k+"="+get(k)) }
+	switch {
+	case get(worker.EnvModelProxyURL) != "":
+		addPublic(worker.EnvModelProxyURL)
+		if get(worker.EnvModelProxyModel) == "" {
+			return nil, nil, nil, fmt.Errorf("模型出口①缺少 %s", worker.EnvModelProxyModel)
+		}
+		addPublic(worker.EnvModelProxyModel)
+	case get(worker.EnvLLMAPIKey) != "":
+		var missing []string
+		for _, k := range []string{worker.EnvLLMBaseURL, worker.EnvLLMModel} {
+			if get(k) == "" {
+				missing = append(missing, k)
+			}
+		}
+		if len(missing) > 0 {
+			return nil, nil, nil, fmt.Errorf("模型出口②缺少 %s", strings.Join(missing, " "))
+		}
+		secret = append(secret, worker.EnvLLMAPIKey)
+		extra = append(extra, worker.EnvLLMAPIKey+"="+get(worker.EnvLLMAPIKey))
+		addPublic(worker.EnvLLMBaseURL)
+		addPublic(worker.EnvLLMModel)
+	default:
+		return nil, nil, nil, fmt.Errorf("未配置模型出口：需要 %s + %s，或 %s + %s + %s",
+			worker.EnvModelProxyURL, worker.EnvModelProxyModel,
+			worker.EnvLLMAPIKey, worker.EnvLLMBaseURL, worker.EnvLLMModel)
+	}
+	return public, secret, extra, nil
+}
+
+// buildArenaInteractiveEnv 组装一个 interactive worker 容器的完整环境。
+// required 之外的东西一律不注入：容器环境越干净，凭据越不会从意外路径外泄。
+func (s *Server) buildArenaInteractiveEnv(att db.ArenaAttempt, account db.PlatformAccount,
+	card db.ChallengeCard, token string, net arenaNetwork) (arenaInteractiveEnv, error) {
+	env := arenaInteractiveEnv{}
+	if strings.TrimSpace(card.Arena.ChallengeID) == "" || strings.TrimSpace(card.Arena.UniqueCode) == "" {
+		return env, errors.New("题卡 arena 段缺少 challenge_id 或 unique_code，无法启动 interactive worker")
+	}
+	env.Public = append(env.Public,
+		worker.EnvSolverAPIBase+"="+arenaSolverAPIBase(account),
+		worker.EnvChallengeUniqueCode+"="+strings.TrimSpace(card.Arena.UniqueCode),
+		worker.EnvInteractive+"=1",
+	)
+	env.Secret = append(env.Secret, worker.EnvBenchmarkToken)
+	env.Extra = append(env.Extra, worker.EnvBenchmarkToken+"="+token)
+	if v := strings.TrimSpace(os.Getenv("CTF_WORKER_CONTEXT_WINDOW")); v != "" {
+		env.Public = append(env.Public, "CTF_WORKER_CONTEXT_WINDOW="+v)
+	}
+	// 网络：有 WireGuard sidecar 就共享 netns；否则把 SOCKS5 出口注进 ALL_PROXY。
+	// 两条通道都下发时只共享 netns——隧道覆盖全协议，比逐请求代理更完整。
+	if net.Sidecar == "" && net.ProxyURL != "" {
+		env.Secret = append(env.Secret, "ALL_PROXY", "all_proxy")
+		env.Extra = append(env.Extra, "ALL_PROXY="+net.ProxyURL, "all_proxy="+net.ProxyURL)
+	}
+	pub, secret, extra, err := arenaInteractiveModelEnv()
+	if err != nil {
+		return env, err
+	}
+	env.Public = append(env.Public, pub...)
+	env.Secret = append(env.Secret, secret...)
+	env.Extra = append(env.Extra, extra...)
+	return env, nil
+}
+
+// runDockerCLIWithEnv 跑 docker CLI 并附加环境（用于 `-e NAME` 形式的凭据继承）。
+func runDockerCLIWithEnv(ctx context.Context, extraEnv []string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// startArenaInteractiveWorker 起 interactive worker 容器（同名容器先清理，幂等）。
+func (s *Server) startArenaInteractiveWorker(ctx context.Context, taskID int64, net arenaNetwork, env arenaInteractiveEnv) (string, error) {
+	name := arenaInteractiveContainerName(taskID)
+	_, _ = runDockerCLI(ctx, "rm", "-f", name)
+	args := []string{"run", "-d", "--name", name, "--restart", "no"}
+	if net.Sidecar != "" {
+		args = append(args, "--network", "container:"+net.Sidecar)
+	}
+	// 环境里要用 host.docker.internal 指代宿主时显式映射 host-gateway：部分 Docker
+	// 版本不自动注入该名，Linux 上则本来就需要。
+	if env.referencesDockerHost() {
+		args = append(args, "--add-host", "host.docker.internal:host-gateway")
+	}
+	for _, kv := range env.Public {
+		args = append(args, "-e", kv)
+	}
+	for _, k := range env.Secret {
+		args = append(args, "-e", k)
+	}
+	args = append(args, arenaWorkerImage())
+	if out, err := runDockerCLIWithEnv(ctx, env.Extra, args...); err != nil {
+		return "", fmt.Errorf("启动 interactive worker 容器失败: %v: %s", err, redactArenaOutput(strings.TrimSpace(out), env.Extra))
+	}
+	return name, nil
+}
+
+// referencesDockerHost 报告是否有环境值引用宿主别名（决定是否补 --add-host）。
+func (e arenaInteractiveEnv) referencesDockerHost() bool {
+	for _, kv := range append(append([]string{}, e.Public...), e.Extra...) {
+		if strings.Contains(kv, "host.docker.internal") {
+			return true
+		}
+	}
+	return false
+}
+
+// redactArenaOutput 把 docker 报错里可能回显的凭据值替换掉（error 出界前的兜底）。
+func redactArenaOutput(out string, extraEnv []string) string {
+	for _, kv := range extraEnv {
+		if i := strings.Index(kv, "="); i > 0 {
+			if v := kv[i+1:]; len(v) >= 8 {
+				out = strings.ReplaceAll(out, v, "***")
+			}
+		}
+	}
+	return out
+}
+
+type arenaInteractiveReq struct {
+	TaskID int64 `json:"task_id"`
+}
+
+// POST /api/arena/attempts/{id}/interactive/start — 本地起 interactive worker。
+func (s *Server) arenaAttemptInteractiveStart(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	att, ok := s.arenaAttemptForRequest(w, r)
+	if !ok {
+		return
+	}
+	var req arenaInteractiveReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if req.TaskID <= 0 {
+		writeErr(w, http.StatusBadRequest, "task_id 必须为正整数")
+		return
+	}
+	if att.Status != db.ArenaAttemptActive {
+		writeErr(w, http.StatusConflict, "attempt 已关闭，不能启动 interactive worker")
+		return
+	}
+	if !s.canAccessTask(r, req.TaskID) {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	card, mode, _, err := s.m.pg.TaskChallengeMeta(req.TaskID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	if mode != challengeModeSolve {
+		writeErr(w, http.StatusUnprocessableEntity, "只有 solve 模式的题目可以起 interactive worker")
+		return
+	}
+	if card.Arena == nil || card.Arena.AttemptDBID != att.ID {
+		writeErr(w, http.StatusUnprocessableEntity, "题目未绑定本次 arena attempt")
+		return
+	}
+	token, err := arenaSolverToken(att)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "solver token 不可用: "+err.Error())
+		return
+	}
+	client, account, err := s.arenaClientForAccount(att.AccountID)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "构造 Arena 客户端失败: "+err.Error())
+		return
+	}
+	// 端点可能随环境起停变化：起容器前重新读一次 access，顺带刷新脱敏快照。
+	ctx := r.Context()
+	acc, err := client.GetAttemptAccess(ctx, att.AttemptRef)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "读取 attempt 接入信息失败: "+err.Error())
+		return
+	}
+	if raw, serr := arenaAccessSnapshot(acc); serr == nil {
+		_ = s.m.pg.UpdateAttemptAccess(att.ID, raw)
+	}
+	net, err := s.prepareArenaNetwork(ctx, att, acc)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "准备网络通道失败: "+err.Error())
+		return
+	}
+	env, err := s.buildArenaInteractiveEnv(att, account, card, token, net)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	name, err := s.startArenaInteractiveWorker(ctx, req.TaskID, net, env)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"container": name,
+		"task_id":   req.TaskID,
+		"mode":      arenaInteractiveLabel,
+		"network":   net.Kind(),
+	})
+}
+
+// POST /api/arena/attempts/{id}/interactive/stop — 停掉本地 interactive worker（幂等）。
+func (s *Server) arenaAttemptInteractiveStop(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePlatform(w) {
+		return
+	}
+	if _, ok := s.arenaAttemptForRequest(w, r); !ok {
+		return
+	}
+	var req arenaInteractiveReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if req.TaskID <= 0 {
+		writeErr(w, http.StatusBadRequest, "task_id 必须为正整数")
+		return
+	}
+	name := arenaInteractiveContainerName(req.TaskID)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if out, err := runDockerCLI(ctx, "rm", "-f", name); err != nil && !strings.Contains(out, "No such container") {
+		writeErr(w, http.StatusBadGateway, "停止 interactive worker 失败: "+strings.TrimSpace(out))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"container": name, "stopped": true})
+}
+
+// arenaInteractiveContainerStatus 读容器退出状态（测试与排障用；不存在时 ok=false）。
+func arenaInteractiveContainerStatus(ctx context.Context, taskID int64) (running bool, exitCode int, ok bool) {
+	out, err := runDockerCLI(ctx, "inspect", "-f", "{{.State.Running}} {{.State.ExitCode}}", arenaInteractiveContainerName(taskID))
+	if err != nil {
+		return false, 0, false
+	}
+	fields := strings.Fields(strings.TrimSpace(out))
+	if len(fields) != 2 {
+		return false, 0, false
+	}
+	code, cerr := strconv.Atoi(fields[1])
+	if cerr != nil {
+		return false, 0, false
+	}
+	return fields[0] == "true", code, true
+}

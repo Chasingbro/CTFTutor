@@ -38,6 +38,17 @@ type fakeArena struct {
 	// P1 待校准假设（计划 §3.6），fixture 驱动归一层。
 	reportCalls int
 	report      map[string]any
+
+	// Task 8 用：access 回包覆盖（nil 走默认的「wg + socks5 带凭据」形状），
+	// 以及 interactive 场景的 solver 面（题单/提交/关闭）与调用记录。
+	baseURL        string
+	accessOverride map[string]any
+	solverCode     string
+	solverToken    string
+	solverCorrect  string
+	solverHeaders  []string
+	solverSubmits  []string
+	solverCloses   int
 }
 
 // reportCount 返回 report 端点被调用的次数（P6 幂等断言用）。
@@ -113,7 +124,12 @@ func newFakeArena(t *testing.T) (*fakeArena, *httptest.Server) {
 		f.mu.Lock()
 		f.accessCalls++
 		wg, socks := f.wgEndpoint, f.socksHost
+		override := f.accessOverride
 		f.mu.Unlock()
+		if override != nil {
+			writeTestJSON(w, 200, override)
+			return
+		}
 		// 故意下发凭据字段：server 层必须丢弃，否则 DB 的脱敏 CHECK 会拒绝写入。
 		writeTestJSON(w, 200, map[string]any{
 			"attempt_id": r.PathValue("aid"),
@@ -124,6 +140,32 @@ func newFakeArena(t *testing.T) (*fakeArena, *httptest.Server) {
 				{"host": socks, "port": 1080, "username": "u", "password": "SOCKS-DO-NOT-STORE"},
 			},
 		})
+	})
+	// solver 面（Task 8 interactive）：与 worker 侧假设的端点/字段一致。
+	mux.HandleFunc("GET /openapi/v1/challenges", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.solverHeaders = append(f.solverHeaders, r.Header.Get("BENCHMARK_TOKEN"))
+		code := f.solverCode
+		f.mu.Unlock()
+		writeTestJSON(w, 200, []map[string]any{{
+			"unique_code": code, "description": "Find the flag served by the local web app.",
+			"difficulty": "easy", "total_score": 100, "flag_count": 1,
+		}})
+	})
+	mux.HandleFunc("POST /openapi/v1/challenges/submit", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.solverSubmits = append(f.solverSubmits, body["flag"])
+		ok := body["flag"] == f.solverCorrect
+		f.mu.Unlock()
+		writeTestJSON(w, 200, map[string]any{"correct": ok, "message": "judged"})
+	})
+	mux.HandleFunc("POST /openapi/v1/challenges/close", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.solverCloses++
+		f.mu.Unlock()
+		writeTestJSON(w, 200, map[string]any{})
 	})
 	mux.HandleFunc("POST /v1/attempts/{aid}/close", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -145,6 +187,7 @@ func newFakeArena(t *testing.T) (*fakeArena, *httptest.Server) {
 		})
 	})
 	srv := httptest.NewServer(mux)
+	f.baseURL = srv.URL
 	t.Cleanup(srv.Close)
 	return f, srv
 }

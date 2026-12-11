@@ -30,9 +30,10 @@ func runSolverMode(ctx context.Context) int {
 		return 2
 	}
 	supCfg := worker.SolverSupervisorConfig{
-		Challenge: cfg.Challenge,
-		Channel:   solver.NewArena(cfg.APIBase, cfg.Token, nil),
-		Provider:  prov,
+		Challenge:   cfg.Challenge,
+		Channel:     solver.NewArena(cfg.APIBase, cfg.Token, nil),
+		Provider:    prov,
+		Interactive: strings.TrimSpace(os.Getenv(worker.EnvInteractive)) == "1",
 	}
 	if w := os.Getenv("CTF_WORKER_CONTEXT_WINDOW"); w != "" {
 		if supCfg.ContextWindow, err = strconv.Atoi(w); err != nil {

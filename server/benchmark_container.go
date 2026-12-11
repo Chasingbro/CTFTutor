@@ -53,6 +53,7 @@ func (s *Server) EnsureBenchmarkWorkerContainer(ctx context.Context, taskID int6
 		absWorkDir = workDir
 	}
 
+	var dockerEnv []string
 	args := []string{
 		"run", "-d",
 		"--name", name,
@@ -81,13 +82,27 @@ func (s *Server) EnsureBenchmarkWorkerContainer(ctx context.Context, taskID int6
 			}
 			args = append(args, "--network", "container:"+vpnName)
 		}
+	} else if s.m != nil && s.m.pg != nil {
+		// 题卡绑定 arena attempt 时，工具容器按 attempt 登记的通道出站：有
+		// WireGuard sidecar 就共享 netns，否则注入 SOCKS5 出口。未绑定的任务
+		// 得到空视图，命令行与既有行为逐字节一致。
+		net, nerr := s.arenaNetworkForTask(ctx, taskID)
+		if nerr != nil {
+			return "", fmt.Errorf("准备 Arena 网络通道失败: %w", nerr)
+		}
+		if net.Sidecar != "" {
+			args = append(args, "--network", "container:"+net.Sidecar)
+		} else if net.ProxyURL != "" {
+			args = append(args, "-e", "ALL_PROXY")
+			dockerEnv = append(dockerEnv, "ALL_PROXY="+net.ProxyURL)
+		}
 	}
 
 	img := benchmarkToolImage()
 	args = append(args, "--entrypoint", "tail", img, "-f", "/dev/null")
 
-	if out, err := runDockerCLI(ctx, args...); err != nil {
-		return "", fmt.Errorf("启动评测工具容器（%s）失败: %v: %s", img, err, strings.TrimSpace(out))
+	if out, err := runDockerCLIWithEnv(ctx, dockerEnv, args...); err != nil {
+		return "", fmt.Errorf("启动评测工具容器（%s）失败: %v: %s", img, err, redactArenaOutput(strings.TrimSpace(out), dockerEnv))
 	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

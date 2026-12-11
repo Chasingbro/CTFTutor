@@ -46,7 +46,9 @@
 | ② 自带 key | `ARENA_LLM_API_KEY`、`ARENA_LLM_BASE_URL`、`ARENA_LLM_MODEL` | 直连外部 LLM；key 只经环境传递、不打印 |
 
 可选：`CTF_WORKER_CONTEXT_WINDOW`（token 数，>0 时启用 SDK 会话压缩；非法值按
-配置错误 `exit 2`）。
+配置错误 `exit 2`）、`ARENA_INTERACTIVE=1`（标记本容器由 CTFTutor 在本机 docker
+启动，即 interactive 模式；只用于日志归因，不改变行为，也不是进入 solver 模式的
+触发条件）。
 
 ## 端口与网络
 
