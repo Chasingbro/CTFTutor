@@ -13,6 +13,7 @@ CTFTutor 是基于 **ARTEX** 改造的 CTF 学习平台，提供题目管理、�
 | **local** | `127.0.0.1` / `localhost` | 无需声明，`probe.AllowedTarget` 默认放行 |
 | **sandbox** | 本地 docker 网段内的靶机 | 需在 `task_scope` 登记 CIDR，由 `port_open` 探针校验 |
 | **declared** | 显式登记的远程靶机 | 必须在 `task_scope` 中且经人工确认勾选 |
+| **declared（平台声明）** | 平台 attempt 响应下发靶场地址 | 自动入 `task_scope` 且带 `source=arena-attempt`，UI 可见、attempt 关闭收回 |
 | **其他外部目标** | —— | **仍严格禁止** |
 
 技术实现：`probe.AllowedTarget()`（[probe/probe.go](probe/probe.go)）是纯函数内核，

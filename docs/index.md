@@ -17,6 +17,7 @@
 
 > 本节只列 `docs/plans/` 的设计与实施计划；`/improve` 产出的交接计划与状态见 [../plans/README.md](../plans/README.md)。
 
+- [Cyber Arena participant 接入与自建镜像无人托管](plans/2026-12-10-arena-participant-attempt.md)：设计已拍板（全链路十阶段），未开工；账号+建题+attempt 驱动+评测批次+worker 镜像（hosted/interactive），线上接口级验收。
 - [内置引擎底座 × 多路赛马融合](plans/2026-12-09-engine-race-fusion.md)：实施中；以内置 Engine 为唯一运行时，落地 RaceGroup、按题局部共享黑板、L1侦察→异构分叉、4层人工切入与目标大框情报图。
 - [渗透遗产拆除](plans/2026-12-03-pentest-demolition-impl.md)：已实施，回归、快照回放、阶段工具镜像验收通过，待用户验收。镜像快照见 [2026-12-04-tool-image-stage.md](checkpoints/2026-12-04-tool-image-stage.md)。
 - [服务自检设计](plans/2026-12-04-self-check-design.md) / [实施计划](plans/2026-12-04-self-check-impl.md)：已实施，回归、静态导出与真实浏览器验收通过，待用户验收；后台心跳、owner-only 自检 API、热配置入口与手动探测。浏览器证据见 [2026-12-06-self-check-browser.md](checkpoints/2026-12-06-self-check-browser.md)。
