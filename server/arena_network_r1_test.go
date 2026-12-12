@@ -288,15 +288,13 @@ func TestArenaInteractiveStartCloseSerialized(t *testing.T) {
 // TestArenaInteractiveStopClosedRejected 覆盖 I1 残留：close 的终态写入不持
 // attempt 锁，stop 预检读到的 active 可能已经过期；拿到锁后必须复核并拒绝，
 // 不许对终态 attempt 执行 docker 副作用（前端 GET 复核挡不住 GET 与 POST 之间的
-// 并发 close）。
+// 并发 close）。active stop 对照步证明记录器确实观察到 stop 的 docker 路径，
+// 终态零调用不是恒真。
 func TestArenaInteractiveStopClosedRejected(t *testing.T) {
 	s, do, _, accountID := newArenaTestServer(t)
 	att, taskID := createR1ArenaAttempt(t, s, do, accountID, "comp-r1-stopguard")
-
+	stopPath := "/api/arena/attempts/" + strconv.FormatInt(att.ID, 10) + "/interactive/stop"
 	closePath := "/api/arena/attempts/" + strconv.FormatInt(att.ID, 10) + "/close"
-	if code, body := do("POST", closePath, nil); code != 200 {
-		t.Fatalf("close = %d, want 200 (%v)", code, body)
-	}
 
 	dockerTouched := false
 	orig := arenaDockerRun
@@ -305,7 +303,21 @@ func TestArenaInteractiveStopClosedRejected(t *testing.T) {
 		dockerTouched = true
 		return "", nil
 	}
-	stopPath := "/api/arena/attempts/" + strconv.FormatInt(att.ID, 10) + "/interactive/stop"
+
+	// 对照：active attempt 上的 stop 走到 docker 缝并被记录器捕获。
+	if code, body := do("POST", stopPath, map[string]any{"task_id": taskID}); code != 200 {
+		t.Fatalf("active attempt 停止 = %d, want 200 (%v)", code, body)
+	}
+	if !dockerTouched {
+		t.Fatal("记录器未观察到 stop 的 docker 路径，后续零调用断言将恒真")
+	}
+	dockerTouched = false
+
+	if code, body := do("POST", closePath, nil); code != 200 {
+		t.Fatalf("close = %d, want 200 (%v)", code, body)
+	}
+	dockerTouched = false
+
 	code, body := do("POST", stopPath, map[string]any{"task_id": taskID})
 	if code != 409 {
 		t.Fatalf("终态 attempt 停止 = %d, want 409 (%v)", code, body)

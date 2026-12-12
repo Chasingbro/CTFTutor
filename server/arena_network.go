@@ -428,8 +428,9 @@ func (e *arenaChannelTeardownError) Error() string {
 
 func (e *arenaChannelTeardownError) Unwrap() error { return e.cause }
 
-// arenaDockerRun 是收口链专用的 docker 调用缝：测试注入停止失败，验证收口不会
-// 在容器还在跑的时候宣称清理成功。
+// arenaDockerRun 是收口链与 interactive stop 共用的 docker 调用缝：测试注入停止
+// 失败或观察副作用，验证收口不会在容器还在跑的时候宣称清理成功、终态 stop 不触
+// 达 docker。
 var arenaDockerRun = runDockerCLI
 
 // isNoSuchContainer 判断 docker 输出是不是「容器本就不存在」——幂等收口把它当成功。

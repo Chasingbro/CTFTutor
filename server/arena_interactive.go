@@ -493,7 +493,7 @@ func (s *Server) arenaAttemptInteractiveStop(w http.ResponseWriter, r *http.Requ
 	name := arenaInteractiveContainerName(req.TaskID)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	if out, err := runDockerCLI(ctx, "rm", "-f", name); err != nil && !isNoSuchContainer(out) {
+	if out, err := arenaDockerRun(ctx, "rm", "-f", name); err != nil && !isNoSuchContainer(out) {
 		writeErr(w, http.StatusBadGateway, "停止 interactive worker 失败: "+strings.TrimSpace(out))
 		return
 	}
