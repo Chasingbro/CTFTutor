@@ -13,8 +13,7 @@
 - 任务复盘与技能调用证据：第一阶段 done 待验收；第二阶段（一键复验/试用/正式写入）未开工。[计划](../docs/plans/2026-12-03-task-retro-skill-evidence.md)。
 - 设置同步与平台页重排（已提交 `ece1233`）：`/system/llm` 入导航、设置页四组控件、平台页三方格 + 模板 master-detail；tsc/biome 过，模板编辑态未浏览器验证。
 - 离线知识库重建（已提交未 push，`7652279`→`0031ad3` 共 7 commit）：A/A2/B/C/D 落地，3 轮 GPT 审计修复；`db`/`server` 全绿，kb-pack 状态机独立库实测通过。owner 跨任务可读为已知非阻断项。
-- 工作台收口：待用户验收。[记录](../docs/plans/2026-12-12-task-workbench-closeout.md)。
-- 已完成（历史）：侧栏帮填副驾、隔离执行 U10–U13、统一 planner_worker、精简收口、去上游镜像、工作区/Task13、runner U1–U6、Windows 连接器。链接见 [plans](../docs/plans/) 与 [checkpoints](../docs/checkpoints/)。
+- 已完成（历史）：工作台收口、侧栏帮填副驾、隔离执行 U10–U13、统一 planner_worker、精简收口、去上游镜像、工作区/Task13、runner U1–U6、Windows 连接器。链接见 [plans](../docs/plans/) 与 [checkpoints](../docs/checkpoints/)。
 
 ## 阻塞与下一步
 

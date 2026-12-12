@@ -47,6 +47,15 @@
 - 任务卡：读取文档 10 份约 45 KB；改动文档 8 份；纠正过期状态 10 处（6 份计划文档的状态行与过期事实）；用户行动 0 次。
 - 证据：`lab/2026-12-12-workbench-closeout-browser/`（合成 API、纯函数核对脚本、13 张截图；本机留存，gitignore）。
 
+## 归档（2026-12-12）
+
+用户指示归档并结束本任务。真实界面没有单独的验收记录，按指示关闭，不记为用户验收通过。
+
+- 提交：Work 实现 `ac682d4`、收口文档 `3ec369a`，均在 `master`。其后并行会话提交主树剩余改动 `ece1233`，并把 `feat/arena-participant` 合入 `master`（`d4f81d6`、`0e92467`）。
+- 合并后复验：三组定向测试、`tsc --noEmit --incremental false`、`node scripts/check-docs.mjs` 退出码均为 0。
+- 未做：推送（`master` 领先远端 68 个提交）；真实后端、真实任务、真实模型；Go 测试（未配置独立测试库）；`next build`；biome。
+- 遗留：组名只显示标识与来源（见 [Work 会话整理](2026-12-11-work-session-organization.md)遗留 1）；自动展开的组不显示折叠按钮（遗留 2）。
+
 ## 独立后续：Arena Task 10
 
 在 `feat/arena-participant` 独立工作树中，先只读核对 Task 2–9 的交付记录和已有测试结果，做代码质量、权限、数据隔离、错误处理的终审；必要时仅用本地合成夹具验证。**不并入本轮 Work diff**。Task 1/11 涉及 PAT 或线上环境，独立排期，不读取或要求在聊天中提供凭据；不安排真实目标、利用流程或无人执行测试。
