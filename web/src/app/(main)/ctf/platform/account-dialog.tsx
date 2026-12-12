@@ -624,10 +624,14 @@ export function AccountForm({
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="acct-base-url" className="flex items-center gap-1.5 text-xs font-medium">
             <span>平台地址</span>
-            <span className="text-destructive">*</span>
+            {isArena ? null : <span className="text-destructive">*</span>}
             <Hint
-              text="账号级非秘密地址；修改仅影响当前账号，不影响同平台其他账号或共享模板"
-              example="https://ctf.example.com"
+              text={
+                isArena
+                  ? "留空使用 Arena 线上基址；本地联调可填回环地址"
+                  : "账号级非秘密地址；修改仅影响当前账号，不影响同平台其他账号或共享模板"
+              }
+              example={isArena ? ARENA_DEFAULT_BASE_URL : "https://ctf.example.com"}
             />
           </Label>
           <Input
@@ -638,7 +642,7 @@ export function AccountForm({
             aria-invalid={Boolean(fieldErrors.base_url)}
             value={baseURL}
             onChange={(e) => setBaseURL(e.target.value)}
-            placeholder={templateBaseURL || "https://ctf.example.com"}
+            placeholder={templateBaseURL || (isArena ? ARENA_DEFAULT_BASE_URL : "https://ctf.example.com")}
           />
           {fieldErrors.base_url ? (
             <p className="text-destructive text-xs" role="alert">
@@ -668,13 +672,13 @@ export function AccountForm({
         </div>
       ) : null}
 
-      {/* Spec loading / error state for non-CTF2 */}
-      {!isCTF2 && specLoading ? (
+      {/* Spec loading / error state for spec 适配器（内置 CTF2/Arena 无 spec 行，不加载） */}
+      {!isBuiltinAdapter && specLoading ? (
         <div className="text-muted-foreground flex items-center gap-2 rounded-md border p-3 text-xs">
           <Loader2 className="size-4 animate-spin" /> 正在加载平台必填凭据字段…
         </div>
       ) : null}
-      {!isCTF2 && specError ? (
+      {!isBuiltinAdapter && specError ? (
         <Alert variant="destructive" role="alert">
           <AlertCircle className="size-4" />
           <AlertDescription className="flex items-center justify-between gap-2 text-xs">
@@ -727,7 +731,7 @@ export function AccountForm({
               </Button>
             ) : null}
           </div>
-          {!isCTF2 && account.credential_source === "ref" ? (
+          {!isBuiltinAdapter && account.credential_source === "ref" ? (
             <p className="text-muted-foreground text-xs">
               当前非 CTF2 平台暂不支持编辑外部凭据引用，如需更新请替换为密钥凭据。
             </p>

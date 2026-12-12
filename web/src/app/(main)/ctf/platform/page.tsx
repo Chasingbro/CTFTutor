@@ -407,9 +407,7 @@ export default function PlatformPage() {
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </div>
-                    {acct.platform === "arena" ? (
-                      <ArenaSection account={{ id: acct.id, label: acct.label }} />
-                    ) : null}
+                    {acct.platform === "arena" ? <ArenaSection account={{ id: acct.id, label: acct.label }} /> : null}
                   </div>
                 );
               })}
