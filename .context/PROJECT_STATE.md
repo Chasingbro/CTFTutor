@@ -11,6 +11,7 @@
 
 - Benchmark harness + 技能自动沉淀：历史 P6-1 验收通过，本轮合成栈复验通过；评测详情未接提案入口，待用户验收，未提交推送。[设计](../docs/plans/2026-12-01-benchmark-harness-skill-retro-design.md) · [计划](../docs/plans/2026-12-01-benchmark-harness-skill-retro-impl.md)。
 - 任务复盘与技能调用证据：**第一阶段 done（2026-12-03，待用户验收）**。三态决策／共同踩坑点／模板/技能/提示词候选、只读技能目录与调用观测（生产未观测显式标注）、报告冻结统计已落地；独立库 18 项后端合同与前端 19 项逻辑测试通过；无运行的一键复验、试用与正式写入属第二阶段，未开工。[计划](../docs/plans/2026-12-03-task-retro-skill-evidence.md)。
+- 工作台收口：待用户验收。[记录](../docs/plans/2026-12-12-task-workbench-closeout.md)。
 - 已完成（历史，链接见 [plans 索引](../docs/plans/) 与 [checkpoints](../docs/checkpoints/)）：侧栏帮填副驾、隔离执行 U10–U13、统一 planner_worker、精简收口、去上游镜像、工作区/Task13、解题运行统一化、runner U1–U6、Windows 连接器。
 
 ## 阻塞与下一步
