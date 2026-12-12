@@ -72,6 +72,45 @@ type challengePage struct {
 	Total    int         `json:"total"`
 }
 
+// attemptWire 是线上 attempt 线格式（2026-12-12 Task 11 实测：字段为 camelCase，
+// 运行态 status=running；平台.closed 形态未实测，非 running 原样透传由调用方判终态）。
+type attemptWire struct {
+	ID            string `json:"id"`
+	CompetitionID string `json:"competitionId"`
+	ParticipantID string `json:"participantId"`
+	Mode          string `json:"mode"`
+	Status        string `json:"status"`
+	ExpiresAt     string `json:"expiresAt"`
+	CreatedAt     string `json:"createdAt"`
+}
+
+func toAttempt(a attemptWire) platform.Attempt {
+	out := platform.Attempt{
+		ID: a.ID, CompetitionID: a.CompetitionID, ParticipantID: a.ParticipantID,
+		Mode: a.Mode, Status: a.Status, ExpiresAt: a.ExpiresAt, CreatedAt: a.CreatedAt,
+	}
+	if a.Status == "running" {
+		out.Status = platform.AttemptActive
+	}
+	return out
+}
+
+// participantWire 是参赛者线格式（2026-12-12 实测：GET participants 列表条目）。
+// ownerId 与 /v1/whoami 的 id 一致，用于「已报名 409」时只读兜底认领本人。
+type participantWire struct {
+	ID            string `json:"id"`
+	CompetitionID string `json:"competitionId"`
+	OwnerID       string `json:"ownerId"`
+	Name          string `json:"name"`
+	Status        string `json:"status"`
+}
+
+func toParticipant(p participantWire) platform.Participant {
+	return platform.Participant{
+		ID: p.ID, CompetitionID: p.CompetitionID, Name: p.Name, Status: p.Status,
+	}
+}
+
 // Handout 是题目附件。内容以 base64 内联返回（计划 §2）；超过 8 MiB 平台回 413，
 // 因此这里不做大小截断，由调用方按 413 提示改用平台页面下载。
 type Handout struct {

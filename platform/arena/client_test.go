@@ -122,8 +122,8 @@ func TestCreateAttemptDuplicateReadsBackExisting(t *testing.T) {
 				t.Errorf("limit 未上送: %s", r.URL.RawQuery)
 			}
 			writeJSON(w, 200, map[string]any{"items": []map[string]any{
-				{"id": "a-old", "competition_id": "comp0", "participant_id": "p1", "status": "closed"},
-				{"id": "a-live", "competition_id": "comp1", "participant_id": "p1", "status": "active"},
+				{"id": "a-old", "competitionId": "comp0", "participantId": "p1", "status": "closed"},
+				{"id": "a-live", "competitionId": "comp1", "participantId": "p1", "status": "running"},
 			}})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -163,9 +163,9 @@ func TestCreateAttempt409IgnoresOtherParticipant(t *testing.T) {
 			writeJSON(w, 409, map[string]any{"title": "Conflict"})
 		case r.Method == http.MethodGet:
 			writeJSON(w, 200, map[string]any{"items": []map[string]any{
-				{"id": "a-other", "competition_id": "comp1", "participant_id": "p2", "status": "active"},
-				{"id": "a-mine-closed", "competition_id": "comp1", "participant_id": "p1", "status": "closed"},
-				{"id": "a-nopid", "competition_id": "comp1", "status": "active"},
+				{"id": "a-other", "competitionId": "comp1", "participantId": "p2", "status": "running"},
+				{"id": "a-mine-closed", "competitionId": "comp1", "participantId": "p1", "status": "closed"},
+				{"id": "a-nopid", "competitionId": "comp1", "status": "running"},
 			}})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -191,7 +191,7 @@ func TestRegisterParticipantDuplicateReturnsExisting(t *testing.T) {
 		if body["name"] != "bob" || body["email"] != "bob@example.com" {
 			t.Errorf("报名 body 不对: %v", body)
 		}
-		writeJSON(w, 409, map[string]any{"id": "pt1", "competition_id": "comp1", "status": "registered"})
+		writeJSON(w, 409, map[string]any{"id": "pt1", "competitionId": "comp1", "status": "active"})
 	})
 	p, err := c.RegisterParticipant(context.Background(), "comp1", platform.ParticipantRequest{Name: "bob", Email: "bob@example.com"})
 	if err != nil || p.ID != "pt1" {
@@ -385,7 +385,7 @@ func TestEndpointShapes(t *testing.T) {
 	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/attempts/a1":
-			record(w, r, map[string]any{"id": "a1", "status": "active", "mode": "hosted_agent", "expires_at": "2026-12-11T00:00:00Z"})
+			record(w, r, map[string]any{"id": "a1", "status": "running", "mode": "hosted_agent", "expiresAt": "2026-12-11T00:00:00Z"})
 		case "/v1/attempts/a1/close":
 			record(w, r, map[string]any{})
 		case "/v1/attempts/a1/access":
@@ -805,5 +805,84 @@ func TestChallengeDetailWithoutTotal(t *testing.T) {
 	}
 	if strings.Join(pages, ",") != "1" {
 		t.Fatalf("短页应只扫一页: %v", pages)
+	}
+}
+
+// TestRegisterParticipant409FallbackClaimsOwn 锁定 2026-12-12 实测：已报名时
+// 平台回 409 participant_limit_reached 且不回带 participant；客户端经
+// whoami + 参赛者列表按 ownerId 认领本人，且绝不二次报名。
+func TestRegisterParticipant409FallbackClaimsOwn(t *testing.T) {
+	var posts int32
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/competitions/comp1/participants":
+			atomic.AddInt32(&posts, 1)
+			writeJSON(w, 409, map[string]any{"code": "participant_limit_reached",
+				"message": "withdraw your existing participant before registering again"})
+		case "GET /v1/whoami":
+			writeJSON(w, 200, map[string]any{"id": "oidc-me-1", "name": "Grouel", "roles": []string{"user"}})
+		case "GET /v1/competitions/comp1/participants":
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{
+				{"id": "pt-other", "competitionId": "comp1", "ownerId": "oidc-other", "name": "Other", "status": "active"},
+				{"id": "pt-mine", "competitionId": "comp1", "ownerId": "oidc-me-1", "name": "Grouel", "status": "active"},
+			}})
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	})
+	p, err := c.RegisterParticipant(context.Background(), "comp1", platform.ParticipantRequest{Name: "Grouel"})
+	if err != nil || p.ID != "pt-mine" || p.Status != "active" {
+		t.Fatalf("409 后应认领本人参赛者: %+v err=%v", p, err)
+	}
+	if n := atomic.LoadInt32(&posts); n != 1 {
+		t.Fatalf("409 后不得二次报名, POST=%d", n)
+	}
+}
+
+// TestRegisterParticipant409FallbackNotFound：列表里没有本人时明确报错，不猜 id。
+func TestRegisterParticipant409FallbackNotFound(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/competitions/comp1/participants":
+			writeJSON(w, 409, map[string]any{"code": "participant_limit_reached"})
+		case "GET /v1/whoami":
+			writeJSON(w, 200, map[string]any{"id": "oidc-me-1"})
+		case "GET /v1/competitions/comp1/participants":
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{
+				{"id": "pt-other", "competitionId": "comp1", "ownerId": "oidc-other"},
+			}})
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	})
+	if _, err := c.RegisterParticipant(context.Background(), "comp1", platform.ParticipantRequest{}); err == nil {
+		t.Fatal("列表里没有本人应报错")
+	}
+}
+
+// TestCreateAttemptUnmodeledEnvelopeReadsBack 锁定 2026-12-12 实测：create 200
+// 响应信封未与线格式对上（id 为空）时，从我的 attempt 列表只读读回，不重复 POST。
+func TestCreateAttemptUnmodeledEnvelopeReadsBack(t *testing.T) {
+	var posts int32
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/competitions/comp1/attempts":
+			atomic.AddInt32(&posts, 1)
+			writeJSON(w, 200, map[string]any{"$schema": "https://cyber-arena.chaitin.cn/schemas/AttemptResponse.json", "created": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/attempts":
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{
+				{"id": "a-live", "competitionId": "comp1", "participantId": "p1", "status": "running",
+					"mode": "interactive", "expiresAt": "2026-12-12T22:46:38+08:00"},
+			}})
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	})
+	got, err := c.CreateAttempt(context.Background(), "comp1", platform.CreateAttemptRequest{ParticipantID: "p1"})
+	if err != nil || got.ID != "a-live" || got.Status != platform.AttemptActive || got.Mode != "interactive" {
+		t.Fatalf("未建模信封应从列表读回并归一 running: %+v err=%v", got, err)
+	}
+	if n := atomic.LoadInt32(&posts); n != 1 {
+		t.Fatalf("读回兜底不得重复创建, POST=%d", n)
 	}
 }

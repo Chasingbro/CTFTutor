@@ -33,9 +33,10 @@ const DefaultMinInterval = 200 * time.Millisecond
 const (
 	pathCompetitions     = "/v1/competitions"
 	pathChallenges       = "/v1/competitions/%s/challenges"
-	pathParticipantReg   = "/v1/competitions/%s/participants" // 未实测：registerParticipant 的 REST 路径
+	pathParticipantReg   = "/v1/competitions/%s/participants" // 2026-12-12 实测：POST 报名、GET 列参赛者均在此路径
 	pathAttempts         = "/v1/competitions/%s/attempts"
-	pathMyAttempts       = "/v1/attempts" // 未实测：ListMyAttempts 的归属路径
+	pathMyAttempts       = "/v1/attempts" // 2026-12-12 实测：归属路径正确，信封 {schema,items}
+	pathWhoami           = "/v1/whoami"  // 2026-12-12 实测：返回 {id,name,roles}
 	pathAttempt          = "/v1/attempts/%s"
 	pathAttemptClose     = "/v1/attempts/%s/close" // 未实测：closeAttempt 的 REST 路径
 	pathEnvironments     = "/v1/attempts/%s/environments"
@@ -176,37 +177,70 @@ func isDuplicate(err error) bool {
 // ---------------------------------------------------------------- attempt
 
 func (c *Client) RegisterParticipant(ctx context.Context, competitionID string, req platform.ParticipantRequest) (platform.Participant, error) {
-	var out platform.Participant
+	var out participantWire
 	body := participantBody(req)
 	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathParticipantReg, url.PathEscape(competitionID)), nil, body, &out)
-	if err != nil {
-		// 已报名时平台回 409 并带既有 participant；带出 id 才算幂等成功。
-		if isDuplicate(err) && out.ID != "" {
-			return out, nil
-		}
+	if err == nil {
+		return toParticipant(out), nil
+	}
+	if !isDuplicate(err) {
 		return platform.Participant{}, err
 	}
-	return out, nil
+	// 已报名时平台回 409（实测 2026-12-12：code=participant_limit_reached，
+	// 且不回带既有 participant）。先信 409 回带，带不出 id 就走只读兜底：
+	// whoami + 参赛者列表按 ownerId 认领本人，绝不重复报名。
+	if out.ID != "" {
+		return toParticipant(out), nil
+	}
+	return c.findOwnParticipant(ctx, competitionID)
+}
+
+// findOwnParticipant 在已报名（409）后认领本人参赛者：/v1/whoami 给出调用者
+// id，GET participants 列表按 ownerId 匹配。列表里没有本人视为异常，不猜测。
+func (c *Client) findOwnParticipant(ctx context.Context, competitionID string) (platform.Participant, error) {
+	var me struct {
+		ID string `json:"id"`
+	}
+	if _, err := c.do(ctx, http.MethodGet, pathWhoami, nil, nil, &me); err != nil {
+		return platform.Participant{}, fmt.Errorf("已报名但读取 whoami 失败: %w", err)
+	}
+	var list items[participantWire]
+	if _, err := c.do(ctx, http.MethodGet, fmt.Sprintf(pathParticipantReg, url.PathEscape(competitionID)), nil, nil, &list); err != nil {
+		return platform.Participant{}, fmt.Errorf("已报名但读取参赛者列表失败: %w", err)
+	}
+	for _, p := range list.Items {
+		if p.OwnerID != "" && p.OwnerID == me.ID {
+			return toParticipant(p), nil
+		}
+	}
+	return platform.Participant{}, errors.New("arena: 平台报已报名，但参赛者列表里找不到本人")
 }
 
 // CreateAttempt 建 attempt。409 表示同一 participant 已有 attempt（配额默认 1），
 // 此时读回既有 attempt 而不是再建一次。读回必须同时确认比赛、participant 与 active
 // 状态：同比赛其他 participant 的 attempt、或已结束的 attempt 都不能当成本次结果。
 func (c *Client) CreateAttempt(ctx context.Context, competitionID string, req platform.CreateAttemptRequest) (platform.Attempt, error) {
-	var out platform.Attempt
+	var wire attemptWire
 	body := map[string]string{"participantId": req.ParticipantID}
-	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathAttempts, url.PathEscape(competitionID)), nil, body, &out)
-	if err == nil {
+	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathAttempts, url.PathEscape(competitionID)), nil, body, &wire)
+	out := toAttempt(wire)
+	if err == nil && out.ID != "" {
 		return out, nil
 	}
-	if !isDuplicate(err) {
+	if err != nil && !isDuplicate(err) {
 		return platform.Attempt{}, err
 	}
+	// 2026-12-12 实测：create 200 响应信封未与线格式直接对上（返回 id 为空），
+	// 与 409 一样只读兜底：从我的 attempt 列表按比赛+participant+active 读回。
+	// 读回是幂等确认，不会重复创建。
 	if out.ID != "" && reusableAttempt(out, competitionID, req.ParticipantID) {
 		return out, nil
 	}
 	list, lerr := c.ListMyAttempts(ctx, 50)
 	if lerr != nil {
+		if err == nil {
+			return platform.Attempt{}, fmt.Errorf("attempt 已创建但读取回失败: %w", lerr)
+		}
 		return platform.Attempt{}, err
 	}
 	for _, a := range list {
@@ -215,6 +249,9 @@ func (c *Client) CreateAttempt(ctx context.Context, competitionID string, req pl
 		}
 	}
 	// 确认不了是「本次 participant 的既有 attempt」时保留原始冲突，不猜测。
+	if err == nil {
+		return platform.Attempt{}, errors.New("arena: 平台未返回 attempt 编号，且列表里读不到本次 attempt")
+	}
 	return platform.Attempt{}, err
 }
 
@@ -228,9 +265,9 @@ func reusableAttempt(a platform.Attempt, competitionID, participantID string) bo
 }
 
 func (c *Client) GetAttempt(ctx context.Context, attemptID string) (platform.Attempt, error) {
-	var out platform.Attempt
+	var out attemptWire
 	_, err := c.do(ctx, http.MethodGet, fmt.Sprintf(pathAttempt, url.PathEscape(attemptID)), nil, nil, &out)
-	return out, err
+	return toAttempt(out), err
 }
 
 func (c *Client) ListMyAttempts(ctx context.Context, limit int) ([]platform.Attempt, error) {
@@ -238,9 +275,16 @@ func (c *Client) ListMyAttempts(ctx context.Context, limit int) ([]platform.Atte
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	var out items[platform.Attempt]
+	var out items[attemptWire]
 	_, err := c.do(ctx, http.MethodGet, pathMyAttempts, q, nil, &out)
-	return out.Items, err
+	if err != nil {
+		return nil, err
+	}
+	list := make([]platform.Attempt, 0, len(out.Items))
+	for _, a := range out.Items {
+		list = append(list, toAttempt(a))
+	}
+	return list, nil
 }
 
 // CloseAttempt 结束整个 attempt：平台侧不可逆，调用方必须先拿到人工确认。

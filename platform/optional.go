@@ -65,15 +65,16 @@ type CreateAttemptRequest struct {
 }
 
 // Attempt 是一次平台侧解题会话，覆盖整场比赛（配额按 attempt 计，不按题计）。
-// 字段名为假设值：计划 §2 记录 `/v1/attempts/{id}` 响应体尚未实测。
+// 2026-12-12 Task 11 实测：线上字段为 camelCase，运行态 status=running；
+// arena 客户端的 toAttempt 把 running 归一成 AttemptActive，其余状态原样透传。
 type Attempt struct {
 	ID            string `json:"id"`
-	CompetitionID string `json:"competition_id"`
-	ParticipantID string `json:"participant_id"`
+	CompetitionID string `json:"competitionId"`
+	ParticipantID string `json:"participantId"`
 	Mode          string `json:"mode"` // hosted_model | hosted_agent | interactive
 	Status        string `json:"status"`
-	ExpiresAt     string `json:"expires_at"`
-	CreatedAt     string `json:"created_at"`
+	ExpiresAt     string `json:"expiresAt"`
+	CreatedAt     string `json:"createdAt"`
 }
 
 // AttemptActive 是 attempt 可用于继续解题的状态标记。
