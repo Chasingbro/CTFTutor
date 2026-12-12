@@ -2,7 +2,19 @@
 
 import * as React from "react";
 
-import { Download, FileText, FlaskConical, Globe, Loader2, Plus, RefreshCw, ShieldCheck, Sparkles, Upload } from "lucide-react";
+import {
+  ArrowLeft,
+  Download,
+  FileText,
+  FlaskConical,
+  Globe,
+  Loader2,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -335,13 +347,6 @@ export interface BoundAccountLite {
 // 模块级单调递增：跨卸载/重挂载仍全局唯一，确保 instanceId 不复用旧值。
 let nextAdapterInstanceSeq = 0;
 
-// SFA-P6-02：侧栏打开时弹窗保持非模态共存——指针/焦点「外部」事件落在
-// [data-assistant-sidebar] 内时不关弹窗、不把焦点抢回内容区（Escape 关闭不变）。
-function preventDismissFromSidebar(e: { detail?: { originalEvent?: Event | null }; preventDefault(): void }) {
-  const target = e.detail?.originalEvent?.target as Element | null;
-  if (target?.closest?.("[data-assistant-sidebar]")) e.preventDefault();
-}
-
 export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAccountLite[]; onSaved?: () => void }) {
   const [items, setItems] = React.useState<AdapterSummary[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -374,7 +379,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
   const [importBusy, setImportBusy] = React.useState(false);
   const importFileRef = React.useRef<HTMLInputElement | null>(null);
 
-  const { openAssistant, focusTarget, open: assistantOpen } = useAssistant();
+  const { openAssistant, focusTarget } = useAssistant();
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -417,7 +422,13 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
       ),
     [instanceId, draft.id],
   );
-  useRegisterFormAdapter(open ? adapter : null, 1);
+  useRegisterFormAdapter(open ? adapter : null, 0);
+
+  function closeEditor() {
+    setOpen(false);
+    setProbeCreds({});
+    setReport(null);
+  }
 
   const openAssistantForThisForm = React.useCallback(() => {
     focusTarget(instanceId);
@@ -507,9 +518,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
         });
       }
       toast.success("已保存");
-      setProbeCreds({});
-      setReport(null);
-      setOpen(false);
+      closeEditor();
       await load();
       onSaved?.();
     } catch (err) {
@@ -545,7 +554,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
     try {
       await http(`/platform/adapters/${a.id}`, { method: "DELETE" });
       toast.success("已删除");
-      if (draft.id === a.id) setOpen(false);
+      if (draft.id === a.id) closeEditor();
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "删除失败");
@@ -604,9 +613,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
 
   async function exportAdapter(id: number, key: string) {
     try {
-      const res = await http<{ bundle: Record<string, unknown>; notes?: string[] }>(
-        `/platform/adapters/${id}/export`,
-      );
+      const res = await http<{ bundle: Record<string, unknown>; notes?: string[] }>(`/platform/adapters/${id}/export`);
       const blob = new Blob([JSON.stringify(res.bundle, null, 2)], { type: "application/json;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -668,8 +675,8 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
   const secretFields = draft.creds.filter((f) => f.secret);
 
   return (
-    <Card className="flex flex-col gap-3 p-4" data-testid="adapter-section">
-      <div className="flex items-center justify-between">
+    <Card className="@container flex flex-col gap-3 p-4" data-testid="adapter-section">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm font-medium">
           <ShieldCheck className="size-4" /> 平台接口与认证（统一标准模板）
           <Hint
@@ -689,79 +696,69 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
           </Button>
         </div>
       </div>
-      <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-        {items.map((a) => {
-          const pv = PROVENANCE[a.provenance] ?? PROVENANCE.custom;
-          const srcRaw = (a as unknown as { config_source?: string }).config_source || (a.kind === "preset" ? "preset" : "manual");
-          const srcLabel =
-            srcRaw === "preset"
-              ? "官方预设"
-              : srcRaw === "openapi"
-                ? "OpenAPI 导入"
-                : srcRaw === "doc"
-                  ? "文档解析"
-                  : srcRaw === "prompt"
-                    ? "Prompt 提取"
-                    : srcRaw === "sdk"
-                      ? "SDK 解析"
-                      : "手动配置";
-          const authMode = (a as unknown as { auth_mode?: string }).auth_mode;
-          return (
-            <button
-              key={a.id}
-              type="button"
-              data-testid={`adapter-card-${a.key}`}
-              className="hover:bg-accent flex flex-col gap-1.5 rounded-md border p-3 text-left transition-colors"
-              onClick={() => void openAdapter(a)}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-sm font-medium">{a.label}</span>
-                <Badge className={pv.className}>{pv.text}</Badge>
-              </div>
-              <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
-                <code>{a.key}</code>
-                <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal">
-                  来源：{srcLabel}
-                </Badge>
-                {authMode ? (
-                  <span className="text-[11px]">· 认证 {authMode}</span>
-                ) : null}
-              </div>
-              <div className="text-muted-foreground flex items-center justify-between text-xs">
-                <span>已配置能力 {(a.capabilities ?? []).length} 项</span>
-                <span>{a.status === "ok" ? "● 可用" : a.status === "error" ? "● 异常" : "○ 未验证"}</span>
-              </div>
-            </button>
-          );
-        })}
-        {!loading && items.length === 0 && <div className="text-muted-foreground text-xs">尚未加载到适配器</div>}
-      </div>
+      {!open ? (
+        <div className="grid gap-2 @2xl:grid-cols-2">
+          {items.map((a) => {
+            const pv = PROVENANCE[a.provenance] ?? PROVENANCE.custom;
+            const srcRaw =
+              (a as unknown as { config_source?: string }).config_source || (a.kind === "preset" ? "preset" : "manual");
+            const srcLabel =
+              srcRaw === "preset"
+                ? "官方预设"
+                : srcRaw === "openapi"
+                  ? "OpenAPI 导入"
+                  : srcRaw === "doc"
+                    ? "文档解析"
+                    : srcRaw === "prompt"
+                      ? "Prompt 提取"
+                      : srcRaw === "sdk"
+                        ? "SDK 解析"
+                        : "手动配置";
+            const authMode = (a as unknown as { auth_mode?: string }).auth_mode;
+            return (
+              <button
+                key={a.id}
+                type="button"
+                data-testid={`adapter-card-${a.key}`}
+                className="hover:bg-accent flex flex-col gap-1.5 rounded-md border p-3 text-left transition-colors"
+                onClick={() => void openAdapter(a)}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-sm font-medium">{a.label}</span>
+                  <Badge className={pv.className}>{pv.text}</Badge>
+                </div>
+                <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
+                  <code>{a.key}</code>
+                  <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal">
+                    来源：{srcLabel}
+                  </Badge>
+                  {authMode ? <span className="text-[11px]">· 认证 {authMode}</span> : null}
+                </div>
+                <div className="text-muted-foreground flex items-center justify-between text-xs">
+                  <span>已配置能力 {(a.capabilities ?? []).length} 项</span>
+                  <span>{a.status === "ok" ? "● 可用" : a.status === "error" ? "● 异常" : "○ 未验证"}</span>
+                </div>
+              </button>
+            );
+          })}
+          {!loading && items.length === 0 && <div className="text-muted-foreground text-xs">尚未加载到适配器</div>}
+        </div>
+      ) : null}
 
-      {/* SFA-P6-02：侧栏打开时关闭 Radix 模态焦点陷阱（modal=false），否则
-          FocusScope 把键盘焦点锁在弹窗内，点侧栏输入框无法获得焦点、无法输入。 */}
-      <Dialog
-        open={open}
-        modal={!assistantOpen}
-        onOpenChange={(next) => {
-          setOpen(next);
-          if (!next) {
-            setProbeCreds({});
-            setReport(null);
-          }
-        }}
-      >
-        <DialogContent
-          className="max-h-[88vh] w-[75vw] max-w-3xl sm:max-w-3xl overflow-y-auto"
-          onPointerDownOutside={preventDismissFromSidebar}
-          onFocusOutside={preventDismissFromSidebar}
-          onInteractOutside={preventDismissFromSidebar}
-        >
-          <DialogHeader>
-            <DialogTitle>{draft.id ? "适配器配置（共享模板）" : "新建适配器"}</DialogTitle>
-            <DialogDescription>
-              一份 spec 描述「这个平台怎么调」。每个启用的能力都必须给出文档原文摘录，否则保存会被拒。
-            </DialogDescription>
-          </DialogHeader>
+      {/* 列内 master-detail：点模板卡原地切成编辑态，带返回列表按钮 */}
+      {open ? (
+        <div className="flex flex-col gap-3 rounded-md border p-3" data-testid="adapter-editor">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex flex-col gap-1">
+              <h3 className="text-sm font-medium">{draft.id ? "适配器配置（共享模板）" : "新建适配器"}</h3>
+              <p className="text-muted-foreground text-xs">
+                一份 spec 描述「这个平台怎么调」。每个启用的能力都必须给出文档原文摘录，否则保存会被拒。
+              </p>
+            </div>
+            <Button size="sm" variant="ghost" onClick={closeEditor} data-testid="adapter-back">
+              <ArrowLeft className="size-4" /> 返回列表
+            </Button>
+          </div>
 
           {draft.id && boundAccounts.length > 0 ? (
             <div
@@ -778,7 +775,8 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
           <div className="bg-muted/40 flex flex-col gap-2 rounded-md border p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-muted-foreground text-xs">
-                支持导入 <strong>.md 文档</strong>、<strong>在线文档 URL</strong> 或 <strong>自然语言</strong> 自动生成 API / SDK / 提示词 适配器草稿。
+                支持导入 <strong>.md 文档</strong>、<strong>在线文档 URL</strong> 或 <strong>自然语言</strong> 自动生成
+                API / SDK / 提示词 适配器草稿。
               </p>
               <div className="flex items-center gap-1.5">
                 <Button
@@ -852,12 +850,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
                   <span className="text-[11px] text-muted-foreground">
                     当前目标接入方式：<strong>{draft.integrationMode.toUpperCase()}</strong>（不会保存任何明文 token）
                   </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={aiGenerating}
-                    onClick={() => void generateFromSource()}
-                  >
+                  <Button type="button" size="sm" disabled={aiGenerating} onClick={() => void generateFromSource()}>
                     {aiGenerating ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
                     AI 生成草稿
                   </Button>
@@ -866,7 +859,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
             ) : null}
           </div>
 
-          <div className="grid gap-2 md:grid-cols-2">
+          <div className="grid gap-2 @2xl:grid-cols-2">
             <label className="flex min-w-0 flex-col gap-1">
               <span className="text-muted-foreground text-xs">接入方式（integration_mode）</span>
               <Select
@@ -909,7 +902,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
                 </SelectContent>
               </Select>
             </label>
-            <label className="flex flex-col gap-1 md:col-span-2">
+            <label className="flex flex-col gap-1 @2xl:col-span-2">
               <span className="text-muted-foreground flex items-center gap-1 text-xs">
                 base_url <Hint text="可留空，账号里填" example="http://127.0.0.1:8000" />
               </span>
@@ -919,8 +912,10 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
 
           {draft.integrationMode === "sdk" ? (
             <div className="flex flex-col gap-2 rounded-md border bg-muted/15 p-3">
-              <span className="text-xs font-medium">SDK 接入配置（严禁写入明文 token，请用 credential:字段名 引用）</span>
-              <div className="grid gap-2 md:grid-cols-2">
+              <span className="text-xs font-medium">
+                SDK 接入配置（严禁写入明文 token，请用 credential:字段名 引用）
+              </span>
+              <div className="grid gap-2 @2xl:grid-cols-2">
                 <label className="flex min-w-0 flex-col gap-1">
                   <span className="text-muted-foreground text-xs">运行环境</span>
                   <Select value={draft.sdkRuntime} onValueChange={(v) => setDraft({ ...draft, sdkRuntime: v })}>
@@ -963,7 +958,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
                   />
                 </label>
               </div>
-              <div className="grid gap-2 md:grid-cols-2">
+              <div className="grid gap-2 @2xl:grid-cols-2">
                 <label className="flex flex-col gap-1">
                   <span className="text-muted-foreground text-xs">env_map（JSON，只放占位引用）</span>
                   <Textarea
@@ -1042,7 +1037,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
             <span className="flex items-center gap-1 text-xs font-medium">
               认证 <Hint text="secret 字段用 ! 前缀" example="api_token,!secret" />
             </span>
-            <div className="grid gap-2 md:grid-cols-3">
+            <div className="grid gap-2 @2xl:grid-cols-3">
               <Select value={draft.authMode} onValueChange={(v) => setDraft({ ...draft, authMode: v })}>
                 <SelectTrigger className="w-full min-w-0">
                   <SelectValue />
@@ -1146,7 +1141,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
                   </div>
                   {op && (
                     <>
-                      <div className="grid gap-2 md:grid-cols-4">
+                      <div className="grid gap-2 @2xl:grid-cols-4">
                         <Select
                           value={op.method}
                           onValueChange={(v) =>
@@ -1164,7 +1159,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
                           </SelectContent>
                         </Select>
                         <Input
-                          className="md:col-span-3"
+                          className="@2xl:col-span-3"
                           placeholder="{{base_url}}/api/…"
                           value={op.url}
                           onChange={(e) =>
@@ -1299,7 +1294,7 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
                 {report.ok ? "体检通过" : "体检未通过"}
               </div>
               {report.steps.map((st) => (
-                <div key={st.capability} className="grid gap-2 md:grid-cols-2">
+                <div key={st.capability} className="grid gap-2 @2xl:grid-cols-2">
                   <div>
                     <div className="text-muted-foreground mb-1 text-xs">
                       原始响应（{st.method} {st.capability} · HTTP {st.http_status}）
@@ -1337,8 +1332,8 @@ export function AdapterSection({ accounts = [], onSaved }: { accounts?: BoundAcc
               </Button>
             </div>
           )}
-        </DialogContent>
-      </Dialog>
+        </div>
+      ) : null}
 
       {/* 快速导入连接器弹窗 */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>

@@ -9,15 +9,15 @@ import (
 	"github.com/Chasingbro/ctftutor/executor"
 )
 
-// U3：协作 registry 单一源一致性，旧七工具不属于协作九工具。
+// U3：协作 registry 单一源一致性，旧七工具不属于协作工具集。
 func TestCollabRegistryConsistency(t *testing.T) {
 	tools := executor.CollabTools()
-	if len(tools) != 9 {
-		t.Fatalf("expected 9 collab tools, got %d", len(tools))
+	if len(tools) != 13 {
+		t.Fatalf("expected 13 collab tools, got %d", len(tools))
 	}
 	names := executor.CollabToolNames()
 	defs := executor.CollabToolDefs()
-	if len(names) != 9 || len(defs) != 9 {
+	if len(names) != 13 || len(defs) != 13 {
 		t.Fatalf("registry sources disagree: names=%d defs=%d", len(names), len(defs))
 	}
 	for i, tool := range tools {
@@ -35,7 +35,7 @@ func TestCollabRegistryConsistency(t *testing.T) {
 	}
 }
 
-// U3：协作 MCP 分发——audience 隔离、九工具可见、旧工具不可见、claim 经能力推导。
+// U3：协作 MCP 分发——audience 隔离、协作工具集可见、旧工具不可见、claim 经能力推导。
 func TestWorkerMCPDispatchAndAudience(t *testing.T) {
 	s, _ := newCTFTestServer(t)
 	connID, err := s.m.pg.CreateAgentConnection(db.AgentConnUpsert{
@@ -80,14 +80,14 @@ func TestWorkerMCPDispatchAndAudience(t *testing.T) {
 		t.Fatal("model token must not authenticate on mcp audience")
 	}
 
-	// tools/list 返回九工具，不含 probe/extend_env。
+	// tools/list 返回协作工具集，不含 probe/extend_env。
 	listRes, rpcErr := s.dispatchWorkerMCP(t.Context(), cap, "tools/list", nil)
 	if rpcErr != nil {
 		t.Fatalf("tools/list: %v", rpcErr)
 	}
 	tools := listRes.(map[string]any)["tools"].([]map[string]any)
-	if len(tools) != 9 {
-		t.Fatalf("tools/list must return 9, got %d", len(tools))
+	if len(tools) != 13 {
+		t.Fatalf("tools/list must return 13, got %d", len(tools))
 	}
 	for _, tool := range tools {
 		if tool["name"] == "probe" || tool["name"] == "extend_env" {

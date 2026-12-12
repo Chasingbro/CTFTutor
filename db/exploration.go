@@ -202,6 +202,14 @@ func (s *ExplorationStore) WithPlanningGuard(g func(tx *sql.Tx) error) *Explorat
 	}
 }
 
+// DB 暴露底层句柄，供按 task 而非按 exploration 归属的表使用（如工作区索引）。
+func (s *ExplorationStore) DB() *DB {
+	if s == nil {
+		return nil
+	}
+	return s.db
+}
+
 func (s *ExplorationStore) guardFn() func(tx *sql.Tx) error {
 	s.guardMu.RLock()
 	g := s.planningGuard

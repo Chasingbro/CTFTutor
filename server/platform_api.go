@@ -35,20 +35,29 @@ func platformSwitch(envName, settingKey string, pg *db.DB) bool {
 	return err == nil && ok && (v == "1" || v == "true")
 }
 
+// settingsDB 返回可用的设置存储；没有 Manager（自检的「未装配」态）时为 nil，
+// 交给 platformSwitch 落到「开关关闭」而不是空指针。
+func (s *Server) settingsDB() *db.DB {
+	if s.m == nil {
+		return nil
+	}
+	return s.m.pg
+}
+
 func (s *Server) platformEnabled() bool {
-	return platformSwitch("CTF_PLATFORM_ENABLED", "platform.enabled", s.m.pg)
+	return platformSwitch("CTF_PLATFORM_ENABLED", "platform.enabled", s.settingsDB())
 }
 
 func (s *Server) pullEnabled() bool {
-	return platformSwitch("CTF_PLATFORM_PULL_ENABLED", "platform.pull_enabled", s.m.pg)
+	return platformSwitch("CTF_PLATFORM_PULL_ENABLED", "platform.pull_enabled", s.settingsDB())
 }
 
 func (s *Server) submitEnabled() bool {
-	return platformSwitch("CTF_PLATFORM_SUBMIT_ENABLED", "platform.submit_enabled", s.m.pg)
+	return platformSwitch("CTF_PLATFORM_SUBMIT_ENABLED", "platform.submit_enabled", s.settingsDB())
 }
 
 func (s *Server) inboundEnabled() bool {
-	return platformSwitch("CTF_MCP_INBOUND_ENABLED", "mcp.inbound_enabled", s.m.pg)
+	return platformSwitch("CTF_MCP_INBOUND_ENABLED", "mcp.inbound_enabled", s.settingsDB())
 }
 
 func (s *Server) requirePlatform(w http.ResponseWriter) bool {

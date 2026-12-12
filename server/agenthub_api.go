@@ -27,10 +27,11 @@ func (s *Server) agentHubEnabled() bool {
 	if v := strings.TrimSpace(strings.ToLower(os.Getenv("CTF_AGENT_HUB_ENABLED"))); v != "" {
 		return v != "0" && v != "false"
 	}
-	if s.m.pg == nil {
+	pg := s.settingsDB()
+	if pg == nil {
 		return true
 	}
-	v, ok, err := s.m.pg.GetSetting("agent_platforms.enabled")
+	v, ok, err := pg.GetSetting("agent_platforms.enabled")
 	if err != nil || !ok || strings.TrimSpace(v) == "" {
 		return true
 	}

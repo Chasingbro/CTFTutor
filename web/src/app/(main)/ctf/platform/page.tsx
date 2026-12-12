@@ -2,19 +2,7 @@
 
 import * as React from "react";
 
-import {
-  AlertCircle,
-  ChevronDown,
-  KeyRound,
-  Loader2,
-  MoreHorizontal,
-  Plug,
-  Plus,
-  RefreshCw,
-  Settings2,
-  ShieldOff,
-  Trash2,
-} from "lucide-react";
+import { AlertCircle, KeyRound, Loader2, MoreHorizontal, Plug, Plus, RefreshCw, ShieldOff, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -22,7 +10,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogContent,
@@ -38,9 +25,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { http } from "@/lib/api";
 
-import { AccountDialog, type PlatformAccount } from "./account-dialog";
+import { AccountDialog, AccountForm, type PlatformAccount } from "./account-dialog";
 import { AdapterSection, type AdapterSummary } from "./adapter-workbench";
 import { MCPGrantsSection } from "./mcp-grants-section";
 import { VPNSection } from "./vpn-section";
@@ -68,6 +56,12 @@ function statusBadgeFor(a: PlatformAccount): { label: string; className: string 
   return STATUS_META[a.status] ?? { label: a.status, className: "bg-muted text-muted-foreground" };
 }
 
+const PANE_TABS = [
+  { key: "templates", label: "建立模板" },
+  { key: "add", label: "添加账号" },
+  { key: "manage", label: "管理账号" },
+] as const;
+
 function isAuthErrorCode(code?: string): boolean {
   if (!code) return false;
   const c = code.toLowerCase();
@@ -89,8 +83,9 @@ export default function PlatformPage() {
   const [dialogMode, setDialogMode] = React.useState<"create" | "edit">("create");
   const [editingAccount, setEditingAccount] = React.useState<PlatformAccount | null>(null);
 
-  // Advanced settings collapsed by default (R4)
-  const [advOpen, setAdvOpen] = React.useState(false);
+  // 窄屏（<1280px）顶部三标签：模板 / 添加 / 管理；宽屏三方格并列时忽略该值
+  const [pane, setPane] = React.useState<"templates" | "add" | "manage">("manage");
+  const [manageTab, setManageTab] = React.useState("accounts");
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -256,174 +251,266 @@ export default function PlatformPage() {
 
   const existingLabels = React.useMemo(() => items.map((a) => a.label), [items]);
 
+  const handleSaved = React.useCallback(
+    async (res: { id: number; tested?: boolean; testStatus?: string; testErrorCode?: string }) => {
+      if (res.tested && res.testStatus !== "ok") {
+        const msg =
+          res.testErrorCode === "unverifiable"
+            ? "该平台暂无只读验证能力，无法验证"
+            : `连接测试未通过：${res.testErrorCode || "error"}`;
+        setRowErrors((prev) => ({ ...prev, [res.id]: msg }));
+      } else {
+        setRowErrors((prev) => {
+          const next = { ...prev };
+          delete next[res.id];
+          return next;
+        });
+      }
+      await load();
+    },
+    [load],
+  );
+
+  const accountsPane =
+    loading && items.length === 0 ? (
+      <Card className="p-6">
+        <div className="text-muted-foreground flex items-center gap-2 text-sm">
+          <Loader2 className="size-4 animate-spin" /> 正在加载平台账号…
+        </div>
+      </Card>
+    ) : items.length === 0 ? (
+      <Card className="flex flex-col items-center justify-center gap-3 p-10 text-center" data-testid="empty-accounts">
+        <KeyRound className="text-muted-foreground size-8" />
+        <div className="flex flex-col gap-1">
+          <h2 className="text-base font-medium">还没有接入任何平台账号</h2>
+          <p className="text-muted-foreground text-sm">
+            在「添加账号」中选择 CTF 平台并填写凭据，即可开始拉题与连接验证。
+          </p>
+        </div>
+        <Button onClick={openCreateDialog} data-testid="empty-add-account-btn" className="xl:hidden">
+          <Plus className="size-4" /> 添加第一个账号
+        </Button>
+      </Card>
+    ) : (
+      <div className="flex flex-col gap-4" data-testid="platform-groups">
+        {groupedAccounts.map((group) => (
+          <Card key={group.key} className="flex flex-col gap-3 p-4" data-testid={`platform-group-${group.key}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold">{group.displayName}</h2>
+                <Badge variant="secondary" className="text-xs">
+                  {group.accounts.length} 个账号
+                </Badge>
+                {group.unknownAdapter ? (
+                  <Badge variant="outline" className="text-xs text-amber-600 dark:text-amber-400">
+                    未找到对应适配器（仅保留账号展示）
+                  </Badge>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="flex flex-col divide-y">
+              {group.accounts.map((acct) => {
+                const badge = statusBadgeFor(acct);
+                const isTesting = Boolean(testingIds[acct.id]);
+                const isMutating = Boolean(mutatingIds[acct.id]);
+                const rowErr = rowErrors[acct.id];
+                const authBroken = acct.status === "error" && isAuthErrorCode(acct.last_error_code);
+
+                return (
+                  <div
+                    key={acct.id}
+                    data-testid={`account-row-${acct.id}`}
+                    className="flex flex-col gap-2 py-3 first:pt-1 last:pb-1"
+                  >
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-sm">{acct.label}</span>
+                        <Badge variant="outline" className="text-xs font-normal">
+                          {IDENTITY_LABELS[acct.identity_kind] ?? acct.identity_kind}
+                        </Badge>
+                        <Badge className={`border-0 text-xs ${badge.className}`}>{badge.label}</Badge>
+                        {acct.credential_source === "ref" ? (
+                          <span className="text-muted-foreground text-xs">外部引用</span>
+                        ) : null}
+                      </div>
+
+                      <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                        {acct.effective_base_url ? (
+                          <span className="truncate font-mono" title={acct.effective_base_url}>
+                            {acct.effective_base_url}
+                          </span>
+                        ) : null}
+                        {acct.last_error_code ? (
+                          <span className="text-destructive">错误码：{acct.last_error_code}</span>
+                        ) : null}
+                      </div>
+
+                      {rowErr ? (
+                        <p className="text-destructive text-xs" role="alert">
+                          {rowErr}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        size="sm"
+                        variant={authBroken ? "default" : "outline"}
+                        data-testid={`manage-creds-${acct.id}`}
+                        disabled={isMutating}
+                        onClick={() => openEditDialog(acct)}
+                      >
+                        <KeyRound className="mr-1.5 size-3.5" />
+                        {authBroken ? "更新凭据" : "管理凭据"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        data-testid={`test-account-${acct.id}`}
+                        disabled={isTesting || isMutating || acct.status === "disabled"}
+                        onClick={() => void probeAccount(acct)}
+                      >
+                        {isTesting ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
+                        测试连接
+                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`账号 ${acct.label} 更多操作`}
+                            data-testid={`more-actions-${acct.id}`}
+                            disabled={isMutating}
+                          >
+                            <MoreHorizontal className="size-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            disabled={acct.status === "disabled" || isMutating}
+                            onClick={() => void disableAccount(acct)}
+                          >
+                            <ShieldOff className="mr-2 size-4" />
+                            {acct.status === "disabled" ? "已禁用" : "禁用账号"}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className="text-destructive focus:text-destructive"
+                            disabled={isMutating}
+                            onClick={() => void openDeleteDialog(acct)}
+                          >
+                            <Trash2 className="mr-2 size-4" /> 删除账号
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+        ))}
+      </div>
+    );
+
   return (
-    <div className="flex flex-col gap-6 p-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <header className="flex shrink-0 flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 font-semibold text-2xl tracking-tight">
             <Plug className="size-6 text-primary" /> 平台账号管理
           </h1>
           <p className="mt-1 text-muted-foreground text-sm">
-            按平台分组管理参赛账号与凭据；平台协议模板、VPN 与外部只读授权可在下方高级设置中配置。
+            建立模板 → 添加账号 → 管理账号；VPN 通道与入站 MCP 授权在「管理账号」的标签页里。
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={() => void load()} disabled={loading}>
             <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} /> 刷新
           </Button>
-          <Button data-testid="add-account-btn" onClick={openCreateDialog}>
+          <Button data-testid="add-account-btn" className="xl:hidden" onClick={openCreateDialog}>
             <Plus className="size-4" /> 添加账号
           </Button>
         </div>
       </header>
 
       {error ? (
-        <Alert variant="destructive" role="alert">
+        <Alert variant="destructive" role="alert" className="shrink-0">
           <AlertCircle className="size-4" />
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
 
-      {loading && items.length === 0 ? (
-        <Card className="p-6">
-          <div className="text-muted-foreground flex items-center gap-2 text-sm">
-            <Loader2 className="size-4 animate-spin" /> 正在加载平台账号…
-          </div>
-        </Card>
-      ) : items.length === 0 ? (
-        <Card className="flex flex-col items-center justify-center gap-3 p-10 text-center" data-testid="empty-accounts">
-          <KeyRound className="text-muted-foreground size-8" />
-          <div className="flex flex-col gap-1">
-            <h2 className="text-base font-medium">还没有接入任何平台账号</h2>
-            <p className="text-muted-foreground text-sm">
-              点击下方按钮选择 CTF 平台并填写凭据，即可开始拉题与连接验证。
-            </p>
-          </div>
-          <Button onClick={openCreateDialog} data-testid="empty-add-account-btn">
-            <Plus className="size-4" /> 添加第一个账号
+      <div className="flex shrink-0 gap-2 xl:hidden" role="tablist" aria-label="平台账号页分区">
+        {PANE_TABS.map((t) => (
+          <Button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={pane === t.key}
+            size="sm"
+            variant={pane === t.key ? "default" : "outline"}
+            data-testid={`pane-tab-${t.key}`}
+            onClick={() => setPane(t.key)}
+          >
+            {t.label}
           </Button>
-        </Card>
-      ) : (
-        <div className="flex flex-col gap-4" data-testid="platform-groups">
-          {groupedAccounts.map((group) => (
-            <Card key={group.key} className="flex flex-col gap-3 p-4" data-testid={`platform-group-${group.key}`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-semibold">{group.displayName}</h2>
-                  <Badge variant="secondary" className="text-xs">
-                    {group.accounts.length} 个账号
-                  </Badge>
-                  {group.unknownAdapter ? (
-                    <Badge variant="outline" className="text-xs text-amber-600 dark:text-amber-400">
-                      未找到对应适配器（仅保留账号展示）
-                    </Badge>
-                  ) : null}
-                </div>
-              </div>
+        ))}
+      </div>
 
-              <div className="flex flex-col divide-y">
-                {group.accounts.map((acct) => {
-                  const badge = statusBadgeFor(acct);
-                  const isTesting = Boolean(testingIds[acct.id]);
-                  const isMutating = Boolean(mutatingIds[acct.id]);
-                  const rowErr = rowErrors[acct.id];
-                  const authBroken = acct.status === "error" && isAuthErrorCode(acct.last_error_code);
-
-                  return (
-                    <div
-                      key={acct.id}
-                      data-testid={`account-row-${acct.id}`}
-                      className="flex flex-col gap-2 py-3 first:pt-1 last:pb-1 sm:flex-row sm:items-center sm:justify-between"
-                    >
-                      <div className="flex min-w-0 flex-col gap-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium text-sm">{acct.label}</span>
-                          <Badge variant="outline" className="text-xs font-normal">
-                            {IDENTITY_LABELS[acct.identity_kind] ?? acct.identity_kind}
-                          </Badge>
-                          <Badge className={`border-0 text-xs ${badge.className}`}>{badge.label}</Badge>
-                          {acct.credential_source === "ref" ? (
-                            <span className="text-muted-foreground text-xs">外部引用</span>
-                          ) : null}
-                        </div>
-
-                        <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                          {acct.effective_base_url ? (
-                            <span className="truncate font-mono" title={acct.effective_base_url}>
-                              {acct.effective_base_url}
-                            </span>
-                          ) : null}
-                          {acct.last_error_code ? (
-                            <span className="text-destructive">错误码：{acct.last_error_code}</span>
-                          ) : null}
-                        </div>
-
-                        {rowErr ? (
-                          <p className="text-destructive text-xs" role="alert">
-                            {rowErr}
-                          </p>
-                        ) : null}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <Button
-                          size="sm"
-                          variant={authBroken ? "default" : "outline"}
-                          data-testid={`manage-creds-${acct.id}`}
-                          disabled={isMutating}
-                          onClick={() => openEditDialog(acct)}
-                        >
-                          <KeyRound className="mr-1.5 size-3.5" />
-                          {authBroken ? "更新凭据" : "管理凭据"}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          data-testid={`test-account-${acct.id}`}
-                          disabled={isTesting || isMutating || acct.status === "disabled"}
-                          onClick={() => void probeAccount(acct)}
-                        >
-                          {isTesting ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
-                          测试连接
-                        </Button>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              aria-label={`账号 ${acct.label} 更多操作`}
-                              data-testid={`more-actions-${acct.id}`}
-                              disabled={isMutating}
-                            >
-                              <MoreHorizontal className="size-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem
-                              disabled={acct.status === "disabled" || isMutating}
-                              onClick={() => void disableAccount(acct)}
-                            >
-                              <ShieldOff className="mr-2 size-4" />
-                              {acct.status === "disabled" ? "已禁用" : "禁用账号"}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              className="text-destructive focus:text-destructive"
-                              disabled={isMutating}
-                              onClick={() => void openDeleteDialog(acct)}
-                            >
-                              <Trash2 className="mr-2 size-4" /> 删除账号
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </Card>
-          ))}
+      <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.25fr)]">
+        {/* 列 1：建立模板 */}
+        <div
+          className={`min-h-0 space-y-3 overflow-y-auto pr-1 ${pane === "templates" ? "block" : "hidden"} xl:block`}
+          data-testid="pane-templates"
+        >
+          <AdapterSection accounts={items} onSaved={() => void load()} />
         </div>
-      )}
+
+        {/* 列 2：添加账号 */}
+        <div
+          className={`min-h-0 space-y-3 overflow-y-auto pr-1 ${pane === "add" ? "block" : "hidden"} xl:block`}
+          data-testid="pane-add"
+        >
+          <Card className="flex flex-col gap-3 p-4" data-testid="add-account-pane">
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <Plus className="size-4" /> 添加账号
+            </div>
+            <AccountForm
+              mode="create"
+              account={null}
+              adapters={adapters}
+              adaptersError={adaptersError}
+              onRetryAdapters={() => void load()}
+              existingLabels={existingLabels}
+              onSaved={handleSaved}
+            />
+          </Card>
+        </div>
+
+        {/* 列 3：管理账号（VPN 通道与入站 MCP 授权收进底部标签页） */}
+        <div
+          className={`min-h-0 space-y-3 overflow-y-auto pr-1 ${pane === "manage" ? "block" : "hidden"} xl:block`}
+          data-testid="pane-manage"
+        >
+          <Tabs value={manageTab} onValueChange={setManageTab} className="flex flex-col gap-3">
+            <TabsList>
+              <TabsTrigger value="accounts">账号</TabsTrigger>
+              <TabsTrigger value="vpn">VPN 通道</TabsTrigger>
+              <TabsTrigger value="mcp">入站 MCP 授权</TabsTrigger>
+            </TabsList>
+            <TabsContent value="accounts" className="flex flex-col gap-3">
+              {accountsPane}
+            </TabsContent>
+            <TabsContent value="vpn">
+              <VPNSection />
+            </TabsContent>
+            <TabsContent value="mcp">
+              <MCPGrantsSection parentOpen={manageTab === "mcp"} />
+            </TabsContent>
+          </Tabs>
+        </div>
+      </div>
 
       <Dialog
         open={deleteTarget !== null}
@@ -464,7 +551,7 @@ export default function PlatformPage() {
                 <p className="text-muted-foreground text-xs">该账号下暂无关联任务。</p>
               )}
 
-              {(deletePreview.tasks.length > 0 || deletePreview.challenge_count > 0 || deletePreview.has_vpn) ? (
+              {deletePreview.tasks.length > 0 || deletePreview.challenge_count > 0 || deletePreview.has_vpn ? (
                 <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-2.5">
                   <Checkbox
                     id="delete-account-linked-tasks"
@@ -472,7 +559,10 @@ export default function PlatformPage() {
                     onCheckedChange={(v) => setDeleteLinkedTasks(Boolean(v))}
                     className="mt-0.5"
                   />
-                  <Label htmlFor="delete-account-linked-tasks" className="cursor-pointer font-normal text-xs leading-relaxed">
+                  <Label
+                    htmlFor="delete-account-linked-tasks"
+                    className="cursor-pointer font-normal text-xs leading-relaxed"
+                  >
                     同时清理该账号关联的 {deletePreview.tasks.length} 个任务
                     {deletePreview.challenge_count > 0 ? `、${deletePreview.challenge_count} 条题目账本` : ""}
                     {deletePreview.has_vpn ? "及绑定的 VPN 通道容器" : ""}
@@ -507,68 +597,8 @@ export default function PlatformPage() {
         adaptersError={adaptersError}
         onRetryAdapters={() => void load()}
         existingLabels={existingLabels}
-        onSaved={async (res) => {
-          if (res.tested && res.testStatus !== "ok") {
-            const msg =
-              res.testErrorCode === "unverifiable"
-                ? "该平台暂无只读验证能力，无法验证"
-                : `连接测试未通过：${res.testErrorCode || "error"}`;
-            setRowErrors((prev) => ({ ...prev, [res.id]: msg }));
-          } else {
-            setRowErrors((prev) => {
-              const next = { ...prev };
-              delete next[res.id];
-              return next;
-            });
-          }
-          await load();
-        }}
+        onSaved={handleSaved}
       />
-
-      <Collapsible open={advOpen} onOpenChange={setAdvOpen} className="flex flex-col">
-        <CollapsibleTrigger asChild>
-          <Button
-            type="button"
-            variant="outline"
-            data-testid="advanced-settings-trigger"
-            className="flex w-full items-center justify-between px-4 py-3 text-left"
-          >
-            <span className="flex items-center gap-2 text-sm font-medium">
-              <Settings2 className="size-4 text-muted-foreground" />
-              高级设置（平台接口与认证 · VPN 通道 · 入站 MCP 授权）
-            </span>
-            <ChevronDown
-              className={`size-4 text-muted-foreground transition-transform motion-reduce:transition-none ${advOpen ? "rotate-180" : ""}`}
-            />
-          </Button>
-        </CollapsibleTrigger>
-        <CollapsibleContent
-          forceMount
-          className={advOpen ? "flex flex-col gap-4 pt-4" : "hidden"}
-          data-testid="advanced-settings-content"
-        >
-          <section className="flex flex-col gap-2" aria-labelledby="adv-heading-adapter">
-            <h2 id="adv-heading-adapter" className="text-muted-foreground px-1 text-xs font-semibold tracking-wide">
-              平台接口与认证
-            </h2>
-            <AdapterSection accounts={items} onSaved={() => void load()} />
-          </section>
-
-          <section className="flex flex-col gap-2" aria-labelledby="adv-heading-vpn">
-            <h2 id="adv-heading-vpn" className="text-muted-foreground px-1 text-xs font-semibold tracking-wide">
-              VPN 专用通道
-            </h2>
-            <VPNSection />
-          </section>
-
-          <section className="flex flex-col gap-2" aria-labelledby="adv-heading-mcp">
-            <h2 id="adv-heading-mcp" className="text-muted-foreground px-1 text-xs font-semibold tracking-wide">
-              入站 MCP 授权
-            </h2>
-            <MCPGrantsSection parentOpen={advOpen} />
-          </section>
-        </CollapsibleContent>
-      </Collapsible>
     </div>
   );
 }

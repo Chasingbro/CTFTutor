@@ -10,14 +10,14 @@ func TestSuggestRouteRejectsOversizedDocs(t *testing.T) {
 	_ = s.m.pg.SetSetting("platform.enabled", "1")
 	_ = s.m.pg.SetSetting("platform.adapters_enabled", "1")
 
-	big := strings.Repeat("a", 33*1024)
+	big := strings.Repeat("a", 65*1024)
 	code, out := do("POST", "/api/platform/adapters/suggest", map[string]any{"text": "接一下", "docs": big})
 	if code != 422 {
 		t.Fatalf("超限必须 422 并说明上限，got %d %v", code, out)
 	}
 	msg, _ := out["error"].(string)
-	if !strings.Contains(msg, "32") {
-		t.Fatalf("错误必须说明 32KB 上限: %s", msg)
+	if !strings.Contains(msg, "64") {
+		t.Fatalf("错误必须说明 64KB 上限: %s", msg)
 	}
 }
 

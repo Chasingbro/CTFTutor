@@ -532,6 +532,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.searchAllWorkerTraces(), t.getWorkerTrace(),
 		// node_detail：worker 拿到 intent_id/节点 id 后可查该节点完整详情（配合上面的回看）。
 		t.nodeDetail(),
+		// register_artifact：给落盘的中间产物补用途说明，赛后审计靠它复盘。
+		t.registerArtifact(),
 	}
 }
 

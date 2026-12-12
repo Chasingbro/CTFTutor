@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon, SlidersHorizontalIcon } from "lucide-react";
+import { ClipboardCheckIcon, CpuIcon, DiscIcon, FlaskConicalIcon, GaugeIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon, SlidersHorizontalIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
-import type { SelfCheckFeatureFlag, Settings } from "@/lib/types";
+import type { LLMProfile, SelfCheckFeatureFlag, Settings } from "@/lib/types";
 
 export function RuntimeSettingsForm({ showHeading = true }: { showHeading?: boolean }) {
   const [webSearch, setWebSearch] = React.useState(false);
@@ -43,6 +43,17 @@ export function RuntimeSettingsForm({ showHeading = true }: { showHeading?: bool
   // 后台功能开关清单（与服务自检共享单一事实源）。
   const [featureFlags, setFeatureFlags] = React.useState<SelfCheckFeatureFlag[]>([]);
   const [flagBusy, setFlagBusy] = React.useState("");
+  // LLM 调用录制（默认关）。
+  const [llmRecord, setLlmRecord] = React.useState(false);
+  // 任务并发上限（默认关；开启后超限排队）。
+  const [concEnabled, setConcEnabled] = React.useState(false);
+  const [concLimit, setConcLimit] = React.useState("5");
+  const [savingConc, setSavingConc] = React.useState(false);
+  // 评测复盘：独立评审 profile + 自动应用技能补丁。
+  const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
+  const [reviewerProfileId, setReviewerProfileId] = React.useState("0");
+  const [autoSkillApply, setAutoSkillApply] = React.useState(false);
+  const [savingReviewer, setSavingReviewer] = React.useState(false);
   // 纯前端偏好：不走 /api/settings，直接读写 localStorage。
   const sendMode = useChatSendMode();
 
@@ -59,6 +70,11 @@ export function RuntimeSettingsForm({ showHeading = true }: { showHeading?: bool
     setInjectWorker(s.constraints_inject_worker !== false);
     setNoaCompaction(!!s.noa_compaction);
     setFeatureFlags(s.feature_flags ?? []);
+    setLlmRecord(!!s.llm_record);
+    setConcEnabled(!!s.task_concurrency_enabled);
+    setConcLimit(String(s.task_concurrency_limit ?? 5));
+    setReviewerProfileId(String(s.reviewer_profile_id ?? 0));
+    setAutoSkillApply(!!s.auto_skill_apply);
   }, []);
 
   const saveWorkers = () => {
@@ -105,6 +121,89 @@ export function RuntimeSettingsForm({ showHeading = true }: { showHeading?: bool
       .catch(() => undefined)
       .finally(() => setLoaded(true));
   }, [apply]);
+
+  React.useEffect(() => {
+    api
+      .llmProfiles()
+      .then(setProfiles)
+      .catch(() => undefined);
+  }, []);
+
+  const toggleLlmRecord = (v: boolean) => {
+    setLlmRecord(v); // optimistic
+    api
+      .setSettings({ llm_record: v })
+      .then((s) => {
+        apply(s);
+        toast.success(v ? "已开启 LLM 调用录制" : "已关闭 LLM 调用录制");
+      })
+      .catch((e) => {
+        setLlmRecord(!v); // revert on failure
+        toast.error(`保存失败：${(e as Error).message}`);
+      });
+  };
+
+  const toggleConcEnabled = (v: boolean) => {
+    setConcEnabled(v); // optimistic
+    api
+      .setSettings({ task_concurrency_enabled: v })
+      .then((s) => {
+        apply(s);
+        toast.success(v ? "已开启任务并发上限" : "已关闭任务并发上限（不限同时运行数）");
+      })
+      .catch((e) => {
+        setConcEnabled(!v); // revert on failure
+        toast.error(`保存失败：${(e as Error).message}`);
+      });
+  };
+
+  const saveConcLimit = () => {
+    const n = Number(concLimit);
+    if (!Number.isInteger(n) || n <= 0) {
+      toast.error("并发上限必须是大于 0 的整数");
+      return;
+    }
+    setSavingConc(true);
+    api
+      .setSettings({ task_concurrency_limit: n })
+      .then((s) => {
+        apply(s);
+        toast.success("已保存同时运行任务上限");
+      })
+      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .finally(() => setSavingConc(false));
+  };
+
+  const saveReviewerProfile = (v: string) => {
+    const prev = reviewerProfileId;
+    setReviewerProfileId(v); // optimistic
+    setSavingReviewer(true);
+    api
+      .setSettings({ reviewer_profile_id: Number(v) })
+      .then((s) => {
+        apply(s);
+        toast.success(Number(v) > 0 ? "已保存复盘评审模型" : "已清除复盘评审模型");
+      })
+      .catch((e) => {
+        setReviewerProfileId(prev); // revert on failure
+        toast.error(`保存失败：${(e as Error).message}`);
+      })
+      .finally(() => setSavingReviewer(false));
+  };
+
+  const toggleAutoSkillApply = (v: boolean) => {
+    setAutoSkillApply(v); // optimistic
+    api
+      .setSettings({ auto_skill_apply: v })
+      .then((s) => {
+        apply(s);
+        toast.success(v ? "已开启技能补丁自动应用" : "已关闭技能补丁自动应用（需人工确认）");
+      })
+      .catch((e) => {
+        setAutoSkillApply(!v); // revert on failure
+        toast.error(`保存失败：${(e as Error).message}`);
+      });
+  };
 
   const toggleInjectPlanner = (v: boolean) => {
     setInjectPlanner(v); // optimistic
@@ -597,6 +696,113 @@ export function RuntimeSettingsForm({ showHeading = true }: { showHeading?: bool
                 保存
               </Button>
             </div>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <GaugeIcon className="size-4" />
+              任务并发上限
+            </CardTitle>
+            <CardDescription>
+              限制<b>同时处于运行中</b>的任务数。关闭 = 不限；开启后新建任务超限则排队，有空位自动启动。
+              与上面的「工作并发」不是一回事：那个是<b>单个任务内</b>的 worker 数，这个是<b>跨任务</b>的运行槽位。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="task-concurrency" className="text-sm font-normal text-muted-foreground">
+                启用上限{concEnabled ? " · 已开启" : " · 已关闭"}
+              </Label>
+              <Switch
+                id="task-concurrency"
+                checked={concEnabled}
+                disabled={!loaded}
+                onCheckedChange={toggleConcEnabled}
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={1}
+                className="w-32 font-mono text-sm"
+                placeholder="5"
+                value={concLimit}
+                disabled={!loaded || !concEnabled || savingConc}
+                onChange={(e) => setConcLimit(e.target.value)}
+              />
+              <Button onClick={saveConcLimit} disabled={!loaded || !concEnabled || savingConc}>
+                保存
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <DiscIcon className="size-4" />
+              LLM 调用录制
+            </CardTitle>
+            <CardDescription>
+              开启后记录每一次 LLM 调用的请求与响应，供事后回放与审计；关闭时不落任何记录。
+              切换即时生效，无需重建 Agent。录制内容可能包含题目上下文与工具输出，敏感环境请按需关闭。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex items-center justify-between gap-4">
+            <Label htmlFor="llm-record" className="text-sm font-normal text-muted-foreground">
+              录制 LLM 调用{llmRecord ? " · 已开启" : " · 已关闭"}
+            </Label>
+            <Switch id="llm-record" checked={llmRecord} disabled={!loaded} onCheckedChange={toggleLlmRecord} />
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ClipboardCheckIcon className="size-4" />
+              评测复盘
+            </CardTitle>
+            <CardDescription>
+              复盘由一个<b>独立评审模型</b>读取评测批次的失败证据并给出技能补丁建议。
+              评审模型必须与该批次解题用过的模型不同，否则复盘会被拒绝（无法证明独立性）。
+              未配置评审模型时复盘直接报「未配置」。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="reviewer-profile" className="text-sm font-normal text-muted-foreground">
+                评审模型
+              </Label>
+              <Select value={reviewerProfileId} onValueChange={saveReviewerProfile} disabled={!loaded || savingReviewer}>
+                <SelectTrigger id="reviewer-profile" className="w-64">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">未配置</SelectItem>
+                  {profiles.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}（{p.model}）
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="auto-skill-apply" className="text-sm font-normal text-muted-foreground">
+                自动应用技能补丁{autoSkillApply ? " · 已开启" : " · 已关闭"}
+              </Label>
+              <Switch
+                id="auto-skill-apply"
+                checked={autoSkillApply}
+                disabled={!loaded}
+                onCheckedChange={toggleAutoSkillApply}
+              />
+            </div>
+            <p className="text-muted-foreground text-xs">
+              开启后复盘产出的补丁免人工确认直接落地；关闭时需在评测中心逐条确认。
+            </p>
           </CardContent>
         </Card>
 

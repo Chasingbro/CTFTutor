@@ -115,6 +115,9 @@ type ToolSet struct {
 	// agent + cross-task orchestration; nil elsewhere → falls back to the bare notify.
 	notifyHint      func(texts []string)
 	beforeAddIntent func() // test-only barrier right before add_intent enters AddIntentWithLineage
+	// workspaceRoot 是本任务工作区根目录（data/tasks/<taskID>）。register_artifact
+	// 用它把模型给的相对路径钉在任务工作区内；空 = 该工具不可用。
+	workspaceRoot string
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -168,6 +171,9 @@ func NewToolSet(ts *db.ExplorationStore, worker string) *ToolSet {
 // SetTaskID sets the PG task id on this ToolSet so that report_finding can
 // dual-write to the standalone findings table (which survives task deletion).
 func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
+
+// SetWorkspaceRoot 绑定本任务工作区根目录，供 register_artifact 校验路径。
+func (t *ToolSet) SetWorkspaceRoot(dir string) { t.workspaceRoot = dir }
 
 // SetCoverageEnabled records whether this task has the asset-coverage feature on
 // (default enabled). Passing false makes graphOverviewData omit the coverage block

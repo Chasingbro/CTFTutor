@@ -38,7 +38,7 @@ export function CredentialFields({
   }
 
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
+    <div className="grid gap-3">
       {fields.map((f) => {
         const inputId = `${idPrefix}-${f.name}`;
         const errId = `${inputId}-error`;

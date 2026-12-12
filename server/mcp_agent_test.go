@@ -70,8 +70,8 @@ func TestAgentMCPAuthAndHandshake(t *testing.T) {
 	}
 	result, _ := resp["result"].(map[string]any)
 	tools, _ := result["tools"].([]any)
-	if len(tools) != 7 {
-		t.Fatalf("应有 7 个工具, got %d", len(tools))
+	if len(tools) != 10 {
+		t.Fatalf("应有 10 个工具（legacy 七工具 + 情报图与知识库三只读工具）, got %d", len(tools))
 	}
 	// notifications/initialized → 202
 	if code, _ := agentMCPPost(t, s, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, hdr); code != 202 {

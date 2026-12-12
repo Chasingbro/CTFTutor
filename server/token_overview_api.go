@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -63,6 +64,45 @@ func calcPct(part, total int64) float64 {
 	return math.Round(v*10) / 10
 }
 
+// overviewTaskStatus 与列表/详情页同源取状态：优先用内存句柄——只有引擎真的在跑才算
+// running。DB 的 status 列只在终态与显式置位时写，普通启动路径不会把任务推进 running，
+// 直接读它会把真在跑的任务显示成「已创建」，也会把引擎早已停掉的任务显示成「运行中」。
+// 内存里没有该任务时按 DB 生命周期列兜底。
+func (s *Server) overviewTaskStatus(id, dbStatus string, paused, queued bool) string {
+	if s.m != nil {
+		if t, ok := s.m.Task(id); ok && t != nil {
+			return s.resolvedTaskStatus(t)
+		}
+	}
+	switch {
+	case isTerminalStatus(dbStatus):
+		return dbStatus
+	case queued:
+		return "queued"
+	case paused:
+		return "paused"
+	default:
+		return "created"
+	}
+}
+
+// runningTaskIDs 返回当前真正在跑的任务 id（与列表页 running 判定同一口径）。
+func (s *Server) runningTaskIDs() []int64 {
+	ids := []int64{}
+	if s.m == nil {
+		return ids
+	}
+	for _, t := range s.m.List() {
+		if s.resolvedTaskStatus(t) != "running" {
+			continue
+		}
+		if n, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+			ids = append(ids, n)
+		}
+	}
+	return ids
+}
+
 // ctfTokenOverview aggregates token consumption across accessible CTF tasks
 // (mode IN ('solve','coach'), deleted_at IS NULL) using canonical activity
 // kind='result' rows (no double-counting). Scoped by scopeOwnerIDs.
@@ -93,6 +133,10 @@ func (s *Server) ctfTokenOverview(w http.ResponseWriter, r *http.Request) {
 		ownerClause = fmt.Sprintf(" AND t.owner_id IN (%s)", strings.Join(placeholders, ","))
 	}
 
+	// 「运行中占用」与列表页同口径：engine 真的在跑才算，不能用 t.status='running'。
+	summaryArgs := append(append([]any{}, args...), s.runningTaskIDs())
+	runningArg := fmt.Sprintf("$%d::bigint[]", len(summaryArgs))
+
 	// 1. Aggregate totals + 24h window + running task share.
 	summarySQL := `
 		SELECT
@@ -104,14 +148,14 @@ func (s *Server) ctfTokenOverview(w http.ResponseWriter, r *http.Request) {
 			COALESCE(SUM(CASE WHEN a.created_at >= NOW() - INTERVAL '24 hours' THEN a.input_tokens ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN a.created_at >= NOW() - INTERVAL '24 hours' THEN a.output_tokens ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN a.created_at >= NOW() - INTERVAL '24 hours' THEN a.cache_read_tokens ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN t.status = 'running' THEN a.input_tokens + a.output_tokens ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN t.id = ANY(` + runningArg + `) THEN a.input_tokens + a.output_tokens ELSE 0 END), 0),
 			COUNT(DISTINCT CASE WHEN (a.input_tokens + a.output_tokens) > 0 THEN t.id END)
 		FROM tasks t
 		JOIN activity a ON a.exploration_id = t.exploration_id AND a.kind = 'result'
 		WHERE t.deleted_at IS NULL
 		  AND t.mode IN ('solve', 'coach')` + ownerClause
 
-	if err := s.m.pg.QueryRow(summarySQL, args...).Scan(
+	if err := s.m.pg.QueryRow(summarySQL, summaryArgs...).Scan(
 		&resp.TotalInputTokens,
 		&resp.TotalOutputTokens,
 		&resp.TotalCacheReadTokens,
@@ -143,6 +187,8 @@ func (s *Server) ctfTokenOverview(w http.ResponseWriter, r *http.Request) {
 			t.id::text,
 			COALESCE(NULLIF(t.name, ''), '#' || t.id::text),
 			t.status,
+			t.paused,
+			t.queued,
 			t.mode,
 			COALESCE(tc.name, ''),
 			COALESCE(SUM(a.input_tokens), 0) AS in_tok,
@@ -162,16 +208,21 @@ func (s *Server) ctfTokenOverview(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 		for rows.Next() {
 			var item ctfTokenTopTask
+			var dbStatus string
+			var paused, queued bool
 			if scanErr := rows.Scan(
 				&item.TaskID,
 				&item.Name,
-				&item.Status,
+				&dbStatus,
+				&paused,
+				&queued,
 				&item.Mode,
 				&item.CategoryName,
 				&item.InputTokens,
 				&item.OutputTokens,
 				&item.CacheReadTokens,
 			); scanErr == nil {
+				item.Status = s.overviewTaskStatus(item.TaskID, dbStatus, paused, queued)
 				item.TotalTokens = item.InputTokens + item.OutputTokens
 				item.CacheHitPct = calcPct(item.CacheReadTokens, item.InputTokens)
 				item.SharePct = calcPct(item.TotalTokens, resp.TotalTokens)

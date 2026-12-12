@@ -479,41 +479,77 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 	challenges := []benchmarkChallengeStatus{}
 	var solvedCount, totalScore, activeContainers, totalFlags, totalCorrectFlags int
 	fetchError := ""
+	stale := false
+	var snapshotAt *time.Time
 
 	baseURL, token := s.benchmarkPlatformCreds(card)
-	if baseURL != "" && token != "" {
+	var rawList []benchmarkChallengeStatus
+	fetched := false
+	switch {
+	case baseURL == "" || token == "":
+		fetchError = "未配置平台 Base URL 或 Token"
+	case benchmarkFetchCoolingDown(taskID):
+		fetchError = "平台题单接口暂不可达（冷却中），显示本地快照"
+	default:
 		code, body, cerr := callBenchmarkPlatformAPI(r.Context(), http.MethodGet, baseURL+"/openapi/v1/challenges", token)
-		if cerr != nil {
+		switch {
+		case cerr != nil:
 			fetchError = "拉取平台实时进度失败: " + cerr.Error()
-		} else if code != http.StatusOK {
+			markBenchmarkFetchFailure(taskID)
+		case code != http.StatusOK:
 			fetchError = fmt.Sprintf("平台进度接口返回 HTTP %d", code)
-		} else {
-			var rawList []benchmarkChallengeStatus
-			if jerr := json.Unmarshal(body, &rawList); jerr == nil {
-				for i := range rawList {
-					c := &rawList[i]
-					fc := c.FlagCount
-					if fc <= 0 {
-						fc = 1
-					}
-					totalFlags += fc
-					totalCorrectFlags += c.CorrectFlagCount
-					if c.IsCompleted {
-						solvedCount++
-						totalScore += c.TotalScore
-					}
-					if strings.EqualFold(c.ContainerStatus, "running") || len(c.ContainerAddr) > 0 {
-						activeContainers++
-					}
-					if wName, exists := activeByCode[strings.ToLower(c.UniqueCode)]; exists {
-						c.ActiveWorker = wName
-					}
-					// 保留完整 UTF-8 题面（禁止按字节截断产生乱码），前端行内省略并支持悬停/点击查看与复制。
-					c.Description = strings.ToValidUTF8(strings.TrimSpace(c.Description), "")
+			markBenchmarkFetchFailure(taskID)
+		default:
+			if jerr := json.Unmarshal(body, &rawList); jerr != nil {
+				fetchError = "平台题单解析失败: " + jerr.Error()
+				markBenchmarkFetchFailure(taskID)
+			} else {
+				fetched = true
+				clearBenchmarkFetchFailure(taskID)
+				// 只在成功时覆盖快照：失败响应一旦落库，就会把错误响应当成题单存下来。
+				if serr := s.m.pg.SetTaskBenchmarkSnapshot(taskID, body, time.Now()); serr != nil {
+					log.Printf("[benchmark] task=%d 写入题单快照失败: %v", taskID, serr)
 				}
-				challenges = rawList
 			}
 		}
+	}
+
+	if !fetched {
+		raw, at, serr := s.m.pg.TaskBenchmarkSnapshot(taskID)
+		switch {
+		case serr != nil:
+			log.Printf("[benchmark] task=%d 读取题单快照失败: %v", taskID, serr)
+		case len(raw) > 0 && json.Unmarshal(raw, &rawList) == nil && len(rawList) > 0:
+			stale = true
+			snapshotAt = at
+		default:
+			rawList = nil
+		}
+	}
+
+	for i := range rawList {
+		c := &rawList[i]
+		fc := c.FlagCount
+		if fc <= 0 {
+			fc = 1
+		}
+		totalFlags += fc
+		totalCorrectFlags += c.CorrectFlagCount
+		if c.IsCompleted {
+			solvedCount++
+			totalScore += c.TotalScore
+		}
+		if strings.EqualFold(c.ContainerStatus, "running") || len(c.ContainerAddr) > 0 {
+			activeContainers++
+		}
+		if wName, exists := activeByCode[strings.ToLower(c.UniqueCode)]; exists {
+			c.ActiveWorker = wName
+		}
+		// 保留完整 UTF-8 题面（禁止按字节截断产生乱码），前端行内省略并支持悬停/点击查看与复制。
+		c.Description = strings.ToValidUTF8(strings.TrimSpace(c.Description), "")
+	}
+	if rawList != nil {
+		challenges = rawList
 	}
 
 	pool := s.loadFlagPool(taskID)
@@ -587,5 +623,36 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 		"challenges":            challenges,
 		"flags":                 flags,
 		"fetch_error":           fetchError,
+		"stale":                 stale,
+		"snapshot_at":           snapshotAt,
 	})
+}
+
+// benchmarkFetchCooldown 记录每个任务最近一次平台题单拉取失败的时间。
+// 前端每 15 秒轮询一次，平台持续 409 时不冷却就等于持续撞接口；
+// 冷却期内直接回退本地快照，既减压也少噪音。
+const benchmarkFetchCooldownWindow = 60 * time.Second
+
+var benchmarkFetchCooldown = struct {
+	mu   sync.Mutex
+	last map[int64]time.Time
+}{last: map[int64]time.Time{}}
+
+func benchmarkFetchCoolingDown(taskID int64) bool {
+	benchmarkFetchCooldown.mu.Lock()
+	defer benchmarkFetchCooldown.mu.Unlock()
+	at, ok := benchmarkFetchCooldown.last[taskID]
+	return ok && time.Since(at) < benchmarkFetchCooldownWindow
+}
+
+func markBenchmarkFetchFailure(taskID int64) {
+	benchmarkFetchCooldown.mu.Lock()
+	defer benchmarkFetchCooldown.mu.Unlock()
+	benchmarkFetchCooldown.last[taskID] = time.Now()
+}
+
+func clearBenchmarkFetchFailure(taskID int64) {
+	benchmarkFetchCooldown.mu.Lock()
+	defer benchmarkFetchCooldown.mu.Unlock()
+	delete(benchmarkFetchCooldown.last, taskID)
 }

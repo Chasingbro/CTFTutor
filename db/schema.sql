@@ -2838,6 +2838,41 @@ CREATE TABLE IF NOT EXISTS task_flag_review_events (
 CREATE INDEX IF NOT EXISTS idx_task_flag_review_events_task
     ON task_flag_review_events(task_id, id DESC);
 
+-- 无人评测题单快照：平台 GET /openapi/v1/challenges 每次成功拉取覆盖一次；
+-- 平台失败（含 409）时 /benchmark/status 回退这份快照并标 stale，不再丢成空列表。
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS benchmark_snapshot JSONB;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS benchmark_snapshot_at TIMESTAMPTZ;
+
+-- 任务工作区索引：可重建的派生数据，按 task_id 独立保留。
+-- 刻意不进 task_archives 的快照表清单与 insertArchiveRows 白名单：
+-- 归档会把任务冷存（软删），索引必须留下来供赛后审计。
+CREATE TABLE IF NOT EXISTS task_workspace_index (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    rel_path    TEXT NOT NULL,
+    size_bytes  BIGINT NOT NULL DEFAULT 0,
+    sha256      TEXT NOT NULL DEFAULT '',
+    mtime       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    kind        TEXT NOT NULL DEFAULT 'file',
+    intent_id   BIGINT NOT NULL DEFAULT 0,
+    unique_code TEXT NOT NULL DEFAULT '',
+    purpose     TEXT NOT NULL DEFAULT '',
+    sensitive   BOOLEAN NOT NULL DEFAULT false,
+    source      TEXT NOT NULL DEFAULT 'scan' CHECK (source IN ('scan','agent')),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, rel_path)
+);
+CREATE INDEX IF NOT EXISTS idx_task_workspace_index_task
+    ON task_workspace_index(task_id, mtime DESC);
+
+-- flag 候选池快照：文件仍是 agent 共享黑板，这里只留一份可跨归档查询的副本。
+CREATE TABLE IF NOT EXISTS task_flag_pool_snapshots (
+    task_id    BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    payload    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- 任务级只读运行审计（计划 2026-12-11-task-audit-agent）。
 -- 从已提交 activity 做白名单投影：只落规则/原因枚举、计数、服务端证据编号与
 -- 覆盖状态；不含命令、工具输出、文件、凭据、flag 或题目正文。

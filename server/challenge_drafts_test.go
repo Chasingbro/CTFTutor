@@ -96,18 +96,18 @@ func TestChallengeDraftFieldRules(t *testing.T) {
 		isRequired, _ := rule["required"].(bool)
 		required[field] = isRequired
 	}
-	if !required["name"] || !required["description"] {
-		t.Fatalf("name/description 应为必填: %v", required)
+	if !required["name"] {
+		t.Fatalf("name 应为必填: %v", required)
 	}
-	for _, optional := range []string{"goal", "connection_info", "category", "checkpoints"} {
+	for _, optional := range []string{"description", "goal", "connection_info", "category", "checkpoints"} {
 		if required[optional] {
 			t.Fatalf("%s 不应标成必填: %v", optional, required)
 		}
 	}
 
-	// 与服务端校验对齐：空草稿的阻塞项就是这两项必填。
+	// 与服务端校验对齐：空草稿的阻塞项就是 name 这一项必填。
 	blocking, _ := validateChallengeDraft(ChallengeDraftInput{})
-	if len(blocking) != 2 {
+	if len(blocking) != 1 {
 		t.Fatalf("空草稿阻塞项 = %v", blocking)
 	}
 	for _, issue := range blocking {

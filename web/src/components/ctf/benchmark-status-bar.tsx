@@ -43,6 +43,8 @@ interface BenchmarkStatusResp {
   challenges?: BenchmarkChallengeItem[];
   flags?: BenchmarkFlagItem[];
   fetch_error?: string;
+  stale?: boolean;
+  snapshot_at?: string | null;
 }
 
 export function BenchmarkStatusBar({ taskId, running }: { taskId: string; running: boolean }) {
@@ -94,6 +96,9 @@ export function BenchmarkStatusBar({ taskId, running }: { taskId: string; runnin
     return `${s.slice(0, 8)}…${s.slice(-4)}`;
   };
 
+  const emptyHint =
+    challenges.length === 0 && data.fetch_error ? "平台题单暂不可达，且本地还没有可用快照" : "暂无符合条件的题目";
+
   return (
     <div className="shrink-0 border-b bg-muted/20 px-4 py-2 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -115,6 +120,11 @@ export function BenchmarkStatusBar({ taskId, running }: { taskId: string; runnin
             {flags.length > 0 ? `（本地记录 ${flags.length}）` : ""}
           </Badge>
           {data.fetch_error ? <span className="text-amber-600">{data.fetch_error}</span> : null}
+          {data.stale ? (
+            <Badge variant="outline" className="h-4 px-1 text-[10px] text-amber-600 dark:text-amber-400">
+              本地快照{data.snapshot_at ? ` · ${new Date(data.snapshot_at).toLocaleString()}` : ""}
+            </Badge>
+          ) : null}
         </div>
         <div className="flex items-center gap-1.5">
           <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => void load()} disabled={loading}>
@@ -172,7 +182,7 @@ export function BenchmarkStatusBar({ taskId, running }: { taskId: string; runnin
           {tab === "challenges" ? (
             <div className="max-h-56 overflow-y-auto rounded border">
               {filteredChallenges.length === 0 ? (
-                <div className="p-3 text-center text-muted-foreground">暂无符合条件的题目</div>
+                <div className="p-3 text-center text-muted-foreground">{emptyHint}</div>
               ) : (
                 <div className="divide-y">
                   {filteredChallenges.map((c) => {
