@@ -299,8 +299,11 @@ func TestArenaInteractiveStopClosedRejected(t *testing.T) {
 	dockerTouched := false
 	orig := arenaDockerRun
 	t.Cleanup(func() { arenaDockerRun = orig })
-	arenaDockerRun = func(context.Context, ...string) (string, error) {
+	arenaDockerRun = func(_ context.Context, args ...string) (string, error) {
 		dockerTouched = true
+		if args[0] == "inspect" {
+			return strconv.FormatInt(att.ID, 10) + " " + strconv.FormatInt(taskID, 10), nil
+		}
 		return "", nil
 	}
 
@@ -340,8 +343,11 @@ func TestArenaInteractiveStopForeignTaskRejected(t *testing.T) {
 	dockerCalls := 0
 	orig := arenaDockerRun
 	t.Cleanup(func() { arenaDockerRun = orig })
-	arenaDockerRun = func(context.Context, ...string) (string, error) {
+	arenaDockerRun = func(_ context.Context, args ...string) (string, error) {
 		dockerCalls++
+		if args[0] == "inspect" {
+			return strconv.FormatInt(attA.ID, 10) + " " + strconv.FormatInt(taskA, 10), nil
+		}
 		return "", nil
 	}
 
@@ -438,5 +444,58 @@ func TestArenaInteractiveEnvDockerHostRewrite(t *testing.T) {
 	}
 	if bare.referencesDockerHost() {
 		t.Fatal("无宿主引用时不应要求改写")
+	}
+}
+
+// TestArenaInteractiveStopUnverifiableRejected 覆盖 Task 10 re-review I1 残留：
+// 容器归属无法核验（缺标签、inspect 非「不存在」错误）必须拒绝删除；
+// 容器确认不在则幂等成功且无需 rm。绑定校验已在前面挡掉跨 attempt 场景。
+func TestArenaInteractiveStopUnverifiableRejected(t *testing.T) {
+	s, do, _, accountID := newArenaTestServer(t)
+	att, taskID := createR1ArenaAttempt(t, s, do, accountID, "comp-t10-unverif")
+	stopPath := "/api/arena/attempts/" + strconv.FormatInt(att.ID, 10) + "/interactive/stop"
+
+	rmCalls := 0
+	orig := arenaDockerRun
+	t.Cleanup(func() { arenaDockerRun = orig })
+	arenaDockerRun = func(_ context.Context, args ...string) (string, error) {
+		if args[0] == "rm" {
+			rmCalls++
+		}
+		// 容器存在但标签缺失：docker 模板对缺标签回 <no value>。
+		return "<no value> <no value>", nil
+	}
+	if code, body := do("POST", stopPath, map[string]any{"task_id": taskID}); code != 409 {
+		t.Fatalf("缺标签停止 = %d, want 409 (%v)", code, body)
+	}
+	if rmCalls != 0 {
+		t.Fatalf("缺标签停止执行了 %d 次 rm，必须为零", rmCalls)
+	}
+
+	arenaDockerRun = func(_ context.Context, args ...string) (string, error) {
+		if args[0] == "rm" {
+			rmCalls++
+		}
+		// inspect 失败且不是「容器不存在」：daemon/权限错误一律拒绝。
+		return "Error response from daemon: permission denied", errors.New("docker daemon error")
+	}
+	if code, body := do("POST", stopPath, map[string]any{"task_id": taskID}); code != 409 {
+		t.Fatalf("inspect 错误停止 = %d, want 409 (%v)", code, body)
+	}
+	if rmCalls != 0 {
+		t.Fatalf("inspect 错误停止执行了 %d 次 rm，必须为零", rmCalls)
+	}
+
+	arenaDockerRun = func(_ context.Context, args ...string) (string, error) {
+		if args[0] == "rm" {
+			rmCalls++
+		}
+		return "Error: No such object: " + arenaInteractiveContainerName(taskID), errors.New("exit 1")
+	}
+	if code, body := do("POST", stopPath, map[string]any{"task_id": taskID}); code != 200 {
+		t.Fatalf("容器确认不在 = %d, want 200 (%v)", code, body)
+	}
+	if rmCalls != 0 {
+		t.Fatalf("容器确认不在仍执行了 %d 次 rm，必须为零", rmCalls)
 	}
 }

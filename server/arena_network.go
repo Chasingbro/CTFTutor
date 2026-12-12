@@ -434,8 +434,10 @@ func (e *arenaChannelTeardownError) Unwrap() error { return e.cause }
 var arenaDockerRun = runDockerCLI
 
 // isNoSuchContainer 判断 docker 输出是不是「容器本就不存在」——幂等收口把它当成功。
+// docker rm 打印 No such container，docker inspect 打印 No such object，两者都收。
 func isNoSuchContainer(out string) bool {
-	return strings.Contains(strings.ToLower(out), "no such container")
+	low := strings.ToLower(out)
+	return strings.Contains(low, "no such container") || strings.Contains(low, "no such object")
 }
 
 // removeArenaContainer 强删一个容器，nil 表示「确认它已不在」。docker CLI 不存在

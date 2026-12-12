@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	"github.com/Chasingbro/ctftutor/platform"
 	"github.com/Chasingbro/ctftutor/platform/arena"
+	"github.com/Chasingbro/ctftutor/platform/gateway"
 )
 
 // arenaGatewayClient 给 *arena.Client 的出站调用包平台网关（熔断 + platform_runs
@@ -95,14 +97,22 @@ func (c *arenaGatewayClient) SubmitFlag(ctx context.Context, attemptID, challeng
 	return out, err
 }
 
+// DryRun 走 DryRunProbe 拿结构化错误：内层 DryRun 恒返回 nil error，直接委托
+// 会让远端 401/429/503 被网关记成成功并清零熔断计数。对外契约不变：结果折进
+// ProbeReport，error 恒 nil；熔断打开时没有打远端，报告显式失败。
 func (c *arenaGatewayClient) DryRun(ctx context.Context) (platform.ProbeReport, error) {
 	var out platform.ProbeReport
 	err := c.do(ctx, "arena_dry_run", func() error {
 		var e error
-		out, e = c.Client.DryRun(ctx)
+		out, e = c.Client.DryRunProbe(ctx)
 		return e
 	})
-	return out, err
+	if errors.Is(err, gateway.ErrCircuitOpen) {
+		rep := platform.ProbeReport{AdapterKey: arena.AdapterKey, OK: false}
+		rep.Steps = append(rep.Steps, platform.ProbeStep{Capability: "list_collections", Err: err.Error()})
+		return rep, nil
+	}
+	return out, nil
 }
 
 func (c *arenaGatewayClient) ListCollections(ctx context.Context, limit int, search string) ([]platform.Collection, error) {

@@ -448,8 +448,10 @@ func (c *Client) SubmitFlag(ctx context.Context, attemptID, challengeID, flag, s
 	return platform.SubmitResult{}, err
 }
 
-// DryRun 只打一个只读端点，验证基址与 PAT 是否可用。
-func (c *Client) DryRun(ctx context.Context) (platform.ProbeReport, error) {
+// DryRunProbe 与 DryRun 同一探测，但把结构化错误原样返回：DryRun 为满足
+// PlatformClient 契约把失败折进 ProbeReport 后恒返回 nil error，而网关
+// （arenaGatewayClient）需要原始 PlatformError 才能按状态码归类流水与熔断。
+func (c *Client) DryRunProbe(ctx context.Context) (platform.ProbeReport, error) {
 	rep := platform.ProbeReport{AdapterKey: arenaAdapterKey}
 	step := platform.ProbeStep{Capability: "list_collections", Method: http.MethodGet, URL: pathCompetitions}
 	q := url.Values{"limit": {"1"}}
@@ -465,6 +467,12 @@ func (c *Client) DryRun(ctx context.Context) (platform.ProbeReport, error) {
 	}
 	rep.Steps = append(rep.Steps, step)
 	rep.OK = step.Err == ""
+	return rep, err
+}
+
+// DryRun 保持 PlatformClient 契约：探测结果折进 ProbeReport，error 恒 nil。
+func (c *Client) DryRun(ctx context.Context) (platform.ProbeReport, error) {
+	rep, _ := c.DryRunProbe(ctx)
 	return rep, nil
 }
 

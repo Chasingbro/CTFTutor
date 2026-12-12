@@ -2,7 +2,9 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/platform/arena"
+	"github.com/Chasingbro/ctftutor/platform/gateway"
 	"github.com/Chasingbro/ctftutor/probe"
 )
 
@@ -947,5 +950,56 @@ func TestArenaOutboundRunsRecorded(t *testing.T) {
 		if !found {
 			t.Fatalf("platform_runs 缺少 %s，实际记录: %v", want, ops)
 		}
+	}
+}
+
+// TestArenaDryRunFailureRecordsStatus 覆盖 re-review I2：DryRun 探测失败必须把
+// 结构化错误交给网关——platform_runs 记下 http_status 且熔断计数不被清零；
+// 对外契约保持 (report, nil)，调用方从 ProbeReport 判失败。
+func TestArenaDryRunFailureRecordsStatus(t *testing.T) {
+	s, _, _, accountID := newArenaTestServer(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"title":"Unauthorized","status":401,"detail":"PAT 已过期"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cli := &arenaGatewayClient{Client: arena.New(srv.URL, "pat-token", nil), s: s, accountID: accountID}
+	rep, err := cli.DryRun(context.Background())
+	if err != nil {
+		t.Fatalf("DryRun 对外契约必须 nil error, got %v", err)
+	}
+	if rep.OK || len(rep.Steps) != 1 || rep.Steps[0].HTTPStatus != 401 {
+		t.Fatalf("探测报告应承载 401 失败: %+v", rep)
+	}
+
+	var status int
+	var code string
+	if err := s.m.pg.QueryRow(`SELECT http_status, error_code FROM platform_runs
+		WHERE account_id=$1 AND operation='arena_dry_run' ORDER BY id DESC LIMIT 1`,
+		accountID).Scan(&status, &code); err != nil {
+		t.Fatalf("读 platform_runs: %v", err)
+	}
+	if status != 401 {
+		t.Fatalf("arena_dry_run 流水状态 = %d, want 401", status)
+	}
+	if strings.TrimSpace(code) == "" || strings.Contains(strings.ToUpper(code), "TRANSPORT") {
+		t.Fatalf("arena_dry_run 错误码应按状态归类, got %q", code)
+	}
+
+	// 失败不得清零熔断计数：同一账号先积 2 次 5xx，失败的 DryRun 后补第 3 次，
+	// 下一次调用必须撞上已开的熔断；若 DryRun 被当成功清零，第 4 次只会再记一次 503。
+	fail := func() error {
+		return s.platformGateway().Do(context.Background(), accountID, "op", func() error {
+			return &arena.PlatformError{Status: 503, Code: "unavailable", Retryable: true}
+		})
+	}
+	_ = fail()
+	_ = fail()
+	_, _ = cli.DryRun(context.Background())
+	_ = fail()
+	if err := fail(); !errors.Is(err, gateway.ErrCircuitOpen) {
+		t.Fatalf("失败 DryRun 清零了熔断计数: %v", err)
 	}
 }

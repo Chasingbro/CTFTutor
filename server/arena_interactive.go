@@ -509,9 +509,15 @@ func (s *Server) arenaAttemptInteractiveStop(w http.ResponseWriter, r *http.Requ
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	// 容器侧复核：同名容器可能是别的 attempt 的遗留或外部占用，起容器时打的
-	// 标签才是唯一可信归属；inspect 失败视为容器不在，rm -f 幂等清场。
-	if aID, tID, lok := arenaInteractiveLabels(ctx, name); lok && (aID != att.ID || tID != req.TaskID) {
-		writeErr(w, http.StatusConflict, "容器归属与本次 attempt 不符，拒绝删除")
+	// 标签才是唯一可信归属。只有「容器确认不在」与「双标签匹配」是可行动
+	// 结论；缺标签、非法标签与 inspect 错误一律拒绝删除（fail-closed）。
+	switch arenaInteractiveLabelProbe(ctx, name, att.ID, req.TaskID) {
+	case arenaLabelMatch:
+	case arenaLabelAbsent:
+		writeJSON(w, http.StatusOK, map[string]any{"container": name, "stopped": true})
+		return
+	default:
+		writeErr(w, http.StatusConflict, "容器归属无法核验或与本次 attempt 不符，拒绝删除")
 		return
 	}
 	if out, err := arenaDockerRun(ctx, "rm", "-f", name); err != nil && !isNoSuchContainer(out) {
@@ -521,24 +527,42 @@ func (s *Server) arenaAttemptInteractiveStop(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"container": name, "stopped": true})
 }
 
-// arenaInteractiveLabels 读 interactive 容器上的 attempt/task 标签。
-// 容器不存在或标签不可解析时 ok=false，调用方按「无可核验归属」处理。
-func arenaInteractiveLabels(ctx context.Context, name string) (attemptID, taskID int64, ok bool) {
+// arenaLabelProbe 是同名容器归属探测的可行动结论：确认不在、标签匹配、
+// 标签不匹配、不可核验（缺标签/非法标签/inspect 错误）。
+type arenaLabelProbe int
+
+const (
+	arenaLabelAbsent arenaLabelProbe = iota
+	arenaLabelMatch
+	arenaLabelMismatch
+	arenaLabelUnverifiable
+)
+
+// arenaInteractiveLabelProbe 探测同名容器的 attempt/task 标签归属。
+// inspect 的「容器不存在」（No such object）是唯一允许放行的错误形态；
+// 其余任何错误与标签缺失都归为不可核验，调用方必须拒绝删除。
+func arenaInteractiveLabelProbe(ctx context.Context, name string, attemptID, taskID int64) arenaLabelProbe {
 	out, err := arenaDockerRun(ctx, "inspect", "-f",
 		`{{index .Config.Labels "`+arenaAttemptLabelKey+`"}} {{index .Config.Labels "`+arenaTaskLabelKey+`"}}`, name)
 	if err != nil {
-		return 0, 0, false
+		if isNoSuchContainer(out) {
+			return arenaLabelAbsent
+		}
+		return arenaLabelUnverifiable
 	}
 	fields := strings.Fields(strings.TrimSpace(out))
 	if len(fields) != 2 {
-		return 0, 0, false
+		return arenaLabelUnverifiable
 	}
 	a, aerr := strconv.ParseInt(fields[0], 10, 64)
 	t, terr := strconv.ParseInt(fields[1], 10, 64)
 	if aerr != nil || terr != nil {
-		return 0, 0, false
+		return arenaLabelUnverifiable
 	}
-	return a, t, true
+	if a == attemptID && t == taskID {
+		return arenaLabelMatch
+	}
+	return arenaLabelMismatch
 }
 
 // arenaInteractiveContainerStatus 读容器退出状态（测试与排障用；不存在时 ok=false）。
