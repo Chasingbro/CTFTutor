@@ -42,6 +42,7 @@ import { http } from "@/lib/api";
 
 import { AccountDialog, type PlatformAccount } from "./account-dialog";
 import { AdapterSection, type AdapterSummary } from "./adapter-workbench";
+import { ArenaSection } from "./arena-section";
 import { MCPGrantsSection } from "./mcp-grants-section";
 import { VPNSection } from "./vpn-section";
 
@@ -133,8 +134,10 @@ export default function PlatformPage() {
     }
     return Array.from(groups.entries()).map(([key, accounts]) => {
       const ad = adapterMap.get(key);
-      const displayName = key === "ctf2" ? "CTF2（内置）" : ad?.label || key;
-      const unknownAdapter = key !== "ctf2" && !ad && !adaptersError;
+      let displayName = ad?.label || key;
+      if (key === "ctf2") displayName = "CTF2（内置）";
+      else if (key === "arena") displayName = "Arena（长亭）";
+      const unknownAdapter = key !== "ctf2" && key !== "arena" && !ad && !adaptersError;
       return { key, displayName, unknownAdapter, accounts };
     });
   }, [items, adapterMap, adaptersError]);
@@ -330,92 +333,94 @@ export default function PlatformPage() {
                   const authBroken = acct.status === "error" && isAuthErrorCode(acct.last_error_code);
 
                   return (
-                    <div
-                      key={acct.id}
-                      data-testid={`account-row-${acct.id}`}
-                      className="flex flex-col gap-2 py-3 first:pt-1 last:pb-1 sm:flex-row sm:items-center sm:justify-between"
-                    >
-                      <div className="flex min-w-0 flex-col gap-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium text-sm">{acct.label}</span>
-                          <Badge variant="outline" className="text-xs font-normal">
-                            {IDENTITY_LABELS[acct.identity_kind] ?? acct.identity_kind}
-                          </Badge>
-                          <Badge className={`border-0 text-xs ${badge.className}`}>{badge.label}</Badge>
-                          {acct.credential_source === "ref" ? (
-                            <span className="text-muted-foreground text-xs">外部引用</span>
+                    <div key={acct.id} className="py-3 first:pt-1 last:pb-1">
+                      <div
+                        data-testid={`account-row-${acct.id}`}
+                        className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-sm">{acct.label}</span>
+                            <Badge variant="outline" className="text-xs font-normal">
+                              {IDENTITY_LABELS[acct.identity_kind] ?? acct.identity_kind}
+                            </Badge>
+                            <Badge className={`border-0 text-xs ${badge.className}`}>{badge.label}</Badge>
+                            {acct.credential_source === "ref" ? (
+                              <span className="text-muted-foreground text-xs">外部引用</span>
+                            ) : null}
+                          </div>
+
+                          <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                            {acct.effective_base_url ? (
+                              <span className="truncate font-mono" title={acct.effective_base_url}>
+                                {acct.effective_base_url}
+                              </span>
+                            ) : null}
+                            {acct.last_error_code ? (
+                              <span className="text-destructive">错误码：{acct.last_error_code}</span>
+                            ) : null}
+                          </div>
+
+                          {rowErr ? (
+                            <p className="text-destructive text-xs" role="alert">
+                              {rowErr}
+                            </p>
                           ) : null}
                         </div>
 
-                        <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                          {acct.effective_base_url ? (
-                            <span className="truncate font-mono" title={acct.effective_base_url}>
-                              {acct.effective_base_url}
-                            </span>
-                          ) : null}
-                          {acct.last_error_code ? (
-                            <span className="text-destructive">错误码：{acct.last_error_code}</span>
-                          ) : null}
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <Button
+                            size="sm"
+                            variant={authBroken ? "default" : "outline"}
+                            data-testid={`manage-creds-${acct.id}`}
+                            disabled={isMutating}
+                            onClick={() => openEditDialog(acct)}
+                          >
+                            <KeyRound className="mr-1.5 size-3.5" />
+                            {authBroken ? "更新凭据" : "管理凭据"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            data-testid={`test-account-${acct.id}`}
+                            disabled={isTesting || isMutating || acct.status === "disabled"}
+                            onClick={() => void probeAccount(acct)}
+                          >
+                            {isTesting ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
+                            测试连接
+                          </Button>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                aria-label={`账号 ${acct.label} 更多操作`}
+                                data-testid={`more-actions-${acct.id}`}
+                                disabled={isMutating}
+                              >
+                                <MoreHorizontal className="size-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem
+                                disabled={acct.status === "disabled" || isMutating}
+                                onClick={() => void disableAccount(acct)}
+                              >
+                                <ShieldOff className="mr-2 size-4" />
+                                {acct.status === "disabled" ? "已禁用" : "禁用账号"}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                className="text-destructive focus:text-destructive"
+                                disabled={isMutating}
+                                onClick={() => void openDeleteDialog(acct)}
+                              >
+                                <Trash2 className="mr-2 size-4" /> 删除账号
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </div>
-
-                        {rowErr ? (
-                          <p className="text-destructive text-xs" role="alert">
-                            {rowErr}
-                          </p>
-                        ) : null}
                       </div>
-
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <Button
-                          size="sm"
-                          variant={authBroken ? "default" : "outline"}
-                          data-testid={`manage-creds-${acct.id}`}
-                          disabled={isMutating}
-                          onClick={() => openEditDialog(acct)}
-                        >
-                          <KeyRound className="mr-1.5 size-3.5" />
-                          {authBroken ? "更新凭据" : "管理凭据"}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          data-testid={`test-account-${acct.id}`}
-                          disabled={isTesting || isMutating || acct.status === "disabled"}
-                          onClick={() => void probeAccount(acct)}
-                        >
-                          {isTesting ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
-                          测试连接
-                        </Button>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              aria-label={`账号 ${acct.label} 更多操作`}
-                              data-testid={`more-actions-${acct.id}`}
-                              disabled={isMutating}
-                            >
-                              <MoreHorizontal className="size-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem
-                              disabled={acct.status === "disabled" || isMutating}
-                              onClick={() => void disableAccount(acct)}
-                            >
-                              <ShieldOff className="mr-2 size-4" />
-                              {acct.status === "disabled" ? "已禁用" : "禁用账号"}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              className="text-destructive focus:text-destructive"
-                              disabled={isMutating}
-                              onClick={() => void openDeleteDialog(acct)}
-                            >
-                              <Trash2 className="mr-2 size-4" /> 删除账号
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </div>
+                      {acct.platform === "arena" ? <ArenaSection account={{ id: acct.id, label: acct.label }} /> : null}
                     </div>
                   );
                 })}
@@ -464,7 +469,7 @@ export default function PlatformPage() {
                 <p className="text-muted-foreground text-xs">该账号下暂无关联任务。</p>
               )}
 
-              {(deletePreview.tasks.length > 0 || deletePreview.challenge_count > 0 || deletePreview.has_vpn) ? (
+              {deletePreview.tasks.length > 0 || deletePreview.challenge_count > 0 || deletePreview.has_vpn ? (
                 <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-2.5">
                   <Checkbox
                     id="delete-account-linked-tasks"
@@ -472,7 +477,10 @@ export default function PlatformPage() {
                     onCheckedChange={(v) => setDeleteLinkedTasks(Boolean(v))}
                     className="mt-0.5"
                   />
-                  <Label htmlFor="delete-account-linked-tasks" className="cursor-pointer font-normal text-xs leading-relaxed">
+                  <Label
+                    htmlFor="delete-account-linked-tasks"
+                    className="cursor-pointer font-normal text-xs leading-relaxed"
+                  >
                     同时清理该账号关联的 {deletePreview.tasks.length} 个任务
                     {deletePreview.challenge_count > 0 ? `、${deletePreview.challenge_count} 条题目账本` : ""}
                     {deletePreview.has_vpn ? "及绑定的 VPN 通道容器" : ""}
