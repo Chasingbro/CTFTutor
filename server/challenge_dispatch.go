@@ -188,7 +188,9 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seedText := taskSeedText(task, card)
-	if card.Benchmark != nil && card.Benchmark.Enabled {
+	// 无人评测任务与绑定 Arena 通道的普通任务都走同一准备入口：后者没有评测提示词，
+	// 但工具容器与出口环境要在 Worker 开跑前就绪，docker_bash 才不会退回宿主机直连。
+	if s.benchmarkPreparationNeeded(r.Context(), taskID, card) {
 		bmPrompt, berr := s.PrepareBenchmarkContext(r.Context(), taskID, card)
 		if berr != nil {
 			writeErr(w, http.StatusPreconditionFailed, berr.Error())

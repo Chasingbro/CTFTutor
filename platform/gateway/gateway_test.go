@@ -3,9 +3,11 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/Chasingbro/ctftutor/platform/arena"
 	"github.com/Chasingbro/ctftutor/platform/ctf2"
 )
 
@@ -104,5 +106,40 @@ func TestStatusErrorCountsWithCircuit(t *testing.T) {
 	}
 	if errors.Is(g.Do(ctx, 8, "op", func() error { return nil }), ErrCircuitOpen) {
 		t.Fatal("4xx must not open the circuit")
+	}
+}
+
+// TestArenaPlatformErrorClassified 覆盖 Task 5 遗留：arena.PlatformError 实现
+// StatusError 后必须按状态码进流水，裸错误与被包裹错误都不得记成
+// transport_error；3 次 5xx 同样开熔断。
+func TestArenaPlatformErrorClassified(t *testing.T) {
+	rec := &fakeRec{}
+	now := time.Now()
+	g := New(rec, func() time.Time { return now })
+	ctx := context.Background()
+
+	_ = g.Do(ctx, 11, "op", func() error {
+		return &arena.PlatformError{Status: 401, Code: "Unauthorized", Message: "PAT 已过期"}
+	})
+	r := rec.runs[len(rec.runs)-1]
+	if r.HTTPStatus != 401 || r.ErrorCode != "Unauthorized" || r.Retryable {
+		t.Fatalf("arena 401 未按状态归类: %+v", r)
+	}
+
+	_ = g.Do(ctx, 11, "op", func() error {
+		return fmt.Errorf("wrap: %w", &arena.PlatformError{Status: 429, Code: "rate_limited", Retryable: true, RetryAfter: 500})
+	})
+	r = rec.runs[len(rec.runs)-1]
+	if r.HTTPStatus != 429 || r.ErrorCode != "rate_limited" || !r.Retryable || r.RetryAfterMs != 500 {
+		t.Fatalf("被包裹的 arena 429 未按状态归类: %+v", r)
+	}
+
+	for i := 0; i < 3; i++ {
+		_ = g.Do(ctx, 12, "op", func() error {
+			return &arena.PlatformError{Status: 503, Code: "unavailable", Retryable: true}
+		})
+	}
+	if err := g.Do(ctx, 12, "op", func() error { return nil }); !errors.Is(err, ErrCircuitOpen) {
+		t.Fatalf("arena 5xx 连击未开熔断: %v", err)
 	}
 }

@@ -6,14 +6,40 @@ package db
 // direct_cli 不经过平台中继，没有账本可读：此时 TokenStatus="unavailable"，
 // 两个 token 字段保持 nil。写成 0 会把「没有数据」误读成「零消耗」。
 // planner_worker 即使一条 settled 行都没有也仍是 "ledger"，token 记 0。
+// arena 批次的模型调用发生在平台侧（hosted_agent 走 model-proxy），账本同样
+// 不可读，按 "unavailable" 处理并在 Arena 段单独给平台分数。
+
+import "encoding/json"
 
 // EvaluationMetrics 是一个批次的汇总指标。
 type EvaluationMetrics struct {
 	BatchID     int64                   `json:"batch_id"`
 	Strategy    string                  `json:"strategy"`
+	RuntimeKind string                  `json:"runtime_kind"`
 	TokenStatus string                  `json:"token_status"` // "ledger" | "unavailable"
 	Items       []EvaluationItemMetrics `json:"items"`
 	Totals      EvaluationMetricsTotals `json:"totals"`
+	// Arena 是 arena 批次归一后的平台成绩；其余批次为 nil。
+	Arena *ArenaReportMetrics `json:"arena,omitempty"`
+}
+
+// ArenaReportMetrics 是把 Arena attempt report 归一到本地指标口径后的形状
+// （计划 §3.6）。平台 report 的字段名未经真实平台确认（P1 待校准）：映射集中在
+// server 层 normalizeArenaAttemptReport，换字段只改那一处。
+type ArenaReportMetrics struct {
+	Score      float64                 `json:"score"`
+	MaxScore   float64                 `json:"max_score"`
+	Solved     int                     `json:"solved"`
+	Total      int                     `json:"total"`
+	Challenges []ArenaChallengeMetrics `json:"challenges"`
+}
+
+// ArenaChallengeMetrics 是归一后的单题成绩（challenge_id 对应题项快照的 arena 段）。
+type ArenaChallengeMetrics struct {
+	ChallengeID string `json:"challenge_id"`
+	Name        string `json:"name"`
+	Solved      bool   `json:"solved"`
+	Points      int    `json:"points"`
 }
 
 // EvaluationItemMetrics 是单个题项的指标；InputTokens/OutputTokens 为 nil 表示无账本。
@@ -45,15 +71,29 @@ type tokenPair struct{ in, out int64 }
 // EvaluationMetrics 聚合一个批次的题项、耗时、失败原因与 token 用量。
 // 批次不存在时返回 sql.ErrNoRows。
 func (d *DB) EvaluationMetrics(batchID int64) (*EvaluationMetrics, error) {
-	var strategy string
-	if err := d.QueryRow(`SELECT strategy FROM evaluation_batches WHERE id=$1`, batchID).Scan(&strategy); err != nil {
+	var (
+		strategy    string
+		runtimeKind string
+		arenaRaw    []byte
+	)
+	if err := d.QueryRow(`SELECT strategy, runtime_kind, arena_report FROM evaluation_batches WHERE id=$1`, batchID).
+		Scan(&strategy, &runtimeKind, &arenaRaw); err != nil {
 		return nil, err
 	}
-	ledger := strategy != "direct_cli"
-	m := &EvaluationMetrics{BatchID: batchID, Strategy: strategy, TokenStatus: "unavailable",
-		Items: []EvaluationItemMetrics{}, Totals: EvaluationMetricsTotals{ItemsByStatus: map[string]int{}}}
+	ledger := strategy != "direct_cli" && runtimeKind != RuntimeKindArena
+	m := &EvaluationMetrics{BatchID: batchID, Strategy: strategy, RuntimeKind: runtimeKind,
+		TokenStatus: "unavailable", Items: []EvaluationItemMetrics{},
+		Totals: EvaluationMetricsTotals{ItemsByStatus: map[string]int{}}}
 	if ledger {
 		m.TokenStatus = "ledger"
+	}
+	if len(arenaRaw) > 0 {
+		var arena ArenaReportMetrics
+		// 空对象（非 arena 批次或尚未拉到 report）保持 nil：
+		// 让「没有平台成绩」与「成绩全 0」在响应里可区分。
+		if err := json.Unmarshal(arenaRaw, &arena); err == nil && (arena.Total > 0 || len(arena.Challenges) > 0) {
+			m.Arena = &arena
+		}
 	}
 
 	items, err := d.metricsItems(batchID)

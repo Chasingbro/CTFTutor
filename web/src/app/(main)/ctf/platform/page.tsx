@@ -30,6 +30,7 @@ import { http } from "@/lib/api";
 
 import { AccountDialog, AccountForm, type PlatformAccount } from "./account-dialog";
 import { AdapterSection, type AdapterSummary } from "./adapter-workbench";
+import { ArenaSection } from "./arena-section";
 import { MCPGrantsSection } from "./mcp-grants-section";
 import { VPNSection } from "./vpn-section";
 
@@ -128,8 +129,10 @@ export default function PlatformPage() {
     }
     return Array.from(groups.entries()).map(([key, accounts]) => {
       const ad = adapterMap.get(key);
-      const displayName = key === "ctf2" ? "CTF2（内置）" : ad?.label || key;
-      const unknownAdapter = key !== "ctf2" && !ad && !adaptersError;
+      let displayName = ad?.label || key;
+      if (key === "ctf2") displayName = "CTF2（内置）";
+      else if (key === "arena") displayName = "Arena（长亭）";
+      const unknownAdapter = key !== "ctf2" && key !== "arena" && !ad && !adaptersError;
       return { key, displayName, unknownAdapter, accounts };
     });
   }, [items, adapterMap, adaptersError]);
@@ -404,6 +407,9 @@ export default function PlatformPage() {
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </div>
+                    {acct.platform === "arena" ? (
+                      <ArenaSection account={{ id: acct.id, label: acct.label }} />
+                    ) : null}
                   </div>
                 );
               })}

@@ -1,6 +1,9 @@
 package db
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // 平台提交状态（D2 spec §5.4）。
 const (
@@ -67,12 +70,19 @@ type PlatformSubmission struct {
 }
 
 func (d *DB) CreatePlatformAccount(label, kind, enc, ref, baseURL string, adapterID, createdBy int64) (int64, error) {
+	return d.CreatePlatformAccountFor("", label, kind, enc, ref, baseURL, adapterID, createdBy)
+}
+
+// CreatePlatformAccountFor 在 platform 非空时直接写该平台键，否则沿用反查（ctf2 兜底）。
+// Arena 走 typed client 专线（计划 §3.2 不定 spec），platform_adapters 里没有对应行，
+// 反查只能落到 ctf2 兜底；显式传入才能让 platform 列与客户端分派一致。
+func (d *DB) CreatePlatformAccountFor(platform, label, kind, enc, ref, baseURL string, adapterID, createdBy int64) (int64, error) {
 	var id int64
-	// platform 列由适配器反查得到（ctf2 兜底），保证与 adapter_id 一致。
 	err := d.QueryRow(`INSERT INTO platform_accounts(label, identity_kind, credential_enc, credential_ref, base_url, adapter_id, platform, created_by)
 		VALUES ($1,$2,$3,$4,$5,NULLIF($6,0),
-		        COALESCE((SELECT key FROM platform_adapters WHERE id=NULLIF($6,0)), 'ctf2'),
-		        NULLIF($7,0)) RETURNING id`, label, kind, enc, ref, baseURL, adapterID, createdBy).Scan(&id)
+		        COALESCE(NULLIF($8,''), (SELECT key FROM platform_adapters WHERE id=NULLIF($6,0)), 'ctf2'),
+		        NULLIF($7,0)) RETURNING id`,
+		label, kind, enc, ref, baseURL, adapterID, createdBy, strings.TrimSpace(platform)).Scan(&id)
 	return id, err
 }
 

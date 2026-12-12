@@ -3,7 +3,7 @@
 > 状态型文档：写「现在是什么」。能力 → 文件的对照表由 [../AGENTS.md](../AGENTS.md) 下沉至此，
 > 每次实现收尾同步刷新。设计依据仍是 [CTF-Tutor-计划书](../CTF-Tutor-计划书.md) 与 [plans/](plans/) 各设计稿。
 >
-> 最后更新：2026-12-04
+> 最后更新：2026-12-12
 
 ## 包职责速览
 
@@ -16,7 +16,7 @@
 | `score/` | CCI 评分 | 纯函数，同输入必同输出 |
 | `coach/` | 卡点诊断 + SM-2 | 规则先行；LLM 只复核措辞且必须引用 `activity.id` |
 | `report/` | writeup / 复盘 | 复盘严格一页四格 |
-| `platform/` | 出站 CTF 平台（D2）+ 凭据加密 + 网关 + 对齐 + VPN 出口（`vpn/`） | 凭据字段 `json:"-"`；出站全过 `gateway` |
+| `platform/` | 出站 CTF 平台（D2）+ 凭据加密 + 网关 + 对齐 + VPN 出口（`vpn/`）+ Arena attempt/solver 面（`arena/`、`solver/`） | 凭据字段 `json:"-"`；出站全过 `gateway` |
 | `agenthub/` | 出站线上 agent 平台（会话/派题/模板适配） | flag 只由本地 `flag_match` 裁决 |
 | `web/` | Next.js 16 前端，静态导出 | `_next/` 靠 `go:embed all:` 前缀内嵌 |
 | `skills/` | 六个赛道 playbook | 绑定 worker/planner/coach |
@@ -74,6 +74,12 @@
 | Windows 连接器配对与发现 | `cmd/ctftutor-connector/`、`connector/`（client/protocol/identity/discovery）、`db/agent_connectors.go`、`server/agenthub_connectors.go`、`server/agenthub_connector_quicksetup.go` | 设备主动长轮询；短时单次配对 + 本机指纹确认，token 只存 DPAPI；发现只读 PATH/npm 元数据、不执行 cmd 包装器；`/api/agenthub/connectors/*` 走 JWT owner-only，`/api/agenthub/connector/*` 只认设备 token |
 | 连接器配置绑定与运行 | `connector/config*.go`、`connector/runner_windows.go`、`connector/mcp_relay.go`、`server/agenthub_connector_runs.go`、`db/agent_connectors.go` | profile→客户端临时副本按能力矩阵裁决；每次运行 `CREATE_SUSPENDED` 先入 Job（kill-on-close、禁 breakaway）再恢复；执行身份用连接器设备，平台按心跳续租、失联 20s 停树；输出 seq 去重、session+epoch 归属；回环 MCP 中继每运行随机密钥；**serve 领取与 `runs/*` 路由接线未完成** |
 | 连接器打包与手册 | `scripts/build-windows-connector.sh`、`docs/windows-connector.md` | `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` 交叉编译，清单记源码提交/客户端版本/exe SHA256，不含配置与凭据；操作与故障分类细节归该手册 |
+| Arena participant 能力接口与客户端 | `platform/optional.go`、`platform/arena/`、`server/arena_attempt_api.go`、`server/arena_gateway_client.go` | 四个可选能力接口（AttemptClient/EnvironmentClient/AccessProvider/ReportReader）由 server 类型断言启用，不动 `PlatformClient`；typed client wire 全 camelCase，`running` 归一为 active、其余透传；出站整体经 arenaGatewayClient 装饰入网关（op=`arena_*`，`PlatformError` 归类 StatusError、熔断不清零）；create 200 无 id 时按 createdAt 窗口唯一认领，零/多候选报错不猜 |
+| Arena attempt 账本与绑定 | `db/arena.go`、`db/schema.sql`（arena_attempts/arena_channels/vpn_connections.arena_attempt_id）、`server/challenge_draft*.go`（来源段） | `ApplyArenaBindings` 单事务原子绑定（`FOR NO KEY UPDATE` 任务行锁）；题卡来源段 `{competition_id, challenge_id, unique_code, attempt_db_id}` 事务内三重身份核验；attempt 窗口按库内时钟判定；平台下发靶场地址自动入 `task_scope`（source=arena-attempt、UI 可见），close 自动收回，空白名单仍只放行回环 |
+| Arena attempt API 与 interactive | `server/arena_attempt_api.go`、`server/arena_interactive.go` | attempts CRUD/environment/close/scope-revoke/evaluations/interactive start\|stop 全 owner-only（越权 404/409/422）；interactive stop 锁内绑定校验 + 容器双标签四态探测（Absent 幂等不删 / Match 唯一放行 / Mismatch+Unverifiable 409 拒删）；`DryRunProbe` 保留结构化错误供网关归类；start/close 经 DB advisory lock 串行化 |
+| Arena 评测批次融合 | `server/evaluation.go`、`db/evaluation.go` | 批次幂等加 `arena_attempt_id`+`arena_report` 列；入批判据 solve+自动验证+全 checkpoint 已判+已绑 attempt+arena-attempt 范围行；窗口不足/手动 close → blocked；本地撤权失败持久化 cleanup 意图（marker CAS 认领、后登记意图优先、独立于租约存亡），普通批次语义零变化 |
+| Arena hosted worker 与 solver 面 | `worker/solver_env.go`、`worker/`（SolverSupervisor）、`platform/solver/` | worker 三分支（stdio→arena solver→http，stdio 优先零变化）；solver 环境 8 变量契约缺项 exit 2 零出站；model-proxy 优先不回退；solver 面接 `benchmark_scheduler` 三调用点（TSecBench 与 Arena 同接口） |
+| Arena 网络双通道与前端 | `server/vpn_lifecycle.go`（WG 复用）、`db/arena.go`（arena_channels）、`web/src/app/(main)/ctf/platform/`（arena 面板） | SOCKS5 直连无 sidecar；WireGuard 复用 `vpnSupervisor` 且连接行带 `arena_attempt_id` 部分唯一索引；频道凭据只存 secret_ref（裸文件名 CHECK，无明文）；前端 attempt 面板经 20 步 e2e（含建 attempt/环境启停/评测/scope 收回/重载终态） |
 
 ## 构建与检查命令
 
@@ -142,6 +148,7 @@ exit "$rc"
 
 ## 变更历史
 
+- 2026-12-12：Arena participant 接入收尾——新增「Arena participant 能力接口与客户端 / attempt 账本与绑定 / attempt API 与 interactive / 评测批次融合 / hosted worker 与 solver 面 / 网络双通道与前端」六行，`platform/` 包职责补 `arena/`、`solver/` 子包；改动当前都在隔离树 `feat/arena-participant`，未合并主树。
 - 2026-12-04：同步渗透遗产拆除后的当前边界：代理只保留受 ScopeGuard 约束的转发，任务内发现按来源任务鉴权，命令拦截与审批保留，全局/任务资产拦截及流量证据入口已移除；历史 `pentest` 任务永久退役。
 - 2026-11-20：新增「Windows 连接器配对与发现」「连接器配置绑定与运行」「连接器打包与手册」三行；
   标注运行领取与 `runs/*` 路由接线未完成。操作步骤归 `docs/windows-connector.md`。

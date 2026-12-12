@@ -3,11 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -15,6 +15,8 @@ import (
 
 	"github.com/Chasingbro/ctftutor/agent"
 	"github.com/Chasingbro/ctftutor/db"
+	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/solver"
 )
 
 // ---------- 无人评测确定性调度器（容器租约 + 难度熔断 + L1 快扫 + 实时战况） ----------
@@ -195,7 +197,15 @@ func (s *Server) benchmarkPlatformCreds(card db.ChallengeCard) (baseURL, token s
 	return strings.TrimRight(baseURL, "/"), token
 }
 
-// callBenchmarkPlatformAPI 直接调用平台 API（禁用本机代理劫持），用于确定性 start/close/list。
+// solverForCreds 是 benchmark 调度器唯一的 Solver 构造边界：调用链（start/close/list）
+// 只持有 solver.Solver 接口，具体平台的实现选择收敛在这里。目前只交付 TSecBench。
+func solverForCreds(baseURL, token string) solver.Solver {
+	return solver.NewTSecBench(baseURL, token, nil)
+}
+
+// callBenchmarkPlatformAPI 直接调用平台 API（禁用本机代理劫持）。容器 start/close
+// 已收敛到 solver 接口；它只服务 status 的题单快照拉取——快照要存平台原文，
+// solver.List 只回结构化结果，所以这条直连路径保留。
 func callBenchmarkPlatformAPI(ctx context.Context, method, fullURL, token string) (int, []byte, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -251,6 +261,7 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 	if baseURL == "" || token == "" {
 		return budgetCtx, noop
 	}
+	sc := solverForCreds(baseURL, token)
 
 	key := benchmarkLeaseKey{taskID: taskID, uniqueCode: meta.UniqueCode}
 	configuredCap := card.Benchmark.MaxActiveChallenges
@@ -286,21 +297,16 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 	}
 
 	if firstAcquire {
-		startURL := fmt.Sprintf("%s/openapi/v1/challenges/start?unique_code=%s", baseURL, url.QueryEscape(meta.UniqueCode))
-		code, body, serr := callBenchmarkPlatformAPI(ctx, http.MethodPost, startURL, token)
-		if serr == nil && code == http.StatusOK {
-			var parsed struct {
-				ContainerAddr []string `json:"container_addr"`
-			}
-			_ = json.Unmarshal(body, &parsed)
-			if len(parsed.ContainerAddr) > 0 {
+		startRes, serr := sc.Start(ctx, meta.UniqueCode)
+		if serr == nil && startRes.StatusCode == http.StatusOK {
+			if len(startRes.ContainerAddr) > 0 {
 				var collisionPeers []string
 				globalBenchmarkLeases.mu.Lock()
-				entry.addrs = parsed.ContainerAddr
+				entry.addrs = startRes.ContainerAddr
 				if globalBenchmarkLeases.ipUsage[taskID] == nil {
 					globalBenchmarkLeases.ipUsage[taskID] = map[string]map[string]string{}
 				}
-				for _, addr := range parsed.ContainerAddr {
+				for _, addr := range startRes.ContainerAddr {
 					ip := extractHostFromAddr(addr)
 					if ip == "" {
 						continue
@@ -320,17 +326,17 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 				// BUG-5 同 IP 多题复用告警：写入本题目局部黑板，防端口/目标混淆。
 				if len(collisionPeers) > 0 && t.Store != nil {
 					_, _ = t.Store.AddNode(db.KindFact, map[string]any{
-						"summary":       fmt.Sprintf("⚠️ 同 IP 多题复用告警：%s 目标地址为 %s，同 IP 上存在其他题 %s，请严格只访问本题端口，切勿混淆或关闭其他题容器！", meta.UniqueCode, strings.Join(parsed.ContainerAddr, ", "), strings.Join(collisionPeers, ", ")),
+						"summary":       fmt.Sprintf("⚠️ 同 IP 多题复用告警：%s 目标地址为 %s，同 IP 上存在其他题 %s，请严格只访问本题端口，切勿混淆或关闭其他题容器！", meta.UniqueCode, strings.Join(startRes.ContainerAddr, ", "), strings.Join(collisionPeers, ", ")),
 						"challenge_key": "chal:" + meta.UniqueCode,
 						"confidence":    "observed",
 					}, 9, db.StateFactConfirmed, "scheduler", nil)
 				}
 				// 后台执行 15 秒确定性 L1 横向快扫（容器内原生走 tun0），结果写入统一情报图。
-				go s.runDeterministicL1Scout(taskID, t, intent.ID, meta.UniqueCode, parsed.ContainerAddr)
+				go s.runDeterministicL1Scout(taskID, t, intent.ID, meta.UniqueCode, startRes.ContainerAddr)
 			}
 		} else {
 			// 自动探测平台真实硬上限（如 max active challenge instances reached (3)）并永久降 Cap！
-			if m := maxActiveCapRe.FindStringSubmatch(string(body)); len(m) > 1 {
+			if m := maxActiveCapRe.FindStringSubmatch(string(startRes.Body)); len(m) > 1 {
 				var learned int
 				if _, scanErr := fmt.Sscanf(m[1], "%d", &learned); scanErr == nil && learned > 0 {
 					globalBenchmarkLeases.mu.Lock()
@@ -365,10 +371,9 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 		globalBenchmarkLeases.mu.Unlock()
 
 		if shouldClose {
-			closeURL := fmt.Sprintf("%s/openapi/v1/challenges/close?unique_code=%s", baseURL, url.QueryEscape(meta.UniqueCode))
 			closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			code, _, cerr := callBenchmarkPlatformAPI(closeCtx, http.MethodPost, closeURL, token)
+			code, cerr := sc.Close(closeCtx, meta.UniqueCode)
 			if cerr != nil {
 				log.Printf("[benchmark-lease] task=%d close %s failed: %v", taskID, meta.UniqueCode, cerr)
 			} else {
@@ -405,9 +410,12 @@ fi
 `, target)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := runDockerCLI(ctx, "exec",
-		"-e", "HTTP_PROXY=", "-e", "HTTPS_PROXY=", "-e", "ALL_PROXY=",
-		cfg.Container, "bash", "-lc", probeScript)
+	execArgs := []string{"exec"}
+	if !cfg.KeepProxy {
+		execArgs = append(execArgs, "-e", "HTTP_PROXY=", "-e", "HTTPS_PROXY=", "-e", "ALL_PROXY=")
+	}
+	execArgs = append(execArgs, cfg.Container, "bash", "-lc", probeScript)
+	out, err := runDockerCLI(ctx, execArgs...)
 	if err != nil && strings.TrimSpace(out) == "" {
 		return
 	}
@@ -425,19 +433,6 @@ fi
 }
 
 // ---------- GET /api/tasks/{id}/benchmark/status — 实时战况与已拿 Flag 汇总 ----------
-
-type benchmarkChallengeStatus struct {
-	UniqueCode       string   `json:"unique_code"`
-	Description      string   `json:"description,omitempty"`
-	Difficulty       string   `json:"difficulty,omitempty"`
-	TotalScore       int      `json:"total_score"`
-	FlagCount        int      `json:"flag_count"`
-	CorrectFlagCount int      `json:"correct_flag_count"`
-	IsCompleted      bool     `json:"is_completed"`
-	ContainerStatus  string   `json:"container_status,omitempty"`
-	ContainerAddr    []string `json:"container_addr,omitempty"`
-	ActiveWorker     string   `json:"active_worker,omitempty"`
-}
 
 func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) {
 	task, ok := s.taskForRequest(w, r)
@@ -476,14 +471,14 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	challenges := []benchmarkChallengeStatus{}
+	challenges := []solver.ChallengeStatus{}
 	var solvedCount, totalScore, activeContainers, totalFlags, totalCorrectFlags int
 	fetchError := ""
 	stale := false
 	var snapshotAt *time.Time
 
 	baseURL, token := s.benchmarkPlatformCreds(card)
-	var rawList []benchmarkChallengeStatus
+	var rawList []solver.ChallengeStatus
 	fetched := false
 	switch {
 	case baseURL == "" || token == "":
@@ -511,6 +506,7 @@ func (s *Server) getTaskBenchmarkStatus(w http.ResponseWriter, r *http.Request) 
 					log.Printf("[benchmark] task=%d 写入题单快照失败: %v", taskID, serr)
 				}
 			}
+			challenges = rawList
 		}
 	}
 
@@ -655,4 +651,425 @@ func clearBenchmarkFetchFailure(taskID int64) {
 	benchmarkFetchCooldown.mu.Lock()
 	defer benchmarkFetchCooldown.mu.Unlock()
 	delete(benchmarkFetchCooldown.last, taskID)
+}
+
+// ---------- arena 评测批次调度（计划 §3.6） ----------
+//
+// runtime_kind='arena' 的批次绑定一条平台 attempt：题项环境经 Task 4 的 attempt
+// environment 入口起停，批次收敛时走 Task 4 的 close 路径收回 attempt 与平台声明
+// 范围。题项通过与否仍由 probe 裁决——平台 submissions verdict 只是外部信号
+// （AGENTS.md 硬规则 2 不放宽）：本文件没有任何「按平台 verdict 判通过」的写入。
+
+const (
+	arenaEnvTimeout = 30 * time.Second
+
+	// arenaCleanupPendingPrefix 标记「本地撤权未完成」的批次：block_reason 里保存
+	// 原定终态与原因（cleanup_pending|<status>|<reason>）。批次留在调度集合里由
+	// 下一 tick 重试收回，成功后才落终态——本地授权撤销不是尽力而为。
+	arenaCleanupPendingPrefix = "cleanup_pending"
+)
+
+// arenaCleanupTerminalStatuses 是允许写进待清理意图的终态白名单：marker 只由收口
+// 路径写入，解析时同样按白名单校验，避免把无关或畸形的 block_reason 误当成意图。
+var arenaCleanupTerminalStatuses = map[string]bool{
+	"canceled": true, "completed": true, "blocked": true, "interrupted": true,
+}
+
+// parseArenaCleanupIntent 解析待清理意图；非待清理批次返回 ok=false。
+func parseArenaCleanupIntent(marker string) (status, reason string, ok bool) {
+	rest, found := strings.CutPrefix(marker, arenaCleanupPendingPrefix+"|")
+	if !found {
+		return "", "", false
+	}
+	status, reason, _ = strings.Cut(rest, "|")
+	if !arenaCleanupTerminalStatuses[status] {
+		return "", "", false
+	}
+	return status, reason, true
+}
+
+// arenaCleanupRecordedError 表示本地撤权失败但待清理意图已落库：调用方可以如实
+// 告诉用户「已登记、将自动重试」。未持久化成功时不得这么宣称。
+type arenaCleanupRecordedError struct {
+	attemptID int64
+	cause     error
+}
+
+func (e *arenaCleanupRecordedError) Error() string {
+	return fmt.Sprintf("收回 attempt #%d 失败: %v（待清理意图已登记，将由调度自动重试）", e.attemptID, e.cause)
+}
+
+func (e *arenaCleanupRecordedError) Unwrap() error { return e.cause }
+
+// errArenaIntentSuperseded 表示收口/阻断时发现批次已带更晚登记的意图：本次写入放弃，
+// 由下一 tick 按最新意图收口（后登记意图优先）。
+var errArenaIntentSuperseded = errors.New("批次已有更晚登记的收口意图，本次写入放弃")
+
+// arenaAttemptWindow 按数据库时钟复核 attempt 的调度窗口：expired 表示窗口已过；
+// dispatchable 表示剩余窗口还装得下一次尝试（expires_at 缺失视为装不下）。
+func (s *Server) arenaAttemptWindow(attemptID int64, timeoutSeconds int) (expired, dispatchable bool, err error) {
+	w, err := s.m.pg.ArenaAttemptWindow(attemptID)
+	if err != nil {
+		return false, false, err
+	}
+	if w.Remaining == nil {
+		return false, false, nil
+	}
+	if *w.Remaining <= 0 {
+		return true, false, nil
+	}
+	return false, *w.Remaining >= float64(timeoutSeconds), nil
+}
+
+// advanceArenaEvaluation 推进一个 arena 批次：待清理重试 → attempt 状态与窗口校验
+// → 续租 → 超时对账 → 按并发补派题项 → 收敛终态。与 CLI 批次的差别只有「题项环境
+// 从哪里起」和「批次结束时多收一条平台 attempt」，其余沿用同一套批次状态机。
+func (s *Server) advanceArenaEvaluation(batch db.EvaluationBatch) {
+	if _, _, ok := parseArenaCleanupIntent(batch.BlockReason); ok {
+		// 上一轮本地撤权失败：批次只做清理重试，成功后才落终态。
+		s.retryArenaCleanup(batch)
+		return
+	}
+	if batch.ArenaAttemptID == nil || *batch.ArenaAttemptID <= 0 {
+		s.blockArenaBatch(batch.ID, "arena_attempt_missing")
+		return
+	}
+	att, err := s.m.pg.GetAttempt(*batch.ArenaAttemptID)
+	if err != nil {
+		s.blockArenaBatch(batch.ID, "arena_attempt_unavailable")
+		return
+	}
+	if att.Status != db.ArenaAttemptActive {
+		// attempt 已关闭（含用户在 attempt 面板手动 close）：环境与平台声明授权都已
+		// 收回，继续派题项只会把 worker 打发到不存在的靶场。先结算在途尝试再离开
+		// 调度集合，否则题项会永久停在 running（离开后不再有 tick 对账）。
+		s.cancelRunningAttempts(batch.ID)
+		_ = s.finishArenaBatch(batch, "blocked", "arena_attempt_closed")
+		return
+	}
+	expired, dispatchable, werr := s.arenaAttemptWindow(*batch.ArenaAttemptID, batch.AttemptTimeoutSeconds)
+	if werr != nil {
+		// 窗口读不到时本轮不派发：宁可晚一轮，也不拿读不到的窗口起环境。
+		log.Printf("[arena-eval] 批次 %d 复核 attempt 窗口失败: %s", batch.ID, redactSelfCheckError(werr.Error()))
+		return
+	}
+	if expired {
+		// 窗口已过期：停在途尝试并走本地 close/范围收回，不再派题。
+		s.cancelRunningAttempts(batch.ID)
+		_ = s.finishArenaBatch(batch, "blocked", "arena_attempt_expired")
+		return
+	}
+	if batch.BatchDeadlineAt != nil && time.Now().After(*batch.BatchDeadlineAt) {
+		s.cancelRunningAttempts(batch.ID)
+		_ = s.finishArenaBatch(batch, "completed", "batch_deadline")
+		return
+	}
+	if ok, cerr := s.m.pg.ClaimEvaluationBatch(batch.ID, s.instanceID, db.DefaultEvaluationLeaseTTL); cerr != nil || !ok {
+		return
+	}
+	running, err := s.m.pg.RunningAttemptsForBatch(batch.ID)
+	if err != nil {
+		return
+	}
+	for _, attempt := range running {
+		s.reconcileArenaAttempt(attempt)
+	}
+	running, err = s.m.pg.RunningAttemptsForBatch(batch.ID)
+	if err != nil {
+		return
+	}
+	items, err := s.m.pg.ListBatchItems(batch.ID)
+	if err != nil {
+		return
+	}
+	pending := 0
+	for _, item := range items {
+		if item.Status == "pending" {
+			pending++
+		}
+	}
+	for dispatchable && len(running) < batch.MaxConcurrency && pending > 0 {
+		// 每次派题前都按数据库时钟复核窗口：同一个 tick 内派多题时窗口仍在缩短，
+		// 不能沿用 tick 开头的判定。
+		expiredNow, fitsNow, werr := s.arenaAttemptWindow(*batch.ArenaAttemptID, batch.AttemptTimeoutSeconds)
+		if werr != nil {
+			log.Printf("[arena-eval] 批次 %d 派题前复核 attempt 窗口失败: %s", batch.ID, redactSelfCheckError(werr.Error()))
+			return
+		}
+		if expiredNow {
+			s.cancelRunningAttempts(batch.ID)
+			_ = s.finishArenaBatch(batch, "blocked", "arena_attempt_expired")
+			return
+		}
+		if !fitsNow {
+			dispatchable = false
+			break
+		}
+		started, serr := s.startArenaItemAttempt(batch, att)
+		if serr != nil {
+			log.Printf("[arena-eval] 批次 %d 启动题项失败: %s", batch.ID, redactSelfCheckError(serr.Error()))
+			return
+		}
+		if !started {
+			return
+		}
+		pending--
+		running, err = s.m.pg.RunningAttemptsForBatch(batch.ID)
+		if err != nil {
+			return
+		}
+	}
+	if pending == 0 && len(running) == 0 {
+		_ = s.finishArenaBatch(batch, "completed", "")
+		return
+	}
+	if !dispatchable && len(running) == 0 {
+		// 剩余窗口装不下一次尝试、也没有在途项：批次不再入调度集合。这里不动
+		// attempt 本身——它仍 active，窗口内还可能被别的批次使用，收回留给到期或
+		// 用户关闭。
+		s.blockArenaBatch(batch.ID, "arena_attempt_window_insufficient")
+	}
+}
+
+// reconcileArenaAttempt 处理 arena 尝试的超时。arena 题项没有本机 CLI 会话可对账：
+// 通过与失败由外部求解端（P7 worker）结算；这里只保证越过时限的尝试不会永久挂着。
+// 一旦 P7 挂上了会话，停止进程仍走 CLI 批次的既有路径。
+func (s *Server) reconcileArenaAttempt(attempt db.EvaluationAttempt) {
+	if attempt.DeadlineAt == nil || time.Now().Before(*attempt.DeadlineAt) {
+		return
+	}
+	if attempt.SessionID != nil {
+		s.reconcileAttempt(attempt)
+		return
+	}
+	if won, _ := s.m.pg.FinishEvaluationAttempt(attempt.ID, "timeout", "attempt_timeout"); won {
+		_ = s.m.pg.FinishEvaluationItem(attempt.ItemID, "timeout")
+	}
+}
+
+// startArenaItemAttempt 领取一个待运行题项并起环境：环境起不来时题项按 error 结算，
+// 不把「环境没起来」留成一次看起来正常的运行。
+func (s *Server) startArenaItemAttempt(batch db.EvaluationBatch, att db.ArenaAttempt) (bool, error) {
+	attempt, item, err := s.m.pg.ClaimEvaluationAttemptArena(batch.ID, arenaCleanupPendingPrefix)
+	if err != nil {
+		if errors.Is(err, db.ErrBatchNotRunnable) {
+			return false, nil
+		}
+		return false, err
+	}
+	var snap db.EvaluationItemSnapshot
+	if err := json.Unmarshal(item.Snapshot, &snap); err != nil {
+		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "snapshot_corrupt")
+		return true, nil
+	}
+	if err := s.prepareArenaItemEnvironment(att, snap); err != nil {
+		log.Printf("[arena-eval] 批次 %d 题项 %q 环境启动失败: %s", batch.ID, item.Name, redactSelfCheckError(err.Error()))
+		s.settleEvaluationRun(0, 0, attempt.ID, item.ID, cliRun{}, "", "error", "arena_environment_failed")
+		return true, nil
+	}
+	return true, nil
+}
+
+// prepareArenaItemEnvironment 经 Task 4 的 attempt environment 入口启动题项环境，
+// 刷新接入端点，并把平台声明地址重新登记到该 attempt 下的任务 scope。登记按
+// attempt 行锁串行化且对同一 attempt 幂等；attempt 已关闭时整体失败。
+func (s *Server) prepareArenaItemEnvironment(att db.ArenaAttempt, snap db.EvaluationItemSnapshot) error {
+	if snap.Arena == nil || strings.TrimSpace(snap.Arena.ChallengeID) == "" {
+		return errArenaItemChallengeMissing
+	}
+	client, _, err := s.arenaClientForAccount(att.AccountID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), arenaEnvTimeout)
+	defer cancel()
+	if _, err := client.ControlEnvironment(ctx, att.AttemptRef, snap.Arena.ChallengeID, platform.EnvironmentStart); err != nil {
+		return err
+	}
+	hosts := []string{}
+	if acc, aerr := client.GetAttemptAccess(ctx, att.AttemptRef); aerr == nil {
+		if raw, serr := arenaAccessSnapshot(acc); serr == nil {
+			_ = s.m.pg.UpdateAttemptAccess(att.ID, raw)
+		}
+		hosts = arenaScopeHosts(acc)
+		// 环境起来后才有可用端点：这里同时把通道准备一次（幂等复用 attempt
+		// 已登记的 sidecar/出口文件），否则派下去的题项没有任何可用工具出口。
+		if _, perr := s.prepareArenaNetwork(ctx, att, acc); perr != nil {
+			return fmt.Errorf("准备 Arena 网络通道失败: %w", perr)
+		}
+	}
+	taskIDs, terr := s.m.pg.TasksBoundToArenaAttempt(att.ID)
+	if terr != nil {
+		return terr
+	}
+	if len(taskIDs) == 0 && snap.SourceTaskID > 0 {
+		taskIDs = []int64{snap.SourceTaskID}
+	}
+	_, err = s.addArenaScopes(taskIDs, att.ID, hosts)
+	return err
+}
+
+// finishArenaBatch 收口一个 arena 批次：拉平台 report 归一落库 → sealArenaBatch。
+// 重复调用幂等：已关闭的 attempt 不再拉 report、不再打平台，结束后重复 close 也不
+// 改 closed_at。
+func (s *Server) finishArenaBatch(batch db.EvaluationBatch, status, reason string) error {
+	if batch.ArenaAttemptID != nil && *batch.ArenaAttemptID > 0 {
+		s.collectArenaReport(batch, *batch.ArenaAttemptID)
+	}
+	return s.sealArenaBatch(batch, status, reason)
+}
+
+// retryArenaCleanupPending 是待清理意图的专用恢复路径：意图持久化在批次行上，
+// 与调度租约、实例存亡和批次当前状态无关。重启后的新实例、跨实例取消留下的意图
+// 都在这里被认领，只重试本地撤权，不恢复派题、不改 marker 里的原定终态。
+// 返回本轮已认领的批次 id，供常规调度集合跳过重复处理。
+func (s *Server) retryArenaCleanupPending() map[int64]bool {
+	handled := map[int64]bool{}
+	if s.m == nil || s.m.pg == nil {
+		return handled
+	}
+	batches, err := s.m.pg.ListArenaCleanupPendingBatches(arenaCleanupPendingPrefix)
+	if err != nil {
+		log.Printf("[arena-eval] 读取待清理批次失败: %s", redactSelfCheckError(err.Error()))
+		return handled
+	}
+	for _, batch := range batches {
+		// 认领按快照里的 marker 精确匹配：发现之后若有人登记了更新的意图，
+		// 认领失败，下一个 tick 会按最新意图收口，旧意图不会覆盖它。
+		claimed, ok, cerr := s.m.pg.ClaimEvaluationBatchCleanup(batch.ID, s.instanceID, batch.BlockReason)
+		if cerr != nil {
+			log.Printf("[arena-eval] 批次 %d 认领待清理意图失败: %s", batch.ID, redactSelfCheckError(cerr.Error()))
+			continue
+		}
+		if !ok {
+			continue
+		}
+		handled[batch.ID] = true
+		batch.BlockReason = claimed
+		s.retryArenaCleanup(batch)
+	}
+	return handled
+}
+
+// retryArenaCleanup 只重试一个批次的本地撤权；成功后落 marker 里的原定终态。
+func (s *Server) retryArenaCleanup(batch db.EvaluationBatch) {
+	status, reason, ok := parseArenaCleanupIntent(batch.BlockReason)
+	if !ok {
+		return
+	}
+	if err := s.sealArenaBatch(batch, status, reason); err != nil {
+		log.Printf("[arena-eval] 批次 %d 清理重试失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+	}
+}
+
+// sealArenaBatch 先收回本地授权再落批次终态。本地 CloseAttempt 失败时不宣布终态：
+// 把待清理意图持久化进 block_reason，由下一次 tick（含新实例的启动清扫）重试收回，
+// 成功后才落终态。平台侧 close 仍是尽力而为（见 closeArenaBatchAttempt）。
+//
+// 落终态与登记意图都带意图版本条件：batch 快照里的 marker 是本次收口依据，写入时要求
+// 它仍未变；快照没有 marker 时则要求期间没有新意图登记且批次仍可收口。任一条件不成立
+// 都说明有更晚的意图（或批次已落定），本次写入放弃（errArenaIntentSuperseded），由该
+// 意图的路径收口。
+func (s *Server) sealArenaBatch(batch db.EvaluationBatch, status, reason string) error {
+	if batch.ArenaAttemptID != nil && *batch.ArenaAttemptID > 0 {
+		if err := s.closeArenaBatchAttempt(*batch.ArenaAttemptID); err != nil {
+			log.Printf("[arena-eval] 批次 %d 收回 attempt #%d 失败，留待重试: %s",
+				batch.ID, *batch.ArenaAttemptID, redactSelfCheckError(err.Error()))
+			// 重试既有意图时以原 marker 做 CAS，新的用户意图在没有待清理意图时登记：
+			// 旧意图的重试不是一次「新登记」，不能覆盖期间后登记的意图。
+			marker := arenaCleanupPendingPrefix + "|" + status + "|" + reason
+			recorded, merr := s.m.pg.MarkEvaluationBatchCleanupPending(batch.ID, s.instanceID,
+				marker, batch.BlockReason, arenaCleanupPendingPrefix)
+			if merr != nil {
+				return fmt.Errorf("收回 attempt #%d 失败: %w（记录待清理意图失败: %v）",
+					*batch.ArenaAttemptID, err, merr)
+			}
+			if !recorded {
+				return fmt.Errorf("%w（收回 attempt #%d 失败: %v）",
+					errArenaIntentSuperseded, *batch.ArenaAttemptID, err)
+			}
+			return &arenaCleanupRecordedError{attemptID: *batch.ArenaAttemptID, cause: err}
+		}
+	}
+	var (
+		written bool
+		werr    error
+	)
+	if _, _, isMarker := parseArenaCleanupIntent(batch.BlockReason); isMarker {
+		written, werr = s.m.pg.SetEvaluationBatchStatusWithMarker(batch.ID, status, reason, batch.BlockReason)
+	} else {
+		written, werr = s.m.pg.SetEvaluationBatchStatusIfNoCleanup(batch.ID, status, reason, arenaCleanupPendingPrefix)
+	}
+	if werr != nil {
+		return werr
+	}
+	if !written {
+		return errArenaIntentSuperseded
+	}
+	return nil
+}
+
+// blockArenaBatch 是 arena 批次的阻断写入：批次已带待清理意图时放弃本次阻断，
+// 不让陈旧调度者把「待落终态」覆盖成阻断原因；已落定的终态（含意图被消费后的
+// canceled）同样不接受陈旧快照改回 blocked。
+func (s *Server) blockArenaBatch(batchID int64, reason string) {
+	written, err := s.m.pg.SetEvaluationBatchStatusIfNoCleanup(batchID, "blocked", reason, arenaCleanupPendingPrefix)
+	if err != nil {
+		log.Printf("[arena-eval] 批次 %d 阻断失败: %s", batchID, redactSelfCheckError(err.Error()))
+		return
+	}
+	if !written {
+		log.Printf("[arena-eval] 批次 %d 已有待清理意图或已落定终态，本次阻断 %q 放弃", batchID, reason)
+	}
+}
+
+// closeArenaBatchAttempt 走 Task 4 的 close 路径收回 attempt：平台关闭尽力而为
+// （网络错误只告警，不能因此让平台声明地址一直挂着），本地终态与范围收回必须成功。
+func (s *Server) closeArenaBatchAttempt(attemptID int64) error {
+	att, err := s.m.pg.GetAttempt(attemptID)
+	if err != nil {
+		return err
+	}
+	if att.Status == db.ArenaAttemptActive {
+		if client, _, cerr := s.arenaClientForAccount(att.AccountID); cerr == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), arenaEnvTimeout)
+			if err := client.CloseAttempt(ctx, att.AttemptRef); err != nil {
+				log.Printf("[arena-eval] 平台关闭 attempt #%d 失败: %s", attemptID, redactSelfCheckError(err.Error()))
+			}
+			cancel()
+		}
+	}
+	// 本地撤权与网络通道拆除同走 closeArenaAttemptChain：Task 6 的收口重试
+	// 因此也会补拆 sidecar / 凭据文件 / interactive 容器。
+	_, err = s.closeArenaAttemptChain(context.Background(), attemptID)
+	return err
+}
+
+// collectArenaReport 只对仍 active 的 attempt 拉一次 report：关闭后再拉平台会拒绝，
+// 重放时也无需重复消耗限频。失败只告警——批次终态不依赖平台成绩。
+func (s *Server) collectArenaReport(batch db.EvaluationBatch, attemptID int64) {
+	att, err := s.m.pg.GetAttempt(attemptID)
+	if err != nil || att.Status != db.ArenaAttemptActive {
+		return
+	}
+	client, _, err := s.arenaClientForAccount(att.AccountID)
+	if err != nil {
+		log.Printf("[arena-eval] 批次 %d 构造 arena 客户端失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), arenaEnvTimeout)
+	defer cancel()
+	rep, err := client.GetAttemptReport(ctx, att.AttemptRef)
+	if err != nil {
+		log.Printf("[arena-eval] 批次 %d 拉取 attempt report 失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+		return
+	}
+	raw, err := json.Marshal(normalizeArenaAttemptReport(rep))
+	if err != nil {
+		log.Printf("[arena-eval] 批次 %d report 归一序列化失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+		return
+	}
+	if err := s.m.pg.SetEvaluationArenaReport(batch.ID, raw); err != nil {
+		log.Printf("[arena-eval] 批次 %d report 落库失败: %s", batch.ID, redactSelfCheckError(err.Error()))
+	}
 }

@@ -41,6 +41,20 @@ interface AdapterSpecDetail {
   };
 }
 
+// Arena 内置适配器没有 platform_adapters 行，凭据只有 PAT 且必须走 credential_ref。
+const ARENA_KEY = "arena";
+const ARENA_DEFAULT_BASE_URL = "https://cyber-arena.chaitin.cn";
+
+function validateCredentialRefShape(raw: string): string | null {
+  const ref = raw.trim();
+  if (!ref) return "请填写凭据引用";
+  if (!ref.startsWith("env:") && !ref.startsWith("file:")) {
+    return "凭据引用只支持 env:NAME 或 file:路径";
+  }
+  if (ref.length <= 4) return "凭据引用缺少变量名或路径";
+  return null;
+}
+
 function validateClientBaseURL(raw: string): string | null {
   const s = raw.trim();
   if (!s) return null;
@@ -63,7 +77,7 @@ function validateClientBaseURL(raw: string): string | null {
 }
 
 function deriveIdentityKind(authMode?: string): string {
-  const m = (authMode || "").toLowerCase();
+  const m = (authMode ?? "").toLowerCase();
   if (m === "cookie") return "cookie";
   if (m === "signed" || m === "signed-query" || m === "signed_key") return "signed_key";
   return "api_token";
@@ -164,6 +178,8 @@ export function AccountForm({
   accountRef.current = account;
 
   const isCTF2 = platformKey === "ctf2";
+  const isArena = platformKey === ARENA_KEY;
+  const isBuiltinAdapter = isCTF2 || isArena;
   const currentAdapter = React.useMemo(
     () => adapters.find((a) => a.key === platformKey || (account?.adapter_id && a.id === account.adapter_id)),
     [adapters, platformKey, account?.adapter_id],
@@ -178,7 +194,8 @@ export function AccountForm({
   }, []);
 
   // Initialize state only when dialog opens or target account identity changes (never on background list refresh)
-  const accountId = account?.id ?? null;
+  const accountId = account ? account.id : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: accountId intentionally re-keys the init effect; the account object itself is read via ref so background list refreshes never reset the form.
   React.useEffect(() => {
     dialogEpochRef.current += 1;
     const target = accountRef.current;
@@ -218,7 +235,7 @@ export function AccountForm({
 
   const loadAdapterSpec = React.useCallback(
     async (targetKey: string, adapterId?: number) => {
-      if (targetKey === "ctf2") {
+      if (targetKey === "ctf2" || targetKey === ARENA_KEY) {
         fetchSeqRef.current += 1;
         setSpecLoading(false);
         setSpecError("");
@@ -229,7 +246,7 @@ export function AccountForm({
       if (!ad) {
         fetchSeqRef.current += 1;
         setSpecLoading(false);
-        setSpecError(adaptersError || `未找到平台「${targetKey}」的配置信息，请重试`);
+        setSpecError(adaptersError ?? `未找到平台「${targetKey}」的配置信息，请重试`);
         setSpecDetail(null);
         return;
       }
@@ -289,7 +306,15 @@ export function AccountForm({
     if (!label.trim()) {
       errs.label = "请填写账号名称";
     }
-    if (!isCTF2) {
+    if (isArena) {
+      const urlErr = validateClientBaseURL(baseURL);
+      if (urlErr) {
+        errs.base_url = urlErr;
+      }
+      if (addressChanged && !confirmAddressChange) {
+        errs.confirm_address = "请勾选确认修改平台地址";
+      }
+    } else if (!isCTF2) {
       if (specLoading) {
         setFormError("正在加载平台必填字段，请稍候");
         return false;
@@ -318,6 +343,9 @@ export function AccountForm({
         } else if (!token.trim()) {
           errs.token = "请填写 Token";
         }
+      } else if (isArena) {
+        const refErr = validateCredentialRefShape(credRef);
+        if (refErr) errs.credential_ref = refErr;
       } else {
         const fields = specDetail?.auth?.credential_fields ?? [];
         const authMode = specDetail?.auth?.mode;
@@ -372,12 +400,18 @@ export function AccountForm({
     try {
       let savedId: number;
       if (mode === "create") {
+        let identityKind = deriveIdentityKind(specDetail?.auth?.mode);
+        if (isCTF2) identityKind = ctf2Kind;
+        else if (isArena) identityKind = "pat";
         const body: Record<string, unknown> = {
           label: label.trim(),
           adapter_key: platformKey,
-          identity_kind: isCTF2 ? ctf2Kind : deriveIdentityKind(specDetail?.auth?.mode),
+          identity_kind: identityKind,
         };
-        if (!isCTF2) {
+        if (isArena) {
+          body.base_url = baseURL.trim();
+          body.credential_ref = credRef.trim();
+        } else if (!isCTF2) {
           const trimmedBase = baseURL.trim();
           body.base_url = trimmedBase === templateBaseURL ? "" : trimmedBase;
           body.credentials = credValues;
@@ -398,7 +432,18 @@ export function AccountForm({
         if (isCTF2) {
           body.identity_kind = ctf2Kind;
         }
-        if (!isCTF2) {
+        if (isArena) {
+          const trimmedBase = baseURL.trim();
+          if (trimmedBase !== (account.base_url ?? "").trim()) {
+            body.base_url = trimmedBase;
+          }
+          if (addressChanged) {
+            body.confirm_address_change = true;
+          }
+          if (mustProvideCredentials) {
+            body.credential_ref = credRef.trim();
+          }
+        } else if (!isCTF2) {
           const trimmedBase = baseURL.trim();
           const normalizedOverride = trimmedBase === templateBaseURL ? "" : trimmedBase;
           if (normalizedOverride !== (account.base_url ?? "").trim()) {
@@ -408,7 +453,7 @@ export function AccountForm({
             body.confirm_address_change = true;
           }
         }
-        if (mustProvideCredentials) {
+        if (mustProvideCredentials && !isArena) {
           if (isCTF2) {
             if (ctf2Source === "ref") {
               body.credential_ref = credRef.trim();
@@ -485,7 +530,9 @@ export function AccountForm({
     }
   }
 
-  const platformDisplayName = platformKey === "ctf2" ? "CTF2（内置）" : currentAdapter?.label || platformKey;
+  let platformDisplayName = currentAdapter?.label || platformKey;
+  if (platformKey === "ctf2") platformDisplayName = "CTF2（内置）";
+  else if (platformKey === ARENA_KEY) platformDisplayName = "Arena（长亭）";
 
   return (
     <form
@@ -891,7 +938,7 @@ export function AccountDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <KeyRound className="size-4 text-primary" />
-            {mode === "create" ? "添加平台账号" : `管理账号「${account?.label ?? ""}」`}
+            {mode === "create" ? "添加平台账号" : `管理账号「${account ? account.label : ""}」`}
           </DialogTitle>
           <DialogDescription>
             {mode === "create"

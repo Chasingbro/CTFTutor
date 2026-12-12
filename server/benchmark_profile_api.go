@@ -576,6 +576,11 @@ func (s *Server) stopIdleEphemeralVPNs() {
 		if !c.Ephemeral {
 			continue
 		}
+		if c.ArenaAttemptID > 0 {
+			// Arena attempt 通道（Task 8）由 attempt close 收口，不随其它任务的
+			// 生命周期被顺手回收：它不是任务级一次性 VPN，bound_task_id 恒为空。
+			continue
+		}
 		if c.BoundTaskID > 0 {
 			st := s.m.TaskStatus(strconv.FormatInt(c.BoundTaskID, 10))
 			if st == "running" {

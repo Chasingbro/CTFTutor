@@ -88,112 +88,129 @@ func (s *Server) benchmarkPreflightCheck(ctx context.Context, taskID int64, pref
 
 // benchmarkTaskEnv 为「Agent 无人评测」任务的内置 Worker 构造子进程环境变量（KEY=VALUE）。
 // 凭据从加密 platform_accounts 现读现解，只进 Bash 子进程 env，绝不写入提示词或日志。
+// 绑定了有效 Arena 通道的普通题卡没有评测凭据可注入，但仍要拿到 attempt 的出口环境。
 func (s *Server) benchmarkTaskEnv(taskID int64) []string {
 	if s.m == nil || s.m.pg == nil || taskID <= 0 {
 		return nil
 	}
 	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
-	if err != nil || card.Benchmark == nil || !card.Benchmark.Enabled {
-		return nil
-	}
-	bm := card.Benchmark
-	if bm.AccountID <= 0 {
-		return nil
-	}
-	acct, err := s.m.pg.PlatformAccountByID(bm.AccountID)
-	if err != nil || acct.Status == "disabled" {
-		return nil
-	}
-	creds, err := s.credsForAccount(acct)
 	if err != nil {
 		return nil
 	}
+	bm := card.Benchmark
+	benchmarkOn := bm != nil && bm.Enabled
+	if !benchmarkOn {
+		// 未绑定通道的非 Arena 任务保持原有直接返回；普通 Arena 题卡（只有 arena 段）
+		// 走下面的出站分支，拿到与容器侧同一份登记。
+		if net, nerr := s.arenaNetworkForTask(context.Background(), taskID); nerr != nil || net.Kind() == "" {
+			return nil
+		}
+	}
 
 	envMap := map[string]string{}
-	baseURL := strings.TrimSpace(acct.BaseURL)
-	if baseURL != "" {
-		envMap["BENCHMARK_BASE_URL"] = baseURL
-	}
+	var (
+		baseURL string
+		adSpec  *spec.Spec
+	)
+	if benchmarkOn {
+		if bm.AccountID <= 0 {
+			return nil
+		}
+		acct, aerr := s.m.pg.PlatformAccountByID(bm.AccountID)
+		if aerr != nil || acct.Status == "disabled" {
+			return nil
+		}
+		creds, cerr := s.credsForAccount(acct)
+		if cerr != nil {
+			return nil
+		}
+		baseURL = strings.TrimSpace(acct.BaseURL)
+		if baseURL != "" {
+			envMap["BENCHMARK_BASE_URL"] = baseURL
+		}
 
-	// 读取适配器声明，将凭据按 env_vars / sdk.env_map / credential_fields 精确映射。
-	var adSpec *spec.Spec
-	if bm.AdapterID > 0 {
-		if ad, aerr := s.m.pg.PlatformAdapterByID(bm.AdapterID); aerr == nil {
-			if parsed, perr := spec.Parse(ad.Spec); perr == nil {
-				adSpec = parsed
-				if baseURL == "" && strings.TrimSpace(parsed.BaseURL) != "" {
-					baseURL = strings.TrimSpace(parsed.BaseURL)
-					envMap["BENCHMARK_BASE_URL"] = baseURL
-				}
-			}
-		}
-	}
-
-	// 1. 直接按凭据名（及大写名）注入。
-	var firstSecret string
-	credKeys := make([]string, 0, len(creds))
-	for k := range creds {
-		credKeys = append(credKeys, k)
-	}
-	sort.Strings(credKeys)
-	for _, k := range credKeys {
-		v := strings.TrimSpace(creds[k])
-		if v == "" {
-			continue
-		}
-		if firstSecret == "" {
-			firstSecret = v
-		}
-		envMap[k] = v
-		envMap[strings.ToUpper(k)] = v
-	}
-
-	// 2. 若适配器声明了 prompt.env_vars 或 sdk.env_map，确保声明的变量名都拿到对应值。
-	if adSpec != nil {
-		if adSpec.Prompt != nil {
-			for _, ev := range adSpec.Prompt.EnvVars {
-				name := strings.TrimSpace(ev.Name)
-				if name == "" {
-					continue
-				}
-				if _, ok := envMap[name]; ok {
-					continue
-				}
-				if strings.Contains(strings.ToUpper(name), "BASE_URL") && baseURL != "" {
-					envMap[name] = baseURL
-				} else if ev.Secret && firstSecret != "" {
-					envMap[name] = firstSecret
-				}
-			}
-		}
-		if adSpec.SDK != nil {
-			for envKey, tplVal := range adSpec.SDK.EnvMap {
-				k := strings.TrimSpace(envKey)
-				v := strings.TrimSpace(tplVal)
-				if k == "" {
-					continue
-				}
-				if strings.HasPrefix(v, "credential:") {
-					field := strings.TrimPrefix(v, "credential:")
-					if cv := strings.TrimSpace(creds[field]); cv != "" {
-						envMap[k] = cv
-					} else if firstSecret != "" {
-						envMap[k] = firstSecret
+		// 读取适配器声明，将凭据按 env_vars / sdk.env_map / credential_fields 精确映射。
+		if bm.AdapterID > 0 {
+			if ad, aerr := s.m.pg.PlatformAdapterByID(bm.AdapterID); aerr == nil {
+				if parsed, perr := spec.Parse(ad.Spec); perr == nil {
+					adSpec = parsed
+					if baseURL == "" && strings.TrimSpace(parsed.BaseURL) != "" {
+						baseURL = strings.TrimSpace(parsed.BaseURL)
+						envMap["BENCHMARK_BASE_URL"] = baseURL
 					}
-				} else if v == "{{base_url}}" && baseURL != "" {
-					envMap[k] = baseURL
 				}
 			}
 		}
-	}
-	if _, ok := envMap["BENCHMARK_TOKEN"]; !ok && firstSecret != "" {
-		envMap["BENCHMARK_TOKEN"] = firstSecret
+
+		// 1. 直接按凭据名（及大写名）注入。
+		var firstSecret string
+		credKeys := make([]string, 0, len(creds))
+		for k := range creds {
+			credKeys = append(credKeys, k)
+		}
+		sort.Strings(credKeys)
+		for _, k := range credKeys {
+			v := strings.TrimSpace(creds[k])
+			if v == "" {
+				continue
+			}
+			if firstSecret == "" {
+				firstSecret = v
+			}
+			envMap[k] = v
+			envMap[strings.ToUpper(k)] = v
+		}
+
+		// 2. 若适配器声明了 prompt.env_vars 或 sdk.env_map，确保声明的变量名都拿到对应值。
+		if adSpec != nil {
+			if adSpec.Prompt != nil {
+				for _, ev := range adSpec.Prompt.EnvVars {
+					name := strings.TrimSpace(ev.Name)
+					if name == "" {
+						continue
+					}
+					if _, ok := envMap[name]; ok {
+						continue
+					}
+					if strings.Contains(strings.ToUpper(name), "BASE_URL") && baseURL != "" {
+						envMap[name] = baseURL
+					} else if ev.Secret && firstSecret != "" {
+						envMap[name] = firstSecret
+					}
+				}
+			}
+			if adSpec.SDK != nil {
+				for envKey, tplVal := range adSpec.SDK.EnvMap {
+					k := strings.TrimSpace(envKey)
+					v := strings.TrimSpace(tplVal)
+					if k == "" {
+						continue
+					}
+					if strings.HasPrefix(v, "credential:") {
+						field := strings.TrimPrefix(v, "credential:")
+						if cv := strings.TrimSpace(creds[field]); cv != "" {
+							envMap[k] = cv
+						} else if firstSecret != "" {
+							envMap[k] = firstSecret
+						}
+					} else if v == "{{base_url}}" && baseURL != "" {
+						envMap[k] = baseURL
+					}
+				}
+			}
+		}
+		if _, ok := envMap["BENCHMARK_TOKEN"]; !ok && firstSecret != "" {
+			envMap["BENCHMARK_TOKEN"] = firstSecret
+		}
 	}
 	useDockerWorker := s.benchmarkDockerBashConfig(taskID).Container != ""
-	vpnConnID := bm.VPNConnectionID
-	if vpnConnID <= 0 && bm.AccountID > 0 {
-		if c, cerr := s.m.pg.VPNConnectionByAccount(bm.AccountID); cerr == nil && c.ID > 0 {
-			vpnConnID = c.ID
+	vpnConnID := int64(0)
+	if benchmarkOn {
+		vpnConnID = bm.VPNConnectionID
+		if vpnConnID <= 0 && bm.AccountID > 0 {
+			if c, cerr := s.m.pg.VPNConnectionByAccount(bm.AccountID); cerr == nil && c.ID > 0 {
+				vpnConnID = c.ID
+			}
 		}
 	}
 	if !useDockerWorker {
@@ -217,6 +234,14 @@ func (s *Server) benchmarkTaskEnv(taskID int64) []string {
 				envMap["NO_PROXY"] = noProxy
 				envMap["no_proxy"] = noProxy
 			}
+		} else if net, nerr := s.arenaNetworkForTask(context.Background(), taskID); nerr == nil && net.ProxyURL != "" {
+			// Arena SOCKS5 通道：宿主机工具链没有容器 env，出口按同一份登记注入；
+			// 平台 API 留在 NO_PROXY 直连（与容器侧、solver 客户端的直连一致）。
+			socksH := strings.Replace(net.ProxyURL, "socks5://", "socks5h://", 1)
+			envMap["ALL_PROXY"] = socksH
+			envMap["all_proxy"] = socksH
+			envMap["NO_PROXY"] = arenaNoProxy(s.arenaTaskPlatformHost(taskID))
+			envMap["no_proxy"] = envMap["NO_PROXY"]
 		} else {
 			// 宿主机直连 VPN 模式：放行 10.0.0.0/8 等内网段直连，避免被本机 HTTP 代理拦截返回 502。
 			envMap["NO_PROXY"] = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost"
@@ -236,11 +261,35 @@ func (s *Server) benchmarkTaskEnv(taskID int64) []string {
 	return out
 }
 
+// benchmarkPreparationNeeded 决定派题时是否走评测准备入口：无人评测任务按
+// benchmark.enabled，绑定 Arena 通道的普通任务按有效 attempt 通道（工具容器与出口环境）。
+func (s *Server) benchmarkPreparationNeeded(ctx context.Context, taskID int64, card db.ChallengeCard) bool {
+	if card.Benchmark != nil && card.Benchmark.Enabled {
+		return true
+	}
+	net, err := s.arenaNetworkForTask(ctx, taskID)
+	return err == nil && net.Kind() != ""
+}
+
 // PrepareBenchmarkContext 在内置 LLM 引擎或赛马启动前执行：
 // 1. VPN 联通预检（若配置了 preflight_url）；
 // 2. 加载绑定的平台适配器，拼装结构化无人评测指令块（绝不含明文 token）。
+// 普通 Arena 任务（只绑 attempt、没有 benchmark 段）只准备工具容器，不产出指令块。
 func (s *Server) PrepareBenchmarkContext(ctx context.Context, taskID int64, card db.ChallengeCard) (string, error) {
-	if card.Benchmark == nil || !card.Benchmark.Enabled {
+	benchmarkOn := card.Benchmark != nil && card.Benchmark.Enabled
+	if !benchmarkOn {
+		arenaBound := false
+		if s.m != nil && s.m.pg != nil {
+			if net, nerr := s.arenaNetworkForTask(ctx, taskID); nerr == nil && net.Kind() != "" {
+				arenaBound = true
+			}
+		}
+		if !arenaBound {
+			return "", nil
+		}
+		if _, cerr := s.EnsureBenchmarkWorkerContainer(ctx, taskID, 0); cerr != nil {
+			return "", cerr
+		}
 		return "", nil
 	}
 	bm := card.Benchmark
@@ -267,6 +316,16 @@ func (s *Server) PrepareBenchmarkContext(ctx context.Context, taskID int64, card
 	if vpnConnID > 0 && s.m != nil && s.m.pg != nil {
 		if conn, verr := s.m.pg.VPNConnectionByID(vpnConnID); verr == nil && conn.Kind != "host" {
 			if _, cerr := s.EnsureBenchmarkWorkerContainer(ctx, taskID, vpnConnID); cerr != nil {
+				return "", cerr
+			}
+			dockerWorkerReady = true
+		}
+	}
+	if !dockerWorkerReady && s.m != nil && s.m.pg != nil {
+		// Arena 绑定的题没有通用 VPN 通道：出站登记在 arena_channels 上，同一入口
+		// 按任务解析通道并拉起工具容器。未绑定 attempt 的任务得到空视图，行为不变。
+		if net, nerr := s.arenaNetworkForTask(ctx, taskID); nerr == nil && net.Kind() != "" {
+			if _, cerr := s.EnsureBenchmarkWorkerContainer(ctx, taskID, 0); cerr != nil {
 				return "", cerr
 			}
 			dockerWorkerReady = true

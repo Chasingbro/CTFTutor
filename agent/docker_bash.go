@@ -23,6 +23,9 @@ type DockerBashConfig struct {
 	Container   string
 	WorkDir     string
 	HostWorkDir string // 宿主机上挂载到容器 WorkDir(/work) 的真实目录，供 Read/Write/Edit/LS 透明映射
+	// KeepProxy 保留容器自带的代理环境：Arena SOCKS5 通道把带凭据的出口注入容器
+	// env，exec 时清空 ALL_PROXY 等于把工具链打回直连，靶场就不可达了。
+	KeepProxy bool
 }
 
 var dockerCatastrophicBash = []*regexp.Regexp{
@@ -84,16 +87,17 @@ func NewDockerBash(cfg DockerBashConfig, extraEnv func() []string) actool.CoreTo
 			runCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 
-			args := []string{
-				"exec",
-				"-w", workDir,
+			args := []string{"exec", "-w", workDir}
+			if !cfg.KeepProxy {
 				// 显式清空代理变量，确保容器内工具直接走内核路由（tun0 + eth0），不受宿主机 Clash 干扰。
-				"-e", "HTTP_PROXY=",
-				"-e", "HTTPS_PROXY=",
-				"-e", "ALL_PROXY=",
-				"-e", "http_proxy=",
-				"-e", "https_proxy=",
-				"-e", "all_proxy=",
+				args = append(args,
+					"-e", "HTTP_PROXY=",
+					"-e", "HTTPS_PROXY=",
+					"-e", "ALL_PROXY=",
+					"-e", "http_proxy=",
+					"-e", "https_proxy=",
+					"-e", "all_proxy=",
+				)
 			}
 			if extraEnv != nil {
 				for _, kv := range extraEnv() {

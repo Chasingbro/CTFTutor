@@ -6,6 +6,7 @@ import (
 
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/arena"
 	"github.com/Chasingbro/ctftutor/platform/ctf2adapt"
 )
 
@@ -49,6 +50,11 @@ func (s *Server) platformClientFor(accountID int64) (platform.PlatformClient, db
 	key := s.adapterKeyFor(a)
 	if key == "ctf2" {
 		return s.ctf2ClientFor(accountID)
+	}
+	// arena 与 ctf2 同属 typed client 专线：平台语义（比赛/题单/attempt）由
+	// platform/arena 直接实现，不走 spec 适配器查找，因此没有 platform_adapters 行。
+	if key == arena.AdapterKey {
+		return s.arenaClientForAccount(accountID)
 	}
 	ad, err := s.m.pg.PlatformAdapterByKey(key)
 	if err != nil {

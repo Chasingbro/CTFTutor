@@ -1,8 +1,7 @@
 -- ARTEX PostgreSQL schema (单一数据源)
 -- 幂等：可重复执行（IF NOT EXISTS / OR REPLACE / DROP TRIGGER IF EXISTS）。
 
--- =====================================================================
--- 0. 通用：updated_at 触发器
+-- ==============================================================-- 0. 通用：updated_at 触发器
 -- =====================================================================
 CREATE OR REPLACE FUNCTION set_updated_at() RETURNS trigger AS $$
 BEGIN NEW.updated_at = now(); RETURN NEW; END;
@@ -3000,3 +2999,127 @@ CREATE TABLE IF NOT EXISTS task_runtime_retro_recommendations (
     UNIQUE (report_id, rec_key),
     CHECK (verification_state = 'unverified' OR adoption_state = 'adopted')
 );
+-- =====================================================================
+-- R. 长亭 Cyber Arena participant 接入（2026-12-10，计划 §3.4 / §4）
+--
+-- attempt 是比赛级会话（平台配额按 attempt 计），一次 attempt 服务多个任务；
+-- 任务只通过题卡 arena 段引用 attempt_db_id，不复制 attempt 行。
+-- access_raw 只存端点与类型：WireGuard 私钥 / SOCKS5 密码永不入库
+-- （约束在 DB 层兜底，写入方仍必须先脱敏）。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS arena_participants (
+    id             BIGSERIAL PRIMARY KEY,
+    account_id     BIGINT NOT NULL REFERENCES platform_accounts(id) ON DELETE CASCADE,
+    competition_id TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    name           TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- participant 是 per-competition 的：同账号同比赛只缓存一行（register 幂等）。
+    UNIQUE (account_id, competition_id)
+);
+DROP TRIGGER IF EXISTS trg_arena_participants_upd ON arena_participants;
+CREATE TRIGGER trg_arena_participants_upd BEFORE UPDATE ON arena_participants
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS arena_attempts (
+    id               BIGSERIAL PRIMARY KEY,
+    account_id       BIGINT NOT NULL REFERENCES platform_accounts(id) ON DELETE CASCADE,
+    competition_id   TEXT NOT NULL,
+    participant_id   TEXT NOT NULL DEFAULT '',
+    attempt_ref      TEXT NOT NULL,          -- 平台 attempt 标识
+    mode             TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','closed')),
+    expires_at       TIMESTAMPTZ,
+    -- 已脱敏的 access（WireGuard/SOCKS5 端点，不含私钥/密码）。
+    access_raw       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    solver_token_ref TEXT NOT NULL DEFAULT '', -- 凭据引用（file:/env:），token 正文只在运行期注入
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    closed_at        TIMESTAMPTZ,
+    -- 脱敏兜底：任何以 private_key / preshared_key / password 为键的写入直接拒绝。
+    CONSTRAINT arena_attempts_access_raw_redacted CHECK (
+        access_raw::text !~ '"(private_key|preshared_key|password)"[[:space:]]*:'
+    ),
+    -- 终态与关闭时间必须同时成立，避免「closed 但没有 closed_at」的中间态。
+    CONSTRAINT arena_attempts_closed_consistent CHECK (
+        (status = 'active' AND closed_at IS NULL) OR (status = 'closed' AND closed_at IS NOT NULL)
+    ),
+    UNIQUE (account_id, competition_id, attempt_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_arena_attempts_account
+    ON arena_attempts(account_id, id DESC);
+
+-- Arena 评测批次（计划 §3.6）：runtime_kind='arena' 的批次绑定平台 attempt，
+-- 整场 report 归一后落在同一行，与 TSecBench 批次共用指标读接口。
+-- 列只对 arena 批次有意义；ADD COLUMN IF NOT EXISTS 保证「重启即迁移」幂等。
+ALTER TABLE evaluation_batches ADD COLUMN IF NOT EXISTS arena_attempt_id BIGINT
+    REFERENCES arena_attempts(id) ON DELETE SET NULL;
+ALTER TABLE evaluation_batches ADD COLUMN IF NOT EXISTS arena_report JSONB NOT NULL DEFAULT '{}'::jsonb;
+CREATE INDEX IF NOT EXISTS idx_evaluation_batches_arena_attempt
+    ON evaluation_batches(arena_attempt_id) WHERE arena_attempt_id IS NOT NULL;
+
+-- 平台 attempt 响应声明的靶场地址进 task_scope（计划 §4）：行带 source='arena-attempt'
+-- 与 attempt_id，attempt close / 一键收回时按 attempt_id 删除。
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS attempt_id BIGINT;
+-- source CHECK 只在存量定义缺少 arena-attempt 时才重建：每次启动无条件 DROP/ADD
+-- 会对存量 task_scope 重新校验并持锁扫描，重放也不再是幂等的「无操作」。
+DO $$
+DECLARE cdef text;
+BEGIN
+    SELECT pg_get_constraintdef(c.oid) INTO cdef
+      FROM pg_constraint c
+      JOIN pg_class t ON t.oid = c.conrelid
+      JOIN pg_namespace n ON n.oid = t.relnamespace
+     WHERE n.nspname = current_schema() AND t.relname = 'task_scope'
+       AND c.conname = 'task_scope_source_check';
+    IF cdef IS NULL OR position('arena-attempt' in cdef) = 0 THEN
+        ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check;
+        ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check
+            CHECK (source IN ('auto','agent','manual','arena-attempt'));
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS idx_ts_attempt
+    ON task_scope(attempt_id) WHERE attempt_id IS NOT NULL;
+
+-- =====================================================================
+-- S. Arena 网络通道（2026-12-10，Task 8）
+--
+-- access 下发的 SOCKS5 / WireGuard 通道按 attempt 登记一行。凭据正文
+-- （SOCKS5 口令、WireGuard 私钥）只进 secrets/ 下 gitignored 的临时文件，
+-- 表里只有端点与文件名引用；attempt close 时与平台声明范围一并收回。
+-- WireGuard 通道复用 vpn_connections 行承载 sidecar，行上带 arena_attempt_id
+-- 以示它是 attempt 专属的一次性通道（ephemeral=true，不进通用生命周期循环）。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS arena_channels (
+    id                BIGSERIAL PRIMARY KEY,
+    attempt_id        BIGINT NOT NULL REFERENCES arena_attempts(id) ON DELETE CASCADE,
+    kind              TEXT NOT NULL CHECK (kind IN ('socks5','wireguard')),
+    endpoint          TEXT NOT NULL DEFAULT '',
+    secret_ref        TEXT NOT NULL DEFAULT '',
+    vpn_connection_id BIGINT REFERENCES vpn_connections(id) ON DELETE SET NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- 引用只能是 secrets 目录内的裸文件名：拒绝绝对路径与 .. 越目录读取。
+    CONSTRAINT arena_channels_secret_ref_bare CHECK (secret_ref !~ '[/\\]' AND position('..' in secret_ref) = 0),
+    UNIQUE (attempt_id, kind)
+);
+
+ALTER TABLE vpn_connections ADD COLUMN IF NOT EXISTS arena_attempt_id BIGINT
+    REFERENCES arena_attempts(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_vpn_connections_arena_attempt
+    ON vpn_connections(arena_attempt_id) WHERE arena_attempt_id IS NOT NULL;
+-- 原有 account_id UNIQUE 表达「每个平台账号一条长期连接」；Arena 临时通道按
+-- attempt 计数，同账号可有多条。唯一性收窄为「非 arena 行仍按账号唯一、arena
+-- 行按 attempt 唯一」，两段都用部分唯一索引兜住。
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'vpn_connections'::regclass
+                  AND conname = 'vpn_connections_account_id_key') THEN
+        ALTER TABLE vpn_connections DROP CONSTRAINT vpn_connections_account_id_key;
+    END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_vpn_connections_account_singleton
+    ON vpn_connections(account_id) WHERE arena_attempt_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_vpn_connections_arena_attempt
+    ON vpn_connections(arena_attempt_id) WHERE arena_attempt_id IS NOT NULL;

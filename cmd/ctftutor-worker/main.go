@@ -1,10 +1,12 @@
 // Command ctftutor-worker 是隔离环境内的固定 worker 二进制（计划 2026-11-23 U5/U6）。
 // 题面不能指定自由启动命令；二进制/工具目录/版本写构建 manifest。
 //
-// 两种传输模式：
+// 三种运行模式（同一二进制，环境变量分流）：
 //   - stdio（隔离生产路径，KTD6/C1）：CTF_WORKER_TRANSPORT=stdio。guest 经 stdin/stdout
 //     帧管道与 executor 通信，由 executor 转发到平台固定端点；guest 不持 URL/平台 token/
-//     provider key，无 HTTP 出站能力。
+//     provider key，无 HTTP 出站能力。优先级最高，行为不随 solver 模式改动。
+//   - arena solver（Arena hosted_agent，计划 §3.7）：检测到 ARENA_* solver 环境变量时
+//     走 runSolverMode，领取平台下发的题目并在本容器内解题。
 //   - http（仅测试/非隔离）：从 env 读基址与能力令牌直连平台。
 package main
 
@@ -31,9 +33,13 @@ func main() {
 
 	var sup *worker.Supervisor
 	var err error
-	if os.Getenv("CTF_WORKER_TRANSPORT") == "stdio" {
+	switch {
+	case os.Getenv("CTF_WORKER_TRANSPORT") == "stdio":
 		sup, err = newStdioSupervisor(ctx)
-	} else {
+	case worker.SolverModeEnabled(os.Getenv):
+		// solver 模式有独立生命周期与退出码语义，不进 Supervisor 分支。
+		os.Exit(runSolverMode(ctx))
+	default:
 		var cfg worker.SupervisorConfig
 		cfg, err = configFromEnv()
 		if err == nil {

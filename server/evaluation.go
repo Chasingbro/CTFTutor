@@ -312,7 +312,11 @@ func (s *Server) listEvaluations(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "读取批次失败: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": batches})
+	views := make([]evaluationBatchView, 0, len(batches))
+	for _, b := range batches {
+		views = append(views, evaluationBatchForAPI(b))
+	}
+	writeJSON(w, 200, map[string]any{"items": views})
 }
 
 // GET /api/ctf/evaluations/{id} — 批次详情：题项、尝试与汇总。
@@ -346,7 +350,7 @@ func (s *Server) getEvaluation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"batch": batch, "items": items, "attempts": attempts,
+		"batch": evaluationBatchForAPI(batch), "items": items, "attempts": attempts,
 		"summary": evaluationSummary(items, attempts),
 	})
 }
@@ -369,6 +373,29 @@ func (s *Server) cancelEvaluation(w http.ResponseWriter, r *http.Request) {
 	v, _ := viewerFrom(r)
 	if batch.OwnerID != nil && *batch.OwnerID != v.ID {
 		writeErr(w, 404, "批次不存在")
+		return
+	}
+	if batch.ArenaAttemptID != nil {
+		// arena 批次取消即收口：先结算在途尝试，再收口 attempt。本地撤权失败时
+		// 批次留在调度集合里重试（sealArenaBatch 持久化待清理意图），接口如实
+		// 返回失败，不因为先写了 canceled 就丢掉自动收回的机会。
+		s.cancelRunningAttempts(id)
+		if cerr := s.sealArenaBatch(batch, "canceled", "user_canceled"); cerr != nil {
+			log.Printf("[evaluation] 批次 %d 取消后收回 arena attempt 失败: %s", id, redactSelfCheckError(cerr.Error()))
+			var recorded *arenaCleanupRecordedError
+			if errors.As(cerr, &recorded) {
+				writeErr(w, 500, "取消已登记，本地撤权未完成将自动重试: "+cerr.Error())
+				return
+			}
+			if errors.Is(cerr, errArenaIntentSuperseded) {
+				// 期间有别处登记了更晚的意图，或批次已落定：以既有结果为准，本次取消不覆盖。
+				writeErr(w, 409, "批次已落定或被更晚的收口意图接管，本次取消未落定: "+cerr.Error())
+				return
+			}
+			writeErr(w, 500, "取消失败，待清理意图未登记: "+cerr.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
 	if err := s.m.pg.SetEvaluationBatchStatus(id, "canceled", "user_canceled"); err != nil {
@@ -399,6 +426,12 @@ func (s *Server) continueEvaluation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "批次不存在")
 		return
 	}
+	if _, _, cleanup := parseArenaCleanupIntent(batch.BlockReason); cleanup {
+		// 待清理批次的原定终态已确定（如取消），继续会清掉意图并恢复派题——
+		// 撤权重试由调度自动进行，不接受用户继续。
+		writeErr(w, 409, "批次正在重试本地撤权，不能继续")
+		return
+	}
 	if batch.Status != "interrupted" {
 		writeErr(w, 409, "只有 interrupted 批次可以显式继续")
 		return
@@ -408,6 +441,26 @@ func (s *Server) continueEvaluation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// evaluationBatchView 是批次的 API 展示形态：内部 cleanup 标记（
+// cleanup_pending|<status>|<reason>）不外泄，block_reason 换成可读文案，并单列
+// cleanup_pending 表示「仍在重试本地撤权」。持久化格式不变。
+type evaluationBatchView struct {
+	db.EvaluationBatch
+	BlockReason    string `json:"block_reason"`
+	CleanupPending bool   `json:"cleanup_pending"`
+}
+
+func evaluationBatchForAPI(batch db.EvaluationBatch) evaluationBatchView {
+	// 外层同名字段会遮蔽嵌入结构体的 block_reason，必须显式复制：普通原因
+	// （scheduler_lost、窗口不足等）原样透出，只有 cleanup 意图换成可读文案。
+	view := evaluationBatchView{EvaluationBatch: batch, BlockReason: batch.BlockReason}
+	if status, _, ok := parseArenaCleanupIntent(batch.BlockReason); ok {
+		view.CleanupPending = true
+		view.BlockReason = "撤权待重试（待落终态：" + status + "）"
+	}
+	return view
 }
 
 // evaluationSummary 汇总分母按冻结题数；已解题按题项去重，尝试数单列。
@@ -482,11 +535,23 @@ func (s *Server) evaluationLoop() {
 }
 
 func (s *Server) tickEvaluations() error {
+	// 待清理意图优先处理：它们与调度租约和实例存亡无关（重启后的新实例、跨实例
+	// 取消遗留的意图都在这里），必须在选择常规调度集合之前认领并重试。
+	cleaned := s.retryArenaCleanupPending()
 	batches, err := s.m.pg.ListOwnedRunningBatches(s.instanceID)
 	if err != nil {
 		return err
 	}
 	for _, batch := range batches {
+		if cleaned[batch.ID] {
+			continue
+		}
+		// arena 批次的题项环境在平台侧起停，推进逻辑在 benchmark 调度一侧
+		// （advanceArenaEvaluation，计划 §3.6）；CLI 批次仍走本机 spawn 路径。
+		if batch.RuntimeKind == db.RuntimeKindArena {
+			s.advanceArenaEvaluation(batch)
+			continue
+		}
 		s.advanceEvaluation(batch)
 	}
 	return nil
@@ -866,6 +931,27 @@ func (s *Server) startEvaluation(w http.ResponseWriter, r *http.Request) {
 	if batch.Status != "pending" {
 		writeErr(w, 409, "只有 pending 批次可以启动")
 		return
+	}
+	if batch.RuntimeKind == db.RuntimeKindArena && batch.ArenaAttemptID != nil {
+		// 建批时的窗口校验只代表当时：pending 期间 attempt 可能已经过期或剩余
+		// 窗口缩到装不下一次尝试。启动前按数据库时钟复核，别把 worker 派到已经
+		// 没有窗口的靶场。
+		expired, dispatchable, werr := s.arenaAttemptWindow(*batch.ArenaAttemptID, batch.AttemptTimeoutSeconds)
+		if werr != nil {
+			writeErr(w, 500, "校验 attempt 窗口失败: "+werr.Error())
+			return
+		}
+		if expired {
+			s.cancelRunningAttempts(id)
+			_ = s.finishArenaBatch(batch, "blocked", "arena_attempt_expired")
+			writeErr(w, 409, "arena attempt 窗口已过期，批次已阻断")
+			return
+		}
+		if !dispatchable {
+			s.blockArenaBatch(id, "arena_attempt_window_insufficient")
+			writeErr(w, 409, "剩余窗口不足以容纳一次尝试，批次已阻断")
+			return
+		}
 	}
 	if ok, err := s.m.pg.ClaimEvaluationBatch(id, s.instanceID, db.DefaultEvaluationLeaseTTL); err != nil || !ok {
 		writeErr(w, 409, "批次已被其它实例调度")

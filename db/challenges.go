@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 )
@@ -41,6 +42,18 @@ type ChallengeCard struct {
 	Benchmark *BenchmarkEvalConfig `json:"benchmark,omitempty"`
 	// Strategy 外置解题策略配置（做题态度倾向、分难度并发路数、L1 Scout、网络隔离模式）。
 	Strategy *TaskStrategyConfig `json:"strategy,omitempty"`
+	// Arena 记录本题绑定的 Cyber Arena attempt（平台 attempt 响应声明靶场来源）；
+	// 多个任务可引用同一个 attempt_db_id（一次 attempt 服务整场比赛）。
+	Arena *ArenaAttemptRef `json:"arena,omitempty"`
+}
+
+// ArenaAttemptRef 是题卡里对 arena_attempts 的引用（不含任何凭据）。
+// CompetitionID 由建题链路（P5）写入来源；AttemptDBID 0 表示「来源已知、尚未绑定 attempt」。
+type ArenaAttemptRef struct {
+	AttemptDBID   int64  `json:"attempt_db_id"`
+	CompetitionID string `json:"competition_id,omitempty"`
+	ChallengeID   string `json:"challenge_id"`
+	UniqueCode    string `json:"unique_code,omitempty"`
 }
 
 // TaskStrategyConfig 外置的调度与网络策略配置，开测前可指定、盘中可由设置抽屉或主 Agent 热切换。
@@ -178,6 +191,46 @@ UPDATE tasks SET
     mode           = COALESCE($3, mode),
     owner_id       = COALESCE($4, owner_id)
 WHERE id=$1`, taskID, nullJSON(cardJSON), mode, ownerID)
+	return err
+}
+
+// lockTaskChallengeCardTx 在事务内锁住任务行并读回题卡。arena 绑定需要
+// 「读题卡 → 判断是否已绑 → 写回」是原子的：行锁让并发首次绑定在同一任务上串行，
+// 后到者能看到先提交的 arena 段而不是都读到空值。行不存在（含已软删）返回
+// ErrArenaTaskNotFound。
+//
+// 用 FOR NO KEY UPDATE 而不是 FOR UPDATE：绑定从不改 tasks 的主键，所以不需要
+// 更强的锁，但必须放过 KEY SHARE——并发写 task_scope 的会话在外键校验时会拿父行
+// 的 KEY SHARE，FOR UPDATE 会挡住它，形成「持锁方等唯一索引、插 scope 方等父行」
+// 的单任务锁环。NO KEY UPDATE 仍与其它绑定的同模式锁以及题卡 UPDATE 互斥。
+func lockTaskChallengeCardTx(tx *sql.Tx, taskID int64) (ChallengeCard, error) {
+	var (
+		raw  []byte
+		card ChallengeCard
+	)
+	err := tx.QueryRow(`SELECT challenge_card FROM tasks
+WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE`, taskID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChallengeCard{}, fmt.Errorf("%w: task #%d", ErrArenaTaskNotFound, taskID)
+	}
+	if err != nil {
+		return ChallengeCard{}, err
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &card)
+	}
+	return card, nil
+}
+
+// setTaskChallengeCardTx 只覆盖 challenge_card 列；mode / owner_id 保持原值，
+// 与 SetTaskChallengeMeta 的「nil 即不改」语义一致。
+func setTaskChallengeCardTx(tx *sql.Tx, taskID int64, card ChallengeCard) error {
+	b, err := json.Marshal(card)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE tasks SET challenge_card=$2::jsonb
+WHERE id=$1 AND deleted_at IS NULL`, taskID, string(b))
 	return err
 }
 

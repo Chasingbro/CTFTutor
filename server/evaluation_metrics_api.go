@@ -111,15 +111,19 @@ func (s *Server) compareEvaluations(w http.ResponseWriter, r *http.Request) {
 }
 
 // compareBatch 是单侧的批次级口径；token_status 说明 token 是否可比。
+// runtime_kind / arena 让 arena 批次（平台侧成绩）与 TSecBench 批次在同一响应里
+// 并列对比：arena 为 nil 表示这一侧没有平台 report（计划 §3.6）。
 type compareBatch struct {
-	BatchID      int64  `json:"batch_id"`
-	Strategy     string `json:"strategy"`
-	TokenStatus  string `json:"token_status"`
-	Items        int    `json:"items"`
-	Passed       int    `json:"passed"`
-	WallMS       int64  `json:"wall_ms"`
-	InputTokens  *int64 `json:"input_tokens"`
-	OutputTokens *int64 `json:"output_tokens"`
+	BatchID      int64                  `json:"batch_id"`
+	Strategy     string                 `json:"strategy"`
+	RuntimeKind  string                 `json:"runtime_kind"`
+	TokenStatus  string                 `json:"token_status"`
+	Items        int                    `json:"items"`
+	Passed       int                    `json:"passed"`
+	WallMS       int64                  `json:"wall_ms"`
+	InputTokens  *int64                 `json:"input_tokens"`
+	OutputTokens *int64                 `json:"output_tokens"`
+	Arena        *db.ArenaReportMetrics `json:"arena,omitempty"`
 }
 
 // compareTotals 是汇总 delta；token 任一侧无账本时为 null（不可比，不写 0）。
@@ -242,9 +246,9 @@ func compareDeltaOf(base, cand compareSide) compareDelta {
 
 func compareBatchOf(m *db.EvaluationMetrics) compareBatch {
 	return compareBatch{
-		BatchID: m.BatchID, Strategy: m.Strategy, TokenStatus: m.TokenStatus,
+		BatchID: m.BatchID, Strategy: m.Strategy, RuntimeKind: m.RuntimeKind, TokenStatus: m.TokenStatus,
 		Items: m.Totals.Items, Passed: m.Totals.Passed, WallMS: m.Totals.WallMS,
-		InputTokens: m.Totals.InputTokens, OutputTokens: m.Totals.OutputTokens,
+		InputTokens: m.Totals.InputTokens, OutputTokens: m.Totals.OutputTokens, Arena: m.Arena,
 	}
 }
 

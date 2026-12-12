@@ -20,6 +20,7 @@ import (
 
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/platform"
+	"github.com/Chasingbro/ctftutor/platform/arena"
 	"github.com/Chasingbro/ctftutor/platform/ctf2"
 	"github.com/Chasingbro/ctftutor/platform/spec"
 )
@@ -93,6 +94,9 @@ func (s *Server) pgPlatformPullCommit(w http.ResponseWriter, r *http.Request) {
 		created = append(created, taskID)
 		card := pc.CardForCommit(req.Mode)
 		card.CheckpointTotal = 1
+		if ref := arenaCardSource(pc); ref != nil {
+			card.Arena = ref
+		}
 		if err := s.m.pg.SetTaskChallengeMeta(taskID, &card, &req.Mode, &v.ID); err != nil {
 			rollback()
 			writeErr(w, 500, "写题目元数据失败: "+err.Error())
@@ -137,6 +141,27 @@ func (s *Server) pgPlatformPullCommit(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- 附件 ----------
+
+// arenaCardSource 生成建题时题卡的 arena 来源段（计划 §3.5）：比赛 id 用账本里的
+// ground（Arena 的 ground 就是比赛 id），unique_code 从题面 payload 取。
+// attempt 尚未创建，所以 attempt_db_id 留 0，由之后的 attempt 绑定补上。
+//
+// P1 待校准：unique_code 的真实字段位置未经平台确认，这里按题单/详情条目的顶层
+// unique_code 读取；字段位置变化只会让该值留空，不影响建题。
+func arenaCardSource(pc db.PlatformChallenge) *db.ArenaAttemptRef {
+	if pc.AdapterKey != arena.AdapterKey {
+		return nil
+	}
+	var payload struct {
+		UniqueCode string `json:"unique_code"`
+	}
+	_ = json.Unmarshal(pc.RawPayload, &payload)
+	return &db.ArenaAttemptRef{
+		CompetitionID: pc.PracticeGroundID,
+		ChallengeID:   pc.ChallengeID,
+		UniqueCode:    strings.TrimSpace(payload.UniqueCode),
+	}
+}
 
 type platformFileRef struct {
 	ID   string `json:"id"`
