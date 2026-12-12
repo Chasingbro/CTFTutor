@@ -1133,6 +1133,8 @@ func (s *Server) Handler() http.Handler {
 	s.registerFlagReviewRoutes(mux)
 	// 任务级只读运行审计：GET /api/tasks/{id}/runtime-audit（精确 owner）。只读持久化证据。
 	s.registerTaskAuditRoutes(mux)
+	// 任务运行复盘 6A：资格/不可变快照/列表详情/人工标注；证据只读审计 ledger。
+	s.registerTaskRuntimeRetroRoutes(mux)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the

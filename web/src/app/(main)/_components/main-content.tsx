@@ -33,6 +33,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/ctf/assistant": "建题助手",
   "/ctf/platform": "平台接入",
   "/ctf/knowledge": "知识库",
+  "/system/runtime-retros": "全部设置 · 复盘中心",
   "/ctf/agent-hub": "全部设置 · 智能体",
   "/ctf/evaluations": "全部设置 · 评测中心",
   "/system/llm": "全部设置 · LLM 配置",

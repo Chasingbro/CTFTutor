@@ -2910,3 +2910,58 @@ CREATE TABLE IF NOT EXISTS task_runtime_audit_budget (
     model_calls_used INTEGER NOT NULL DEFAULT 0 CHECK (model_calls_used >= 0),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 任务运行复盘（计划 2026-12-11-task-retro-center，6A）。
+-- 证据只来自 task_runtime_audit ledger 的白名单投影，不存命令/输出/题面/凭据。
+-- 报告不可变：同一 owner 内 (task_id, evidence_digest) 唯一，重复或并发创建复用
+-- 同一行；证据内容、任务状态、覆盖率、规则版本或扫描窗口身份变化 → 新版本
+-- 报告。唯一性按 owner 隔离：任务换归属后，B 对同一快照生成自己的报告，
+-- 不复用 A 的 ID。
+CREATE TABLE IF NOT EXISTS task_runtime_retro_reports (
+    id               BIGSERIAL PRIMARY KEY,
+    task_id          BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    owner_id         BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    task_status      TEXT NOT NULL CHECK (task_status IN
+                       ('created','running','paused','done','failed','timeout')),
+    evidence_state   TEXT NOT NULL CHECK (evidence_state IN ('available','insufficient')),
+    evidence_version TEXT NOT NULL,
+    evidence_digest  TEXT NOT NULL,
+    coverage         TEXT NOT NULL DEFAULT 'unknown' CHECK (coverage IN ('complete','partial','unknown')),
+    window_min_id    BIGINT NOT NULL DEFAULT 0,
+    window_max_id    BIGINT NOT NULL DEFAULT 0,
+    window_size      INTEGER NOT NULL DEFAULT 0,
+    window_digest    TEXT NOT NULL DEFAULT '',
+    evidence         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_runtime_retro_reports_owner
+    ON task_runtime_retro_reports(owner_id, created_at DESC, id DESC);
+
+-- 快照冻结的扫描窗口身份（来自同一 ledger/state 查询的稳定窗口字段）。
+-- 旧库补列；唯一键从 (task_id, evidence_digest) 迁到按 owner 隔离。
+ALTER TABLE task_runtime_retro_reports ADD COLUMN IF NOT EXISTS window_min_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE task_runtime_retro_reports ADD COLUMN IF NOT EXISTS window_max_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE task_runtime_retro_reports ADD COLUMN IF NOT EXISTS window_size   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task_runtime_retro_reports ADD COLUMN IF NOT EXISTS window_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_runtime_retro_reports
+    DROP CONSTRAINT IF EXISTS task_runtime_retro_reports_task_id_evidence_digest_key;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_runtime_retro_reports_owner_snapshot
+    ON task_runtime_retro_reports(owner_id, task_id, evidence_digest);
+
+-- 人工采纳/验证标注与原报告分表：只更新这里的两个状态列，快照内容不改写。
+-- CHECK 兜底「必须先采纳才能验证」；取消采纳由条件更新重置验证状态。
+CREATE TABLE IF NOT EXISTS task_runtime_retro_recommendations (
+    id                 BIGSERIAL PRIMARY KEY,
+    report_id          BIGINT NOT NULL REFERENCES task_runtime_retro_reports(id) ON DELETE CASCADE,
+    rec_key            TEXT NOT NULL,
+    title              TEXT NOT NULL DEFAULT '',
+    action             TEXT NOT NULL DEFAULT '',
+    verification       TEXT NOT NULL DEFAULT '',
+    adoption_state     TEXT NOT NULL DEFAULT 'pending'
+                         CHECK (adoption_state IN ('pending','adopted','rejected')),
+    verification_state TEXT NOT NULL DEFAULT 'unverified'
+                         CHECK (verification_state IN ('unverified','verified','failed')),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (report_id, rec_key),
+    CHECK (verification_state = 'unverified' OR adoption_state = 'adopted')
+);

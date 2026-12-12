@@ -37,6 +37,7 @@ import { ChallengeOverviewDashboard } from "@/components/ctf/challenge-overview-
 import { FlagReviewCard, type FlagReviewRecord } from "@/components/ctf/flag-review-card";
 import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
 import { RetryTaskDialog } from "@/components/ctf/retry-task-dialog";
+import { RuntimeRetroTaskPanel } from "@/components/ctf/runtime-retro-task-panel";
 import { SolveRunSection } from "@/components/ctf/solve-run-section";
 import { StrategySettingsDialog } from "@/components/ctf/strategy-settings-dialog";
 import { StatusBadge } from "@/components/status-badge";
@@ -92,6 +93,7 @@ const EXEC_SUB_TABS = [
   { value: "findings", label: "发现" },
   { value: "report", label: "报告" },
   { value: "audit", label: "审计" },
+  { value: "retro", label: "复盘" },
 ] as const;
 const EXEC_SUB_VALUES = new Set<string>(EXEC_SUB_TABS.map((t) => t.value));
 
@@ -752,6 +754,7 @@ function CtfChallengeDetailContent({
                   onOpenSessions={() => setExecSub("runs")}
                   onOpenFindings={() => setExecSub("findings")}
                   onOpenReport={() => setExecSub("report")}
+                  onOpenRetro={() => setExecSub("retro")}
                   onOpenBrief={() => openRightTab("overview")}
                   onOpenIntel={() => openRightTab("intel")}
                 />
@@ -768,6 +771,7 @@ function CtfChallengeDetailContent({
               {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "report" ? <ReportTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "audit" ? <WorkspaceAuditPanel taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "retro" ? <RuntimeRetroTaskPanel taskId={taskId} /> : null}
             </div>
           </div>
         </section>

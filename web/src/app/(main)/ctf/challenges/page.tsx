@@ -13,6 +13,7 @@ import {
   Folder,
   FolderPlus,
   GitBranch,
+  History,
   Loader2,
   Pause,
   Play,
@@ -21,12 +22,12 @@ import {
   Search,
   Tag,
   X,
-  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { TokenOverviewCard, type CtfTokenOverviewData } from "@/components/ctf/token-overview-card";
 import { DeleteTaskDialog } from "@/components/delete-task-dialog";
+import { RuntimeRetroBatchDialog } from "@/components/ctf/runtime-retro-batch-dialog";
+import { TokenOverviewCard, type CtfTokenOverviewData } from "@/components/ctf/token-overview-card";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -112,6 +113,7 @@ export default function CtfChallengesPage() {
   const [taskGroups, setTaskGroups] = React.useState<TaskCategory[]>([]);
   const [groupFilter, setGroupFilter] = React.useState<string>(ALL);
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set());
+  const [retroDialog, setRetroDialog] = React.useState<{ open: boolean; taskIds: string[] }>({ open: false, taskIds: [] });
   const [batchGroupTarget, setBatchGroupTarget] = React.useState<string>("");
   const [batchBusy, setBatchBusy] = React.useState(false);
   const [creatingGroup, setCreatingGroup] = React.useState(false);
@@ -634,6 +636,14 @@ export default function CtfChallengesPage() {
           </Button>
           <Button
             size="sm"
+            variant="outline"
+            className="h-7 gap-1 px-2 text-xs"
+            onClick={() => setRetroDialog({ open: true, taskIds: Array.from(selectedIds) })}
+          >
+            <History className="size-3.5" /> 预览复盘资格
+          </Button>
+          <Button
+            size="sm"
             variant="ghost"
             className="h-7 px-2 text-xs"
             onClick={() => setSelectedIds(new Set())}
@@ -851,7 +861,6 @@ export default function CtfChallengesPage() {
                   ? `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=execution&session=${sess.session_id}`
                   : `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=execution`;
                 const intelHref = `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&tab=intel`;
-                const raceHref = `/ctf/challenges/detail?id=${encodeURIComponent(task.id)}&sub=race`;
                 return (
                 <TableRow key={task.id}>
                   <TableCell className="w-10">
@@ -1038,13 +1047,18 @@ export default function CtfChallengesPage() {
                       )}
                       <Tooltip>
                         <TooltipTrigger asChild>
-                          <Button asChild size="icon" variant="ghost" className="size-7" aria-label="多策略赛马">
-                            <Link href={raceHref}>
-                              <Zap className="size-3.5" />
-                            </Link>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="size-7"
+                            aria-label="复盘"
+                            onClick={() => setRetroDialog({ open: true, taskIds: [task.id] })}
+                          >
+                            <History className="size-3.5" />
                           </Button>
                         </TooltipTrigger>
-                        <TooltipContent>多策略赛马</TooltipContent>
+                        <TooltipContent>复盘</TooltipContent>
                       </Tooltip>
                       {task.mode === "solve" ? (
                         <Tooltip>
@@ -1091,6 +1105,12 @@ export default function CtfChallengesPage() {
           </div>
         ) : null}
       </Card>
+
+      <RuntimeRetroBatchDialog
+        open={retroDialog.open}
+        taskIds={retroDialog.taskIds}
+        onOpenChange={(open) => setRetroDialog((prev) => ({ ...prev, open }))}
+      />
     </div>
   );
 }

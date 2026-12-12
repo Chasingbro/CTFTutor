@@ -9,6 +9,7 @@ import {
   FileText,
   Flag,
   GitBranch,
+  History,
   Loader2,
   RefreshCw,
   Search,
@@ -51,6 +52,7 @@ export interface ChallengeOverviewDashboardProps {
   onOpenSessions: () => void;
   onOpenFindings: () => void;
   onOpenReport: () => void;
+  onOpenRetro: () => void;
   onOpenBrief: () => void;
   onOpenIntel: () => void;
 }
@@ -62,6 +64,7 @@ export function ChallengeOverviewDashboard({
   onOpenSessions,
   onOpenFindings,
   onOpenReport,
+  onOpenRetro,
   onOpenBrief,
   onOpenIntel,
 }: ChallengeOverviewDashboardProps) {
@@ -319,6 +322,46 @@ export function ChallengeOverviewDashboard({
           <span className="font-mono text-[11px]">
             靶机：{agg.challenge.connection_info || "未填写"}
           </span>
+        </CardContent>
+      </Card>
+
+      {/* 6. 任务复盘卡 → 进入「复盘」页签（与「审计」并列） */}
+      <Card
+        role="button"
+        tabIndex={0}
+        onClick={onOpenRetro}
+        onKeyDown={(e) => e.key === "Enter" && onOpenRetro()}
+        className="cursor-pointer transition-colors hover:border-primary/40 hover:bg-muted/15"
+      >
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+          <CardTitle className="flex items-center gap-1.5 text-sm font-medium">
+            <History className="size-4 text-slate-500" /> 任务复盘
+          </CardTitle>
+          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+            复盘 <ArrowUpRight className="size-3.5" />
+          </span>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span>
+            {agg.task.status === "paused" ||
+            agg.task.status === "done" ||
+            agg.task.status === "failed" ||
+            agg.task.status === "timeout"
+              ? "任务已暂停或结束，可由人发起复盘快照。"
+              : "任务暂停或结束后才能由人发起复盘。"}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-6 px-2 text-[11px]"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenRetro();
+            }}
+          >
+            复盘
+          </Button>
         </CardContent>
       </Card>
     </div>

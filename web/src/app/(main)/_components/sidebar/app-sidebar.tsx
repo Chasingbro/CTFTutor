@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Activity, BookOpen, ChevronRight, Cpu, Plug, Settings2, SlidersHorizontal } from "lucide-react";
+import { Activity, BookOpen, ChevronRight, Cpu, History, Plug, Settings2, SlidersHorizontal } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useShallow } from "zustand/react/shallow";
@@ -62,8 +62,9 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const isPlatform = normalizedPath === "/ctf/platform";
   const isLLM = normalizedPath === "/system/llm";
   const isKnowledge = normalizedPath === "/ctf/knowledge";
+  const isRuntimeRetros = normalizedPath === "/system/runtime-retros";
   const isSelfCheck = normalizedPath === "/system/self-check";
-  const isAllSettings = inSettings && !isPlatform && !isLLM && !isKnowledge && !isSelfCheck;
+  const isAllSettings = inSettings && !isPlatform && !isLLM && !isKnowledge && !isRuntimeRetros && !isSelfCheck;
   const isOwner = currentUser.role === "owner";
 
   return (
@@ -122,6 +123,19 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               >
                 <BookOpen className="size-3.5 shrink-0" />
                 <span>知识库</span>
+              </Link>
+              <Link
+                prefetch={false}
+                href="/system/runtime-retros"
+                className={cn(
+                  "flex items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors",
+                  isRuntimeRetros
+                    ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                    : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
+                )}
+              >
+                <History className="size-3.5 shrink-0" />
+                <span>复盘中心</span>
               </Link>
               <Link
                 prefetch={false}
