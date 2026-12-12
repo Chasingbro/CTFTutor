@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -736,5 +737,73 @@ func TestChallengeDetailKeepsWirePayload(t *testing.T) {
 	}
 	if wire.UniqueCode != "UC-1" {
 		t.Fatalf("Raw 未保留 unique_code: %s", ch.Raw)
+	}
+}
+
+// TestChallengeDifficultyObjectShape 锁定 2026-12-12 线上实测契约：
+// 赛前测试题单 difficulty 是 {"a":0,"b":0,"level":3} 对象（Task 11 只读探针发现），
+// 归一为 "level N"；字符串形态保持原样。
+func TestChallengeDifficultyObjectShape(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{
+			"items": []map[string]any{
+				{"id": "c1", "name": "漏洞利用 01", "category": "ctf", "difficulty": map[string]any{"a": 0, "b": -0.137, "level": 3}},
+				{"id": "c2", "name": "Web1", "category": "web", "difficulty": "easy"},
+				{"id": "c3", "name": "NoDiff", "category": "misc"},
+			},
+			"page": 1, "page_size": 3, "total": 3,
+		})
+	})
+	pg, err := c.ListChallenges(context.Background(), "comp1", platform.ChallengeQuery{Page: 1, Limit: 3})
+	if err != nil {
+		t.Fatalf("对象形态 difficulty 不应解析失败: %v", err)
+	}
+	if got := pg.Items[0].Difficulty; got != "level 3" {
+		t.Fatalf("对象难度归一 = %q, want level 3", got)
+	}
+	if got := pg.Items[1].Difficulty; got != "easy" {
+		t.Fatalf("字符串难度 = %q, want easy", got)
+	}
+	if got := pg.Items[2].Difficulty; got != "" {
+		t.Fatalf("缺失难度 = %q, want 空", got)
+	}
+}
+
+// TestChallengeDetailWithoutTotal 锁定 2026-12-12 实测信封（只有 $schema+items，
+// 无 page/total）：满页继续扫、短页停，不依赖 TotalPage。
+func TestChallengeDetailWithoutTotal(t *testing.T) {
+	var pages []string
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		pageNo := r.URL.Query().Get("page")
+		pages = append(pages, pageNo)
+		switch pageNo {
+		case "1": // 满页：200 条，末条是目标
+			items := make([]map[string]any, 200)
+			for i := range items {
+				items[i] = map[string]any{"id": fmt.Sprintf("c%d", i), "name": "N"}
+			}
+			items[199] = map[string]any{"id": "c999", "name": "Last", "points": 500}
+			writeJSON(w, 200, map[string]any{"items": items})
+		case "2": // 短页：只有 1 条即停
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{{"id": "cx", "name": "X"}}})
+		default:
+			t.Errorf("短页后不应再扫: page=%s", pageNo)
+		}
+	})
+	ch, err := c.ChallengeDetail(context.Background(), "comp1", "c999")
+	if err != nil || ch.ID != "c999" || ch.Points != 500 {
+		t.Fatalf("无 total 时满页应翻到下一页并命中: %+v err=%v", ch, err)
+	}
+
+	pages = nil
+	c2, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		pages = append(pages, r.URL.Query().Get("page"))
+		writeJSON(w, 200, map[string]any{"items": []map[string]any{{"id": "other", "name": "O"}}})
+	})
+	if _, err := c2.ChallengeDetail(context.Background(), "comp1", "c999"); err == nil {
+		t.Fatal("无 total 且短页不应命中")
+	}
+	if strings.Join(pages, ",") != "1" {
+		t.Fatalf("短页应只扫一页: %v", pages)
 	}
 }

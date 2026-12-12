@@ -2,6 +2,7 @@ package arena
 
 import (
 	"encoding/json"
+	"strconv"
 
 	"github.com/Chasingbro/ctftutor/platform"
 )
@@ -36,12 +37,32 @@ type challenge struct {
 	Name               string          `json:"name"`
 	Description        json.RawMessage `json:"description"`
 	Category           string          `json:"category"`
-	Difficulty         string          `json:"difficulty"`
+	Difficulty         json.RawMessage `json:"difficulty"`
 	Points             int             `json:"points"`
 	MaxAttempts        int             `json:"max_attempts"`
 	IsSolved           bool            `json:"is_solved"`
 	FlagCompletionMode string          `json:"flag_completion_mode"`
 	UniqueCode         string          `json:"unique_code"`
+}
+
+// difficultyLabel 归一线上难度字段：实测赛前测试题单返回
+// {"a":0,"b":0,"level":3} 对象（types.go P1 校准点），其他环境可能仍是字符串，
+// 两种形态都收，对象取 level 转 "level N"。
+func difficultyLabel(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	var d struct {
+		Level int `json:"level"`
+	}
+	if err := json.Unmarshal(raw, &d); err == nil {
+		return "level " + strconv.Itoa(d.Level)
+	}
+	return ""
 }
 
 type challengePage struct {
@@ -101,7 +122,7 @@ func toChallenge(ch challenge, collectionID string) platform.Challenge {
 		Name:               ch.Name,
 		Description:        platform.RawToString(ch.Description),
 		Category:           ch.Category,
-		Difficulty:         ch.Difficulty,
+		Difficulty:         difficultyLabel(ch.Difficulty),
 		SubmissionType:     "flag", // Arena 只有 flag 题
 		FlagCompletionMode: ch.FlagCompletionMode,
 		CollectionID:       collectionID,

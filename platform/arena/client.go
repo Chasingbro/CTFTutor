@@ -415,8 +415,11 @@ func (c *Client) ChallengeDetail(ctx context.Context, collectionID, challengeID 
 				return ch, nil
 			}
 		}
-		// TotalPage 缺失（平台没回 page_size/total）时只能认定单页。
-		if pageNo >= page.TotalPage || len(page.Items) == 0 {
+		// 2026-12-12 实测：线上题单信封只有 $schema+items，无 page/total。
+		// TotalPage 可用时按它停；缺失时满页（items==limit）才继续扫下一页。
+		if len(page.Items) == 0 ||
+			page.TotalPage > 0 && pageNo >= page.TotalPage ||
+			page.TotalPage == 0 && len(page.Items) < challengeDetailPageLimit {
 			return platform.Challenge{}, fmt.Errorf("arena: 比赛 %s 题单里没有题目 %s", collectionID, challengeID)
 		}
 	}
