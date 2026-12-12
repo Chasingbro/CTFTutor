@@ -481,6 +481,15 @@ func (s *Server) arenaAttemptInteractiveStop(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer release()
+	// close 的终态写入不持这把锁，因此排队/预检时读到的 active 可能已经过期；
+	// 拿到锁后复核一次，终态 attempt 拒绝任何 interactive 副作用。
+	if cur, gerr := s.m.pg.GetAttempt(att.ID); gerr != nil {
+		writeErr(w, http.StatusInternalServerError, "读取 attempt 失败: "+gerr.Error())
+		return
+	} else if cur.Status != db.ArenaAttemptActive {
+		writeErr(w, http.StatusConflict, "attempt 已关闭，不能操作 interactive worker")
+		return
+	}
 	name := arenaInteractiveContainerName(req.TaskID)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

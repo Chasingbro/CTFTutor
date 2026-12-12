@@ -285,6 +285,36 @@ func TestArenaInteractiveStartCloseSerialized(t *testing.T) {
 	}
 }
 
+// TestArenaInteractiveStopClosedRejected 覆盖 I1 残留：close 的终态写入不持
+// attempt 锁，stop 预检读到的 active 可能已经过期；拿到锁后必须复核并拒绝，
+// 不许对终态 attempt 执行 docker 副作用（前端 GET 复核挡不住 GET 与 POST 之间的
+// 并发 close）。
+func TestArenaInteractiveStopClosedRejected(t *testing.T) {
+	s, do, _, accountID := newArenaTestServer(t)
+	att, taskID := createR1ArenaAttempt(t, s, do, accountID, "comp-r1-stopguard")
+
+	closePath := "/api/arena/attempts/" + strconv.FormatInt(att.ID, 10) + "/close"
+	if code, body := do("POST", closePath, nil); code != 200 {
+		t.Fatalf("close = %d, want 200 (%v)", code, body)
+	}
+
+	dockerTouched := false
+	orig := arenaDockerRun
+	t.Cleanup(func() { arenaDockerRun = orig })
+	arenaDockerRun = func(context.Context, ...string) (string, error) {
+		dockerTouched = true
+		return "", nil
+	}
+	stopPath := "/api/arena/attempts/" + strconv.FormatInt(att.ID, 10) + "/interactive/stop"
+	code, body := do("POST", stopPath, map[string]any{"task_id": taskID})
+	if code != 409 {
+		t.Fatalf("终态 attempt 停止 = %d, want 409 (%v)", code, body)
+	}
+	if dockerTouched {
+		t.Fatal("终态 stop 不许触达 docker 副作用")
+	}
+}
+
 // ---------- F5：宿主别名改写（纯函数部分） ----------
 
 // TestArenaInteractiveEnvDockerHostRewrite 覆盖 F5 的地址改写与端口收集：
