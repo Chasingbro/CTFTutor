@@ -174,6 +174,21 @@ func isDuplicate(err error) bool {
 	return errors.As(err, &pe) && pe.Status == http.StatusConflict
 }
 
+// isSubmissionDuplicate 只把「重复提交」类 409 当幂等成功。2026-12-12 实测：
+// submissions 的 409 还有 environment_stopped（环境未启动）等语义，把一切 409
+// 都当 duplicate 会吞掉真实失败信号。
+func isSubmissionDuplicate(err error) bool {
+	var pe *PlatformError
+	if !errors.As(err, &pe) || pe.Status != http.StatusConflict {
+		return false
+	}
+	switch pe.Code {
+	case "duplicate", "already_submitted", "submission_exists", "flag_already_submitted":
+		return true
+	}
+	return false
+}
+
 // ---------------------------------------------------------------- attempt
 
 func (c *Client) RegisterParticipant(ctx context.Context, competitionID string, req platform.ParticipantRequest) (platform.Participant, error) {
@@ -486,7 +501,7 @@ func (c *Client) SubmitFlag(ctx context.Context, attemptID, challengeID, flag, s
 		return out, nil
 	}
 	// 409 duplicate：同一 flag 已交过，按幂等成功返回平台回带的结果。
-	if isDuplicate(err) {
+	if isSubmissionDuplicate(err) {
 		if out.Message == "" {
 			out.Message = "duplicate"
 		}

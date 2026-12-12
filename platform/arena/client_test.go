@@ -357,7 +357,7 @@ func TestSubmitDuplicateIsIdempotentSuccess(t *testing.T) {
 	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&posts, 1)
 		assertSubmitShape(t, r)
-		writeJSON(w, 409, map[string]any{"title": "Conflict", "detail": "flag 已提交"})
+		writeJSON(w, 409, map[string]any{"title": "duplicate", "detail": "flag 已提交"})
 	})
 	res, err := c.SubmitFlag(context.Background(), "a1", "c1", "flag{bad}", "")
 	if err != nil {
@@ -884,5 +884,25 @@ func TestCreateAttemptUnmodeledEnvelopeReadsBack(t *testing.T) {
 	}
 	if n := atomic.LoadInt32(&posts); n != 1 {
 		t.Fatalf("读回兜底不得重复创建, POST=%d", n)
+	}
+}
+
+// TestSubmitFlagEnvironmentStoppedNotDuplicate 锁定 2026-12-12 实测：submissions
+// 的 409 environment_stopped 必须作为错误返回，不得吞成幂等 duplicate。
+func TestSubmitFlagEnvironmentStoppedNotDuplicate(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/attempts/a1/submissions" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		writeJSON(w, 409, map[string]any{"title": "environment_stopped", "status": 409,
+			"detail": "environment is stopped; start it before submitting"})
+	})
+	_, err := c.SubmitFlag(context.Background(), "a1", "c1", "flag{x}", "")
+	if err == nil {
+		t.Fatal("environment_stopped 必须报错，不能当 duplicate 吞掉")
+	}
+	var pe *PlatformError
+	if !errors.As(err, &pe) || pe.Code != "environment_stopped" {
+		t.Fatalf("应保留结构化冲突: %v", err)
 	}
 }
