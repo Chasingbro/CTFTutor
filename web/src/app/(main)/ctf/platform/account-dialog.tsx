@@ -198,6 +198,7 @@ export function AccountDialog({
 
   // Initialize state only when dialog opens or target account identity changes (never on background list refresh)
   const accountId = account ? account.id : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: accountId intentionally re-keys the init effect; the account object itself is read via ref so background list refreshes never reset the form.
   React.useEffect(() => {
     dialogEpochRef.current += 1;
     const target = accountRef.current;

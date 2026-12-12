@@ -313,6 +313,9 @@ export function ArenaSection({ account }: { account: ArenaAccountRef }) {
   const [interTarget, setInterTarget] = React.useState<ArenaAttempt | null>(null);
   const [interTask, setInterTask] = React.useState("");
 
+  const interCurrent = interTarget ? (attempts.find((a) => a.id === interTarget.id) ?? null) : null;
+  const interClosed = interCurrent === null || interCurrent.status !== "active";
+
   function openInteractiveDialog(att: ArenaAttempt) {
     setInterTarget(att);
     setInterTask("");
@@ -327,6 +330,14 @@ export function ArenaSection({ account }: { account: ArenaAccountRef }) {
     }
     setBusyKey(`inter:${interTarget.id}:${action}`);
     try {
+      // 弹窗持有的是打开时的快照；提交前按服务端最新状态复核，防止别处关闭后继续操作终态 attempt
+      const fresh = await http<{ attempts?: ArenaAttempt[] }>(`/arena/attempts?account_id=${account.id}`);
+      const freshAtt = (fresh.attempts ?? []).find((a) => a.id === interTarget.id);
+      if (freshAtt?.status !== "active") {
+        toast.error(`attempt #${interTarget.id} 已关闭，无法执行 interactive ${action === "start" ? "启动" : "停止"}`);
+        await loadAttempts();
+        return;
+      }
       const res = await http<{ container?: string; network?: string }>(
         `/arena/attempts/${interTarget.id}/interactive/${action}`,
         { method: "POST", body: JSON.stringify({ task_id: taskID }) },
@@ -941,6 +952,11 @@ export function ArenaSection({ account }: { account: ArenaAccountRef }) {
               在本机 docker 起 worker 容器向平台领题；任务必须已绑定本次 attempt，solver token 走凭据引用。
             </DialogDescription>
           </DialogHeader>
+          {interClosed ? (
+            <p className="text-destructive text-xs" role="alert">
+              该 attempt 已关闭，interactive 操作已禁用。
+            </p>
+          ) : null}
           <div className="flex flex-col gap-1.5">
             <Label className="text-xs font-medium">任务</Label>
             <Select value={interTask} onValueChange={setInterTask}>
@@ -960,14 +976,14 @@ export function ArenaSection({ account }: { account: ArenaAccountRef }) {
             <Button
               variant="outline"
               data-testid="arena-interactive-stop"
-              disabled={busyKey !== ""}
+              disabled={busyKey !== "" || interClosed}
               onClick={() => void runInteractive("stop")}
             >
               停止
             </Button>
             <Button
               data-testid="arena-interactive-start"
-              disabled={busyKey !== ""}
+              disabled={busyKey !== "" || interClosed}
               onClick={() => void runInteractive("start")}
             >
               {busyKey.startsWith("inter:") ? <Loader2 className="mr-1.5 size-4 animate-spin" /> : null} 启动
