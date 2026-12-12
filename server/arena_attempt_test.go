@@ -1003,3 +1003,88 @@ func TestArenaDryRunFailureRecordsStatus(t *testing.T) {
 		t.Fatalf("失败 DryRun 清零了熔断计数: %v", err)
 	}
 }
+
+// TestArenaDryRunFailureVariantsRecorded 补 re-review #2 的非阻断建议：429/503/
+// transport 失败都要按状态进流水且对外保持 (report, nil)；熔断打开的报告显式失败。
+func TestArenaDryRunFailureVariantsRecorded(t *testing.T) {
+	s, _, _, accountID := newArenaTestServer(t)
+
+	cases := []struct {
+		name       string
+		handler    http.HandlerFunc
+		wantStatus int
+	}{
+		{"429", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"code":"rate_limited","message":"slow down","retryable":true,"retry_after_ms":2000}`))
+		}, 429},
+		{"503", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"title":"Service Unavailable","status":503}`))
+		}, 503},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			t.Cleanup(srv.Close)
+			cli := &arenaGatewayClient{Client: arena.New(srv.URL, "pat-token", nil), s: s, accountID: accountID}
+			rep, err := cli.DryRun(context.Background())
+			if err != nil {
+				t.Fatalf("DryRun 对外契约必须 nil error, got %v", err)
+			}
+			if rep.OK || len(rep.Steps) != 1 || rep.Steps[0].HTTPStatus != tc.wantStatus {
+				t.Fatalf("探测报告应承载 %d 失败: %+v", tc.wantStatus, rep)
+			}
+			var status int
+			if qerr := s.m.pg.QueryRow(`SELECT http_status FROM platform_runs
+				WHERE account_id=$1 AND operation='arena_dry_run' ORDER BY id DESC LIMIT 1`,
+				accountID).Scan(&status); qerr != nil || status != tc.wantStatus {
+				t.Fatalf("arena_dry_run 流水状态 = %d (err=%v), want %d", status, qerr, tc.wantStatus)
+			}
+		})
+	}
+
+	t.Run("transport", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		url := srv.URL
+		srv.Close() // 连接必失败：transport 错误也必须进流水
+		cli := &arenaGatewayClient{Client: arena.New(url, "pat-token", nil), s: s, accountID: accountID}
+		rep, err := cli.DryRun(context.Background())
+		if err != nil {
+			t.Fatalf("DryRun 对外契约必须 nil error, got %v", err)
+		}
+		if rep.OK {
+			t.Fatalf("transport 失败的报告不应 OK: %+v", rep)
+		}
+		var code string
+		if qerr := s.m.pg.QueryRow(`SELECT error_code FROM platform_runs
+			WHERE account_id=$1 AND operation='arena_dry_run' ORDER BY id DESC LIMIT 1`,
+			accountID).Scan(&code); qerr != nil {
+			t.Fatalf("读 platform_runs: %v", qerr)
+		}
+		if code != "transport_error" {
+			t.Fatalf("transport 失败错误码 = %q, want transport_error", code)
+		}
+	})
+
+	t.Run("circuit-open", func(t *testing.T) {
+		for i := 0; i < 3; i++ {
+			_ = s.platformGateway().Do(context.Background(), accountID, "op", func() error {
+				return &arena.PlatformError{Status: 503, Code: "unavailable", Retryable: true}
+			})
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Error("熔断打开时不得打远端")
+		}))
+		t.Cleanup(srv.Close)
+		cli := &arenaGatewayClient{Client: arena.New(srv.URL, "pat-token", nil), s: s, accountID: accountID}
+		rep, err := cli.DryRun(context.Background())
+		if err != nil {
+			t.Fatalf("DryRun 对外契约必须 nil error, got %v", err)
+		}
+		if rep.OK || len(rep.Steps) != 1 || rep.Steps[0].Err == "" {
+			t.Fatalf("熔断打开的报告应显式失败: %+v", rep)
+		}
+	})
+}
