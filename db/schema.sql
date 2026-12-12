@@ -2837,3 +2837,76 @@ CREATE TABLE IF NOT EXISTS task_flag_review_events (
 );
 CREATE INDEX IF NOT EXISTS idx_task_flag_review_events_task
     ON task_flag_review_events(task_id, id DESC);
+
+-- 任务级只读运行审计（计划 2026-12-11-task-audit-agent）。
+-- 从已提交 activity 做白名单投影：只落规则/原因枚举、计数、服务端证据编号与
+-- 覆盖状态；不含命令、工具输出、文件、凭据、flag 或题目正文。
+-- evidence_id 是同一任务内的稳定身份，(task_id, evidence_id) 唯一，重复扫描只
+-- 更新计数/时间，配合有界回看覆盖 PG 序列的迟提交。
+CREATE TABLE IF NOT EXISTS task_runtime_audit (
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    evidence_id     TEXT NOT NULL,
+    rule_version    TEXT NOT NULL,
+    rule_id         TEXT NOT NULL CHECK (rule_id IN
+                      ('tool_failure','permission_block','run_interrupted','high_call_volume','observation_gap')),
+    reason          TEXT NOT NULL CHECK (reason IN
+                      ('tool_error','platform_block','run_error','call_volume_hint','coverage_truncated')),
+    count           INTEGER NOT NULL DEFAULT 1 CHECK (count >= 0),
+    coverage        TEXT NOT NULL DEFAULT 'unknown' CHECK (coverage IN ('complete','partial','unknown')),
+    source_event_id BIGINT NOT NULL DEFAULT 0,
+    window_min_id   BIGINT NOT NULL DEFAULT 0,
+    window_max_id   BIGINT NOT NULL DEFAULT 0,
+    window_size     INTEGER NOT NULL DEFAULT 0,
+    window_digest   TEXT NOT NULL DEFAULT '',
+    model_rank      INTEGER NOT NULL DEFAULT 0,
+    model_selected  BOOLEAN NOT NULL DEFAULT false,
+    first_seen_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, evidence_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_runtime_audit_task
+    ON task_runtime_audit(task_id, rule_id, id);
+
+-- 每任务的扫描水位/覆盖/最近一次模型整理状态。coverage 显式区分「窗口完整」与
+-- 「有界回看被截断」，后者不得当作零事件。
+CREATE TABLE IF NOT EXISTS task_runtime_audit_state (
+    task_id           BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    last_processed_at TIMESTAMPTZ,
+    scanned_max_id    BIGINT NOT NULL DEFAULT 0,
+    covered_from_id   BIGINT NOT NULL DEFAULT 0,
+    activity_total    INTEGER NOT NULL DEFAULT 0,
+    coverage          TEXT NOT NULL DEFAULT 'unknown' CHECK (coverage IN ('complete','partial','unknown')),
+    last_model_status TEXT NOT NULL DEFAULT '',
+    window_min_id     BIGINT NOT NULL DEFAULT 0,
+    window_max_id     BIGINT NOT NULL DEFAULT 0,
+    window_size       INTEGER NOT NULL DEFAULT 0,
+    window_digest     TEXT NOT NULL DEFAULT '',
+    generation        BIGINT NOT NULL DEFAULT 0,
+    task_status       TEXT NOT NULL DEFAULT '',
+    task_paused       BOOLEAN NOT NULL DEFAULT false,
+    rule_version      TEXT NOT NULL DEFAULT '',
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 第一轮修复：为已存在的库补列（保持幂等；只加不删）。
+ALTER TABLE task_runtime_audit       ADD COLUMN IF NOT EXISTS window_min_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE task_runtime_audit       ADD COLUMN IF NOT EXISTS window_max_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE task_runtime_audit       ADD COLUMN IF NOT EXISTS window_size   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task_runtime_audit       ADD COLUMN IF NOT EXISTS window_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_runtime_audit_state ADD COLUMN IF NOT EXISTS window_min_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE task_runtime_audit_state ADD COLUMN IF NOT EXISTS window_max_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE task_runtime_audit_state ADD COLUMN IF NOT EXISTS window_size   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task_runtime_audit_state ADD COLUMN IF NOT EXISTS window_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_runtime_audit_state ADD COLUMN IF NOT EXISTS generation    BIGINT NOT NULL DEFAULT 0;
+-- 第二轮修复：读侧比较陈旧时隙所需的状态字段（只加不删）。
+ALTER TABLE task_runtime_audit_state ADD COLUMN IF NOT EXISTS task_status   TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_runtime_audit_state ADD COLUMN IF NOT EXISTS task_paused   BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE task_runtime_audit_state ADD COLUMN IF NOT EXISTS rule_version  TEXT NOT NULL DEFAULT '';
+
+-- 每任务终身的模型整理预算；原子预留、跨重启持久化。
+CREATE TABLE IF NOT EXISTS task_runtime_audit_budget (
+    task_id          BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    model_calls_used INTEGER NOT NULL DEFAULT 0 CHECK (model_calls_used >= 0),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);

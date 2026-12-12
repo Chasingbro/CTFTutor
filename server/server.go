@@ -231,6 +231,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.onIntentFinish = s.onRaceIntentFinish
 	s.engine.onCandidateFlag = s.onRaceCandidateFlag
 	go s.evaluationLoop()
+	// 任务级只读运行审计：独立可取消 tick，只读已提交活动，不阻塞主任务。
+	go s.taskAuditLoop(s.ctx)
 	// 启动即对账技能补丁的崩溃窗口：磁盘已落盘但状态未推进的半应用，还原到基线。
 	if err := s.reconcileSkillApplyState(); err != nil {
 		log.Printf("[skill-apply] 启动对账失败: %v", err)
@@ -1129,6 +1131,8 @@ func (s *Server) Handler() http.Handler {
 	s.registerTaskRetroSkillRoutes(mux)
 	// 候选 flag 人工平台验证：登记后的报告展示与 owner 结论回填（无自动外部提交）。
 	s.registerFlagReviewRoutes(mux)
+	// 任务级只读运行审计：GET /api/tasks/{id}/runtime-audit（精确 owner）。只读持久化证据。
+	s.registerTaskAuditRoutes(mux)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the
