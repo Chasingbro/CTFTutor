@@ -777,30 +777,58 @@ func TestChallengeDetailWithoutTotal(t *testing.T) {
 		pageNo := r.URL.Query().Get("page")
 		pages = append(pages, pageNo)
 		switch pageNo {
-		case "1": // 满页：200 条，末条是目标
+		case "1": // 满页：200 条，全部非目标 → 必须翻页
 			items := make([]map[string]any, 200)
 			for i := range items {
 				items[i] = map[string]any{"id": fmt.Sprintf("c%d", i), "name": "N"}
 			}
-			items[199] = map[string]any{"id": "c999", "name": "Last", "points": 500}
 			writeJSON(w, 200, map[string]any{"items": items})
-		case "2": // 短页：只有 1 条即停
-			writeJSON(w, 200, map[string]any{"items": []map[string]any{{"id": "cx", "name": "X"}}})
+		case "2": // 目标在第二页
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{{"id": "c999", "name": "Last", "points": 500}}})
 		default:
-			t.Errorf("短页后不应再扫: page=%s", pageNo)
+			t.Errorf("命中后不应再扫: page=%s", pageNo)
 		}
 	})
 	ch, err := c.ChallengeDetail(context.Background(), "comp1", "c999")
 	if err != nil || ch.ID != "c999" || ch.Points != 500 {
 		t.Fatalf("无 total 时满页应翻到下一页并命中: %+v err=%v", ch, err)
 	}
+	if got := strings.Join(pages, ","); got != "1,2" {
+		t.Fatalf("应请求 1,2 两页: %v", got)
+	}
 
+	// 满页后短页仍未命中：报错且不请求第三页。
 	pages = nil
 	c2, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		pageNo := r.URL.Query().Get("page")
+		pages = append(pages, pageNo)
+		switch pageNo {
+		case "1":
+			items := make([]map[string]any, 200)
+			for i := range items {
+				items[i] = map[string]any{"id": fmt.Sprintf("c%d", i)}
+			}
+			writeJSON(w, 200, map[string]any{"items": items})
+		case "2":
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{{"id": "cx"}}})
+		default:
+			t.Errorf("短页后不应再扫: page=%s", pageNo)
+		}
+	})
+	if _, err := c2.ChallengeDetail(context.Background(), "comp1", "c999"); err == nil {
+		t.Fatal("无 total 且短页未命中应报错")
+	}
+	if got := strings.Join(pages, ","); got != "1,2" {
+		t.Fatalf("短页后应停止: %v", got)
+	}
+
+	// 首页短页直接停，不打第二页。
+	pages = nil
+	c3, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
 		pages = append(pages, r.URL.Query().Get("page"))
 		writeJSON(w, 200, map[string]any{"items": []map[string]any{{"id": "other", "name": "O"}}})
 	})
-	if _, err := c2.ChallengeDetail(context.Background(), "comp1", "c999"); err == nil {
+	if _, err := c3.ChallengeDetail(context.Background(), "comp1", "c999"); err == nil {
 		t.Fatal("无 total 且短页不应命中")
 	}
 	if strings.Join(pages, ",") != "1" {
@@ -872,7 +900,8 @@ func TestCreateAttemptUnmodeledEnvelopeReadsBack(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/attempts":
 			writeJSON(w, 200, map[string]any{"items": []map[string]any{
 				{"id": "a-live", "competitionId": "comp1", "participantId": "p1", "status": "running",
-					"mode": "interactive", "expiresAt": "2026-12-12T22:46:38+08:00"},
+					"mode": "interactive", "expiresAt": "2026-12-12T22:46:38+08:00",
+					"createdAt": time.Now().Add(-30 * time.Second).Format(time.RFC3339Nano)},
 			}})
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -880,10 +909,93 @@ func TestCreateAttemptUnmodeledEnvelopeReadsBack(t *testing.T) {
 	})
 	got, err := c.CreateAttempt(context.Background(), "comp1", platform.CreateAttemptRequest{ParticipantID: "p1"})
 	if err != nil || got.ID != "a-live" || got.Status != platform.AttemptActive || got.Mode != "interactive" {
-		t.Fatalf("未建模信封应从列表读回并归一 running: %+v err=%v", got, err)
+		t.Fatalf("未建模信封应从列表按 createdAt 窗口读回: %+v err=%v", got, err)
 	}
 	if n := atomic.LoadInt32(&posts); n != 1 {
 		t.Fatalf("读回兜底不得重复创建, POST=%d", n)
+	}
+}
+
+// TestCreateAttemptAttemptWrapperParsed：report 信封同款的 {"attempt": {...}} 包装
+// 是 create 响应的最可能形态（Task 11 实测报告信封证明该风格），直接解析出 id
+// 时不得再打列表。
+func TestCreateAttemptAttemptWrapperParsed(t *testing.T) {
+	var lists int32
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/competitions/comp1/attempts" {
+			writeJSON(w, 200, map[string]any{"$schema": "x", "attempt": map[string]any{
+				"id": "a-new", "competitionId": "comp1", "participantId": "p1", "status": "running",
+			}})
+			return
+		}
+		atomic.AddInt32(&lists, 1)
+		t.Errorf("包装解析成功后不应再打列表: %s %s", r.Method, r.URL.Path)
+	})
+	got, err := c.CreateAttempt(context.Background(), "comp1", platform.CreateAttemptRequest{ParticipantID: "p1"})
+	if err != nil || got.ID != "a-new" || got.Status != platform.AttemptActive {
+		t.Fatalf("包装信封应直接解析: %+v err=%v", got, err)
+	}
+	if n := atomic.LoadInt32(&lists); n != 0 {
+		t.Fatalf("列表调用 = %d, want 0", n)
+	}
+}
+
+// TestCreateAttemptUnmodeledSkipsOldActive 锁定 scoped review I1：配额 99 下同
+// participant 已有旧 active attempt 时，未建模信封兜底不得把旧会话当本次结果。
+func TestCreateAttemptUnmodeledSkipsOldActive(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/competitions/comp1/attempts":
+			writeJSON(w, 200, map[string]any{"$schema": "x", "created": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/attempts":
+			writeJSON(w, 200, map[string]any{"items": []map[string]any{
+				{"id": "a-old-active", "competitionId": "comp1", "participantId": "p1", "status": "running",
+					"createdAt": "2026-01-01T00:00:00Z"},
+				{"id": "a-new", "competitionId": "comp1", "participantId": "p1", "status": "running",
+					"createdAt": time.Now().Add(-20 * time.Second).Format(time.RFC3339Nano)},
+			}})
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	})
+	got, err := c.CreateAttempt(context.Background(), "comp1", platform.CreateAttemptRequest{ParticipantID: "p1"})
+	if err != nil || got.ID != "a-new" {
+		t.Fatalf("旧 active 在列时必须认领本次新建: %+v err=%v", got, err)
+	}
+}
+
+// TestCreateAttemptUnmodeledAmbiguousFails：窗口内多个候选或零候选都报错，不猜。
+func TestCreateAttemptUnmodeledAmbiguousFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		items []map[string]any
+	}{
+		{"multi-fresh", []map[string]any{
+			{"id": "a1", "competitionId": "comp1", "participantId": "p1", "status": "running",
+				"createdAt": time.Now().Add(-10 * time.Second).Format(time.RFC3339Nano)},
+			{"id": "a2", "competitionId": "comp1", "participantId": "p1", "status": "running",
+				"createdAt": time.Now().Add(-5 * time.Second).Format(time.RFC3339Nano)},
+		}},
+		{"zero-fresh", []map[string]any{
+			{"id": "a-old", "competitionId": "comp1", "participantId": "p1", "status": "running",
+				"createdAt": "2026-01-01T00:00:00Z"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/v1/competitions/comp1/attempts":
+					writeJSON(w, 200, map[string]any{"created": true})
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/attempts":
+					writeJSON(w, 200, map[string]any{"items": tc.items})
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				}
+			})
+			if got, err := c.CreateAttempt(context.Background(), "comp1", platform.CreateAttemptRequest{ParticipantID: "p1"}); err == nil {
+				t.Fatalf("%s: 应报错不猜, got %+v", tc.name, got)
+			}
+		})
 	}
 }
 

@@ -231,23 +231,29 @@ func (c *Client) findOwnParticipant(ctx context.Context, competitionID string) (
 	return platform.Participant{}, errors.New("arena: 平台报已报名，但参赛者列表里找不到本人")
 }
 
-// CreateAttempt 建 attempt。409 表示同一 participant 已有 attempt（配额默认 1），
-// 此时读回既有 attempt 而不是再建一次。读回必须同时确认比赛、participant 与 active
-// 状态：同比赛其他 participant 的 attempt、或已结束的 attempt 都不能当成本次结果。
+// CreateAttempt 建 attempt。409 表示同一 participant 已有 attempt，此时读回既有
+// active attempt 而不是再建一次（读回必须同时确认比赛、participant 与 active）。
+// 2026-12-12 实测：create 200 信封顶层不带 id（与 report 一样把 attempt 嵌在
+// "attempt" 键下，两种形态都解析）；仍解析不出 id 时按 createdAt 窗口从列表唯一
+// 认领本次新建，认不出来报错，绝不把同 participant 的旧 active attempt 当本次结果。
 func (c *Client) CreateAttempt(ctx context.Context, competitionID string, req platform.CreateAttemptRequest) (platform.Attempt, error) {
-	var wire attemptWire
+	var parsed struct {
+		attemptWire
+		Attempt *attemptWire `json:"attempt"`
+	}
 	body := map[string]string{"participantId": req.ParticipantID}
-	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathAttempts, url.PathEscape(competitionID)), nil, body, &wire)
-	out := toAttempt(wire)
+	start := time.Now()
+	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathAttempts, url.PathEscape(competitionID)), nil, body, &parsed)
+	out := toAttempt(parsed.attemptWire)
+	if out.ID == "" && parsed.Attempt != nil {
+		out = toAttempt(*parsed.Attempt)
+	}
 	if err == nil && out.ID != "" {
 		return out, nil
 	}
 	if err != nil && !isDuplicate(err) {
 		return platform.Attempt{}, err
 	}
-	// 2026-12-12 实测：create 200 响应信封未与线格式直接对上（返回 id 为空），
-	// 与 409 一样只读兜底：从我的 attempt 列表按比赛+participant+active 读回。
-	// 读回是幂等确认，不会重复创建。
 	if out.ID != "" && reusableAttempt(out, competitionID, req.ParticipantID) {
 		return out, nil
 	}
@@ -258,17 +264,38 @@ func (c *Client) CreateAttempt(ctx context.Context, competitionID string, req pl
 		}
 		return platform.Attempt{}, err
 	}
+	if err != nil {
+		// 409：创建被拒，读回的是既有 attempt，取第一个匹配即本次幂等结果。
+		for _, a := range list {
+			if reusableAttempt(a, competitionID, req.ParticipantID) {
+				return a, nil
+			}
+		}
+		return platform.Attempt{}, err
+	}
+	// 200 但 id 解析不出：配额实测为 99，同 participant 可能已有旧 active attempt，
+	// 只认领 createdAt 落在 POST 起始窗口（含宿主时钟偏移余量）内的唯一候选；
+	// 零候选（列表延迟）或多个候选都报错，不猜。
+	var fresh []platform.Attempt
 	for _, a := range list {
-		if reusableAttempt(a, competitionID, req.ParticipantID) {
-			return a, nil
+		if !reusableAttempt(a, competitionID, req.ParticipantID) {
+			continue
+		}
+		if t, perr := time.Parse(time.RFC3339Nano, a.CreatedAt); perr == nil &&
+			!t.Before(start.Add(-createClaimSkew)) {
+			fresh = append(fresh, a)
 		}
 	}
-	// 确认不了是「本次 participant 的既有 attempt」时保留原始冲突，不猜测。
-	if err == nil {
-		return platform.Attempt{}, errors.New("arena: 平台未返回 attempt 编号，且列表里读不到本次 attempt")
+	if len(fresh) == 1 {
+		return fresh[0], nil
 	}
-	return platform.Attempt{}, err
+	return platform.Attempt{}, fmt.Errorf(
+		"arena: attempt 已创建但无法唯一确认（窗口内候选 %d 个），请从平台页面核对后手工登记", len(fresh))
 }
+
+// createClaimSkew 是 200 兜底认领的时钟余量：本机时钟比网络标准时间快约 99 秒，
+// 取 2 分钟覆盖偏移与请求往返。
+const createClaimSkew = 2 * time.Minute
 
 // reusableAttempt 判断 409 回带/读回的 attempt 是否可以当成本次创建的幂等结果。
 // participant_id 未回带时无法确认身份，一并视为不匹配。
