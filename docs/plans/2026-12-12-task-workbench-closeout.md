@@ -55,6 +55,7 @@
 - 合并后复验：三组定向测试、`tsc --noEmit --incremental false`、`node scripts/check-docs.mjs` 退出码均为 0。
 - 未做：推送（`master` 领先远端 68 个提交）；真实后端、真实任务、真实模型；Go 测试（未配置独立测试库）；`next build`；biome。
 - 遗留：组名只显示标识与来源（见 [Work 会话整理](2026-12-11-work-session-organization.md)遗留 1）；自动展开的组不显示折叠按钮（遗留 2）。
+- 收尾：Arena 工作树 `CTFTutor-arena` 与本地分支 `feat/arena-participant` 已删除（分支已完整合入 `master`）。树内独有的 `arena-pat.token`、验收证据与 SDD 审查状态先备份到 `lab/2026-12-12-arena-worktree-backup/` 及 `lab/` 同名目录，逐文件校验一致；`t9/edge-profile` 未保留。
 
 ## 独立后续：Arena Task 10
 
