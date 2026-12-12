@@ -490,14 +490,55 @@ func (s *Server) arenaAttemptInteractiveStop(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusConflict, "attempt 已关闭，不能操作 interactive worker")
 		return
 	}
+	// 绑定校验与 start 同口径：容器名按 body 的 task_id 推导，不校验绑定就会
+	// 让同 owner 停掉别的 attempt 的容器。
+	if !s.canAccessTask(r, req.TaskID) {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	card, _, _, err := s.m.pg.TaskChallengeMeta(req.TaskID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	if card.Arena == nil || card.Arena.AttemptDBID != att.ID {
+		writeErr(w, http.StatusUnprocessableEntity, "题目未绑定本次 arena attempt")
+		return
+	}
 	name := arenaInteractiveContainerName(req.TaskID)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
+	// 容器侧复核：同名容器可能是别的 attempt 的遗留或外部占用，起容器时打的
+	// 标签才是唯一可信归属；inspect 失败视为容器不在，rm -f 幂等清场。
+	if aID, tID, lok := arenaInteractiveLabels(ctx, name); lok && (aID != att.ID || tID != req.TaskID) {
+		writeErr(w, http.StatusConflict, "容器归属与本次 attempt 不符，拒绝删除")
+		return
+	}
 	if out, err := arenaDockerRun(ctx, "rm", "-f", name); err != nil && !isNoSuchContainer(out) {
 		writeErr(w, http.StatusBadGateway, "停止 interactive worker 失败: "+strings.TrimSpace(out))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"container": name, "stopped": true})
+}
+
+// arenaInteractiveLabels 读 interactive 容器上的 attempt/task 标签。
+// 容器不存在或标签不可解析时 ok=false，调用方按「无可核验归属」处理。
+func arenaInteractiveLabels(ctx context.Context, name string) (attemptID, taskID int64, ok bool) {
+	out, err := arenaDockerRun(ctx, "inspect", "-f",
+		`{{index .Config.Labels "`+arenaAttemptLabelKey+`"}} {{index .Config.Labels "`+arenaTaskLabelKey+`"}}`, name)
+	if err != nil {
+		return 0, 0, false
+	}
+	fields := strings.Fields(strings.TrimSpace(out))
+	if len(fields) != 2 {
+		return 0, 0, false
+	}
+	a, aerr := strconv.ParseInt(fields[0], 10, 64)
+	t, terr := strconv.ParseInt(fields[1], 10, 64)
+	if aerr != nil || terr != nil {
+		return 0, 0, false
+	}
+	return a, t, true
 }
 
 // arenaInteractiveContainerStatus 读容器退出状态（测试与排障用；不存在时 ok=false）。

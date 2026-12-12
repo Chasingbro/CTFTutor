@@ -327,6 +327,79 @@ func TestArenaInteractiveStopClosedRejected(t *testing.T) {
 	}
 }
 
+// TestArenaInteractiveStopForeignTaskRejected 覆盖 Task 10 I1：stop 按 body 的
+// task_id 推导容器名，不校验绑定就会让同 owner 停掉另一 attempt 的容器。
+// 绑定到别的 attempt 的 task 必须被拒且零 docker 调用；绑定内对照步证明
+// 零调用断言非恒真。
+func TestArenaInteractiveStopForeignTaskRejected(t *testing.T) {
+	s, do, _, accountID := newArenaTestServer(t)
+	attA, taskA := createR1ArenaAttempt(t, s, do, accountID, "comp-t10-stopA")
+	_, taskB := createR1ArenaAttempt(t, s, do, accountID, "comp-t10-stopB")
+	stopA := "/api/arena/attempts/" + strconv.FormatInt(attA.ID, 10) + "/interactive/stop"
+
+	dockerCalls := 0
+	orig := arenaDockerRun
+	t.Cleanup(func() { arenaDockerRun = orig })
+	arenaDockerRun = func(context.Context, ...string) (string, error) {
+		dockerCalls++
+		return "", nil
+	}
+
+	if code, body := do("POST", stopA, map[string]any{"task_id": taskB}); code != 422 {
+		t.Fatalf("跨 attempt 停止 = %d, want 422 (%v)", code, body)
+	}
+	if dockerCalls != 0 {
+		t.Fatalf("跨 attempt 停止触达 docker %d 次，必须为零", dockerCalls)
+	}
+
+	if code, body := do("POST", stopA, map[string]any{"task_id": taskA}); code != 200 {
+		t.Fatalf("绑定内停止 = %d, want 200 (%v)", code, body)
+	}
+	if dockerCalls == 0 {
+		t.Fatal("记录器未观察到 stop 的 docker 路径，负例零调用断言恒真")
+	}
+}
+
+// TestArenaInteractiveStopLabelMismatchRejected 覆盖 Task 10 I1 容器侧复核：
+// 绑定校验通过后，同名容器若 attempt/task 标签不属于本 attempt（遗留或外部
+// 占用），rm 必须被拒绝；标签匹配的对照步必须放行删除。
+func TestArenaInteractiveStopLabelMismatchRejected(t *testing.T) {
+	s, do, _, accountID := newArenaTestServer(t)
+	att, taskID := createR1ArenaAttempt(t, s, do, accountID, "comp-t10-stoplabel")
+	stopPath := "/api/arena/attempts/" + strconv.FormatInt(att.ID, 10) + "/interactive/stop"
+
+	rmCalls := 0
+	orig := arenaDockerRun
+	t.Cleanup(func() { arenaDockerRun = orig })
+	arenaDockerRun = func(_ context.Context, args ...string) (string, error) {
+		if args[0] == "rm" {
+			rmCalls++
+		}
+		// 标签属于别的 attempt/task：容器存在但归属不符。
+		return "99999 88888", nil
+	}
+
+	if code, body := do("POST", stopPath, map[string]any{"task_id": taskID}); code != 409 {
+		t.Fatalf("标签不符停止 = %d, want 409 (%v)", code, body)
+	}
+	if rmCalls != 0 {
+		t.Fatalf("标签不符停止执行了 %d 次 rm，必须为零", rmCalls)
+	}
+
+	arenaDockerRun = func(_ context.Context, args ...string) (string, error) {
+		if args[0] == "rm" {
+			rmCalls++
+		}
+		return strconv.FormatInt(att.ID, 10) + " " + strconv.FormatInt(taskID, 10), nil
+	}
+	if code, body := do("POST", stopPath, map[string]any{"task_id": taskID}); code != 200 {
+		t.Fatalf("标签匹配停止 = %d, want 200 (%v)", code, body)
+	}
+	if rmCalls != 1 {
+		t.Fatalf("标签匹配停止 rm = %d, want 1", rmCalls)
+	}
+}
+
 // ---------- F5：宿主别名改写（纯函数部分） ----------
 
 // TestArenaInteractiveEnvDockerHostRewrite 覆盖 F5 的地址改写与端口收集：
