@@ -79,11 +79,14 @@ func (g *Gateway) Do(ctx context.Context, accountID int64, op string, fn func() 
 	if errors.As(err, &ae) {
 		rec.HTTPStatus, rec.ErrorCode, rec.Retryable, rec.RetryAfterMs = ae.HTTPStatus, ae.Code, ae.Retryable, ae.RetryAfterMs
 		status5xx = ae.HTTPStatus >= 500
-	} else if se, ok := err.(StatusError); ok {
-		rec.HTTPStatus, rec.ErrorCode, rec.Retryable, rec.RetryAfterMs = se.HTTPStatus(), se.ErrCode(), se.IsRetryable(), se.RetryAfterMs()
-		status5xx = se.HTTPStatus() >= 500
 	} else if err != nil {
-		rec.ErrorCode = "transport_error"
+		var se StatusError
+		if errors.As(err, &se) {
+			rec.HTTPStatus, rec.ErrorCode, rec.Retryable, rec.RetryAfterMs = se.HTTPStatus(), se.ErrCode(), se.IsRetryable(), se.RetryAfterMs()
+			status5xx = se.HTTPStatus() >= 500
+		} else {
+			rec.ErrorCode = "transport_error"
+		}
 	}
 	g.rec.RecordRun(ctx, rec)
 

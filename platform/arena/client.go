@@ -170,7 +170,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 // 按设计视为幂等成功，由调用方读回既有对象。
 func isDuplicate(err error) bool {
 	var pe *PlatformError
-	return errors.As(err, &pe) && pe.HTTPStatus == http.StatusConflict
+	return errors.As(err, &pe) && pe.Status == http.StatusConflict
 }
 
 // ---------------------------------------------------------------- attempt
@@ -457,7 +457,7 @@ func (c *Client) DryRun(ctx context.Context) (platform.ProbeReport, error) {
 	if err != nil {
 		var pe *PlatformError
 		if errors.As(err, &pe) {
-			step.HTTPStatus = pe.HTTPStatus
+			step.HTTPStatus = pe.Status
 		}
 		step.Err = err.Error()
 	} else {

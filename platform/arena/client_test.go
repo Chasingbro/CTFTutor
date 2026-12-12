@@ -41,7 +41,7 @@ func TestRFC7807ErrorNormalized(t *testing.T) {
 	if !errors.As(err, &pe) {
 		t.Fatalf("want *PlatformError, got %#v", err)
 	}
-	if pe.HTTPStatus != 401 || pe.Code != "Unauthorized" || pe.Message != "PAT 已过期" || pe.Retryable {
+	if pe.Status != 401 || pe.Code != "Unauthorized" || pe.Message != "PAT 已过期" || pe.Retryable {
 		t.Fatalf("RFC7807 归一错误: %+v", pe)
 	}
 	if !strings.Contains(pe.Error(), "401 Unauthorized") {
@@ -175,7 +175,7 @@ func TestCreateAttempt409IgnoresOtherParticipant(t *testing.T) {
 		t.Fatalf("没有参与者匹配的 active attempt 时应保留冲突错误, got %+v", got)
 	}
 	var pe *PlatformError
-	if !errors.As(err, &pe) || pe.HTTPStatus != 409 {
+	if !errors.As(err, &pe) || pe.Status != 409 {
 		t.Fatalf("应返回原始 409 冲突, got %v", err)
 	}
 }
@@ -668,7 +668,7 @@ func TestPlatformErrorRedactsToken(t *testing.T) {
 	if !errors.As(err, &pe) {
 		t.Fatalf("want *PlatformError, got %#v", err)
 	}
-	if pe.HTTPStatus != 400 || pe.Code != "invalid_token" {
+	if pe.Status != 400 || pe.Code != "invalid_token" {
 		t.Fatalf("归一字段被破坏: %+v", pe)
 	}
 	if strings.Contains(pe.Message, token) || strings.Contains(pe.Error(), token) {

@@ -16,16 +16,21 @@ import (
 //
 // Retryable 只表达「同请求稍后重发可能成功」，不表示客户端会自动重试：
 // 401/403 恒为 false（凭据问题重试无意义），429 与 5xx 为 true。
+//
+// Status/ErrCode/IsRetryable/RetryAfterMs 方法让本类型实现
+// gateway.StatusError：server 的调用流水与熔断按状态码归类，而不是
+// 一律记成 transport_error。字段名不能与方法同名，因此状态码字段叫 Status。
 type PlatformError struct {
-	HTTPStatus int
+	Status     int
 	Code       string
 	Message    string
 	Retryable  bool
+	RetryAfter int
 }
 
 func (e *PlatformError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "arena %d", e.HTTPStatus)
+	fmt.Fprintf(&b, "arena %d", e.Status)
 	if e.Code != "" {
 		b.WriteString(" " + e.Code)
 	}
@@ -34,6 +39,11 @@ func (e *PlatformError) Error() string {
 	}
 	return b.String()
 }
+
+func (e *PlatformError) HTTPStatus() int   { return e.Status }
+func (e *PlatformError) ErrCode() string   { return e.Code }
+func (e *PlatformError) IsRetryable() bool { return e.Retryable }
+func (e *PlatformError) RetryAfterMs() int { return e.RetryAfter }
 
 // parseError 把两套信封解析成 PlatformError；解析不出的错误体只留状态码。
 // 两套字段用一个结构承接：RFC7807 的 title/detail 与 solver 的 code/message
@@ -50,9 +60,10 @@ func parseError(status int, raw []byte) *PlatformError {
 	}
 	_ = json.Unmarshal(raw, &p) // 非 JSON 错误体（网关 HTML 等）只保留状态码
 	e := &PlatformError{
-		HTTPStatus: status,
+		Status:     status,
 		Code:       firstNonEmpty(p.Code, p.Title),
 		Message:    firstNonEmpty(p.Message, p.Detail, p.Title),
+		RetryAfter: p.RetryAfterMs,
 	}
 	switch {
 	case status == 401 || status == 403:

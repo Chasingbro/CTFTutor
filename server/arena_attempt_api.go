@@ -10,7 +10,6 @@ import (
 
 	"github.com/Chasingbro/ctftutor/db"
 	"github.com/Chasingbro/ctftutor/platform"
-	"github.com/Chasingbro/ctftutor/platform/arena"
 )
 
 // Cyber Arena attempt HTTP 层（计划 §3.4 / §4）。
@@ -123,7 +122,7 @@ func arenaScopeWriteError(w http.ResponseWriter, err error) {
 }
 
 // ensureArenaParticipant 先查缓存再报名：报名是幂等语义，但缓存命中不消耗限频。
-func (s *Server) ensureArenaParticipant(ctx context.Context, client *arena.Client, req arenaCreateAttemptReq) (db.ArenaParticipant, error) {
+func (s *Server) ensureArenaParticipant(ctx context.Context, client *arenaGatewayClient, req arenaCreateAttemptReq) (db.ArenaParticipant, error) {
 	p, err := s.m.pg.GetParticipant(req.AccountID, req.CompetitionID)
 	switch {
 	case err == nil && p.ParticipantID != "":

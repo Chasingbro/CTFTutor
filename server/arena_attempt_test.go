@@ -916,3 +916,36 @@ VALUES ($1,'ip','10.8.0.1/32','manual','人工登记')`, taskManual); err != nil
 		t.Fatalf("manual 行被改动或出现 arena 行: %+v, %v", rows, err)
 	}
 }
+
+// TestArenaOutboundRunsRecorded 覆盖 Task 5 遗留：arena 出站调用必须进
+// platform_runs 流水（此前 arena 客户端不进网关，远端成败都无记录）。
+func TestArenaOutboundRunsRecorded(t *testing.T) {
+	s, do, _, accountID := newArenaTestServer(t)
+	_, _ = createR1ArenaAttempt(t, s, do, accountID, "comp-t10-runs")
+
+	rows, err := s.m.pg.Query(`SELECT operation FROM platform_runs WHERE account_id=$1 AND operation LIKE 'arena_%' ORDER BY id`, accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ops []string
+	for rows.Next() {
+		var op string
+		if err := rows.Scan(&op); err != nil {
+			t.Fatal(err)
+		}
+		ops = append(ops, op)
+	}
+	for _, want := range []string{"arena_register_participant", "arena_create_attempt", "arena_get_attempt_access"} {
+		found := false
+		for _, op := range ops {
+			if op == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("platform_runs 缺少 %s，实际记录: %v", want, ops)
+		}
+	}
+}

@@ -51,9 +51,9 @@ func normalizeArenaToken(raw string) string {
 	return strings.Join(strings.Fields(tok), "")
 }
 
-// arenaClientForAccount 构造账号专属 Arena client。token 只在此进程内出现，
-// 不进日志、不进响应。
-func (s *Server) arenaClientForAccount(accountID int64) (*arena.Client, db.PlatformAccount, error) {
+// arenaClientForAccount 构造账号专属 Arena client，整体包上平台网关（熔断与
+// 调用流水，见 arenaGatewayClient）。token 只在此进程内出现，不进日志、不进响应。
+func (s *Server) arenaClientForAccount(accountID int64) (*arenaGatewayClient, db.PlatformAccount, error) {
 	a, err := s.m.pg.PlatformAccountByID(accountID)
 	if err != nil {
 		return nil, a, err
@@ -76,10 +76,13 @@ func (s *Server) arenaClientForAccount(accountID int64) (*arena.Client, db.Platf
 	if base == "" {
 		base = arena.DefaultBaseURL
 	}
+	var inner *arena.Client
 	if s.arenaClientFactory != nil {
-		return s.arenaClientFactory(base, tok), a, nil
+		inner = s.arenaClientFactory(base, tok)
+	} else {
+		inner = arena.New(base, tok, nil)
 	}
-	return arena.New(base, tok, nil), a, nil
+	return &arenaGatewayClient{Client: inner, s: s, accountID: accountID}, a, nil
 }
 
 // arenaScopeHosts 从平台接入信息里取出要登记进 task_scope 的主机。
