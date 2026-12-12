@@ -134,7 +134,7 @@ func fakeArenaMux(f *fakeArena) *http.ServeMux {
 		f.registerCalls++
 		f.mu.Unlock()
 		writeTestJSON(w, 201, map[string]any{
-			"id": "part-1", "competition_id": r.PathValue("cid"), "name": "tester", "status": "active",
+			"id": "part-1", "competitionId": r.PathValue("cid"), "name": "tester", "status": "active",
 		})
 	})
 	mux.HandleFunc("POST /v1/competitions/{cid}/attempts", func(w http.ResponseWriter, r *http.Request) {
@@ -143,9 +143,9 @@ func fakeArenaMux(f *fakeArena) *http.ServeMux {
 		ref := f.attemptRef
 		f.mu.Unlock()
 		writeTestJSON(w, 201, map[string]any{
-			"id": ref, "competition_id": r.PathValue("cid"), "participant_id": "part-1",
-			"mode": "hosted_agent", "status": "active",
-			"expires_at": "2030-01-02T03:04:05Z", "created_at": "2026-12-10T00:00:00Z",
+			"id": ref, "competitionId": r.PathValue("cid"), "participantId": "part-1",
+			"mode": "hosted_agent", "status": "running",
+			"expiresAt": "2030-01-02T03:04:05Z", "createdAt": "2026-12-10T00:00:00Z",
 		})
 	})
 	mux.HandleFunc("GET /v1/attempts/{aid}/report", func(w http.ResponseWriter, r *http.Request) {
@@ -242,8 +242,8 @@ func fakeArenaMux(f *fakeArena) *http.ServeMux {
 			status = "closed"
 		}
 		writeTestJSON(w, 200, map[string]any{
-			"id": "env-1", "attempt_id": r.PathValue("aid"),
-			"challenge_id": r.URL.Query().Get("challengeId"), "status": status,
+			"id": "env-1", "attemptId": r.PathValue("aid"),
+			"challengeId": r.URL.Query().Get("challengeId"), "status": status,
 		})
 	})
 	return mux

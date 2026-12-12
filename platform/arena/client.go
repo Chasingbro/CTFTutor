@@ -183,7 +183,7 @@ func isSubmissionDuplicate(err error) bool {
 		return false
 	}
 	switch pe.Code {
-	case "duplicate", "already_submitted", "submission_exists", "flag_already_submitted":
+	case "duplicate", "duplicate_submission", "already_submitted", "submission_exists":
 		return true
 	}
 	return false
@@ -494,13 +494,15 @@ func (c *Client) OpenAttachment(ctx context.Context, ref platform.AttachmentRef)
 // 固定为 collectionID —— 这里 collectionID 收的是 attemptID（server 层按 adapter 语义传入）。
 // subFlagID 无对应概念，忽略。平台判定 rejected 是正常 200 结果，不是错误。
 func (c *Client) SubmitFlag(ctx context.Context, attemptID, challengeID, flag, subFlagID string) (platform.SubmitResult, error) {
-	var out platform.SubmitResult
+	var wire submitWire
 	body := map[string]string{"challengeId": challengeID, "flag": flag}
-	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathSubmissions, url.PathEscape(attemptID)), nil, body, &out)
+	_, err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathSubmissions, url.PathEscape(attemptID)), nil, body, &wire)
+	out := toSubmitResult(wire)
 	if err == nil {
 		return out, nil
 	}
-	// 409 duplicate：同一 flag 已交过，按幂等成功返回平台回带的结果。
+	// 409 duplicate_submission（2026-12-12 实测）：同一 flag 已交过，按幂等成功
+	// 返回平台回带的结果；其余 409（如 environment_stopped）原样报错。
 	if isSubmissionDuplicate(err) {
 		if out.Message == "" {
 			out.Message = "duplicate"

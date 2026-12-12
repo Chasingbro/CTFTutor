@@ -80,14 +80,15 @@ type Attempt struct {
 // AttemptActive 是 attempt 可用于继续解题的状态标记。
 const AttemptActive = "active"
 
-// Environment 是单题靶场环境。字段名为假设值（同上）。
+// Environment 是单题靶场环境。2026-12-12 实测：字段为 camelCase（challengeId/status
+// 已验证；close 响应回带的是动作前状态，判定终态以列表/报告为准）。
 type Environment struct {
 	ID          string `json:"id"`
-	AttemptID   string `json:"attempt_id"`
-	ChallengeID string `json:"challenge_id"`
+	AttemptID   string `json:"attemptId"`
+	ChallengeID string `json:"challengeId"`
 	Status      string `json:"status"`
-	AccessType  string `json:"access_type"`
-	ExpiresAt   string `json:"expires_at"`
+	AccessType  string `json:"accessType"`
+	ExpiresAt   string `json:"expiresAt"`
 }
 
 // WireGuardConfig 是 WireGuard 通道参数。

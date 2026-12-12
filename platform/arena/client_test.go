@@ -212,8 +212,8 @@ func TestControlEnvironmentStartDuplicateReadsBack(t *testing.T) {
 			writeJSON(w, 409, map[string]any{"detail": "环境已存在"})
 		case r.Method == http.MethodGet:
 			writeJSON(w, 200, map[string]any{"items": []map[string]any{
-				{"id": "env-other", "challenge_id": "c2", "status": "running"},
-				{"id": "env-c1", "challenge_id": "c1", "status": "running"},
+				{"id": "env-other", "challengeId": "c2", "status": "running"},
+				{"id": "env-c1", "challengeId": "c1", "status": "running"},
 			}})
 		}
 	})
@@ -232,10 +232,10 @@ func TestControlEnvironmentStartRejectsClosed(t *testing.T) {
 	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost:
-			writeJSON(w, 409, map[string]any{"id": "env-c1", "challenge_id": "c1", "status": "closed"})
+			writeJSON(w, 409, map[string]any{"id": "env-c1", "challengeId": "c1", "status": "closed"})
 		case http.MethodGet:
 			writeJSON(w, 200, map[string]any{"items": []map[string]any{
-				{"id": "env-c1", "challenge_id": "c1", "status": "closed"},
+				{"id": "env-c1", "challengeId": "c1", "status": "closed"},
 			}})
 		}
 	})
@@ -250,10 +250,10 @@ func TestControlEnvironmentCloseRejectsRunning(t *testing.T) {
 	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost:
-			writeJSON(w, 409, map[string]any{"id": "env-c1", "challenge_id": "c1", "status": "running"})
+			writeJSON(w, 409, map[string]any{"id": "env-c1", "challengeId": "c1", "status": "running"})
 		case http.MethodGet:
 			writeJSON(w, 200, map[string]any{"items": []map[string]any{
-				{"id": "env-c1", "challenge_id": "c1", "status": "running"},
+				{"id": "env-c1", "challengeId": "c1", "status": "running"},
 			}})
 		}
 	})
@@ -271,7 +271,7 @@ func TestControlEnvironmentCloseAbsentIsSuccess(t *testing.T) {
 			writeJSON(w, 409, map[string]any{"title": "Conflict"})
 		case http.MethodGet:
 			writeJSON(w, 200, map[string]any{"items": []map[string]any{
-				{"id": "env-c2", "challenge_id": "c2", "status": "running"},
+				{"id": "env-c2", "challengeId": "c2", "status": "running"},
 			}})
 		}
 	})
@@ -289,10 +289,10 @@ func TestControlEnvironmentCloseClosedIsSuccess(t *testing.T) {
 	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost:
-			writeJSON(w, 409, map[string]any{"id": "env-c1", "challenge_id": "c1", "status": "running"})
+			writeJSON(w, 409, map[string]any{"id": "env-c1", "challengeId": "c1", "status": "running"})
 		case http.MethodGet:
 			writeJSON(w, 200, map[string]any{"items": []map[string]any{
-				{"id": "env-c1", "challenge_id": "c1", "status": "closed"},
+				{"id": "env-c1", "challengeId": "c1", "status": "closed"},
 			}})
 		}
 	})
@@ -396,7 +396,7 @@ func TestEndpointShapes(t *testing.T) {
 			})
 		case "/v1/attempts/a1/report":
 			record(w, r, map[string]any{"attempt_id": "a1", "score": 300, "max_score": 500, "solved": 2, "total": 5,
-				"challenges": []map[string]any{{"challenge_id": "c1", "solved": true, "points": 100}}})
+				"challenges": []map[string]any{{"challengeId": "c1", "solved": true, "points": 100}}})
 		case "/v1/attempts/a1/handouts":
 			record(w, r, map[string]any{"items": []map[string]any{{"id": "h1", "name": "a.zip", "size": 12, "content_base64": "AAAA"}}})
 		default:
@@ -904,5 +904,39 @@ func TestSubmitFlagEnvironmentStoppedNotDuplicate(t *testing.T) {
 	var pe *PlatformError
 	if !errors.As(err, &pe) || pe.Code != "environment_stopped" {
 		t.Fatalf("应保留结构化冲突: %v", err)
+	}
+}
+
+// TestSubmitFlagAttemptObjectTolerated 锁定 2026-12-12 实测：成功响应带 attempt
+// 对象（非计数），解析不得硬失败；verdict/message 无论在顶层还是嵌套 submission
+// 都能归一。
+func TestSubmitFlagAttemptObjectTolerated(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{
+			"attempt": map[string]any{"id": "a1", "status": "running"},
+			"submission": map[string]any{"id": "sub-1", "verdict": "rejected", "message": "flag did not match"},
+		})
+	})
+	res, err := c.SubmitFlag(context.Background(), "a1", "c1", "flag{x}", "")
+	if err != nil {
+		t.Fatalf("attempt 对象不应导致解析失败: %v", err)
+	}
+	if res.Accepted || res.IsSolved || res.SubmissionID != "sub-1" || res.Message != "flag did not match" {
+		t.Fatalf("嵌套 submission 应归一: %+v", res)
+	}
+}
+
+// TestSubmitFlagDuplicateSubmissionCode 锁定实测重复码 duplicate_submission。
+func TestSubmitFlagDuplicateSubmissionCode(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 409, map[string]any{"title": "duplicate_submission", "status": 409,
+			"detail": "this value was already submitted"})
+	})
+	res, err := c.SubmitFlag(context.Background(), "a1", "c1", "flag{x}", "")
+	if err != nil {
+		t.Fatalf("duplicate_submission 应幂等成功: %v", err)
+	}
+	if res.Accepted || res.Message != "duplicate" {
+		t.Fatalf("幂等结果应标 duplicate: %+v", res)
 	}
 }

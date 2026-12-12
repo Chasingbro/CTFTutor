@@ -111,6 +111,45 @@ func toParticipant(p participantWire) platform.Participant {
 	}
 }
 
+// submitWire 是交 flag 的响应线格式。2026-12-12 实测：成功响应带 attempt 对象
+// （非计数）；重复提交回 409 duplicate_submission。200 成功体的顶层字段未完整
+// 捕获（同 flag 重交被平台去重），verdict/message/id 取自报告里的提交记录形态，
+// 三种可能位置（顶层 / 嵌套 submission / accepted 布尔）都收，verdict 优先。
+type submitWire struct {
+	Accepted   *bool  `json:"accepted"`
+	Verdict    string `json:"verdict"`
+	Message    string `json:"message"`
+	ID         string `json:"id"`
+	IsSolved   bool   `json:"is_solved"`
+	Submission *struct {
+		ID      string `json:"id"`
+		Verdict string `json:"verdict"`
+		Message string `json:"message"`
+	} `json:"submission"`
+}
+
+func toSubmitResult(w submitWire) platform.SubmitResult {
+	out := platform.SubmitResult{IsSolved: w.IsSolved}
+	verdict := w.Verdict
+	if w.Submission != nil {
+		if verdict == "" {
+			verdict = w.Submission.Verdict
+		}
+		out.Message = firstNonEmpty(w.Message, w.Submission.Message)
+		out.SubmissionID = firstNonEmpty(w.ID, w.Submission.ID)
+	} else {
+		out.Message = w.Message
+		out.SubmissionID = w.ID
+	}
+	switch {
+	case verdict != "":
+		out.Accepted = verdict == "accepted"
+	case w.Accepted != nil:
+		out.Accepted = *w.Accepted
+	}
+	return out
+}
+
 // Handout 是题目附件。内容以 base64 内联返回（计划 §2）；超过 8 MiB 平台回 413，
 // 因此这里不做大小截断，由调用方按 413 提示改用平台页面下载。
 type Handout struct {
