@@ -59,6 +59,7 @@ import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
 import { logFocusResponseApplies, resolveLogFocus, sessionIdForKey } from "@/lib/task-log-focus";
 import { auditActivity, summarizeAudit } from "@/lib/task-system-audit";
+import { groupWorkSessions, visibleWorkSessions, workSessionLabels, type WorkSessionView } from "@/lib/work-session-list";
 import type { ProgressLogTarget } from "@/lib/task-progress";
 import type {
   Activity,
@@ -380,6 +381,8 @@ function SessionItem({
   strategyLabel,
   progressLabel,
   raceOutcome,
+  challengeLabel,
+  raceGroupLabel,
 }: {
   s: Session;
   active: boolean;
@@ -393,6 +396,8 @@ function SessionItem({
   strategyLabel?: string;
   progressLabel?: string;
   raceOutcome?: string;
+  challengeLabel?: string;
+  raceGroupLabel?: string;
 }) {
   const icon = deleted ? (
     <Trash2Icon className="size-3.5 text-destructive" />
@@ -436,6 +441,16 @@ function SessionItem({
         >
           {displayTitle}
         </span>
+        {challengeLabel && (
+          <Badge variant="outline" className="block max-w-20 shrink-0 truncate" title={challengeLabel}>
+            {challengeLabel}
+          </Badge>
+        )}
+        {raceGroupLabel && (
+          <Badge variant="outline" className="block max-w-20 shrink-0 truncate" title={raceGroupLabel}>
+            {raceGroupLabel}
+          </Badge>
+        )}
         {strategyLabel && (
           <span className="shrink-0 rounded bg-indigo-500/15 px-1 py-0.5 text-[9px] font-medium text-indigo-700 dark:text-indigo-300">
             {strategyLabel}
@@ -543,6 +558,8 @@ export function SessionsTab({
   const approvalFocus = useApprovalFocus({ taskId });
   const [selectedSessionId, setActiveId] = React.useState(MAIN_ID);
   const [logFocus, setLogFocus] = React.useState<LogFocusState | null>(null);
+  const [workView, setWorkView] = React.useState<WorkSessionView>("group");
+  const [expandedWorkGroups, setExpandedWorkGroups] = React.useState<Record<string, boolean>>({});
   const logFocusRef = React.useRef<LogFocusState | null>(null);
   React.useEffect(() => {
     logFocusRef.current = logFocus;
@@ -1301,6 +1318,9 @@ export function SessionsTab({
         turnUsed: number;
         turnBudget: number;
         raceOutcome: string;
+        createdAt: string;
+        challengeKey?: string;
+        raceGroupId?: string;
       }
     >();
     for (const node of allIntents) {
@@ -1330,7 +1350,7 @@ export function SessionsTab({
       }
       const isScout = strategy === "scout_recon" || branchId === "scout" || title.includes("[L1侦察]");
       const json = { ...node, payload: parsedPayload };
-      map.set(node.id, { title, json, deleted, deleteReason, isScout, strategy, turnUsed, turnBudget, raceOutcome });
+      map.set(node.id, { title, json, deleted, deleteReason, isScout, strategy, turnUsed, turnBudget, raceOutcome, createdAt: node.ts, ...workSessionLabels(parsedPayload) });
     }
     return map;
   }, [allIntents]);
@@ -2033,7 +2053,28 @@ export function SessionsTab({
                         </button>
                       )}
                     </div>
-                    {items.map((s) => {
+                    {role === "worker" && (
+                      <div role="group" aria-label="Work 会话查看方式" className="flex flex-wrap gap-1 px-2 pb-1">
+                        {([['group', '按分组'], ['time', '按创建时间']] as const).map(([view, label]) => (
+                          <Button key={view} size="sm" variant={workView === view ? "secondary" : "ghost"} aria-pressed={workView === view} onClick={() => setWorkView(view)}>
+                            {label}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                    {(role === "worker"
+                      ? groupWorkSessions(items.map((s) => ({ ...s, ...sessionMeta.get(s.id) })), workView)
+                      : [{ key: role, label: "", items }]
+                    ).map((group) => {
+                      const expansionKey = JSON.stringify([taskId, workView, group.key]);
+                      const open = expandedWorkGroups[expansionKey] === true;
+                      const shown = role === "worker"
+                        ? visibleWorkSessions(group.items, workView === "group" ? 3 : 5, open, activeId)
+                        : { items: group.items, hidden: 0, expanded: false };
+                      return (
+                        <div key={group.key} className="flex min-w-0 flex-col gap-0.5">
+                          {group.label && <div className="truncate px-2 py-1 text-xs text-muted-foreground" title={group.label}>{group.label} · {group.items.length}</div>}
+                          {shown.items.map((s) => {
                       const meta = s.role === "worker" ? sessionMeta.get(s.id) : undefined;
                       return (
                         <SessionItem
@@ -2048,6 +2089,8 @@ export function SessionsTab({
                             meta && meta.turnBudget > 0 ? `${meta.turnUsed}/${meta.turnBudget}轮` : undefined
                           }
                           raceOutcome={meta?.raceOutcome}
+                          challengeLabel={role === "worker" && workView === "time" ? (s.inherited && !s.source_task_id ? "未分组" : meta?.challengeKey ?? "未分组") : undefined}
+                          raceGroupLabel={role === "worker" ? meta?.raceGroupId : undefined}
                           onClick={() => {
                             approvalFocus.close();
                             setLogFocus(null);
@@ -2062,6 +2105,19 @@ export function SessionsTab({
                             setCancelIntent(s);
                           }}
                         />
+                      );
+                          })}
+                          {shown.hidden > 0 && (open || !shown.expanded) && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              aria-expanded={shown.expanded}
+                              onClick={() => setExpandedWorkGroups((prev) => ({ ...prev, [expansionKey]: !open }))}
+                            >
+                              {shown.expanded ? "折叠已结束会话" : `展开 ${shown.hidden} 个已结束会话`}
+                            </Button>
+                          )}
+                        </div>
                       );
                     })}
                     {role === "worker" && intentsHasMore && (
