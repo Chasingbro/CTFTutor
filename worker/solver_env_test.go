@@ -244,3 +244,70 @@ func containsString(list []string, want string) bool {
 	}
 	return false
 }
+
+// 只设 CTF_WORKER_* 调优变量不得进入 solver 模式（分流条件不变，hardening E3）。
+func TestSolverModeIgnoresWorkerTuningVars(t *testing.T) {
+	for _, k := range []string{
+		EnvPreset, EnvStartTimeoutMS, EnvRequestTimeoutMS, EnvSubmitCap, EnvSubmitIntervalMS,
+		EnvChallengeDeadlineMS, EnvBootRetries, EnvBootIntervalMS, EnvBudgetMS, EnvContextWindow,
+	} {
+		if SolverModeEnabled(envMap(map[string]string{k: "x"})) {
+			t.Fatalf("%s 不得触发 solver 模式", k)
+		}
+	}
+}
+
+// E2：两预设的每个字段与契约表一致，且每项都能被对应 env 覆盖。
+func TestRuntimeTuningPresetTable(t *testing.T) {
+	cases := []struct {
+		preset string
+		want   RuntimeTuning
+	}{
+		{"cyber-arena", RuntimeTuning{
+			PresetName: "cyber-arena", BootRetries: 3, BootInterval: 30 * time.Second,
+			StartTimeout: 60 * time.Second, RequestTimeout: 15 * time.Second,
+			SubmitCap: 8, SubmitInterval: 10 * time.Second,
+			ChallengeSoftDeadline: 25 * time.Minute, Budget: 4 * time.Hour, ContextWindow: 64000,
+		}},
+		{"generic", RuntimeTuning{
+			PresetName: "generic", BootRetries: 3, BootInterval: 30 * time.Second,
+			StartTimeout: 90 * time.Second, RequestTimeout: 30 * time.Second,
+			SubmitCap: 5, SubmitInterval: 15 * time.Second,
+			ChallengeSoftDeadline: 20 * time.Minute, Budget: 4 * time.Hour, ContextWindow: 64000,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.preset, func(t *testing.T) {
+			got, err := LoadRuntimeTuning(envMap(map[string]string{EnvPreset: tc.preset}))
+			if err != nil {
+				t.Fatalf("LoadRuntimeTuning: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("tuning = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+	if tun, err := LoadRuntimeTuning(envMap(nil)); err != nil || tun.PresetName != "cyber-arena" {
+		t.Fatalf("缺省预设应为 cyber-arena: %+v %v", tun, err)
+	}
+	overrides := []struct {
+		env, val string
+		check    func(RuntimeTuning) bool
+	}{
+		{EnvStartTimeoutMS, "1000", func(t RuntimeTuning) bool { return t.StartTimeout == time.Second }},
+		{EnvRequestTimeoutMS, "2000", func(t RuntimeTuning) bool { return t.RequestTimeout == 2 * time.Second }},
+		{EnvSubmitCap, "2", func(t RuntimeTuning) bool { return t.SubmitCap == 2 }},
+		{EnvSubmitIntervalMS, "3000", func(t RuntimeTuning) bool { return t.SubmitInterval == 3 * time.Second }},
+		{EnvChallengeDeadlineMS, "60000", func(t RuntimeTuning) bool { return t.ChallengeSoftDeadline == time.Minute }},
+		{EnvBootRetries, "0", func(t RuntimeTuning) bool { return t.BootRetries == 0 }},
+		{EnvBootIntervalMS, "4000", func(t RuntimeTuning) bool { return t.BootInterval == 4 * time.Second }},
+		{EnvBudgetMS, "5000", func(t RuntimeTuning) bool { return t.Budget == 5 * time.Second }},
+		{EnvContextWindow, "8000", func(t RuntimeTuning) bool { return t.ContextWindow == 8000 }},
+	}
+	for _, ov := range overrides {
+		tun, err := LoadRuntimeTuning(envMap(map[string]string{ov.env: ov.val}))
+		if err != nil || !ov.check(tun) {
+			t.Fatalf("%s=%s 未生效: %+v %v", ov.env, ov.val, tun, err)
+		}
+	}
+}

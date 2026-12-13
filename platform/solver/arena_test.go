@@ -3,6 +3,7 @@ package solver
 import (
 	"context"
 	"encoding/base64"
+	"time"
 	"encoding/json"
 	"errors"
 	"io"
@@ -424,5 +425,48 @@ func TestArenaSubmitProgress(t *testing.T) {
 	}
 	if !res.Correct || !res.HasProgress || res.CorrectFlagCount != 1 || res.TotalFlagCount != 3 {
 		t.Fatalf("res = %+v", res)
+	}
+}
+
+// D1：判定原文可能出现在 message / reason / submission.* 任一字段，都要回给模型。
+func TestArenaSubmitReasonAliases(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"message", `{"correct":false,"message":"submission rejected (vul_exit_code=0, fix_exit_code=0)"}`, "vul_exit_code=0"},
+		{"reason", `{"correct":false,"reason":"submission rejected (vul_exit_code=0, fix_exit_code=0)"}`, "vul_exit_code=0"},
+		{"submission-message", `{"correct":false,"submission":{"verdict":"rejected","message":"flag did not match"}}`, "flag did not match"},
+		{"submission-reason", `{"correct":false,"submission":{"verdict":"rejected","reason":"flag did not match"}}`, "flag did not match"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sc, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, tc.body)
+			})
+			res, err := sc.Submit(context.Background(), "c-06", "flag{x}")
+			if err != nil {
+				t.Fatalf("Submit: %v", err)
+			}
+			if res.Correct || !strings.Contains(res.Message, tc.want) {
+				t.Fatalf("message = %q, want contains %q", res.Message, tc.want)
+			}
+		})
+	}
+}
+
+// B1：Arena 自己的超时缺省取预设（不再引用 tsecbench 的 15s 常量），Start 始终更长。
+func TestNewArenaTunedDefaults(t *testing.T) {
+	c := NewArenaTuned("http://solver.local", "tok", nil, 0, 0)
+	if c.generalTimeout != CyberArenaPreset.RequestTimeout || c.startTimeout != CyberArenaPreset.StartTimeout {
+		t.Fatalf("defaults = general %s start %s", c.generalTimeout, c.startTimeout)
+	}
+	if c.startTimeout <= c.generalTimeout {
+		t.Fatalf("Start 必须比通用请求长: general=%s start=%s", c.generalTimeout, c.startTimeout)
+	}
+	g := NewArenaTuned("http://solver.local", "tok", nil, GenericPreset.RequestTimeout, GenericPreset.StartTimeout)
+	if g.generalTimeout != 30*time.Second || g.startTimeout != 90*time.Second {
+		t.Fatalf("generic = general %s start %s", g.generalTimeout, g.startTimeout)
 	}
 }

@@ -27,9 +27,6 @@ const (
 	pathFinish = "/openapi/v1/challenges/finish"
 	// filesMaxBytes 是单文件下载上限；题面与附件正文可能远大于 JSON 状态。
 	filesMaxBytes = 8 << 20
-	// startRequestTimeout 覆盖平台环境 provisioning（实测 15–30s，2026-12-13）：
-	// Start 用比通用请求更长的超时，超时弃题会留下孤儿环境。
-	startRequestTimeout = 60 * time.Second
 	// solverPrefix 是 solver 面固定前缀；基址误带前缀时剥掉，避免拼出双份路径。
 	solverPrefix = "/openapi/v1"
 	// errorBodyLimit 是错误信息里保留的平台原文上限；超出只截断，不丢状态码。
@@ -98,11 +95,13 @@ func NewArenaTuned(baseURL, token string, hc *http.Client, general, start time.D
 			Transport: &http.Transport{Proxy: nil},
 		}
 	}
+	// 缺省取 Arena 自己的预设值（hardening B1）：不再引用 tsecbench 的 15s 常量，
+	// Start 始终用 provisioning 级长超时（平台实测 15–30s），超时弃题会留孤儿环境。
 	if general <= 0 {
-		general = requestTimeout
+		general = CyberArenaPreset.RequestTimeout
 	}
 	if start <= 0 {
-		start = general
+		start = CyberArenaPreset.StartTimeout
 	}
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	base = strings.TrimSuffix(base, solverPrefix)
@@ -200,6 +199,30 @@ func (c *Arena) Challenge(ctx context.Context, uniqueCode string) (ChallengeStat
 	return ChallengeStatus{}, fmt.Errorf("arena solver: 题单里没有 unique_code=%s 的题目", uniqueCode)
 }
 
+// submitReason 是判定原文的嵌套形状（participant 侧回执用 submission.message）。
+type submitReason struct {
+	Message string `json:"message"`
+	Reason  string `json:"reason"`
+}
+
+// submissionText 取嵌套回执里的判定原文；缺失返回空串。
+func submissionText(s *submitReason) string {
+	if s == nil {
+		return ""
+	}
+	return firstNonEmpty(s.Message, s.Reason)
+}
+
+// firstNonEmpty 返回第一个非空白值，全空返回空串。
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // flexInt 宽容解析 JSON 数值：number、数字字符串都接受；null/缺失/其他类型返回 false。
 func flexInt(raw json.RawMessage) (int, bool) {
 	if len(raw) == 0 || string(raw) == "null" {
@@ -262,15 +285,21 @@ func (c *Arena) SubmitKind(ctx context.Context, uniqueCode, flag, kind string) (
 	res := ArenaSubmitResult{StatusCode: http.StatusOK, Body: raw}
 	// 进度字段类型在线上不保证是 number，逐字段宽容解析，任一失败都不影响 Correct。
 	var parsed struct {
-		Correct          bool            `json:"correct"`
-		Message          string          `json:"message"`
+		Correct bool   `json:"correct"`
+		Message string `json:"message"`
+		// reason 与 submission.* 是判定原文的另外两种形状：平台轨迹事件用 reason，
+		// participant 侧回执用 submission.message。solver 面真实字段名未验证，
+		// 四处任一命中即回给模型（hardening D1）。
+		Reason     string        `json:"reason"`
+		Submission *submitReason `json:"submission"`
 		CorrectFlagCount json.RawMessage `json:"correct_flag_count"`
 		TotalFlagCount   json.RawMessage `json:"total_flag_count"`
 		MatchedFlagIndex json.RawMessage `json:"matched_flag_index"`
 	}
 	if json.Unmarshal(raw, &parsed) == nil {
 		res.Correct = parsed.Correct
-		res.Message = parsed.Message
+		res.Message = firstNonEmpty(parsed.Message, parsed.Reason,
+			submissionText(parsed.Submission))
 		if n, ok := flexInt(parsed.CorrectFlagCount); ok {
 			res.CorrectFlagCount = n
 			res.HasProgress = true

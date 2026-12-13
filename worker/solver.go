@@ -427,8 +427,9 @@ func (s *SolverSupervisor) solveOne(ctx context.Context, ch solver.ChallengeStat
 					return errAttemptOver
 				}
 				if ae.StatusCode == 409 && strings.Contains(ae.Body, "duplicate") {
-					// 幂等结论不占额度（hardening A3）；换下一个候选。
-					budget.Rollback()
+					// 幂等结论不占额度（hardening A3）：本次提交在 Commit 之前就返回了，
+					// 没有可撤销的额度——绝不能在这里回退，否则会把此前真实提交占掉的
+					// 额度退回来，工具与收尾的合计提交数就能超过 cap。
 					s.log.Printf("event=flag.submit.duplicate index=%d", i)
 					continue
 				}

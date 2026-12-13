@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"log"
@@ -734,5 +735,211 @@ func TestBuildSolverMandateFilesSections(t *testing.T) {
 		if !strings.Contains(m, want) {
 			t.Fatalf("mandate missing %q: %s", want, m)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// hardening 差集补测（A3 预算 / C1 软限 / C2 预算 / C3 扫尾）
+// ---------------------------------------------------------------------------
+
+// scriptedChannel：题单从第 listErrFrom 次起失败（用于确定性地关掉 C3 扫尾），
+// 提交按脚本回放——dupAt 里的序号回 409 duplicate。
+type scriptedChannel struct {
+	fakeSolverChannel
+	pulls       int
+	listErrFrom int
+	n           int
+	dupAt       map[int]bool
+	submits     []string
+	dups        int
+}
+
+func (f *scriptedChannel) ChallengeList(ctx context.Context) ([]solver.ChallengeStatus, error) {
+	f.pulls++
+	if f.listErrFrom > 0 && f.pulls >= f.listErrFrom {
+		return nil, errors.New("sweep pull unavailable")
+	}
+	return f.fakeSolverChannel.ChallengeList(ctx)
+}
+
+func (f *scriptedChannel) Submit(ctx context.Context, uniqueCode, flag string) (solver.ArenaSubmitResult, error) {
+	f.n++
+	f.submits = append(f.submits, flag)
+	if f.dupAt[f.n] {
+		f.dups++
+		return solver.ArenaSubmitResult{StatusCode: 409},
+			&solver.ArenaError{StatusCode: 409, Body: `{"code":"duplicate"}`}
+	}
+	return solver.ArenaSubmitResult{StatusCode: 200, Correct: false}, nil
+}
+
+// A3：409 duplicate 不占额度，但也不得把此前真实提交占掉的额度退回来——
+// 工具与收尾共用同一预算，合计真实提交数必须 ≤ cap。
+func TestSolverSupervisorDuplicateDoesNotRefundBudget(t *testing.T) {
+	ch := &scriptedChannel{listErrFrom: 2, dupAt: map[int]bool{2: true}}
+	sup, logs := newTestSolverSupervisor(t, ch, textProvider{text: "flag{a} flag{b} flag{c} flag{d}"})
+	sup.cfg.SubmitCap = 2
+	sup.cfg.SubmitInterval = time.Millisecond
+
+	if err := sup.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if ch.dups != 1 {
+		t.Fatalf("dups = %d, want 1", ch.dups)
+	}
+	if real := len(ch.submits) - ch.dups; real != 2 {
+		t.Fatalf("真实提交 %d 次（submits=%v dups=%d），不得超过 cap=2", real, ch.submits, ch.dups)
+	}
+	if !strings.Contains(logs.String(), "event=submit.budget") {
+		t.Fatalf("预算耗尽应记 submit.budget: %s", logs.String())
+	}
+}
+
+// A3：最小间隔生效——同一题第二次提交必须等满 SubmitInterval。
+func TestSolverSupervisorSubmitIntervalEnforced(t *testing.T) {
+	ch := &scriptedChannel{listErrFrom: 2}
+	sup, _ := newTestSolverSupervisor(t, ch, textProvider{text: "flag{a} flag{b}"})
+	sup.cfg.SubmitCap = 5
+	sup.cfg.SubmitInterval = 80 * time.Millisecond
+
+	start := time.Now()
+	if err := sup.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(ch.submits) != 2 {
+		t.Fatalf("submits = %v", ch.submits)
+	}
+	if elapsed := time.Since(start); elapsed < sup.cfg.SubmitInterval {
+		t.Fatalf("第二次提交未等满最小间隔: elapsed=%s interval=%s", elapsed, sup.cfg.SubmitInterval)
+	}
+}
+
+// A3：工具侧同样受间隔约束（与收尾共用同一预算实例）。
+func TestSubmitFlagToolIntervalEnforced(t *testing.T) {
+	rec := &submitRecorder{}
+	budget := NewSubmissionBudget(5, 60*time.Millisecond)
+	tl := SubmitFlagTool(rec, "c-06", budget, nil)
+
+	start := time.Now()
+	for _, flag := range []string{"flag{a}", "flag{b}"} {
+		in := json.RawMessage("{\"flag\":\"" + flag + "\"}")
+		if _, err := tl.Call(context.Background(), in, nil); err != nil {
+			t.Fatalf("Call: %v", err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed < budget.Interval {
+		t.Fatalf("工具第二次提交未等满最小间隔: elapsed=%s interval=%s", elapsed, budget.Interval)
+	}
+	if budget.Remaining() != 3 {
+		t.Fatalf("remaining = %d, want 3", budget.Remaining())
+	}
+}
+
+// hangProvider 先流式给出含 flag 的结论，再挂住直到 ctx 结束（模拟永不停的模型）。
+type hangProvider struct{ text string }
+
+func (p hangProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	<-ctx.Done()
+	return llm.Message{}, "", llm.Usage{}, ctx.Err()
+}
+
+func (p hangProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: p.text}, nil) {
+			return
+		}
+		<-ctx.Done()
+		// 软限到点：把 ctx 错误交回循环，让它按「被取消」收尾。
+		yield(llm.StreamEvent{}, ctx.Err())
+	}
+}
+
+// C1：软限到点取消意图循环，但已产出的部分候选照常提交、环境照常关闭，且不算故障。
+func TestSolverSupervisorSoftDeadlineHarvestsCandidates(t *testing.T) {
+	ch := &scriptedChannel{listErrFrom: 2}
+	ch.submitOK = true
+	sup, logs := newTestSolverSupervisor(t, ch, hangProvider{text: "partial conclusion flag{deadline}"})
+	sup.cfg.ChallengeSoftDeadline = 200 * time.Millisecond
+	sup.cfg.Budget = time.Second
+
+	if err := sup.Run(context.Background()); err != nil {
+		t.Fatalf("软限到点不是运行期故障: %v", err)
+	}
+	if len(ch.submits) != 1 || ch.submits[0] != "flag{deadline}" {
+		t.Fatalf("部分候选应照常提交: %v", ch.submits)
+	}
+	if !strings.Contains(logs.String(), "event=challenge.deadline") {
+		t.Fatalf("应记 challenge.deadline: %s", logs.String())
+	}
+	if ch.closeCnt != 1 {
+		t.Fatalf("环境应照常关闭: close=%d", ch.closeCnt)
+	}
+}
+
+// C2：剩余预算不足一个软限时不开新题，直接收尾 finish。
+func TestSolverSupervisorBudgetExhaustedFinishes(t *testing.T) {
+	ch := &fakeSolverChannel{submitOK: true}
+	sup, logs := newTestSolverSupervisor(t, ch, textProvider{text: "flag{abc}"})
+	sup.cfg.ChallengeSoftDeadline = time.Minute
+	sup.cfg.Budget = time.Millisecond
+
+	if err := sup.Run(context.Background()); err != nil {
+		t.Fatalf("预算耗尽不是运行期故障: %v", err)
+	}
+	joined := strings.Join(ch.calls, ",")
+	if strings.Contains(joined, "start") || len(ch.submits) != 0 {
+		t.Fatalf("预算不足不得开新题: calls=%v submits=%v", ch.calls, ch.submits)
+	}
+	if !strings.Contains(logs.String(), "event=budget.exhausted") {
+		t.Fatalf("应记 budget.exhausted: %s", logs.String())
+	}
+	if !strings.Contains(joined, "finish") {
+		t.Fatalf("应直接收尾 finish: calls=%v", ch.calls)
+	}
+}
+
+// growingListChannel：首轮题单只有已完成题，二轮重拉时出现新的未完成题。
+type growingListChannel struct {
+	fakeSolverChannel
+	pulls  int
+	solved []string
+}
+
+func (f *growingListChannel) ChallengeList(ctx context.Context) ([]solver.ChallengeStatus, error) {
+	f.pulls++
+	if f.pulls == 1 {
+		return []solver.ChallengeStatus{{UniqueCode: "c-01", IsCompleted: true}}, nil
+	}
+	return []solver.ChallengeStatus{
+		{UniqueCode: "c-01", IsCompleted: true},
+		{UniqueCode: "c-02"},
+	}, nil
+}
+
+func (f *growingListChannel) Challenge(ctx context.Context, uniqueCode string) (solver.ChallengeStatus, error) {
+	return solver.ChallengeStatus{UniqueCode: uniqueCode, Description: "find the flag", FlagCount: 1}, nil
+}
+
+func (f *growingListChannel) Submit(ctx context.Context, uniqueCode, flag string) (solver.ArenaSubmitResult, error) {
+	f.solved = append(f.solved, uniqueCode)
+	return solver.ArenaSubmitResult{StatusCode: 200, Correct: true}, nil
+}
+
+// C3：二轮扫尾必须命中刷新后仍未完成的题（首轮题单里没有它）。
+func TestSolverSupervisorSweepSolvesIncompleteChallenge(t *testing.T) {
+	ch := &growingListChannel{}
+	sup, logs := newTestSolverSupervisorWith(t, ch, textProvider{text: "flag{abc}"}, "")
+
+	if err := sup.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if ch.pulls < 2 {
+		t.Fatalf("应发生二轮重拉: pulls=%d", ch.pulls)
+	}
+	if strings.Join(ch.solved, ",") != "c-02" {
+		t.Fatalf("二轮应解出未完成题: solved=%v", ch.solved)
+	}
+	if !strings.Contains(logs.String(), "event=sweep.round") {
+		t.Fatalf("应记 sweep.round: %s", logs.String())
 	}
 }
