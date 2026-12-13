@@ -177,7 +177,8 @@ attempt；`409 duplicate` 重复的正确 flag（不加分，不要重试）；`
   ④ Windows 开发机无 re-exec，只有进程内净化；
   ⑤ 带凭据的 SOCKS5 出口（`ALL_PROXY`/`all_proxy`；interactive 由 CTFTutor 按 attempt 通道注入，`server/arena_network.go`
   的 `ProxyURL` 含用户名口令）**不在净化名单里**：模型经 Bash 与 `/proc/<pid>/environ` 都能读到。这是功能取舍而非遗漏——
-  工具子进程要靠该代理才能到达靶场，抹掉会直接断解题。是否改由用户拍板。
+  工具子进程要靠该代理才能到达靶场，抹掉会直接断解题。**已拍板（2026-12-13）：保持现状，
+  仅记录本条残留**——不改净化名单；若后续确认该凭据在 attempt 之外可复用，再重新评估。
 
 ## 健康检查
 
