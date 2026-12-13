@@ -13,9 +13,9 @@
 - 任务复盘与技能调用证据：第一阶段 done 待验收；第二阶段（一键复验/试用/正式写入）未开工。[计划](../docs/plans/2026-12-03-task-retro-skill-evidence.md)。
 - 设置同步与平台页重排（已提交 `ece1233`）：`/system/llm` 入导航、设置页四组控件、平台页三方格 + 模板 master-detail；tsc/biome 过，模板编辑态未浏览器验证。
 - 离线知识库重建（已提交未 push，`7652279`→`0031ad3` 共 7 commit）：A/A2/B/C/D 落地，3 轮 GPT 审计修复；`db`/`server` 全绿，kb-pack 状态机独立库实测通过。owner 跨任务可读为已知非阻断项。
-- 已完成（历史）：工作台收口、侧栏帮填副驾、隔离执行 U10–U13、统一 planner_worker、精简收口、去上游镜像、工作区/Task13、runner U1–U6、Windows 连接器。链接见 [plans](../docs/plans/) 与 [checkpoints](../docs/checkpoints/)。
+- 已完成（历史）：工作台收口、侧栏帮填副驾、隔离执行 U10–U13、统一 planner_worker、精简收口、去上游镜像、工作区/Task13、runner U1–U6、Windows 连接器。索引见 [plans](../docs/plans/)。
 
-- [Arena 托管适配](../docs/arena-image-contract.md)（12-13 未提交）：两场轨迹已导出；[gaps](../docs/plans/2026-12-13-arena-worker-gaps.md) A–D 完成（v3 连通 PASS）；[hardening](../docs/plans/2026-12-13-arena-hardening-presets.md) A–E 已实施；阶段 G 上传/连通/重跑待拍板。
+- [Arena 托管适配](../docs/arena-image-contract.md)：gaps A–D 完成（v3 连通）；[hardening](../docs/plans/2026-12-13-arena-hardening-presets.md) A–E 已实施（`9b2c9e7`），本轮补差集（A3/B1/D1）+ 9 条单测，阶段 F 文档与镜像 `stage-hardening` 冒烟 PASS；待拍板：`/proc/<pid>/environ` 净化残留、阶段 G。
 
 ## 阻塞与下一步
 

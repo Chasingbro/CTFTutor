@@ -75,6 +75,33 @@ Harness 托管不是「建 attempt 时指定镜像」，而是三步平台侧配
 | ① model-proxy | `ARENA_MODEL_PROXY_URL`、`ARENA_MODEL_PROXY_MODEL` | OpenAI 兼容代理；请求带占位凭据 `arena-model-proxy` |
 | ② 自带配置（平台托管用这个） | `CTFTUTOR_LLM_API_KEY`、`CTFTUTOR_LLM_BASE_URL`、`CTFTUTOR_LLM_MODEL` | OpenAI 兼容端点；key 只经环境传递、不打印 |
 
+## 调优变量与预设（hardening E2/E3）
+
+下列变量**只影响数值，不参与模式分流**（沿 `ARENA_MODEL_PROXY_*` 先例）；未设时取预设缺省，
+非法值 `exit 2` 并把变量名打到 stderr。
+
+| 变量 | 覆盖项 | 缺省（cyber-arena / generic） |
+|---|---|---|
+| `CTF_WORKER_PRESET` | 预设名；未知名 `exit 2` | `cyber-arena` |
+| `CTF_WORKER_START_TIMEOUT_MS` | Start 请求超时（覆盖平台 provisioning） | 60s / 90s |
+| `CTF_WORKER_REQUEST_TIMEOUT_MS` | 其余请求超时 | 15s / 30s |
+| `CTF_WORKER_SUBMIT_CAP` | per-challenge 提交上限（工具与收尾共用） | 8 / 5 |
+| `CTF_WORKER_SUBMIT_INTERVAL_MS` | 提交最小间隔 | 10s / 15s |
+| `CTF_WORKER_CHALLENGE_DEADLINE_MS` | 单题软限（硬限＝软限 ×1.6） | 25min / 20min |
+| `CTF_WORKER_BUDGET_MS` | attempt 总预算；剩余不足一个软限不开新题 | 4h / 4h |
+| `CTF_WORKER_BOOT_RETRIES` / `CTF_WORKER_BOOT_INTERVAL_MS` | 首次拉题单有界重试 | 3 次 / 30s |
+| `CTF_WORKER_CONTEXT_WINDOW` | SDK 会话压缩窗口（token 数） | 64000 / 64000 |
+
+预设表（实现见 `platform/solver/preset.go`，`PresetByName`）：
+
+| 值 | cyber-arena（缺省） | generic |
+|---|---|---|
+| StartTimeout | 60s | 90s |
+| RequestTimeout | 15s | 30s |
+| SubmitCap / Interval | 8 / 10s | 5 / 15s |
+| 软限 deadline | 25min | 20min |
+| DefaultBudget / ContextWindow | 4h / 64000 | 4h / 64000 |
+
 ## 端点与网络
 
 - **无入站端口**：solver 模式只有出站 HTTP（solver 面 + 模型出口），不监听 socket。
@@ -118,7 +145,28 @@ attempt；`409 duplicate` 重复的正确 flag（不加分，不要重试）；`
 | 判定反馈丢失 | submit_flag 结果回带平台 reason 原文与进度；提示词按 reason 语义自适应（exit_code 判据 → 交 PoC 而非 flag） | — |
 | 二轮扫尾 | 单遍完成后预算仍足则重拉题单补漏（最多一轮） | — |
 
-预设：`cyber-arena`（缺省）/ `generic`，见 `platform/solver/preset.go`；`CTF_WORKER_PRESET` 切换。
+预设表见上节「调优变量与预设」；`CTF_WORKER_PRESET` 切换，实现见 `platform/solver/preset.go`。
+
+### 安全模型
+
+- **启动即净化**：`worker.ScrubSolverEnv` 在读取配置后从进程环境抹掉 `BENCHMARK_TOKEN`、
+  `ARENA_SOLVER_TOKEN`、`ARENA_SOLVER_BASE_URL`、`ARENA_MODEL_PROXY_*`、`CTFTUTOR_LLM_*`（含
+  `ARENA_LLM_*` 旧名）、`CYBER_ARENA_HELP_MARKDOWN`，以及名字含 `TOKEN`/`KEY`/`SECRET`/`PASSWORD`
+  的通配变量；worker 自身内存配置不受影响，Start/Submit/Close 行为不变。
+- **工具面最小化**：意图循环只额外注册 `submit_flag`（官方提交通道）与只读 `search_local_kb`，
+  **不暴露 finish 等任何 attempt 级操作**；finish 仅 supervisor 收尾路径可调。
+- **提交预算**：per-challenge `SubmissionBudget`（cap + 最小间隔）由工具与收尾提交共用；
+  `409 duplicate` 是幂等结论，既不占额度，也不回退此前已消耗的额度。
+- **判定原文容错（D1）**：submit 响应的判定原文字段名未在真实 solver 面验证（平台轨迹事件用
+  `reason`，participant 侧回执用 `submission.message`），解析同时接受 `message` / `reason` /
+  `submission.message` / `submission.reason`，任一命中即随 `submit_flag` 工具结果回给模型。
+- **已知残留（未修，待拍板）**：`os.Unsetenv` 只影响本进程后续 fork/exec 的子进程环境，
+  **worker 进程自身的 `/proc/<pid>/environ` 仍保留启动时的原始环境（含 `BENCHMARK_TOKEN`）**——
+  同容器同 UID 的 Bash 子进程可读该文件恢复 token，因此「模型拿不到 token」在 /proc 读取路径上
+  不成立，A4 的「双保险」在真实容器里只成立一半。容器内实测（`lab/2026-12-13-arena-hardening-audit/procenv`）：
+  子进程 `env` 已无 token（child_env_count=0），但 `/proc/self/environ` 仍命中（proc_self_environ_has_token=true）。
+  可选修法（均未实施）：worker 以净化后的 env 重新 exec 自身；或在 executor 层禁止子进程读 /proc 路径。
+  阶段 G（上传/连通性/重跑）之前需就该残留单独拍板。
 
 ## 健康检查
 
@@ -159,6 +207,13 @@ arena-solver 2026/12/12 15:05:00 event=attempt.finished status=200
   `environment.start.retry` / `environment.start.failed` / `environment.close.failed` /
   `environment.closed` / `challenge.ready` / `solve.skipped` / `intent.finished` /
   `flag.none` / `flag.submit.failed` / `flag.accepted` / `flag.rejected` / `flag.all_rejected`。
+- hardening 新增事件：`submit.tool`（工具提交，verdict/progress/remaining，不含 flag 明文）、
+  `submit.budget`（预算用尽）、`flag.submit.duplicate`、`flag.partial`、
+  `environment.reaped` / `environment.reap.failed`（Start 超时后的孤儿回收）、
+  `challenge.deadline`（软限到点）/ `challenge.hardkill`（硬限兜底）、
+  `challenge.pull.retry`（boot 重试）、`budget.exhausted`、`sweep.round` / `sweep.skipped`（二轮扫尾）、
+  `kb.ready`、`files.listed` / `files.empty` / `files.statement` / `files.saved` /
+  `files.limit` / `files.skipped` / `files.fetch.failed` / `files.save.failed`。
 - **红线**：日志不出现 token、模型 key、flag 明文。平台回显凭据的错误正文在出界前
   替换为 `***`。
 
@@ -206,3 +261,11 @@ go test ./worker/ ./platform/solver/ ./cmd/ctftutor-worker/ -count=1
 关环境 → finish → exit 0）、整题单逐题处理、限定单题、多 flag 槽、环境额度跳过、
 attempt 已结束、信号打断不 finish、BYOK 出口、逐项缺 env（exit 2 + 零请求）、
 token 不出现在输出、stdio/http 分支零回归。
+
+hardening 差集补测（2026-12-13）：共用预算合计 ≤ cap（duplicate 不占也不退额度）、提交最小间隔、
+软限到点收割部分候选、预算不足不开新题直接 finish、二轮扫尾命中未完成题、`CTF_WORKER_*` 不进
+模式分流、两预设全字段 table-driven 与逐项 env 覆盖、submit 判定原文四字段容错。
+
+镜像 `ctftutor-arena-worker:stage-hardening`（本地构建，未上传）容器冒烟：fake solver 面 + fake
+模型出口下全链路（题单 → start → files 容忍 → 模型 → submit → close → 二轮扫尾 → finish），
+退出码 0，日志无 token/flag 明文。

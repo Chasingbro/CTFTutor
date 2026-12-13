@@ -2,6 +2,7 @@
 
 状态：**已批**（2026-12-13 用户批准；阶段 G 线上校准仍逐项单独拍板）。基于 CG-50 与真题练习赛两场终态轨迹的实证结论。
 实施收口（2026-12-13 晚，同会话）：A1–E4 全部落地——A1 以 in-process `ScrubSolverEnv` 实现（worker 进程 env 启动即净，子进程天然拿不到；含通配 TOKEN/KEY/SECRET/PASSWORD 与点名清单）、A2 `submit_flag` 工具（`worker/submit_tool.go`，预算/判定 reason/槽位回执全回）、A3 `SubmissionBudget`（工具与收尾共用，duplicate 天然不占额度）、B1/B2/B3、C1 软限+硬限看门狗、C2 预算门、C3 二轮扫尾、C4 预设 ContextWindow、D1 reason 回灌、D2 自适应提示词、E 双预设 `platform/solver/preset.go`。三包单测全绿；容器冒烟验证 files 容忍 + kb + 扫尾完成位识别 + exit 0。待阶段 G（镜像上传/连通性/重跑）逐项拍板。
+**核证与补差（2026-12-13 后续会话）**：A–E 已由 `9b2c9e7` 落地；本轮逐条核证 7 项验收并补差集——A3 supervisor 的 `409 duplicate` 分支误调 `Rollback`（本次提交未 `Commit`，回退会退还此前真实提交占掉的额度，合计可超 cap）已修；B1 `arena.go` 仍引用 tsecbench `requestTimeout` 且留死常量 `startRequestTimeout` 已清；D1 submit 判定原文解析补 `reason` / `submission.*` 容错（solver 面真实字段名未验证）。补 9 条可判定单测（变异验证：回灌缺陷即 FAIL）。**未修残留**：`ScrubSolverEnv` 只清子进程环境，worker 自身 `/proc/<pid>/environ` 仍含 token（容器内实测），A4「双保险」在 /proc 路径上只成立一半，修法待拍板。阶段 F 文档与镜像 `stage-hardening` 已完成（本地构建 + 容器冒烟 PASS，未上传）。
 **先行实现备注（同日晚些）**：gaps 计划阶段 D 已落地两项与 A1/B1 重叠的简单版——`worker.ScrubSolverEnv`（main 加载配置后 in-process unset token/key/baseURL，v3 镜像连通 8 阶段 PASS 验证）与 Arena Start 60s 专用超时。实施本计划时 A1 需在其 denylist 基础上复核覆盖面（HELP_MARKDOWN、MODEL_PROXY、通配敏感名未含），B1 直接对齐/取代先行值；两者不重复造轮子。
 证据数据：`lab/2026-12-12-arena-hosted-adapt/export/`（本机留存，含两场 attempt 全套导出与轨迹 manifest）。
 前置基线：[arena-worker-gaps](2026-12-13-arena-worker-gaps.md) A/B/C 已全部落在当前未提交树（files 解析、matched_flag_index、search_local_kb 均已实现），本计划叠在其上继续，不回滚。
