@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Chasingbro/ctftutor/worker"
 )
 
 // Arena solver 模式的端到端 fixture：worker 二进制子进程 + fake solver 面 +
@@ -479,5 +481,65 @@ func TestStdioBranchPriorityOverSolver(t *testing.T) {
 	total, _, _, _, _ := fx.snapshot()
 	if total != 0 {
 		t.Fatalf("solver face requests = %d, want 0", total)
+	}
+}
+
+// /proc 泄露修复的子进程侧：敏感变量只经 handoff 文件传入（env 里没有 token），
+// worker 仍要带对 token 跑完整链路，且读完即删。
+func TestSolverModeHandoffFile(t *testing.T) {
+	fx := newSolverFixture(t)
+	mp := newModelProxy(t, "arena-proxy-model", "", "Solved. The flag is "+fx.correct)
+
+	path, err := worker.WriteSolverSecrets(map[string]string{
+		worker.EnvBenchmarkToken: fx.token,
+	})
+	if err != nil || path == "" {
+		t.Fatalf("write handoff: %v %q", err, path)
+	}
+
+	env := map[string]string{
+		"ARENA_SOLVER_BASE_URL":   fx.srv.URL,
+		"ARENA_MODEL_PROXY_URL":   mp.srv.URL + "/v1",
+		"ARENA_MODEL_PROXY_MODEL": mp.wantModel,
+		worker.EnvHandoffFile:     path,
+	}
+	code, out := runWorker(t, env)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; output:\n%s", code, out)
+	}
+	_, _, headers, submits, order := fx.snapshot()
+	if len(headers) == 0 || headers[0] != fx.token {
+		t.Fatalf("handoff token 未生效: %v", headers)
+	}
+	if len(submits) != 1 || submits[0] != fx.correct {
+		t.Fatalf("submits = %v", submits)
+	}
+	if got := strings.Join(order, ","); got != "start,submit,close,finish" {
+		t.Fatalf("solver call order = %s", got)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("handoff 文件应在读取后删除: %v", err)
+	}
+	if strings.Contains(out, fx.token) {
+		t.Fatalf("token leaked into worker output:\n%s", out)
+	}
+}
+
+// handoff 文件读不到时按配置错误退出（exit 2），不发任何请求。
+func TestSolverModeHandoffUnreadableExits2(t *testing.T) {
+	fx := newSolverFixture(t)
+	mp := newModelProxy(t, "arena-proxy-model", "", "unused")
+	env := map[string]string{
+		"ARENA_SOLVER_BASE_URL":   fx.srv.URL,
+		"ARENA_MODEL_PROXY_URL":   mp.srv.URL + "/v1",
+		"ARENA_MODEL_PROXY_MODEL": mp.wantModel,
+		worker.EnvHandoffFile:     filepath.Join(t.TempDir(), "missing-handoff.json"),
+	}
+	code, out := runWorker(t, env)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2; output:\n%s", code, out)
+	}
+	if total, _, _, _, _ := fx.snapshot(); total != 0 {
+		t.Fatalf("配置错误时不得发请求: total=%d", total)
 	}
 }

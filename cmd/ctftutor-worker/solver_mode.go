@@ -18,7 +18,35 @@ import (
 //   - 1 运行期故障（拉题失败、模型循环错误、提交/关环境失败）
 //   - 2 配置缺失或非法（缺任一必需变量，打印变量名，不做网络请求）
 func runSolverMode(ctx context.Context) int {
-	cfg, missing := worker.LoadSolverConfig(os.Getenv)
+	getenv := os.Getenv
+	// /proc 泄露修复（hardening A1 补强）：进程内 unset 抹不掉内核保留的原始环境块，
+	// 同容器子进程仍能读 /proc/<pid>/environ 拿回 token。这里在读配置前先 re-exec 自身：
+	// 敏感变量写进 0600 handoff 文件、新进程的环境里只剩非敏感变量（solver 基址保留，
+	// 否则会落到 http 分支），新进程启动后读回 handoff 再按既有逻辑净化。
+	if path := strings.TrimSpace(os.Getenv(worker.EnvHandoffFile)); path != "" {
+		secrets, err := worker.ReadSolverSecrets(path)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "arena solver handoff unreadable:", err)
+			return 2
+		}
+		getenv = func(k string) string {
+			if v, ok := secrets[k]; ok {
+				return v
+			}
+			return os.Getenv(k)
+		}
+	} else if secrets := worker.SolverSecrets(os.Environ()); len(secrets) > 0 {
+		if path, err := worker.WriteSolverSecrets(secrets); err == nil && path != "" {
+			env := append(worker.SolverExecEnv(os.Environ()), worker.EnvHandoffFile+"="+path)
+			if rerr := reexecSelf(env); rerr != nil {
+				// re-exec 不可用（如 Windows 开发机）：删掉 handoff，退回进程内净化。
+				_ = os.Remove(path)
+				fmt.Fprintln(os.Stderr, "arena solver re-exec skipped:", rerr)
+			}
+		}
+	}
+
+	cfg, missing := worker.LoadSolverConfig(getenv)
 	if len(missing) > 0 {
 		fmt.Fprintln(os.Stderr, "arena solver config missing:", strings.Join(missing, " "))
 		return 2

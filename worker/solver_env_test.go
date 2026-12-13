@@ -3,6 +3,7 @@ package worker
 import (
 	"github.com/Chasingbro/ctftutor/platform/solver"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -309,5 +310,79 @@ func TestRuntimeTuningPresetTable(t *testing.T) {
 		if err != nil || !ov.check(tun) {
 			t.Fatalf("%s=%s 未生效: %+v %v", ov.env, ov.val, tun, err)
 		}
+	}
+}
+
+// /proc 泄露修复：re-exec 环境剥离全部敏感变量，但保留 solver 基址（模式分流条件）。
+func TestSolverSecretsAndExecEnv(t *testing.T) {
+	environ := []string{
+		EnvSolverBaseURL + "=http://solver.local",
+		EnvBenchmarkToken + "=secret-token",
+		EnvSolverTokenAlias + "=alias-token",
+		EnvLLMAPIKey + "=sk-test",
+		EnvModelProxyURL + "=http://proxy",
+		"CYBER_ARENA_HELP_MARKDOWN=docs",
+		"GITHUB_TOKEN=gh",
+		"PATH=/usr/bin",
+		EnvChallengeUniqueCode + "=c-06",
+	}
+	secrets := SolverSecrets(environ)
+	for _, k := range []string{EnvBenchmarkToken, EnvSolverTokenAlias, EnvLLMAPIKey, EnvModelProxyURL, "CYBER_ARENA_HELP_MARKDOWN", "GITHUB_TOKEN"} {
+		if secrets[k] == "" {
+			t.Fatalf("敏感变量 %s 未被捕获", k)
+		}
+	}
+	if _, ok := secrets[EnvSolverBaseURL]; ok {
+		t.Fatal("solver 基址不是凭据，不进 handoff")
+	}
+	if _, ok := secrets["PATH"]; ok {
+		t.Fatal("PATH 不应被剥离")
+	}
+
+	env := SolverExecEnv(environ)
+	joined := strings.Join(env, "\n")
+	for _, bad := range []string{"secret-token", "alias-token", "sk-test", "http://proxy", "docs", "gh"} {
+		if strings.Contains(joined, bad) {
+			t.Fatalf("re-exec 环境仍含敏感值 %q: %v", bad, env)
+		}
+	}
+	if !strings.Contains(joined, EnvSolverBaseURL+"=http://solver.local") {
+		t.Fatal("re-exec 环境必须保留 solver 基址，否则新进程会落到 http 分支")
+	}
+	if !strings.Contains(joined, "PATH=/usr/bin") || !strings.Contains(joined, EnvChallengeUniqueCode+"=c-06") {
+		t.Fatalf("非敏感变量应保留: %v", env)
+	}
+}
+
+// handoff 往返：写→读回一致，权限 0600，读后立即删除。
+func TestSolverSecretsHandoffRoundTrip(t *testing.T) {
+	in := map[string]string{EnvBenchmarkToken: "tok", EnvLLMAPIKey: "sk"}
+	path, err := WriteSolverSecrets(in)
+	if err != nil || path == "" {
+		t.Fatalf("write: %v %q", err, path)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	// 权限语义只在 POSIX 上成立（worker 运行时是 Linux 容器）。
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("handoff 权限应为 0600: %v", fi.Mode().Perm())
+	}
+	out, err := ReadSolverSecrets(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if out[EnvBenchmarkToken] != "tok" || out[EnvLLMAPIKey] != "sk" {
+		t.Fatalf("round trip = %v", out)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("读后应删除 handoff 文件: %v", err)
+	}
+	if p, err := WriteSolverSecrets(nil); err != nil || p != "" {
+		t.Fatalf("空 secrets 不应写文件: %q %v", p, err)
+	}
+	if _, err := ReadSolverSecrets(path); err == nil {
+		t.Fatal("读已删除的 handoff 必须报错")
 	}
 }

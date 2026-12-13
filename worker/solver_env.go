@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/Chasingbro/ctftutor/platform/solver"
 	"os"
@@ -193,6 +194,118 @@ func ScrubSolverEnv() {
 			}
 		}
 	}
+}
+
+
+// EnvHandoffFile 是 re-exec 时把敏感变量交给新进程的文件路径变量。值只是一个（读后即删的）
+// 路径，不含敏感内容；它只在 solver 模式内部被读取，不参与模式分流。
+const EnvHandoffFile = "CTF_WORKER_ENV_FILE"
+
+// scrubbedNames 返回 environ 里应被剥离的变量名集合：点名清单 + 通配敏感名。
+func scrubbedNames(environ []string) map[string]bool {
+	out := make(map[string]bool, len(scrubEnvVars))
+	for _, k := range scrubEnvVars {
+		out[k] = true
+	}
+	for _, kv := range environ {
+		name := kv
+		if eq := strings.Index(kv, "="); eq >= 0 {
+			name = kv[:eq]
+		}
+		upper := strings.ToUpper(name)
+		for _, partial := range scrubEnvNamePartials {
+			if strings.Contains(upper, partial) {
+				out[name] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+// SolverSecrets 返回 environ 里会被净化掉的变量 name→value。re-exec 前先落到 handoff
+// 文件交给新进程：敏感值因此不会出现在新进程的 /proc/<pid>/environ 里（进程内 unset
+// 抹不掉内核保留的原始环境块）。
+func SolverSecrets(environ []string) map[string]string {
+	names := scrubbedNames(environ)
+	out := make(map[string]string, len(names))
+	for _, kv := range environ {
+		eq := strings.Index(kv, "=")
+		if eq < 0 {
+			continue
+		}
+		// 与 SolverExecEnv 对齐：基址留在新进程环境里，不必再走 handoff。
+		if name := kv[:eq]; names[name] && name != EnvSolverBaseURL {
+			out[name] = kv[eq+1:]
+		}
+	}
+	return out
+}
+
+// SolverExecEnv 返回 re-exec 传给新进程的环境：剥离全部敏感变量，但保留
+// ARENA_SOLVER_BASE_URL——它不是凭据（契约标注敏感性「否」），且是进入 solver 模式的
+// 分流条件之一，剥掉会让新进程落到 http 分支。新进程读完配置后再由 ScrubSolverEnv
+// 把它从进程环境抹掉，意图循环的子进程依旧拿不到。
+func SolverExecEnv(environ []string) []string {
+	names := scrubbedNames(environ)
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		name := kv
+		if eq := strings.Index(kv, "="); eq >= 0 {
+			name = kv[:eq]
+		}
+		if names[name] && name != EnvSolverBaseURL {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// WriteSolverSecrets 把敏感变量写进 0600 临时文件并返回路径；空 map 不写文件。
+func WriteSolverSecrets(secrets map[string]string) (string, error) {
+	if len(secrets) == 0 {
+		return "", nil
+	}
+	body, err := json.Marshal(secrets)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp("", "ctftutor-solver-env-*")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	if _, err := f.Write(body); err != nil {
+		f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// ReadSolverSecrets 读回 handoff 文件并立即删除，把敏感值在文件系统上的窗口压到
+// 「新进程启动到读完」这一段（此时意图循环还没开始）。
+func ReadSolverSecrets(path string) (map[string]string, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	_ = os.Remove(path)
+	var out map[string]string
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // llmEnvAlias 是出口②变量的旧名：正名缺失时回退读取，仅用于本机自建环境。
