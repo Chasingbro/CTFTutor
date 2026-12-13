@@ -3,6 +3,8 @@
 状态：**已批**（2026-12-13 用户批准；阶段 G 线上校准仍逐项单独拍板）。基于 CG-50 与真题练习赛两场终态轨迹的实证结论。
 实施收口（2026-12-13 晚，同会话）：A1–E4 全部落地——A1 以 in-process `ScrubSolverEnv` 实现（worker 进程 env 启动即净，子进程天然拿不到；含通配 TOKEN/KEY/SECRET/PASSWORD 与点名清单）、A2 `submit_flag` 工具（`worker/submit_tool.go`，预算/判定 reason/槽位回执全回）、A3 `SubmissionBudget`（工具与收尾共用，duplicate 天然不占额度）、B1/B2/B3、C1 软限+硬限看门狗、C2 预算门、C3 二轮扫尾、C4 预设 ContextWindow、D1 reason 回灌、D2 自适应提示词、E 双预设 `platform/solver/preset.go`。三包单测全绿；容器冒烟验证 files 容忍 + kb + 扫尾完成位识别 + exit 0。待阶段 G（镜像上传/连通性/重跑）逐项拍板。
 **核证与补差（2026-12-13 后续会话）**：A–E 已由 `9b2c9e7` 落地；本轮逐条核证 7 项验收并补差集——A3 supervisor 的 `409 duplicate` 分支误调 `Rollback`（本次提交未 `Commit`，回退会退还此前真实提交占掉的额度，合计可超 cap）已修；B1 `arena.go` 仍引用 tsecbench `requestTimeout` 且留死常量 `startRequestTimeout` 已清；D1 submit 判定原文解析补 `reason` / `submission.*` 容错（solver 面真实字段名未验证）。补 9 条可判定单测（变异验证：回灌缺陷即 FAIL）。**/proc 残留已修（用户追加授权，见 A6）**：re-exec + handoff 后，容器内实测 worker 自身 `/proc/1/environ` 的 token/key 命中数从 1 降到 0（旧镜像对照为 1），全链路仍 exit 0 且 solver 面鉴权正常。剩余残留见契约「安全模型」。阶段 F 文档与镜像 `stage-hardening` 已完成（本地构建 + 容器冒烟 PASS，未上传）。
+
+**第三轮收尾（2026-12-13 晚，用户「再开一轮完善」授权）**：A7 `CTF_WORKER_BOOT_RETRIES=0` 在 supervisor 层被 `BootRetries<=0` 兜底静默补回 3（`LoadRuntimeTuning` 允许 0 且已有单测断言），env 覆盖失效——新增 `SolverSupervisorConfig.BootRetriesSet`，cmd 解析后置位，0 即「不重试」；A8 `NewSolverSupervisor` 零值兜底写死 `CyberArenaPreset`，与 `CTF_WORKER_PRESET` 不一致——新增 `SolverSupervisorConfig.Preset`，cmd 传实际预设；A9 `SubmissionBudget.Rollback` 在 A3 修复后已无人调用，留着就是当初那处缺陷的复发入口——删除方法并修正注释；C5 `RunIntent` 在事件流中途报错时直接 `return res, err`，已收到的文本没进 `Summary`，solver 收尾收割不到候选——抽出 `drainPrompt`，流错误路径同样带出已产出文本。4 项各配可判定单测并做变异验证（回灌缺陷即 FAIL），三包单测全绿、`go vet` 无输出、改动文件 gofmt 干净。**未做**：带凭据 SOCKS5 出口（`ALL_PROXY`/`all_proxy`）不在净化名单内——抹掉会断靶场可达性，属功能取舍，待拍板。
 **先行实现备注（同日晚些）**：gaps 计划阶段 D 已落地两项与 A1/B1 重叠的简单版——`worker.ScrubSolverEnv`（main 加载配置后 in-process unset token/key/baseURL，v3 镜像连通 8 阶段 PASS 验证）与 Arena Start 60s 专用超时。实施本计划时 A1 需在其 denylist 基础上复核覆盖面（HELP_MARKDOWN、MODEL_PROXY、通配敏感名未含），B1 直接对齐/取代先行值；两者不重复造轮子。
 证据数据：`lab/2026-12-12-arena-hosted-adapt/export/`（本机留存，含两场 attempt 全套导出与轨迹 manifest）。
 前置基线：[arena-worker-gaps](2026-12-13-arena-worker-gaps.md) A/B/C 已全部落在当前未提交树（files 解析、matched_flag_index、search_local_kb 均已实现），本计划叠在其上继续，不回滚。
@@ -28,7 +30,7 @@
 - [x] **A. 意图循环与 solver 面隔离**（P0，总闸门，堵事实 1/2）
   - A1 净化模型可见 env：意图循环子进程（Bash 等）拿到的是拒绝清单净化后的副本——剥离 `BENCHMARK_TOKEN`、`ARENA_SOLVER_TOKEN`、`ARENA_SOLVER_BASE_URL`、`CYBER_ARENA_HELP_MARKDOWN`、`ARENA_MODEL_PROXY_*`、`CTFTUTOR_LLM_*` 及名字含 TOKEN/KEY/SECRET/PASSWORD 的变量；worker 自身 env 不变。落点在 executor 子进程 env 构造处；若 norma 不支持注入自定义 env，改 `third_party/norma` 的 env 传递点（行为不变）。denylist 常量 + 契约红线为准。
   - A2 官方提交通道：solver 模式意图循环注入 `submit_flag` 工具（`Registry.Add`，同 search_local_kb 机制），绑定 (channel, unique_code, 预算)；工具结果回带平台判定 reason 原文与剩余额度，让模型在循环内拿到反馈。
-  - A3 频控预算：per-challenge `SubmissionBudget`（cap、最小间隔）；**工具提交与 supervisor 收尾提交共用同一预算**；`409 duplicate` 幂等不占额度。
+  - A3 频控预算：per-challenge `SubmissionBudget`（cap、最小间隔）；**工具提交与 supervisor 收尾提交共用同一预算**；`409 duplicate` 幂等不占额度（调用方在 `Commit` 之前返回，天然不占；A9 已删除会误退额度的 `Rollback`）。
   - A4 finish 守卫：`Finish` 仅 supervisor 收尾路径可调，工具面不暴露任何 attempt 级操作；A1 后模型无 token 直调不了，双保险。
   - A5 日志：新增单行事件 `event=submit.tool`、`event=submit.budget`、`event=environment.reaped`、`event=challenge.deadline`（不出现 flag/token 明文）。
   - A6 `/proc` 环境残留修复（用户 2026-12-13 追加授权）：`os.Unsetenv` 抹不掉内核保留的原始环境块，同容器子进程可读 `/proc/<pid>/environ` 拿回 token。改为读配置前先 re-exec 自身：敏感变量写进 0600 handoff 文件（`CTF_WORKER_ENV_FILE`，新进程读后即删），新进程环境只保留非敏感变量（`ARENA_SOLVER_BASE_URL` 必须留，否则新进程会落到 http 分支），读回 handoff 装进内存配置后再 `ScrubSolverEnv`。re-exec 不可用（Windows 开发机）时退回进程内净化。落点 `worker/solver_env.go`（`SolverSecrets`/`SolverExecEnv`/`WriteSolverSecrets`/`ReadSolverSecrets`）、`cmd/ctftutor-worker/solver_mode.go`、新增 `solver_reexec_unix.go`/`solver_reexec_windows.go`。
@@ -41,6 +43,14 @@
   - C2 attempt 总预算：`CTF_WORKER_BUDGET_MS`；interactive 由 CTFTutor 按 attempt `expires_at` 注入真值，hosted 缺省取预设默认（观测窗口 4h）；剩余不足一个软限时不开新题、直接收尾 finish。
   - C3 二轮扫尾：单遍完成后若预算剩余 ≥ 一个软限，按 `!IsCompleted` 重扫一轮（最多一轮）。
   - C4 上下文压缩默认：env 未设时应用预设 `ContextWindow`；非法值仍 exit 2（既有校验不动）。
+  - C5 流错误不丢已产出文本（第三轮）：`RunIntent` 抽出 `drainPrompt`，事件流中途报错时同样把已收到的文本放进 `Summary`——solver 收尾靠它收割候选，丢掉等于白跑一轮；错误仍照常返回，调用方判失败不受影响。
+
+### 第三轮收尾项（2026-12-13 晚）
+
+- [x] **A7 显式 0 重试**：`SolverSupervisorConfig.BootRetriesSet`（cmd 按预设 + env 解析后置位）；置位时 `BootRetries=0` 是「不重试」，不得被补回缺省 3 次。
+- [x] **A8 兜底预设对齐**：`SolverSupervisorConfig.Preset`（cmd 传 `PresetByName(tuning.PresetName)`）；零值预设仍回落 `CyberArenaPreset`，既有行为不变。
+- [x] **A9 删除额度回退入口**：`SubmissionBudget.Rollback` 已无人调用且正是 A3 缺陷的成因，删除方法并修正注释（`submit_budget.go` 头注释、`submit_tool_test.go` 用例注释）。
+- [x] **C5 流错误保留文本**：见上。
 
 ## 通用面（适配规则）
 
@@ -85,7 +95,7 @@
 
 ## 文件清单
 
-必改：`worker/solver.go`、`worker/solver_env.go`、`worker/core.go`、`worker/solver_test.go`、`platform/solver/preset.go`（新）、`platform/solver/arena.go`、`platform/solver/arena_test.go`、`cmd/ctftutor-worker/solver_mode.go`(+test)、`cmd/ctftutor-worker/solver_reexec_unix.go`/`solver_reexec_windows.go`（A6 新增，按构建标签分流）、`docs/arena-image-contract.md`、`docs/architecture.md`、本计划、`.context/PROJECT_STATE.md`。
+必改：`worker/solver.go`、`worker/solver_env.go`、`worker/core.go`、`worker/core_test.go`、`worker/solver_test.go`、`worker/submit_budget.go`、`worker/submit_tool_test.go`（后三者第三轮新增）、`platform/solver/preset.go`（新）、`platform/solver/arena.go`、`platform/solver/arena_test.go`、`cmd/ctftutor-worker/solver_mode.go`(+test)、`cmd/ctftutor-worker/solver_reexec_unix.go`/`solver_reexec_windows.go`（A6 新增，按构建标签分流）、`docs/arena-image-contract.md`、`docs/architecture.md`、本计划、`.context/PROJECT_STATE.md`。
 可能改：`third_party/norma`（仅子进程 env 传递点，行为不变）、`server/arena_interactive.go`（interactive 注入 BUDGET 一行，若阶段 C2 需要真值）。
 明确不改：`engine/strategy.go`、`server/` 其余、`agent/`、前端、`db/`、stdio/http 分支、tsecbench、冻结底座镜像、gaps 已落地内容。
 

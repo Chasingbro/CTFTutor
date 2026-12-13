@@ -92,7 +92,7 @@ Harness 托管不是「建 attempt 时指定镜像」，而是三步平台侧配
 | `CTF_WORKER_SUBMIT_INTERVAL_MS` | 提交最小间隔 | 10s / 15s |
 | `CTF_WORKER_CHALLENGE_DEADLINE_MS` | 单题软限（硬限＝软限 ×1.6） | 25min / 20min |
 | `CTF_WORKER_BUDGET_MS` | attempt 总预算；剩余不足一个软限不开新题 | 4h / 4h |
-| `CTF_WORKER_BOOT_RETRIES` / `CTF_WORKER_BOOT_INTERVAL_MS` | 首次拉题单有界重试 | 3 次 / 30s |
+| `CTF_WORKER_BOOT_RETRIES` / `CTF_WORKER_BOOT_INTERVAL_MS` | 首次拉题单有界重试；`0` = 不重试（显式值，不被缺省覆盖） | 3 次 / 30s |
 | `CTF_WORKER_CONTEXT_WINDOW` | SDK 会话压缩窗口（token 数） | 64000 / 64000 |
 
 预设表（实现见 `platform/solver/preset.go`，`PresetByName`）：
@@ -159,7 +159,8 @@ attempt；`409 duplicate` 重复的正确 flag（不加分，不要重试）；`
 - **工具面最小化**：意图循环只额外注册 `submit_flag`（官方提交通道）与只读 `search_local_kb`，
   **不暴露 finish 等任何 attempt 级操作**；finish 仅 supervisor 收尾路径可调。
 - **提交预算**：per-challenge `SubmissionBudget`（cap + 最小间隔）由工具与收尾提交共用；
-  `409 duplicate` 是幂等结论，既不占额度，也不回退此前已消耗的额度。
+  `409 duplicate` 是幂等结论，既不占额度，也不回退此前已消耗的额度；预算对象不再提供回退入口
+  （`Rollback` 已删除，A9）——duplicate 不占额度靠「不 `Commit`」实现，结构上不存在误退已消耗额度的可能。
 - **判定原文容错（D1）**：submit 响应的判定原文字段名未在真实 solver 面验证（平台轨迹事件用
   `reason`，participant 侧回执用 `submission.message`），解析同时接受 `message` / `reason` /
   `submission.message` / `submission.reason`，任一命中即随 `submit_flag` 工具结果回给模型。
@@ -173,7 +174,10 @@ attempt；`409 duplicate` 重复的正确 flag（不加分，不要重试）；`
 - **剩余残留（未处理）**：① worker 自身 `/proc/<pid>/environ` 仍可见 solver 基址（非凭据，无 token 无法提交或 finish）；
   ② handoff 文件在「新进程启动 → 读完即删」这段窗口内存在（此时意图循环尚未启动）；
   ③ token 在 worker 进程内存里，同 UID 且具备 ptrace 权限的进程仍可能读到（未验证、未处理）；
-  ④ Windows 开发机无 re-exec，只有进程内净化。
+  ④ Windows 开发机无 re-exec，只有进程内净化；
+  ⑤ 带凭据的 SOCKS5 出口（`ALL_PROXY`/`all_proxy`；interactive 由 CTFTutor 按 attempt 通道注入，`server/arena_network.go`
+  的 `ProxyURL` 含用户名口令）**不在净化名单里**：模型经 Bash 与 `/proc/<pid>/environ` 都能读到。这是功能取舍而非遗漏——
+  工具子进程要靠该代理才能到达靶场，抹掉会直接断解题。是否改由用户拍板。
 
 ## 健康检查
 
@@ -272,6 +276,9 @@ token 不出现在输出、stdio/http 分支零回归。
 hardening 差集补测（2026-12-13）：共用预算合计 ≤ cap（duplicate 不占也不退额度）、提交最小间隔、
 软限到点收割部分候选、预算不足不开新题直接 finish、二轮扫尾命中未完成题、`CTF_WORKER_*` 不进
 模式分流、两预设全字段 table-driven 与逐项 env 覆盖、submit 判定原文四字段容错。
+
+第三轮收尾（2026-12-13）：显式 `BootRetries=0` 只拉一次题单且不重试（未置位时仍取缺省 3 次）、零值兜底按传入预设取、
+预算对象无回退入口（`Rollback` 已删除）、事件流中途报错仍带出已产出文本；四项各做变异验证（回灌缺陷即 FAIL）。
 
 镜像 `ctftutor-arena-worker:stage-hardening`（本地构建，未上传）容器冒烟：fake solver 面 + fake
 模型出口下全链路（题单 → start → files 容忍 → 模型 → submit → close → 二轮扫尾 → finish），
