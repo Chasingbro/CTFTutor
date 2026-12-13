@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"iter"
+	"time"
 
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
@@ -25,6 +26,11 @@ type CoreConfig struct {
 	// ExtraTools 追加到默认工具集之后（如 solver 模式的 search_local_kb）；
 	// 为空时工具集与既有行为完全一致。
 	ExtraTools []tool.CoreTool
+	// WorkingDir 是本意图循环的独立工作目录（并发路隔离，避免互写覆盖）。
+	WorkingDir string
+	// MaxDuration 与 Settlement 透传到 agentcore.Options，用于回合边界优雅收尾。
+	MaxDuration time.Duration
+	Settlement  *harness.Settlement
 }
 
 // CoreResult 是循环收尾结果。Reason 为 SDK 终态原因；不伪报 done（解题终态由探针裁决）。
@@ -47,6 +53,9 @@ func RunIntent(ctx context.Context, cfg CoreConfig, mandate string) (CoreResult,
 		SystemPrompt:   cfg.SystemPrompt,
 		Tools:          tools,
 		PermissionMode: permission.ModeBypass, // guest 沙箱内本地工具自动批准
+		WorkingDir:     cfg.WorkingDir,
+		MaxDuration:    cfg.MaxDuration,
+		Settlement:     cfg.Settlement,
 	}
 	if cfg.ContextWindow > 0 {
 		opts.Compaction = &compaction.Config{ContextWindow: cfg.ContextWindow}

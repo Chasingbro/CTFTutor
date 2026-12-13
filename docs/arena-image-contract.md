@@ -89,9 +89,15 @@ Harness 托管不是「建 attempt 时指定镜像」，而是三步平台侧配
 | `CTF_WORKER_START_TIMEOUT_MS` | Start 请求超时（覆盖平台 provisioning） | 60s / 90s |
 | `CTF_WORKER_REQUEST_TIMEOUT_MS` | 其余请求超时 | 15s / 30s |
 | `CTF_WORKER_SUBMIT_CAP` | per-challenge 提交上限（工具与收尾共用） | 8 / 5 |
+| `CTF_WORKER_POC_SUBMIT_CAP` | 命中 `exit_code` 语义时的自适应提交上限 | 15 / 10 |
 | `CTF_WORKER_SUBMIT_INTERVAL_MS` | 提交最小间隔 | 10s / 15s |
-| `CTF_WORKER_CHALLENGE_DEADLINE_MS` | 单题软限（硬限＝软限 ×1.6） | 25min / 20min |
-| `CTF_WORKER_BUDGET_MS` | attempt 总预算；剩余不足一个软限不开新题 | 4h / 4h |
+| `CTF_WORKER_CHALLENGE_DEADLINE_MS` | 首轮单题总软限（含 Settlement；硬限＝软限 ×1.6，单路隔离不连坐） | 18min / 18min |
+| `CTF_WORKER_SWEEP_DEADLINE_MS` | 扫尾轮单题总软限（含 Settlement） | 35min / 30min |
+| `CTF_WORKER_SETTLEMENT_MS` | 回合边界优雅收尾预算（`0` = 关闭 Settlement；默认首轮 3m / 扫尾 5m） | 3min / 5min |
+| `CTF_WORKER_CONCURRENCY` | 并发路数（单题限定模式强制 1） | 3 / 2 |
+| `CTF_WORKER_BUDGET_MS` | attempt 总墙钟预算；剩余不足当前轮软限不开新题 | 4h / 4h |
+| `CTF_WORKER_TOKEN_BUDGET` | attempt 级总 token 软上限（`0` = 不限） | 0 / 0 |
+| `CTF_WORKER_SWEEP_MODEL` | 扫尾轮可选模型名（空 = 沿用首轮模型） | 空 / 空 |
 | `CTF_WORKER_BOOT_RETRIES` / `CTF_WORKER_BOOT_INTERVAL_MS` | 首次拉题单有界重试；`0` = 不重试（显式值，不被缺省覆盖） | 3 次 / 30s |
 | `CTF_WORKER_CONTEXT_WINDOW` | SDK 会话压缩窗口（token 数） | 64000 / 64000 |
 
@@ -101,8 +107,9 @@ Harness 托管不是「建 attempt 时指定镜像」，而是三步平台侧配
 |---|---|---|
 | StartTimeout | 60s | 90s |
 | RequestTimeout | 15s | 30s |
-| SubmitCap / Interval | 8 / 10s | 5 / 15s |
-| 软限 deadline | 25min | 20min |
+| SubmitCap / PoCSubmitCap / Interval | 8 / 15 / 10s | 5 / 10 / 15s |
+| 首轮 / 扫尾软限 | 18min / 35min | 18min / 30min |
+| Concurrency | 3 | 2 |
 | DefaultBudget / ContextWindow | 4h / 64000 | 4h / 64000 |
 
 ## 端点与网络
@@ -242,11 +249,13 @@ arena-solver 2026/12/12 15:05:00 event=attempt.finished status=200
   `flag.none` / `flag.submit.failed` / `flag.accepted` / `flag.rejected` / `flag.all_rejected`。
 - hardening 新增事件：`submit.tool`（工具提交，verdict/progress/remaining，不含 flag 明文）、
   `submit.budget`（预算用尽）、`flag.submit.duplicate`、`flag.partial`、
-  `environment.reaped` / `environment.reap.failed`（Start 超时后的孤儿回收）、
-  `challenge.deadline`（软限到点）/ `challenge.hardkill`（硬限兜底）、
-  `challenge.pull.retry`（boot 重试）、`budget.exhausted`、`sweep.round` / `sweep.skipped`（二轮扫尾）、
+  `environment.reaped` / `environment.reap.failed`（Start 超时或启动清道夫的孤儿回收）、
+  `challenge.deadline`（软限到点）/ `challenge.lane_hung`（单路卡死放弃）/ `challenge.hardkill`（全路卡死兜底）、
+  `challenge.pull.retry`（boot 重试）、`budget.exhausted`、`token_budget.exhausted`、
+  `sweep.round` / `sweep.skipped`（二轮扫尾）、`concurrency.reduced`、`env_limit.round_retry`、
+  `attempt.finish.skipped`（全员 409 禁误调 Finish）、`submit.local_dup`、`submit.cap_expanded`、
   `kb.ready`、`files.listed` / `files.empty` / `files.statement` / `files.saved` /
-  `files.limit` / `files.skipped` / `files.fetch.failed` / `files.save.failed`。
+  `files.limit` / `files.skipped` / `files.fetch.failed` / `files.save.failed`；并发路日志带 `lane=<N>`。
 - **红线**：日志不出现 token、模型 key、flag 明文。平台回显凭据的错误正文在出界前
   替换为 `***`。
 

@@ -114,6 +114,17 @@ func TestSolverModeEnabled(t *testing.T) {
 	if SolverModeEnabled(envMap(map[string]string{EnvLLMAPIKey: "sk-x", EnvLLMBaseURL: "u", EnvLLMModel: "m"})) {
 		t.Fatal("model exit vars alone must not enable solver mode")
 	}
+	// parallel 新增调优变量同样不得触发 solver 模式分流。
+	if SolverModeEnabled(envMap(map[string]string{
+		EnvConcurrency:     "3",
+		EnvSweepDeadlineMS: "120000",
+		EnvSettlementMS:    "60000",
+		EnvTokenBudget:     "100000",
+		EnvSweepModel:      "deepseek-reasoner",
+		EnvPoCSubmitCap:    "15",
+	})) {
+		t.Fatal("parallel tuning vars alone must not enable solver mode")
+	}
 }
 
 func TestLoadSolverConfigProxy(t *testing.T) {
@@ -267,14 +278,16 @@ func TestRuntimeTuningPresetTable(t *testing.T) {
 		{"cyber-arena", RuntimeTuning{
 			PresetName: "cyber-arena", BootRetries: 3, BootInterval: 30 * time.Second,
 			StartTimeout: 60 * time.Second, RequestTimeout: 15 * time.Second,
-			SubmitCap: 8, SubmitInterval: 10 * time.Second,
-			ChallengeSoftDeadline: 25 * time.Minute, Budget: 4 * time.Hour, ContextWindow: 64000,
+			SubmitCap: 8, PoCSubmitCap: 15, SubmitInterval: 10 * time.Second,
+			ChallengeSoftDeadline: 18 * time.Minute, SweepSoftDeadline: 35 * time.Minute,
+			Concurrency: 3, Budget: 4 * time.Hour, ContextWindow: 64000,
 		}},
 		{"generic", RuntimeTuning{
 			PresetName: "generic", BootRetries: 3, BootInterval: 30 * time.Second,
 			StartTimeout: 90 * time.Second, RequestTimeout: 30 * time.Second,
-			SubmitCap: 5, SubmitInterval: 15 * time.Second,
-			ChallengeSoftDeadline: 20 * time.Minute, Budget: 4 * time.Hour, ContextWindow: 64000,
+			SubmitCap: 5, PoCSubmitCap: 10, SubmitInterval: 15 * time.Second,
+			ChallengeSoftDeadline: 18 * time.Minute, SweepSoftDeadline: 30 * time.Minute,
+			Concurrency: 2, Budget: 4 * time.Hour, ContextWindow: 64000,
 		}},
 	}
 	for _, tc := range cases {
@@ -304,6 +317,13 @@ func TestRuntimeTuningPresetTable(t *testing.T) {
 		{EnvBootIntervalMS, "4000", func(t RuntimeTuning) bool { return t.BootInterval == 4 * time.Second }},
 		{EnvBudgetMS, "5000", func(t RuntimeTuning) bool { return t.Budget == 5 * time.Second }},
 		{EnvContextWindow, "8000", func(t RuntimeTuning) bool { return t.ContextWindow == 8000 }},
+		{EnvConcurrency, "4", func(t RuntimeTuning) bool { return t.Concurrency == 4 }},
+		{EnvSweepDeadlineMS, "120000", func(t RuntimeTuning) bool { return t.SweepSoftDeadline == 2 * time.Minute }},
+		{EnvSettlementMS, "0", func(t RuntimeTuning) bool { return t.SettlementSet && t.SettlementDuration == 0 }},
+		{EnvSettlementMS, "60000", func(t RuntimeTuning) bool { return t.SettlementSet && t.SettlementDuration == time.Minute }},
+		{EnvTokenBudget, "500000", func(t RuntimeTuning) bool { return t.TokenBudget == 500000 }},
+		{EnvSweepModel, "deepseek-reasoner", func(t RuntimeTuning) bool { return t.SweepModel == "deepseek-reasoner" }},
+		{EnvPoCSubmitCap, "20", func(t RuntimeTuning) bool { return t.PoCSubmitCap == 20 }},
 	}
 	for _, ov := range overrides {
 		tun, err := LoadRuntimeTuning(envMap(map[string]string{ov.env: ov.val}))

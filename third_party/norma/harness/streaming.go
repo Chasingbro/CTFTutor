@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"sync"
 
 	"github.com/Autumn-27/norma/llm"
@@ -88,15 +89,16 @@ func (e *streamExec) processQueue() {
 		}
 	}
 	e.mu.Unlock()
+	toolCtx := e.l.toolCtx
 	for _, t := range start {
-		go e.run(t)
+		go e.run(toolCtx, t)
 	}
 }
 
-func (e *streamExec) run(t *tracked) {
+func (e *streamExec) run(toolCtx context.Context, t *tracked) {
 	e.l.sem <- struct{}{} // bound concurrent tool execution
 	defer func() { <-e.l.sem }()
-	res, extra := e.l.execOne(t.block, func(p tool.ProgressInfo) {
+	res, extra := e.l.execOne(toolCtx, t.block, func(p tool.ProgressInfo) {
 		e.mu.Lock()
 		t.prog = append(t.prog, p.Message)
 		e.mu.Unlock()

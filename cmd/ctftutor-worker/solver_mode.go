@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Autumn-27/norma/llm"
 	"github.com/Chasingbro/ctftutor/platform/solver"
 	"github.com/Chasingbro/ctftutor/worker"
 )
@@ -59,27 +60,46 @@ func runSolverMode(ctx context.Context) int {
 		fmt.Fprintln(os.Stderr, "arena solver init failed:", err)
 		return 2
 	}
-	// 预设缺省 + CTF_WORKER_* 覆盖合成运行时数值（hardening E3/E4）；非法值 exit 2。
+	// 预设缺省 + CTF_WORKER_* 覆盖合成运行时数值（hardening E3/E4 + parallel）；非法值 exit 2。
 	tuning, terr := worker.LoadRuntimeTuning(os.Getenv)
 	if terr != nil {
 		fmt.Fprintln(os.Stderr, "arena solver config invalid:", terr.Error())
 		return 2
 	}
+	// P0-2：可选二轮强模型路由（CTF_WORKER_SWEEP_MODEL），复用同一出口凭据与 BaseURL。
+	var sweepProv llm.Provider
+	if tuning.SweepModel != "" {
+		sweepModel := cfg.Model
+		sweepModel.Model = tuning.SweepModel
+		var serr error
+		sweepProv, serr = worker.NewSolverProvider(sweepModel, nil)
+		if serr != nil {
+			fmt.Fprintln(os.Stderr, "arena solver sweep provider init failed:", serr)
+			return 2
+		}
+	}
 	// A8：把实际选择的预设交给 supervisor，零值兜底与 CTF_WORKER_PRESET 一致。
 	// LoadRuntimeTuning 已校验过预设名，这里不会失败。
 	preset, _ := solver.PresetByName(tuning.PresetName)
 	supCfg := worker.SolverSupervisorConfig{
-		Challenge:   cfg.Challenge,
-		Channel:     solver.NewArenaTuned(cfg.BaseURL, cfg.Token, nil, tuning.RequestTimeout, tuning.StartTimeout),
-		Provider:    prov,
-		Interactive: strings.TrimSpace(os.Getenv(worker.EnvInteractive)) == "1",
-		// hardening：boot 重试、提交预算、题级软限与 attempt 总预算。
+		Challenge:     cfg.Challenge,
+		Channel:       solver.NewArenaTuned(cfg.BaseURL, cfg.Token, nil, tuning.RequestTimeout, tuning.StartTimeout),
+		Provider:      prov,
+		SweepProvider: sweepProv,
+		Interactive:   strings.TrimSpace(os.Getenv(worker.EnvInteractive)) == "1",
+		// hardening + parallel：boot 重试、提交预算、两段软限、并发与 token 预算。
 		BootRetries:           tuning.BootRetries,
 		BootInterval:          tuning.BootInterval,
 		SubmitCap:             tuning.SubmitCap,
+		PoCSubmitCap:          tuning.PoCSubmitCap,
 		SubmitInterval:        tuning.SubmitInterval,
 		ChallengeSoftDeadline: tuning.ChallengeSoftDeadline,
+		SweepSoftDeadline:     tuning.SweepSoftDeadline,
+		SettlementDuration:    tuning.SettlementDuration,
+		SettlementSet:         tuning.SettlementSet,
+		Concurrency:           tuning.Concurrency,
 		Budget:                tuning.Budget,
+		TokenBudget:           tuning.TokenBudget,
 		// A7/A8：数值已由预设 + env 解析完成；显式 0（如不重试）不得被兜底覆盖。
 		Preset:         preset,
 		BootRetriesSet: true,

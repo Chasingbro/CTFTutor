@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 
 // fakeSolverChannel 记录 solver 面调用顺序；行为由字段驱动。
 type fakeSolverChannel struct {
+	mu           sync.Mutex
 	challengeErr error
 	listErr      error
 	submitOK     bool
@@ -41,6 +43,8 @@ type fakeSolverChannel struct {
 }
 
 func (f *fakeSolverChannel) Challenge(ctx context.Context, uniqueCode string) (solver.ChallengeStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "challenge")
 	if f.challengeErr != nil {
 		return solver.ChallengeStatus{}, f.challengeErr
@@ -58,6 +62,8 @@ func (f *fakeSolverChannel) Challenge(ctx context.Context, uniqueCode string) (s
 }
 
 func (f *fakeSolverChannel) ChallengeList(ctx context.Context) ([]solver.ChallengeStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "challenges")
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -72,6 +78,8 @@ func (f *fakeSolverChannel) ChallengeList(ctx context.Context) ([]solver.Challen
 }
 
 func (f *fakeSolverChannel) Start(ctx context.Context, uniqueCode string) (solver.StartResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "start")
 	if f.startErr != nil {
 		if ctx.Err() != nil {
@@ -83,11 +91,15 @@ func (f *fakeSolverChannel) Start(ctx context.Context, uniqueCode string) (solve
 }
 
 func (f *fakeSolverChannel) Finish(ctx context.Context) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "finish")
 	return 200, f.finishErr
 }
 
 func (f *fakeSolverChannel) Submit(ctx context.Context, uniqueCode, flag string) (solver.ArenaSubmitResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "submit")
 	if f.submitErr != nil {
 		return solver.ArenaSubmitResult{}, f.submitErr
@@ -108,6 +120,8 @@ func (f *fakeSolverChannel) Submit(ctx context.Context, uniqueCode, flag string)
 }
 
 func (f *fakeSolverChannel) Close(ctx context.Context, uniqueCode string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "close")
 	f.closeCnt++
 	return 200, f.closeErr
@@ -122,11 +136,17 @@ type multiChallengeChannel struct {
 }
 
 func (f *multiChallengeChannel) ChallengeList(ctx context.Context) ([]solver.ChallengeStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "challenges")
-	return f.list, nil
+	out := make([]solver.ChallengeStatus, len(f.list))
+	copy(out, f.list)
+	return out, nil
 }
 
 func (f *multiChallengeChannel) Challenge(ctx context.Context, uniqueCode string) (solver.ChallengeStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, ch := range f.list {
 		if ch.UniqueCode == uniqueCode {
 			ch.Description = "find the flag"
@@ -137,6 +157,8 @@ func (f *multiChallengeChannel) Challenge(ctx context.Context, uniqueCode string
 }
 
 func (f *multiChallengeChannel) Submit(ctx context.Context, uniqueCode, flag string) (solver.ArenaSubmitResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.done = append(f.done, uniqueCode)
 	for i := range f.list {
 		if f.list[i].UniqueCode == uniqueCode {
@@ -147,11 +169,19 @@ func (f *multiChallengeChannel) Submit(ctx context.Context, uniqueCode, flag str
 }
 
 func (f *multiChallengeChannel) Finish(ctx context.Context) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.finished++
 	return 200, nil
 }
 
-func (f *multiChallengeChannel) solved() []string { return f.done }
+func (f *multiChallengeChannel) solved() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.done))
+	copy(out, f.done)
+	return out
+}
 
 // textProvider 返回固定文本（无工具调用），驱动 agentcore 循环完成。
 type textProvider struct {
@@ -196,9 +226,11 @@ func newTestSolverSupervisorDir(t *testing.T, ch SolverChannel, prov llm.Provide
 		Channel:      ch,
 		Provider:     prov,
 		Log:          log.New(buf, "arena-solver ", 0),
-		PollInterval: time.Millisecond,
-		HandoutsDir:  dir,
-		BootRetries:  1,
+		PollInterval:    time.Millisecond,
+		HandoutsDir:     dir,
+		WorkDir:         t.TempDir(),
+		EnvLimitBackoff: time.Millisecond,
+		BootRetries:     1,
 		BootInterval: time.Millisecond,
 		// A3 提交间隔在测试里缩到微秒，避免吃 10s 预设间隔。
 		SubmitInterval: time.Millisecond,
@@ -326,8 +358,8 @@ func TestSolverSupervisorPartialFlags(t *testing.T) {
 		},
 	}
 	sup, logs := newTestSolverSupervisor(t, ch, textProvider{text: "flags: flag{one} flag{two}"})
-	// 部分接受不置完成位：收窄预算关掉 C3 扫尾，避免重解干扰断言。
-	sup.cfg.Budget = sup.cfg.ChallengeSoftDeadline
+	// 部分接受不置完成位：收窄预算关掉 C3 扫尾（留 1s 余量避免亚毫秒时钟抖动触发 budget.exhausted）。
+	sup.cfg.Budget = sup.cfg.ChallengeSoftDeadline + time.Second
 
 	if err := sup.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -343,13 +375,13 @@ func TestSolverSupervisorPartialFlags(t *testing.T) {
 
 // 槽位语义进 mandate：未解槽时提示逐槽列出。
 func TestBuildSolverMandateFlagSlots(t *testing.T) {
-	m := buildSolverMandate(solver.ChallengeStatus{UniqueCode: "c-06", FlagCount: 3, CorrectFlagCount: 1}, challengeFiles{})
+	m := buildSolverMandate(solver.ChallengeStatus{UniqueCode: "c-06", FlagCount: 3, CorrectFlagCount: 1}, challengeFiles{}, nil)
 	for _, want := range []string{"3 flag slot(s)", "1 slot(s) are already solved"} {
 		if !strings.Contains(m, want) {
 			t.Fatalf("mandate missing %q: %s", want, m)
 		}
 	}
-	m2 := buildSolverMandate(solver.ChallengeStatus{UniqueCode: "c-07", FlagCount: 2}, challengeFiles{})
+	m2 := buildSolverMandate(solver.ChallengeStatus{UniqueCode: "c-07", FlagCount: 2}, challengeFiles{}, nil)
 	if !strings.Contains(m2, "list each flag separately") {
 		t.Fatalf("mandate = %s", m2)
 	}
@@ -360,6 +392,7 @@ func TestSolverSupervisorSweepSecondRound(t *testing.T) {
 	ch := &fakeSolverChannel{submitOK: true}
 	sup, logs := newTestSolverSupervisor(t, ch, textProvider{text: "flag{abc}"})
 	sup.cfg.ChallengeSoftDeadline = time.Minute
+	sup.cfg.SweepSoftDeadline = time.Minute
 	sup.cfg.Budget = 2 * time.Minute // 剩余 ≥ 一个软限，扫尾发生
 
 	if err := sup.Run(context.Background()); err != nil {
@@ -606,6 +639,7 @@ func TestSolverSupervisorSolvesWholeList(t *testing.T) {
 	}
 	ch := &multiChallengeChannel{list: list}
 	sup, logs := newTestSolverSupervisorWith(t, ch, textProvider{text: "flag{abc}"}, "")
+	sup.cfg.Concurrency = 1 // 本用例断言单路串行顺序；多路并发由 solver_parallel_test.go 专项覆盖。
 
 	if err := sup.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -710,7 +744,7 @@ func TestBuildSolverMandate(t *testing.T) {
 	m := buildSolverMandate(solver.ChallengeStatus{
 		UniqueCode: "c-06", Difficulty: "easy", FlagCount: 2, Description: "web app",
 		ContainerAddr: []string{"10.0.0.5:8080"},
-	}, challengeFiles{})
+	}, challengeFiles{}, nil)
 	for _, want := range []string{"c-06", "easy", "2 flag", "10.0.0.5:8080"} {
 		if !strings.Contains(m, want) {
 			t.Fatalf("mandate missing %q: %s", want, m)
@@ -727,7 +761,7 @@ func TestBuildSolverMandateFilesSections(t *testing.T) {
 	m := buildSolverMandate(solver.ChallengeStatus{UniqueCode: "c-06"}, challengeFiles{
 		Statement: long,
 		Handouts:  []string{"handouts/c-06/a.tar.gz"},
-	})
+	}, nil)
 	if strings.Count(m, "汉") != filesStatementMaxRunes {
 		t.Fatalf("statement not truncated to %d runes", filesStatementMaxRunes)
 	}
@@ -929,6 +963,7 @@ func (f *growingListChannel) Submit(ctx context.Context, uniqueCode, flag string
 func TestSolverSupervisorSweepSolvesIncompleteChallenge(t *testing.T) {
 	ch := &growingListChannel{}
 	sup, logs := newTestSolverSupervisorWith(t, ch, textProvider{text: "flag{abc}"}, "")
+	sup.cfg.Concurrency = 1 // 本用例断言单路串行顺序；多路并发由 solver_parallel_test.go 专项覆盖。
 
 	if err := sup.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)

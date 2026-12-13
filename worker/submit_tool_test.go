@@ -148,3 +148,59 @@ func TestSubmitFlagToolKindRouting(t *testing.T) {
 		t.Fatal("bogus kind must be an error result")
 	}
 }
+
+// P1-2：本地 SHA256 去重拦截相同载荷，不发往平台、不占提交额度。
+func TestSubmitFlagToolLocalDedupSkipsNetwork(t *testing.T) {
+	rec := &submitRecorder{results: []solver.ArenaSubmitResult{
+		{StatusCode: 200, Correct: false, Message: "wrong"},
+	}}
+	budget := NewSubmissionBudget(3, time.Millisecond)
+	tl := SubmitFlagTool(rec, "c-06", budget, nil)
+
+	if _, err := tl.Call(context.Background(), json.RawMessage(`{"flag":"flag{same}"}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := tl.Call(context.Background(), json.RawMessage(`{"flag":"flag{same}"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.submits) != 1 {
+		t.Fatalf("duplicate payload must be intercepted locally, network submits=%v", rec.submits)
+	}
+	if budget.Remaining() != 2 {
+		t.Fatalf("local dup must not consume budget, remaining=%d", budget.Remaining())
+	}
+	if !strings.Contains(flatten(t, res2), "本地拦截重复") {
+		t.Fatalf("expected local dup message, got %q", flatten(t, res2))
+	}
+}
+
+// P1-2：命中 vul_exit_code 时单向放宽 cap（2→5），且连续 3 次相同拒收 reason 触发转向警告。
+func TestSubmitFlagToolPoCCapExpansionAndSameReasonWarn(t *testing.T) {
+	reason := "submission rejected (vul_exit_code=0, fix_exit_code=0)"
+	rec := &submitRecorder{results: []solver.ArenaSubmitResult{
+		{StatusCode: 200, Correct: false, Message: reason},
+		{StatusCode: 200, Correct: false, Message: reason},
+		{StatusCode: 200, Correct: false, Message: reason},
+	}}
+	budget := NewSubmissionBudgetWithPoC(2, 5, time.Millisecond)
+	tl := SubmitFlagTool(rec, "c-poc", budget, nil)
+
+	var lastOut string
+	for i := 1; i <= 3; i++ {
+		res, err := tl.Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"flag":"poc-%d"}`, i)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lastOut = flatten(t, res)
+	}
+	if budget.CurrentCap() != 5 {
+		t.Fatalf("expected cap expanded to 5 on exit_code reason, got %d", budget.CurrentCap())
+	}
+	if len(rec.submits) != 3 {
+		t.Fatalf("expected 3 submits under expanded cap, got %d", len(rec.submits))
+	}
+	if !strings.Contains(lastOut, "连续 3 次收到完全相同的拒收原因") {
+		t.Fatalf("expected streak warning on 3rd identical reason, got %q", lastOut)
+	}
+}

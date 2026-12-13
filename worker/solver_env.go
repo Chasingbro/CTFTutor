@@ -58,6 +58,13 @@ const (
 	EnvBootIntervalMS      = "CTF_WORKER_BOOT_INTERVAL_MS"
 	EnvBudgetMS            = "CTF_WORKER_BUDGET_MS"
 	EnvContextWindow       = "CTF_WORKER_CONTEXT_WINDOW"
+	// parallel 计划新增调优变量（均只影响数值，不参与模式分流）。
+	EnvConcurrency     = "CTF_WORKER_CONCURRENCY"
+	EnvSweepDeadlineMS = "CTF_WORKER_SWEEP_DEADLINE_MS"
+	EnvSettlementMS    = "CTF_WORKER_SETTLEMENT_MS"
+	EnvTokenBudget     = "CTF_WORKER_TOKEN_BUDGET"
+	EnvSweepModel      = "CTF_WORKER_SWEEP_MODEL"
+	EnvPoCSubmitCap    = "CTF_WORKER_POC_SUBMIT_CAP"
 )
 
 // RuntimeTuning 是预设缺省 + env 覆盖合成的运行时数值。
@@ -68,9 +75,16 @@ type RuntimeTuning struct {
 	StartTimeout          time.Duration
 	RequestTimeout        time.Duration
 	SubmitCap             int
+	PoCSubmitCap          int
 	SubmitInterval        time.Duration
 	ChallengeSoftDeadline time.Duration
+	SweepSoftDeadline     time.Duration
+	SettlementDuration    time.Duration
+	SettlementSet         bool
+	Concurrency           int
 	Budget                time.Duration
+	TokenBudget           int64
+	SweepModel            string
 	ContextWindow         int
 }
 
@@ -106,8 +120,11 @@ func LoadRuntimeTuning(getenv func(string) string) (RuntimeTuning, error) {
 		StartTimeout:          preset.StartTimeout,
 		RequestTimeout:        preset.RequestTimeout,
 		SubmitCap:             preset.SubmitCap,
+		PoCSubmitCap:          preset.PoCSubmitCap,
 		SubmitInterval:        preset.SubmitInterval,
 		ChallengeSoftDeadline: preset.ChallengeSoftDeadline,
+		SweepSoftDeadline:     preset.SweepSoftDeadline,
+		Concurrency:           preset.Concurrency,
 		Budget:                preset.DefaultBudget,
 		ContextWindow:         preset.ContextWindow,
 	}
@@ -119,11 +136,44 @@ func LoadRuntimeTuning(getenv func(string) string) (RuntimeTuning, error) {
 		{EnvRequestTimeoutMS, &t.RequestTimeout},
 		{EnvSubmitIntervalMS, &t.SubmitInterval},
 		{EnvChallengeDeadlineMS, &t.ChallengeSoftDeadline},
+		{EnvSweepDeadlineMS, &t.SweepSoftDeadline},
 		{EnvBudgetMS, &t.Budget},
 	} {
 		if err := envMS(getenv, e.name, e.into); err != nil {
 			return RuntimeTuning{}, err
 		}
+	}
+	if v := strings.TrimSpace(getenv(EnvSettlementMS)); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return RuntimeTuning{}, fmt.Errorf("%s 非法: %q", EnvSettlementMS, v)
+		}
+		t.SettlementDuration = time.Duration(n) * time.Millisecond
+		t.SettlementSet = true
+	}
+	if v := strings.TrimSpace(getenv(EnvConcurrency)); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return RuntimeTuning{}, fmt.Errorf("%s 非法: %q", EnvConcurrency, v)
+		}
+		t.Concurrency = n
+	}
+	if v := strings.TrimSpace(getenv(EnvTokenBudget)); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			return RuntimeTuning{}, fmt.Errorf("%s 非法: %q", EnvTokenBudget, v)
+		}
+		t.TokenBudget = n
+	}
+	if v := strings.TrimSpace(getenv(EnvSweepModel)); v != "" {
+		t.SweepModel = v
+	}
+	if v := strings.TrimSpace(getenv(EnvPoCSubmitCap)); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return RuntimeTuning{}, fmt.Errorf("%s 非法: %q", EnvPoCSubmitCap, v)
+		}
+		t.PoCSubmitCap = n
 	}
 	if v := strings.TrimSpace(getenv(EnvBootRetries)); v != "" {
 		n, err := strconv.Atoi(v)

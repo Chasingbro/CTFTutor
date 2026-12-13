@@ -53,7 +53,7 @@ func (c *ChallengeStatus) UnmarshalJSON(raw []byte) error {
 	}
 	c.UniqueCode = flexStr(m["unique_code"])
 	c.Description = flexStr(m["description"])
-	c.Difficulty = flexStr(m["difficulty"])
+	c.Difficulty = flexDifficulty(m["difficulty"])
 	c.TotalScore = int(flexNum(m["total_score"]))
 	c.FlagCount = int(flexNum(m["flag_count"]))
 	c.CorrectFlagCount = int(flexNum(m["correct_flag_count"]))
@@ -76,6 +76,24 @@ func (c *ChallengeStatus) UnmarshalJSON(raw []byte) error {
 	}
 	c.ActiveWorker = flexStr(m["active_worker"])
 	return nil
+}
+
+// flexDifficulty 宽容解析 difficulty 字段：除纯字符串/数字外，也支持平台返回的
+// JSON 对象形状（如 {"b":0,"a":0,"level":3} → "3"）。
+func flexDifficulty(raw json.RawMessage) string {
+	if s := flexStr(raw); s != "" {
+		return s
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var obj struct {
+		Level json.RawMessage `json:"level"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		return flexStr(obj.Level)
+	}
+	return ""
 }
 
 // flexStr 宽容解析 JSON 字符串：string、数字都接受；null/缺失/其他类型返回空串。

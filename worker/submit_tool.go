@@ -25,7 +25,10 @@ type kindSubmitter interface {
 	SubmitKind(ctx context.Context, uniqueCode, flag, kind string) (solver.ArenaSubmitResult, error)
 }
 
-// SubmitFlagTool 构造官方提交通道工具（hardening A2/D1）：意图循环内直接提交并
+// sameReasonWarnThreshold 是连续收到相同拒收原因时触发转向警告的阈值（P1-2）。
+const sameReasonWarnThreshold = 3
+
+// SubmitFlagTool 构造官方提交通道工具（hardening A2/D1 + parallel P1-2）：意图循环内直接提交并
 // 拿回平台判定 reason 与剩余额度，替代「自查 token 用 Bash 直刷」的旁路。
 // 与 supervisor 收尾提交共用同一 SubmissionBudget（A3）。
 func SubmitFlagTool(sub flagSubmitter, code string, budget *SubmissionBudget, logger *log.Logger) tool.CoreTool {
@@ -33,7 +36,7 @@ func SubmitFlagTool(sub flagSubmitter, code string, budget *SubmissionBudget, lo
 		Name: "submit_flag",
 		Description: "向平台提交本题答案并拿回判定结论（正确/错误与原因原文）。flag 语义题给精确 flag；" +
 			"判定为退出码语义（vul_exit_code/fix_exit_code）的题提交使脆弱目标崩溃的最小 PoC 描述。每题有提交预算，" +
-			"重复 flag 不占额度。",
+			"重复 flag/载荷会被本地拦截，不占额度。",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -60,12 +63,22 @@ func SubmitFlagTool(sub flagSubmitter, code string, budget *SubmissionBudget, lo
 				return tool.Errorf("kind 只支持 text / file_ref"), nil
 			}
 
-			if wait, ok := budget.Allow(time.Now()); !ok {
+			// P1-2：本地 SHA256 去重——完全相同的载荷不发往平台、不占提交额度。
+			if budget.SeenPayload(kind, a.Flag) {
 				if logger != nil {
-					logger.Printf("event=submit.budget code=%q cap=%d", code, budget.Cap)
+					logger.Printf("event=submit.local_dup code=%q", code)
+				}
+				return tool.Result{Content: []llm.ContentBlock{llm.TextBlock(
+					"本地拦截重复 flag/载荷（与此前提交完全相同，未发往平台，不占提交额度）。换下一个候选或修改 PoC 后再试。")}}, nil
+			}
+
+			if wait, ok := budget.Allow(time.Now()); !ok {
+				curCap := budget.CurrentCap()
+				if logger != nil {
+					logger.Printf("event=submit.budget code=%q cap=%d", code, curCap)
 				}
 				return tool.Result{Content: []llm.ContentBlock{llm.TextBlock(fmt.Sprintf(
-					"提交预算已用尽（上限 %d）。停止重试提交，把现有结论整理为最终回答；收尾提交由系统统一处理。", budget.Cap))}}, nil
+					"提交预算已用尽（上限 %d）。停止重试提交，把现有结论整理为最终回答；收尾提交由系统统一处理。", curCap))}}, nil
 			} else if wait > 0 {
 				select {
 				case <-ctx.Done():
@@ -86,6 +99,7 @@ func SubmitFlagTool(sub flagSubmitter, code string, budget *SubmissionBudget, lo
 			if err != nil {
 				var ae *solver.ArenaError
 				if errors.As(err, &ae) && ae.StatusCode == 409 && strings.Contains(ae.Body, "duplicate") {
+					budget.RecordPayload(kind, a.Flag)
 					// 幂等结论不占额度：本路径未 Commit，天然不消费（A3）。
 					if logger != nil {
 						logger.Printf("event=submit.tool code=%q duplicate=true", code)
@@ -97,7 +111,17 @@ func SubmitFlagTool(sub flagSubmitter, code string, budget *SubmissionBudget, lo
 			}
 
 			now := time.Now()
+			budget.RecordPayload(kind, a.Flag)
 			budget.Commit(now)
+
+			// P1-2：命中 exit_code 语义时单向放宽 cap（如 8→15）。
+			if isExitCodeReason(out.Message) && budget.PoCCap > 0 && budget.ExpandCap(budget.PoCCap) {
+				if logger != nil {
+					logger.Printf("event=submit.cap_expanded code=%q cap=%d", code, budget.CurrentCap())
+				}
+			}
+			streak := budget.RecordOutcome(out.Correct, out.Message, out.HasProgress, out.CorrectFlagCount, out.TotalFlagCount)
+
 			verdict := "rejected"
 			if out.Correct {
 				verdict = "accepted"
@@ -122,6 +146,9 @@ func SubmitFlagTool(sub flagSubmitter, code string, budget *SubmissionBudget, lo
 			}
 			if !out.Correct {
 				b.WriteString("根据原因调整下一步：flag 语义题换候选；exit_code 语义题提交使脆弱目标崩溃的最小 PoC。")
+				if streak >= sameReasonWarnThreshold {
+					fmt.Fprintf(&b, " 注意：已连续 %d 次收到完全相同的拒收原因，停止无效微调，请重新分析崩溃条件或切换思路。", streak)
+				}
 			}
 			return tool.Result{Content: []llm.ContentBlock{llm.TextBlock(b.String())}}, nil
 		},

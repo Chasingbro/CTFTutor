@@ -92,6 +92,14 @@ func TestArenaChallengeFieldTypeTolerance(t *testing.T) {
 		ch.FlagCount != 1 || ch.IsCompleted {
 		t.Fatalf("challenge = %+v", ch)
 	}
+	// P1-1：difficulty 为 JSON 对象（如 CG-50 {"b":0,"a":0,"level":3}）时提取 level。
+	scObj, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `[{"unique_code":"cg-1","difficulty":{"b":0,"a":0,"level":3}},{"unique_code":"cg-2","difficulty":{"level":"hard"}}]`)
+	})
+	objList, err := scObj.ChallengeList(context.Background())
+	if err != nil || len(objList) != 2 || objList[0].Difficulty != "3" || objList[1].Difficulty != "hard" {
+		t.Fatalf("difficulty object parsing failed: list=%+v err=%v", objList, err)
+	}
 	// submit 响应的进度字段是字符串数字时也要认出来。
 	sc2, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"correct":true,"awarded":100,

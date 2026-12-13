@@ -12,10 +12,13 @@ type ArenaPreset struct {
 	StartTimeout          time.Duration
 	RequestTimeout        time.Duration
 	SubmitCap             int           // per-challenge 提交预算
+	PoCSubmitCap          int           // exit_code 语义题自适应提交预算（P1-2）
 	SubmitInterval        time.Duration // 提交最小间隔
-	ChallengeSoftDeadline time.Duration // 单题软限
+	ChallengeSoftDeadline time.Duration // 首轮单题软限（含 Settlement）
+	SweepSoftDeadline     time.Duration // 扫尾轮单题软限（含 Settlement）
+	Concurrency           int           // 默认并发路数
 	DefaultBudget         time.Duration // attempt 总预算缺省
-	ContextWindow        int           // 上下文压缩窗口（token 数）
+	ContextWindow         int           // 上下文压缩窗口（token 数）
 }
 
 var (
@@ -25,8 +28,11 @@ var (
 		StartTimeout:          60 * time.Second,
 		RequestTimeout:        15 * time.Second,
 		SubmitCap:             8,
+		PoCSubmitCap:          15,
 		SubmitInterval:        10 * time.Second,
-		ChallengeSoftDeadline: 25 * time.Minute,
+		ChallengeSoftDeadline: 18 * time.Minute,
+		SweepSoftDeadline:     35 * time.Minute,
+		Concurrency:           3,
 		DefaultBudget:         4 * time.Hour,
 		ContextWindow:         64000,
 	}
@@ -36,8 +42,11 @@ var (
 		StartTimeout:          90 * time.Second,
 		RequestTimeout:        30 * time.Second,
 		SubmitCap:             5,
+		PoCSubmitCap:          10,
 		SubmitInterval:        15 * time.Second,
-		ChallengeSoftDeadline: 20 * time.Minute,
+		ChallengeSoftDeadline: 18 * time.Minute,
+		SweepSoftDeadline:     30 * time.Minute,
+		Concurrency:           2,
 		DefaultBudget:         4 * time.Hour,
 		ContextWindow:         64000,
 	}
