@@ -943,3 +943,72 @@ func TestSolverSupervisorSweepSolvesIncompleteChallenge(t *testing.T) {
 		t.Fatalf("应记 sweep.round: %s", logs.String())
 	}
 }
+
+// A7：调用方已解析出确定值时，显式 BootRetries=0 是「不重试」，不得被补回缺省 3 次。
+func TestSolverSupervisorBootRetriesZeroHonored(t *testing.T) {
+	newSup := func(t *testing.T, set bool) (*SolverSupervisor, *fakeSolverChannel, *bytes.Buffer) {
+		t.Helper()
+		ch := &fakeSolverChannel{listErr: errors.New("transient 503")}
+		buf := &bytes.Buffer{}
+		sup, err := NewSolverSupervisor(SolverSupervisorConfig{
+			Channel:        ch,
+			Provider:       textProvider{text: "flag{abc}"},
+			Log:            log.New(buf, "arena-solver ", 0),
+			BootRetries:    0,
+			BootRetriesSet: set,
+			BootInterval:   time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewSolverSupervisor: %v", err)
+		}
+		return sup, ch, buf
+	}
+
+	sup, ch, logs := newSup(t, true)
+	if err := sup.Run(context.Background()); err == nil {
+		t.Fatal("拉题单失败必须返回错误")
+	}
+	if n := strings.Count(strings.Join(ch.calls, ","), "challenges"); n != 1 {
+		t.Fatalf("显式 0 重试应只拉一次题单，实际 %d 次: %v", n, ch.calls)
+	}
+	if strings.Contains(logs.String(), "event=challenge.pull.retry") {
+		t.Fatalf("显式 0 重试不得重试: %s", logs.String())
+	}
+
+	// 未置位时零值仍取缺省 3 次（1 次首拉 + 3 次重试）。
+	sup2, ch2, logs2 := newSup(t, false)
+	if err := sup2.Run(context.Background()); err == nil {
+		t.Fatal("拉题单失败必须返回错误")
+	}
+	if n := strings.Count(strings.Join(ch2.calls, ","), "challenges"); n != 4 {
+		t.Fatalf("零值应取缺省 3 次重试（共 4 次拉取），实际 %d 次: %v", n, ch2.calls)
+	}
+	if !strings.Contains(logs2.String(), "event=challenge.pull.retry") {
+		t.Fatalf("缺省应重试: %s", logs2.String())
+	}
+}
+
+// A8：零值数值字段的兜底取调用方给的预设，而不是写死 cyber-arena。
+func TestNewSolverSupervisorPresetFallback(t *testing.T) {
+	prov := textProvider{}
+	gen, err := NewSolverSupervisor(SolverSupervisorConfig{
+		Channel: &fakeSolverChannel{}, Provider: prov, Preset: solver.GenericPreset,
+	})
+	if err != nil {
+		t.Fatalf("NewSolverSupervisor: %v", err)
+	}
+	if gen.cfg.SubmitCap != solver.GenericPreset.SubmitCap ||
+		gen.cfg.SubmitInterval != solver.GenericPreset.SubmitInterval ||
+		gen.cfg.ChallengeSoftDeadline != solver.GenericPreset.ChallengeSoftDeadline ||
+		gen.cfg.Budget != solver.GenericPreset.DefaultBudget {
+		t.Fatalf("兜底应取 generic 预设: %+v", gen.cfg)
+	}
+	def, err := NewSolverSupervisor(SolverSupervisorConfig{Channel: &fakeSolverChannel{}, Provider: prov})
+	if err != nil {
+		t.Fatalf("NewSolverSupervisor: %v", err)
+	}
+	if def.cfg.SubmitCap != solver.CyberArenaPreset.SubmitCap ||
+		def.cfg.Budget != solver.CyberArenaPreset.DefaultBudget {
+		t.Fatalf("零值预设应回落 cyber-arena: %+v", def.cfg)
+	}
+}

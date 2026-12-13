@@ -94,6 +94,12 @@ type SolverSupervisorConfig struct {
 	// BootRetries/BootInterval：首次拉题单的有界重试（hardening B3）；零值取 3 次/30s。
 	BootRetries  int
 	BootInterval time.Duration
+	// BootRetriesSet 表示调用方已按预设 + env 解析出确定的 BootRetries（cmd 路径）。
+	// 置位后 0 是显式值「不重试」，不再被补回缺省 3 次（hardening A7）。
+	BootRetriesSet bool
+	// Preset 是零值数值字段的兜底预设；零值（Name 为空）取 CyberArenaPreset。
+	// cmd 按 CTF_WORKER_PRESET 传入，使兜底与实际选择的预设一致（hardening A8）。
+	Preset solver.ArenaPreset
 	// SubmitCap/SubmitInterval：per-challenge 提交预算（hardening A3）；
 	// 工具提交与 supervisor 收尾提交共用。零值取预设缺省。
 	SubmitCap      int
@@ -165,8 +171,15 @@ func NewSolverSupervisor(cfg SolverSupervisorConfig) (*SolverSupervisor, error) 
 	if cfg.KBDir == "" {
 		cfg.KBDir = kbDefaultDir
 	}
-	preset := solver.CyberArenaPreset
-	if cfg.BootRetries <= 0 {
+	// A8：零值数值字段的兜底预设由调用方给（cmd 按 CTF_WORKER_PRESET 传入），
+	// 不再写死 cyber-arena；零值预设仍取 cyber-arena 保持既有行为。
+	preset := cfg.Preset
+	if preset.Name == "" {
+		preset = solver.CyberArenaPreset
+	}
+	// A7：调用方已解析出确定值时（BootRetriesSet），0 是显式「不重试」，
+	// 不得被补回缺省 3 次——否则 CTF_WORKER_BOOT_RETRIES=0 会被静默丢弃。
+	if cfg.BootRetries <= 0 && !cfg.BootRetriesSet {
 		cfg.BootRetries = bootRetries
 	}
 	if cfg.BootInterval <= 0 {

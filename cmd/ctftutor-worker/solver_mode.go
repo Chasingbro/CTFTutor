@@ -65,6 +65,9 @@ func runSolverMode(ctx context.Context) int {
 		fmt.Fprintln(os.Stderr, "arena solver config invalid:", terr.Error())
 		return 2
 	}
+	// A8：把实际选择的预设交给 supervisor，零值兜底与 CTF_WORKER_PRESET 一致。
+	// LoadRuntimeTuning 已校验过预设名，这里不会失败。
+	preset, _ := solver.PresetByName(tuning.PresetName)
 	supCfg := worker.SolverSupervisorConfig{
 		Challenge:   cfg.Challenge,
 		Channel:     solver.NewArenaTuned(cfg.BaseURL, cfg.Token, nil, tuning.RequestTimeout, tuning.StartTimeout),
@@ -77,6 +80,9 @@ func runSolverMode(ctx context.Context) int {
 		SubmitInterval:        tuning.SubmitInterval,
 		ChallengeSoftDeadline: tuning.ChallengeSoftDeadline,
 		Budget:                tuning.Budget,
+		// A7/A8：数值已由预设 + env 解析完成；显式 0（如不重试）不得被兜底覆盖。
+		Preset:         preset,
+		BootRetriesSet: true,
 	}
 	supCfg.ContextWindow = tuning.ContextWindow
 	sup, err := worker.NewSolverSupervisor(supCfg)

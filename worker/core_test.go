@@ -2,9 +2,11 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"testing"
 
+	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -49,5 +51,43 @@ func TestRunIntentCancel(t *testing.T) {
 	cancel()
 	if _, err := RunIntent(ctx, CoreConfig{Provider: fakeCoreProvider{}}, "x"); err == nil {
 		t.Fatal("canceled context must stop the loop")
+	}
+}
+
+// C5：流中途报错也要把已收到的文本带出去——solver 收尾靠 Summary 收割候选。
+func TestDrainPromptKeepsTextOnStreamError(t *testing.T) {
+	boom := errors.New("stream broke")
+	seq := func(yield func(harness.Event, error) bool) {
+		if !yield(harness.Event{Kind: harness.KindText, Text: "found flag{partial}"}, nil) {
+			return
+		}
+		yield(harness.Event{}, boom)
+	}
+	res, err := drainPrompt(seq)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want %v", err, boom)
+	}
+	if res.Summary != "found flag{partial}" {
+		t.Fatalf("流错误不得丢弃已产出文本: %q", res.Summary)
+	}
+}
+
+// C5：终态事件带错误时，文本与终态原因照常合成（既有路径不回归）。
+func TestDrainPromptTerminalErrorKeepsText(t *testing.T) {
+	boom := errors.New("model error")
+	seq := func(yield func(harness.Event, error) bool) {
+		if !yield(harness.Event{Kind: harness.KindText, Text: "flag{one}"}, nil) {
+			return
+		}
+		yield(harness.Event{Kind: harness.KindResult, Terminal: &harness.Terminal{
+			Reason: "model_error", Err: boom, Turns: 3,
+		}}, nil)
+	}
+	res, err := drainPrompt(seq)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want %v", err, boom)
+	}
+	if res.Summary != "flag{one}" || res.Turns != 3 || res.Reason != "model_error" {
+		t.Fatalf("res = %+v", res)
 	}
 }

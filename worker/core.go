@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"iter"
 
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
@@ -53,11 +54,19 @@ func RunIntent(ctx context.Context, cfg CoreConfig, mandate string) (CoreResult,
 	s := agentcore.NewSession(opts)
 	defer s.Close()
 
+	return drainPrompt(s.Prompt(ctx, mandate))
+}
+
+// drainPrompt 排空一次 Prompt 事件流并合成结果。流中途产出错误时也要把已收到的
+// 文本带出去（hardening C5）：solver 收尾靠 Summary 收割 flag 候选，丢掉已产生的
+// 文本等于白跑一轮；调用方仍按返回的 error 判失败，两者互不掩盖。
+func drainPrompt(seq iter.Seq2[harness.Event, error]) (CoreResult, error) {
 	var res CoreResult
 	var text string
 	var termErr error
-	for ev, err := range s.Prompt(ctx, mandate) {
+	for ev, err := range seq {
 		if err != nil {
+			res.Summary = text
 			return res, err
 		}
 		switch ev.Kind {

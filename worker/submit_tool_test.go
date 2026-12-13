@@ -91,7 +91,7 @@ func (d *dupChannel) SubmitKind(ctx context.Context, uniqueCode, flag, kind stri
 	return d.Submit(ctx, uniqueCode, flag)
 }
 
-// 409 duplicate 幂等不占额度（hardening A3）：Rollback 后剩余不变。
+// 409 duplicate 幂等不占额度（hardening A3）：本次提交未 Commit，剩余不变。
 func TestSubmitFlagToolBudgetAndDuplicate(t *testing.T) {
 	budget := NewSubmissionBudget(2, time.Millisecond)
 	tl := SubmitFlagTool(&dupChannel{budget: budget}, "c-06", budget, nil)
