@@ -81,7 +81,7 @@
 | C 预算 | A / 实现 Agent | deadline 用例（fake provider 永不停）、预算收尾、二轮扫尾 | 无 | 同上 |
 | D+E 反馈+预设 | C / 实现 Agent | reason 透传断言、双预设 table-driven、env 覆盖 | 无 | 同上 |
 | F 契约镜像 | D+E / 实现 Agent | 契约/架构/热状态同步、check-docs、镜像新 tag `stage-hardening` 本地构建 | 本地构建（授权内）；**上传/连通性/重跑不在内** | 同上 |
-| G 线上校准 | F / 主 Agent | 新镜像连通性 8 阶段全 PASS；是否重跑 attempt | **逐项等用户拍板（烧配额）** | — |
+| G 线上校准 | F / 主 Agent | 新镜像连通性 8 阶段全 PASS；是否重跑 attempt | **逐项等用户拍板（烧配额）**；2026-12-13 用户只授权本地部分——本地 8 阶段等价验证 8/8 PASS（fake 面，未上传、未重跑），平台官方测试仍未跑 | — |
 
 ## 验收（一条目标一条可判定证据）
 

@@ -281,6 +281,11 @@ hardening 差集补测（2026-12-13）：共用预算合计 ≤ cap（duplicate 
 第三轮收尾（2026-12-13）：显式 `BootRetries=0` 只拉一次题单且不重试（未置位时仍取缺省 3 次）、零值兜底按传入预设取、
 预算对象无回退入口（`Rollback` 已删除）、事件流中途报错仍带出已产出文本；四项各做变异验证（回灌缺陷即 FAIL）。
 
+本地 8 阶段等价验证（2026-12-13，`lab/2026-12-13-arena-hardening-audit/conn8_local.py`）：对 `stage-hardening`
+按平台测试的同样 8 个阶段边界（runtime / 协议 / 连通性 / token 鉴权 / 读题面 / 模型作答 / 交 flag 判对 / finish）
+逐阶段取证，**8/8 PASS**；鉴权阶段另跑负向对照（错 token → `404 task_not_found`、worker exit 1、无请求被接受）。
+**这不是平台官方连通性测试**——官方测试由平台用 probe attempt 跑，需先把镜像上传/登记到平台；本次未上传、未重跑 attempt。
+
 镜像 `ctftutor-arena-worker:stage-hardening`（本地构建，未上传）容器冒烟：fake solver 面 + fake
 模型出口下全链路（题单 → start → files 容忍 → 模型 → submit → close → 二轮扫尾 → finish），
 退出码 0，日志无 token/flag 明文。
