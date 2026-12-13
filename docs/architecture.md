@@ -78,7 +78,7 @@
 | Arena attempt 账本与绑定 | `db/arena.go`、`db/schema.sql`（arena_attempts/arena_channels/vpn_connections.arena_attempt_id）、`server/challenge_draft*.go`（来源段） | `ApplyArenaBindings` 单事务原子绑定（`FOR NO KEY UPDATE` 任务行锁）；题卡来源段 `{competition_id, challenge_id, unique_code, attempt_db_id}` 事务内三重身份核验；attempt 窗口按库内时钟判定；平台下发靶场地址自动入 `task_scope`（source=arena-attempt、UI 可见），close 自动收回，空白名单仍只放行回环 |
 | Arena attempt API 与 interactive | `server/arena_attempt_api.go`、`server/arena_interactive.go` | attempts CRUD/environment/close/scope-revoke/evaluations/interactive start\|stop 全 owner-only（越权 404/409/422）；interactive stop 锁内绑定校验 + 容器双标签四态探测（Absent 幂等不删 / Match 唯一放行 / Mismatch+Unverifiable 409 拒删）；`DryRunProbe` 保留结构化错误供网关归类；start/close 经 DB advisory lock 串行化 |
 | Arena 评测批次融合 | `server/evaluation.go`、`db/evaluation.go` | 批次幂等加 `arena_attempt_id`+`arena_report` 列；入批判据 solve+自动验证+全 checkpoint 已判+已绑 attempt+arena-attempt 范围行；窗口不足/手动 close → blocked；本地撤权失败持久化 cleanup 意图（marker CAS 认领、后登记意图优先、独立于租约存亡），普通批次语义零变化 |
-| Arena hosted worker 与 solver 面 | `worker/solver_env.go`、`worker/`（SolverSupervisor）、`platform/solver/` | worker 三分支（stdio→arena solver→http，stdio 优先零变化）；solver 环境 8 变量契约缺项 exit 2 零出站；model-proxy 优先不回退；solver 面接 `benchmark_scheduler` 三调用点（TSecBench 与 Arena 同接口） |
+| Arena hosted worker 与 solver 面 | `worker/solver_env.go`、`worker/`（SolverSupervisor、kb_tool.go）、`platform/solver/` | worker 三分支（stdio→arena solver→http，stdio 优先零变化）；solver 环境按平台 bootstrap 校准（`ARENA_SOLVER_BASE_URL` + `BENCHMARK_TOKEN`，题目可选，一容器处理整个 attempt 题单）缺项 exit 2 零出站；逐题 start → files 材料（statement 截断 + handout 落盘，404 容忍） → 解 → submit → close，收尾 finish；多 flag 槽（`matched_flag_index` 宽容解析、`SubmitKind` kind 通道、partial 收尾区分）；镜像内嵌 `skills/` 注册只读 `search_local_kb`（`CoreConfig.ExtraTools`）；model-proxy 优先不回退；solver 面接 `benchmark_scheduler` 三调用点（TSecBench 与 Arena 同接口） |
 | Arena 网络双通道与前端 | `server/vpn_lifecycle.go`（WG 复用）、`db/arena.go`（arena_channels）、`web/src/app/(main)/ctf/platform/`（arena 面板） | SOCKS5 直连无 sidecar；WireGuard 复用 `vpnSupervisor` 且连接行带 `arena_attempt_id` 部分唯一索引；频道凭据只存 secret_ref（裸文件名 CHECK，无明文）；前端 attempt 面板经 20 步 e2e（含建 attempt/环境启停/评测/scope 收回/重载终态） |
 
 ## 构建与检查命令
@@ -148,6 +148,8 @@ exit "$rc"
 
 ## 变更历史
 
+- 2026-12-13：solver 补 files 读取（宽容解析+落盘）、多 flag 槽（matched_flag_index/kind/partial）、离线知识库（search_local_kb + 镜像嵌 skills/）；详见 docs/arena-image-contract.md「线上实测」。
+- 2026-12-12：Arena solver 模式按平台 agent bootstrap 校准——变量名改为 `ARENA_SOLVER_BASE_URL` / `BENCHMARK_TOKEN`，一容器处理整个 attempt 题单（start → submit → close → finish），补多 flag 槽与环境额度跳过；真实 hosted 运行未验证，契约见 [arena-image-contract.md](arena-image-contract.md)。
 - 2026-12-12：Arena participant 接入收尾——新增「Arena participant 能力接口与客户端 / attempt 账本与绑定 / attempt API 与 interactive / 评测批次融合 / hosted worker 与 solver 面 / 网络双通道与前端」六行，`platform/` 包职责补 `arena/`、`solver/` 子包；改动当前都在隔离树 `feat/arena-participant`，未合并主树。
 - 2026-12-04：同步渗透遗产拆除后的当前边界：代理只保留受 ScopeGuard 约束的转发，任务内发现按来源任务鉴权，命令拦截与审批保留，全局/任务资产拦截及流量证据入口已移除；历史 `pentest` 任务永久退役。
 - 2026-11-20：新增「Windows 连接器配对与发现」「连接器配置绑定与运行」「连接器打包与手册」三行；

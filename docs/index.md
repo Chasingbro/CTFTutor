@@ -18,6 +18,7 @@
 > 本节只列 `docs/plans/` 的设计与实施计划；`/improve` 产出的交接计划与状态见 [../plans/README.md](../plans/README.md)。
 
 - [任务工作台剩余事项收口](plans/2026-12-12-task-workbench-closeout.md)：先验 Work，再补系统审计浏览器证据；附新会话 Prompt。
+- [Arena 托管 worker 短板修复](plans/2026-12-13-arena-worker-gaps.md)：files 读取、多 flag 槽、离线知识库三阶段；线上校准（阶段 D）等 attempt 终态后单独授权。
 - 任务工作台原始意图计划：[系统审计与证据对账](plans/2026-12-11-system-audit-evidence.md) · [Work 会话整理](plans/2026-12-11-work-session-organization.md) · [知识库与设置融合](plans/2026-12-11-knowledge-settings-hub.md) · [Agent 模型策略](plans/2026-12-11-agent-model-policy.md) · [任务审计 Agent](plans/2026-12-11-task-audit-agent.md) · [任务复盘中心](plans/2026-12-11-task-retro-center.md)。
 
 - [Cyber Arena participant 接入与自建镜像无人托管](plans/2026-12-10-arena-participant-attempt.md)：隔离树 `feat/arena-participant` 上 Task 2–11 全部关账——账号+建题+attempt 驱动+评测批次+worker 镜像（hosted/interactive）+前端面板落地，线上接口级验收 PASS、两轮 scoped review APPROVE；Task 12 文档收尾完成，已随本分支合并。

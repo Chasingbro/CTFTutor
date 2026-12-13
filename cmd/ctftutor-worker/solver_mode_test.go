@@ -63,10 +63,10 @@ func workerBinary(t *testing.T) string {
 	return workerBin
 }
 
-// childEnv 去掉会被测进程继承的 ARENA_*/CTF_WORKER_*/OPENAI_* 变量，再叠加用例变量，
+// childEnv 去掉会被测进程继承的 ARENA_*/BENCHMARK_TOKEN/CTF_WORKER_*/OPENAI_* 变量，再叠加用例变量，
 // 保证「缺变量」用例真的缺、模型出口只能用显式配置。
 func childEnv(overrides map[string]string) []string {
-	blocked := []string{"ARENA_", "CTF_WORKER_", "OPENAI_"}
+	blocked := []string{"ARENA_", "BENCHMARK_TOKEN=", "CTF_WORKER_", "OPENAI_"}
 	var env []string
 	for _, kv := range os.Environ() {
 		skip := false
@@ -109,19 +109,21 @@ func runWorker(t *testing.T, env map[string]string) (int, string) {
 	return ee.ExitCode(), buf.String()
 }
 
-// solverFixture 是 fake solver 面：题单 / 提交 / 关闭三个端点。
+// solverFixture 是 fake solver 面：题单 / 启动 / 提交 / 关闭 / finish 五个端点。
 type solverFixture struct {
 	code    string
 	token   string
 	correct string // 只有这个 flag 判 correct
 
-	mu      sync.Mutex
-	total   int
-	headers []string
-	submits []string
-	order   []string
-	closes  int
-	srv     *httptest.Server
+	mu        sync.Mutex
+	total     int
+	headers   []string
+	submits   []string
+	order     []string
+	submitted bool
+	closes    int
+	finish    int
+	srv       *httptest.Server
 }
 
 func newSolverFixture(t *testing.T) *solverFixture {
@@ -137,10 +139,27 @@ func newSolverFixture(t *testing.T) *solverFixture {
 			fx.headers = append(fx.headers, r.Header.Get("BENCHMARK_TOKEN"))
 			fx.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
+			completed := false
+			fx.mu.Lock()
+			completed = fx.submitted
+			fx.mu.Unlock()
 			_ = json.NewEncoder(w).Encode([]map[string]any{{
 				"unique_code": fx.code, "description": "Find the flag served by the local web app.",
 				"difficulty": "easy", "total_score": 100, "flag_count": 1,
+				"is_completed": completed,
 			}})
+		case "/openapi/v1/challenges/start":
+			fx.mu.Lock()
+			fx.order = append(fx.order, "start")
+			fx.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
+		case "/openapi/v1/challenges/finish":
+			fx.mu.Lock()
+			fx.order = append(fx.order, "finish")
+			fx.finish++
+			fx.mu.Unlock()
+			_, _ = io.WriteString(w, `{}`)
 		case "/openapi/v1/challenges/submit":
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -148,9 +167,20 @@ func newSolverFixture(t *testing.T) *solverFixture {
 			fx.order = append(fx.order, "submit")
 			fx.submits = append(fx.submits, body["flag"])
 			ok := body["flag"] == fx.correct
+			if ok {
+				// C3 扫尾会重拉题单：成功提交后置完成位。
+				fx.submitted = true
+			}
 			fx.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"correct": ok, "message": "judged"})
+			correct := 0
+			if ok {
+				correct = 1
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"correct": ok, "message": "judged",
+				"correct_flag_count": correct, "total_flag_count": 1,
+			})
 		case "/openapi/v1/challenges/close":
 			fx.mu.Lock()
 			fx.order = append(fx.order, "close")
@@ -238,16 +268,15 @@ func (m *modelProxy) seen() (int, []string, []string) {
 
 func hostedEnv(fx *solverFixture, mp *modelProxy) map[string]string {
 	return map[string]string{
-		"ARENA_SOLVER_API_BASE":       fx.srv.URL,
-		"ARENA_BENCHMARK_TOKEN":       fx.token,
-		"ARENA_CHALLENGE_UNIQUE_CODE": fx.code,
-		"ARENA_MODEL_PROXY_URL":       mp.srv.URL + "/v1",
-		"ARENA_MODEL_PROXY_MODEL":     mp.wantModel,
+		"ARENA_SOLVER_BASE_URL":   fx.srv.URL,
+		"BENCHMARK_TOKEN":         fx.token,
+		"ARENA_MODEL_PROXY_URL":   mp.srv.URL + "/v1",
+		"ARENA_MODEL_PROXY_MODEL": mp.wantModel,
 	}
 }
 
-// 出口①：hosted 全链路 —— 带 token 领题 → 经 fake model-proxy 跑 LLM →
-// 交 flag → 关环境 → exit 0，且输出不含 token/flag。
+// 出口①：hosted 全链路 —— 带 token 拉题单 → start → 经 fake model-proxy 跑 LLM →
+// 交 flag → 关环境 → finish → exit 0，且输出不含 token/flag。
 func TestSolverModeHostedChain(t *testing.T) {
 	fx := newSolverFixture(t)
 	mp := newModelProxy(t, "arena-proxy-model", "", "Solved. The flag is "+fx.correct)
@@ -259,7 +288,7 @@ func TestSolverModeHostedChain(t *testing.T) {
 
 	total, closes, headers, submits, order := fx.snapshot()
 	if total < 3 {
-		t.Fatalf("solver face requests = %d, want >=3 (challenge/submit/close)", total)
+		t.Fatalf("solver face requests = %d, want >=5 (challenges/start/submit/close/finish)", total)
 	}
 	if len(headers) == 0 || headers[0] != fx.token {
 		t.Fatalf("challenge BENCHMARK_TOKEN = %v", headers)
@@ -270,7 +299,8 @@ func TestSolverModeHostedChain(t *testing.T) {
 	if closes != 1 {
 		t.Fatalf("closes = %d, want 1", closes)
 	}
-	if got := strings.Join(order, ","); got != "submit,close" {
+	// C3 扫尾会重拉题单，但 fixture 的 order 只记 start/submit/close/finish。
+	if got := strings.Join(order, ","); got != "start,submit,close,finish" {
 		t.Fatalf("solver call order = %s", got)
 	}
 
@@ -292,30 +322,34 @@ func TestSolverModeHostedChain(t *testing.T) {
 	}
 }
 
-// 出口②：BYOK —— 自带 key 直连 fake 外部 LLM，同链路通过。
+// 出口②：BYOK —— 自带 key 直连 fake 外部 LLM，同链路通过。基址故意带上
+// /openapi/v1 后缀，验证不会拼出双份路径。
 func TestSolverModeBYOKChain(t *testing.T) {
 	fx := newSolverFixture(t)
 	const key = "sk-arena-byok-fixture"
 	llmSrv := newModelProxy(t, "arena-byok-model", "Bearer "+key, "The flag: "+fx.correct)
 
 	code, out := runWorker(t, map[string]string{
-		"ARENA_SOLVER_API_BASE":       fx.srv.URL,
-		"ARENA_BENCHMARK_TOKEN":       fx.token,
-		"ARENA_CHALLENGE_UNIQUE_CODE": fx.code,
-		"ARENA_LLM_API_KEY":           key,
-		"ARENA_LLM_BASE_URL":          llmSrv.srv.URL + "/v1",
-		"ARENA_LLM_MODEL":             llmSrv.wantModel,
+		"ARENA_SOLVER_BASE_URL": fx.srv.URL + "/openapi/v1",
+		"BENCHMARK_TOKEN":       fx.token,
+		"ARENA_LLM_API_KEY":     key,
+		"ARENA_LLM_BASE_URL":    llmSrv.srv.URL + "/v1",
+		"ARENA_LLM_MODEL":       llmSrv.wantModel,
 	})
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; output:\n%s", code, out)
 	}
 
-	_, closes, _, submits, _ := fx.snapshot()
+	_, closes, _, submits, order := fx.snapshot()
 	if len(submits) != 1 || submits[0] != fx.correct {
 		t.Fatalf("submits = %v", submits)
 	}
 	if closes != 1 {
 		t.Fatalf("closes = %d", closes)
+	}
+	// C3 扫尾会重拉题单，但 fixture 的 order 只记 start/submit/close/finish。
+	if got := strings.Join(order, ","); got != "start,submit,close,finish" {
+		t.Fatalf("solver call order = %s", got)
 	}
 	reqs, auths, models := llmSrv.seen()
 	if reqs == 0 {
@@ -334,7 +368,7 @@ func TestSolverModeBYOKChain(t *testing.T) {
 
 // 缺任一必需 env：exit 2、stderr 含变量名、对 fake solver 面与模型出口零请求。
 func TestSolverModeMissingEnvExits2WithoutRequests(t *testing.T) {
-	proxyDrops := []string{"ARENA_SOLVER_API_BASE", "ARENA_BENCHMARK_TOKEN", "ARENA_CHALLENGE_UNIQUE_CODE", "ARENA_MODEL_PROXY_URL", "ARENA_MODEL_PROXY_MODEL"}
+	proxyDrops := []string{"ARENA_SOLVER_BASE_URL", "BENCHMARK_TOKEN", "ARENA_MODEL_PROXY_URL", "ARENA_MODEL_PROXY_MODEL"}
 
 	for _, drop := range proxyDrops {
 		t.Run("proxy/"+drop, func(t *testing.T) {
@@ -345,17 +379,16 @@ func TestSolverModeMissingEnvExits2WithoutRequests(t *testing.T) {
 			assertConfigMissing(t, env, drop, fx, mp)
 		})
 	}
-	for _, drop := range []string{"ARENA_LLM_API_KEY", "ARENA_LLM_BASE_URL", "ARENA_LLM_MODEL"} {
+	for _, drop := range []string{"CTFTUTOR_LLM_API_KEY", "CTFTUTOR_LLM_BASE_URL", "CTFTUTOR_LLM_MODEL"} {
 		t.Run("byok/"+drop, func(t *testing.T) {
 			fx := newSolverFixture(t)
 			llmSrv := newModelProxy(t, "arena-byok-model", "", "flag{x}")
 			env := map[string]string{
-				"ARENA_SOLVER_API_BASE":       fx.srv.URL,
-				"ARENA_BENCHMARK_TOKEN":       fx.token,
-				"ARENA_CHALLENGE_UNIQUE_CODE": fx.code,
-				"ARENA_LLM_API_KEY":           "sk-placeholder",
-				"ARENA_LLM_BASE_URL":          llmSrv.srv.URL + "/v1",
-				"ARENA_LLM_MODEL":             llmSrv.wantModel,
+				"ARENA_SOLVER_BASE_URL": fx.srv.URL,
+				"BENCHMARK_TOKEN":       fx.token,
+				"CTFTUTOR_LLM_API_KEY":  "sk-placeholder",
+				"CTFTUTOR_LLM_BASE_URL": llmSrv.srv.URL + "/v1",
+				"CTFTUTOR_LLM_MODEL":    llmSrv.wantModel,
 			}
 			delete(env, drop)
 			assertConfigMissing(t, env, drop, fx, llmSrv)
@@ -397,11 +430,12 @@ func TestSolverModeTokenRedactedInErrorOutput(t *testing.T) {
 	mp := newModelProxy(t, "arena-proxy-model", "", "flag{x}")
 
 	code, out := runWorker(t, map[string]string{
-		"ARENA_SOLVER_API_BASE":       srv.URL,
-		"ARENA_BENCHMARK_TOKEN":       token,
-		"ARENA_CHALLENGE_UNIQUE_CODE": "arena-fixture-1",
+		"ARENA_SOLVER_BASE_URL":       srv.URL,
+		"BENCHMARK_TOKEN":             token,
 		"ARENA_MODEL_PROXY_URL":       mp.srv.URL + "/v1",
 		"ARENA_MODEL_PROXY_MODEL":     mp.wantModel,
+		"CTF_WORKER_BOOT_RETRIES":     "1",
+		"CTF_WORKER_BOOT_INTERVAL_MS": "1",
 	})
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1; output:\n%s", code, out)

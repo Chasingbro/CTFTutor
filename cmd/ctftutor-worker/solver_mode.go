@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/Chasingbro/ctftutor/platform/solver"
@@ -24,23 +23,34 @@ func runSolverMode(ctx context.Context) int {
 		fmt.Fprintln(os.Stderr, "arena solver config missing:", strings.Join(missing, " "))
 		return 2
 	}
+	// 凭据已装入内存配置：从进程环境抹掉，防止 Bash 子进程读到 token 直刷平台
+	//（2026-12-13 CG-50 轨迹实测：模型 env 自查后 curl 刷提交/finish）。
+	worker.ScrubSolverEnv()
 	prov, err := worker.NewSolverProvider(cfg.Model, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "arena solver init failed:", err)
 		return 2
 	}
+	// 预设缺省 + CTF_WORKER_* 覆盖合成运行时数值（hardening E3/E4）；非法值 exit 2。
+	tuning, terr := worker.LoadRuntimeTuning(os.Getenv)
+	if terr != nil {
+		fmt.Fprintln(os.Stderr, "arena solver config invalid:", terr.Error())
+		return 2
+	}
 	supCfg := worker.SolverSupervisorConfig{
 		Challenge:   cfg.Challenge,
-		Channel:     solver.NewArena(cfg.APIBase, cfg.Token, nil),
+		Channel:     solver.NewArenaTuned(cfg.BaseURL, cfg.Token, nil, tuning.RequestTimeout, tuning.StartTimeout),
 		Provider:    prov,
 		Interactive: strings.TrimSpace(os.Getenv(worker.EnvInteractive)) == "1",
+		// hardening：boot 重试、提交预算、题级软限与 attempt 总预算。
+		BootRetries:           tuning.BootRetries,
+		BootInterval:          tuning.BootInterval,
+		SubmitCap:             tuning.SubmitCap,
+		SubmitInterval:        tuning.SubmitInterval,
+		ChallengeSoftDeadline: tuning.ChallengeSoftDeadline,
+		Budget:                tuning.Budget,
 	}
-	if w := os.Getenv("CTF_WORKER_CONTEXT_WINDOW"); w != "" {
-		if supCfg.ContextWindow, err = strconv.Atoi(w); err != nil {
-			fmt.Fprintln(os.Stderr, "arena solver config invalid: CTF_WORKER_CONTEXT_WINDOW")
-			return 2
-		}
-	}
+	supCfg.ContextWindow = tuning.ContextWindow
 	sup, err := worker.NewSolverSupervisor(supCfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "arena solver init failed:", err)

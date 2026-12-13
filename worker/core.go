@@ -21,6 +21,9 @@ type CoreConfig struct {
 	Provider      llm.Provider
 	SystemPrompt  []string
 	ContextWindow int // >0 启用 SDK Session compaction（首版禁后台 cold compactor）
+	// ExtraTools 追加到默认工具集之后（如 solver 模式的 search_local_kb）；
+	// 为空时工具集与既有行为完全一致。
+	ExtraTools []tool.CoreTool
 }
 
 // CoreResult 是循环收尾结果。Reason 为 SDK 终态原因；不伪报 done（解题终态由探针裁决）。
@@ -34,10 +37,14 @@ type CoreResult struct {
 // RunIntent 跑一个意图的完整 LLM—工具循环，drain 事件直到终态。ctx 取消即停止
 // 模型请求与工具子进程（agentcore 随 ctx 取消）。db-free，可在 guest 独立运行。
 func RunIntent(ctx context.Context, cfg CoreConfig, mandate string) (CoreResult, error) {
+	tools := tool.DefaultTools()
+	if len(cfg.ExtraTools) > 0 {
+		tools = append(tools, cfg.ExtraTools...)
+	}
 	opts := agentcore.Options{
 		Provider:       cfg.Provider,
 		SystemPrompt:   cfg.SystemPrompt,
-		Tools:          tool.DefaultTools(),
+		Tools:          tools,
 		PermissionMode: permission.ModeBypass, // guest 沙箱内本地工具自动批准
 	}
 	if cfg.ContextWindow > 0 {

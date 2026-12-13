@@ -2,6 +2,7 @@ package solver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -67,6 +68,137 @@ func TestArenaChallengeEnvelopeTolerance(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 线上 sidecar 的题单字段类型不稳定（2026-12-13 连通性实测：difficulty 为 null、
+// total_score 与 points 同值、未知字段多），逐字段宽容解析必须全部吞下。
+func TestArenaChallengeFieldTypeTolerance(t *testing.T) {
+	body := `[{"unique_code":"c-1","description":"probe","difficulty":null,"level":3,
+		"testing":true,"points":"100","total_score":"100","flag_count":1,
+		"correct_flag_count":0,"is_completed":false,"container_status":"stopped"}]`
+	sc, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, body)
+	})
+	list, err := sc.ChallengeList(context.Background())
+	if err != nil {
+		t.Fatalf("ChallengeList: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("list = %+v", list)
+	}
+	ch := list[0]
+	if ch.UniqueCode != "c-1" || ch.Difficulty != "" || ch.TotalScore != 100 ||
+		ch.FlagCount != 1 || ch.IsCompleted {
+		t.Fatalf("challenge = %+v", ch)
+	}
+	// submit 响应的进度字段是字符串数字时也要认出来。
+	sc2, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"correct":true,"awarded":100,
+			"correct_flag_count":"1","total_flag_count":"2"}`)
+	})
+	res, err := sc2.Submit(context.Background(), "c-1", "flag{x}")
+	if err != nil || !res.Correct {
+		t.Fatalf("submit: %+v err=%v", res, err)
+	}
+	if !res.HasProgress || res.CorrectFlagCount != 1 || res.TotalFlagCount != 2 {
+		t.Fatalf("submit progress = %+v", res)
+	}
+}
+
+// files 清单与下载的形状容忍：裸数组 / {items} / 404 / 信封 / 原始正文。
+func TestArenaFilesTolerance(t *testing.T) {
+	// 裸数组 + 数字 size + kind null 都要吞下。
+	sc, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/openapi/v1/challenges/files" && r.URL.Query().Get("path") == "" {
+			_, _ = io.WriteString(w, `[{"path":"statement.md","kind":"statement","name":"题面","size":"1024"},{"path":"a.tar.gz","kind":null}]`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	list, err := sc.FilesList(context.Background(), "c-06")
+	if err != nil || len(list) != 2 {
+		t.Fatalf("FilesList: %v list=%+v", err, list)
+	}
+	if list[0].Path != "statement.md" || list[0].Size != 1024 || list[1].Kind != "" {
+		t.Fatalf("list = %+v", list)
+	}
+
+	// {items} 信封同样接受。
+	sc2, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[{"path":"b.png"}]}`)
+	})
+	list2, err := sc2.FilesList(context.Background(), "c-06")
+	if err != nil || len(list2) != 1 || list2[0].Path != "b.png" {
+		t.Fatalf("FilesList wrapped: %v %+v", err, list2)
+	}
+
+	// 404：该题没有附件，返回空清单不报错。
+	sc3, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	if l, err := sc3.FilesList(context.Background(), "c-06"); err != nil || len(l) != 0 {
+		t.Fatalf("404: %v %+v", err, l)
+	}
+
+	// 下载：base64 信封要解出原始字节；带 encoding 的取 content/data/text 之一。
+	sc4, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("path") == "blob.bin" {
+			_, _ = io.WriteString(w, `{"encoding":"base64","content":"`+base64Of("PNGDATA")+`"}`)
+			return
+		}
+		if r.URL.Query().Get("path") == "note.txt" {
+			_, _ = io.WriteString(w, `{"encoding":"text","data":"plain text"}`)
+			return
+		}
+		// .json 附件没有 encoding 字段：原样返回，不能被误拆。
+		_, _ = io.WriteString(w, `{"answer":42}`)
+	})
+	for _, tc := range []struct{ path, want string }{{"blob.bin", "PNGDATA"}, {"note.txt", "plain text"}, {"data.json", `{"answer":42}`}} {
+		got, err := sc4.FilesGet(context.Background(), "c-06", tc.path)
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("FilesGet %s: %v %q", tc.path, err, string(got))
+		}
+	}
+}
+
+// matched_flag_index 宽容解析 + SubmitKind 的请求体通道。
+func TestArenaSubmitKindAndMatchedIndex(t *testing.T) {
+	var gotBody map[string]any
+	sc, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		_, _ = io.WriteString(w, `{"correct":true,"awarded":50,"correct_flag_count":2,
+			"total_flag_count":3,"matched_flag_index":"1"}`)
+	})
+	res, err := sc.SubmitKind(context.Background(), "c-06", "flag{x}", "text")
+	if err != nil || !res.Correct {
+		t.Fatalf("SubmitKind: %v %+v", err, res)
+	}
+	if gotBody["kind"] != "text" || gotBody["value"] != "flag{x}" || gotBody["flag"] != nil {
+		t.Fatalf("kind body = %v", gotBody)
+	}
+	if !res.HasProgress || res.CorrectFlagCount != 2 || res.TotalFlagCount != 3 {
+		t.Fatalf("progress = %+v", res)
+	}
+	// matched_flag_index 是字符串数字也要认出；缺失时 HasMatchedIndex=false。
+	if !res.HasMatchedIndex || res.MatchedFlagIndex != 1 {
+		t.Fatalf("matched = %+v", res)
+	}
+
+	var gotBody2 map[string]any
+	sc2, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody2)
+		_, _ = io.WriteString(w, `{"correct":true}`)
+	})
+	if _, err := sc2.Submit(context.Background(), "c-06", "flag{y}"); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if gotBody2["flag"] != "flag{y}" || gotBody2["kind"] != nil {
+		t.Fatalf("flag body = %v", gotBody2)
+	}
+}
+
+func base64Of(s string) string {
+	return base64.StdEncoding.EncodeToString([]byte(s))
 }
 
 // 题单里没有本题时必须报错，不能拿别的题顶替。
@@ -212,5 +344,85 @@ func TestArenaStartRequestShape(t *testing.T) {
 	}
 	if len(res.ContainerAddr) != 1 || res.ContainerAddr[0] != "10.1.0.9:8080" {
 		t.Fatalf("container addr = %v", res.ContainerAddr)
+	}
+}
+
+// 平台注入的 ARENA_SOLVER_BASE_URL 不带 /openapi/v1；误带后缀时不能拼出双份路径。
+func TestArenaBaseURLPrefixTolerance(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	t.Cleanup(srv.Close)
+
+	sc := NewArena(srv.URL+"/openapi/v1/", "tok-arena", nil)
+	if _, err := sc.ChallengeList(context.Background()); err != nil {
+		t.Fatalf("ChallengeList: %v", err)
+	}
+	if gotPath != "/openapi/v1/challenges" {
+		t.Fatalf("path = %q", gotPath)
+	}
+}
+
+// ChallengeList 拉整个 attempt 的题单：不带 unique_code，非 200 返回 error。
+func TestArenaChallengeList(t *testing.T) {
+	var gotQuery string
+	sc, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		_, _ = io.WriteString(w, `[{"unique_code":"c-1"},{"unique_code":"c-2","is_completed":true}]`)
+	})
+
+	list, err := sc.ChallengeList(context.Background())
+	if err != nil {
+		t.Fatalf("ChallengeList: %v", err)
+	}
+	if gotQuery != "" || len(list) != 2 || list[1].UniqueCode != "c-2" || !list[1].IsCompleted {
+		t.Fatalf("query = %q list = %+v", gotQuery, list)
+	}
+
+	sc401, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"code":"invalid_token","message":"bad"}`)
+	})
+	if _, err := sc401.ChallengeList(context.Background()); err == nil {
+		t.Fatal("401 must return error")
+	} else {
+		var ae *ArenaError
+		if !errors.As(err, &ae) || ae.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("err = %v", err)
+		}
+	}
+}
+
+// finish 结束 attempt：POST /openapi/v1/challenges/finish，带 attempt token。
+func TestArenaFinishRequestShape(t *testing.T) {
+	var gotMethod, gotPath, gotToken string
+	sc, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotToken = r.Method, r.URL.Path, r.Header.Get("BENCHMARK_TOKEN")
+		_, _ = io.WriteString(w, `{}`)
+	})
+
+	code, err := sc.Finish(context.Background())
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("Finish = %d, %v", code, err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/openapi/v1/challenges/finish" || gotToken != "tok-arena" {
+		t.Fatalf("request = %s %s token=%q", gotMethod, gotPath, gotToken)
+	}
+}
+
+// 提交响应带 flag 槽进度：HasProgress 置位且两个计数原样带出。
+func TestArenaSubmitProgress(t *testing.T) {
+	sc, _ := newTestArena(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"correct":true,"awarded":50,"correct_flag_count":1,"total_flag_count":3}`)
+	})
+
+	res, err := sc.Submit(context.Background(), "c-1", "flag{x}")
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if !res.Correct || !res.HasProgress || res.CorrectFlagCount != 1 || res.TotalFlagCount != 3 {
+		t.Fatalf("res = %+v", res)
 	}
 }

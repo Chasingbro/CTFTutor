@@ -6,7 +6,7 @@
 
 ## 活跃工作
 
-- [Arena participant 接入](../docs/plans/2026-12-10-arena-participant-attempt.md)：SDD Task 2–11 全部关账（分支 `feat/arena-participant` 已合并 master）——建题、attempt 账本与绑定、scope 登记/收回、评测批次融合、hosted worker 镜像、interactive 容器、前端面板落地；线上接口级验收 PASS（attempt 保持开启至过期），两轮 scoped review APPROVE。残留 triage（create 响应体留样校准、access/report wire、close 不可逆）见 `.superpowers/sdd/` 审查报告。
+- [Arena participant 接入](../docs/plans/2026-12-10-arena-participant-attempt.md)：Task 2–11 关账（分支已合并 master）——建题、attempt 账本与 scope、评测批次融合、hosted 镜像、interactive 容器、前端面板；线上接口级验收 PASS，两轮 scoped review APPROVE。残留 triage（create 响应体留样、access/report wire、close 不可逆）见 `.superpowers/sdd/`。
 - [渗透遗产拆除](../docs/plans/2026-12-03-pentest-demolition-impl.md)：已实施，隔离 PG 迁移、快照回放与六包回归通过，工具镜像冻结（slim 4.82GB，见[快照](../docs/checkpoints/2026-12-04-tool-image-stage.md)），后续用 `./dev.sh`；[生产迁移/回滚](../docs/plans/2026-12-04-prod-db-migration.md) 已出未执行。均待用户验收。
 - [服务自检](../docs/plans/2026-12-04-self-check-impl.md)：Task 1–8 与 deferred-minor 收口完成，回归与[浏览器验收](../docs/checkpoints/2026-12-06-self-check-browser.md)通过；待用户验收，不重建冻结镜像。
 - Benchmark harness + 技能自动沉淀：历史验收与合成栈复验通过；评测详情未接提案入口，待用户验收，未提交推送。[计划](../docs/plans/2026-12-01-benchmark-harness-skill-retro-impl.md)。
@@ -15,12 +15,14 @@
 - 离线知识库重建（已提交未 push，`7652279`→`0031ad3` 共 7 commit）：A/A2/B/C/D 落地，3 轮 GPT 审计修复；`db`/`server` 全绿，kb-pack 状态机独立库实测通过。owner 跨任务可读为已知非阻断项。
 - 已完成（历史）：工作台收口、侧栏帮填副驾、隔离执行 U10–U13、统一 planner_worker、精简收口、去上游镜像、工作区/Task13、runner U1–U6、Windows 连接器。链接见 [plans](../docs/plans/) 与 [checkpoints](../docs/checkpoints/)。
 
+- [Arena 托管适配](../docs/arena-image-contract.md)（12-13 未提交）：两场轨迹已导出；[gaps](../docs/plans/2026-12-13-arena-worker-gaps.md) A–D 完成（v3 连通 PASS）；[hardening](../docs/plans/2026-12-13-arena-hardening-presets.md) A–E 已实施；阶段 G 上传/连通/重跑待拍板。
+
 ## 阻塞与下一步
 
 - 去上游：镜像与验收库已备份，两个验收容器已移除；保留 `ctftutor_pgdata`、共享 `data/`/`skills/` 和开发库 `ctftutor-postgres`。本地旧 `ARTEX_*` 需改 `CTF_*`（无兼容）；新功能镜像发布另验。
 - 「CTF 平台网关 VPN 连接层」交并行会话（另树、方案先行），主树与其分支隔离互不触碰。
 - `data/archives/pg-backup-2026-11-12-pre-cleanup.sql.gz` 约 **2026-12-18** 后删（靠本行提醒）。
-- 11-16 编排任务 accepted，复盘门禁关闭；[新计划](../docs/plans/2026-11-19-solve-run-dual-mode.md)已实施并获验收；本地 NYUUctf/DeepSeek 已授权，其他真实平台逐次授权。平台适配层问卷待填。
+- 11-16 编排任务 accepted，复盘门禁关闭；[新计划](../docs/plans/2026-11-19-solve-run-dual-mode.md)已实施并获验收；本地 NYUUctf/DeepSeek 已授权，其他真实平台逐次授权。
 - 学习待办：按[建题与收验步骤](../docs/playbooks/operations.md#建题输入与会话显示分别检查)核对，理解[派发/MCP/历史区别](../docs/playbooks/concepts.md#本地智能体派发mcp-与会话历史)。凭据轮换未授权未执行；`.qoder/`、`secrets/` 不提交。后续安全事项：资产 `auth` 凭据与复习通知渠道仍明文，CONNECT passthrough 的既有 ScopeGuard 缺口未修。
 
 ## 索引

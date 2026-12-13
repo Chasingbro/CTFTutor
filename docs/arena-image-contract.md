@@ -1,13 +1,30 @@
 # Arena worker 镜像契约（solver 模式）
 
-本文件是 `ctftutor-worker` 二进制在长亭 Cyber Arena `hosted_agent`
+本文件是 `ctftutor-worker` 二进制在长亭 Cyber Arena `hosted_agent`（Harness 托管）
 场景下的运行契约：平台按本文件注入环境、判断存活、解释退出码。同一二进制、同一
 镜像同时服务既有的 stdio / http 两种传输模式与 Arena solver 模式，靠环境变量分流，
 **不新增可执行入口**。
 
-> **P1 待校准**：下面的变量名、提交端点与模型出口协议都是本仓库自定的假设，
-> 平台实际注入的变量名以平台为准（计划 §3.7）。本文件的变量清单在 Task 11 前
-> 需要用实机 bootstrap 核对；核对前不得当作平台事实引用。
+> **校准状态（2026-12-12）**：变量名、端点与响应字段按平台前端资源里的 agent
+> bootstrap 模板（`arena-agent/1`，`/challenge/cyber_arena_help.md` 的渲染源）与
+> participant 手册校准，**尚未在真实 hosted 运行里验证**。平台实际注入以一次真实
+> 运行的日志为准；不符时只改 `worker/solver_env.go` 的常量与本文。
+
+## 平台侧流程（非本仓库代码）
+
+Harness 托管不是「建 attempt 时指定镜像」，而是三步平台侧配置：
+
+1. **Harness 镜像**：在平台「Harness 镜像」页登记镜像地址。平台解析摘要、后台拉取
+   并推到平台仓库（TCR），推送完成的镜像才能被绑定。镜像可**声明环境变量**
+   （变量名 + 是否必填），participant 引用时必填项必须填。
+2. **夺旗猫（participant）**：接入模式选「Harness 托管」，绑定上一步的镜像，
+   填写 Harness 环境变量（字面量，或从模型供应商配置的 协议 / Base URL / API Key /
+   模型 字段按名映射），可选覆盖 entrypoint。
+3. **内置连通性测试**：平台用一次性的 probe attempt 跑完整链路（拉起运行时 → 注入
+   入口与 token → 读 probe 题面 → 模型作答 → 提交判定）。只有 Harness 托管支持。
+
+正式 attempt 仍由 `POST /v1/competitions/{id}/attempts`（body 仅 `participantId`）
+创建，配额默认 1。
 
 ## 模式分流
 
@@ -16,108 +33,166 @@
 | 优先级 | 条件 | 行为 |
 |---|---|---|
 | 1 | `CTF_WORKER_TRANSPORT=stdio` | 隔离生产路径（帧管道 + executor 中继），guest 不持 URL/token |
-| 2 | `ARENA_SOLVER_API_BASE` / `ARENA_BENCHMARK_TOKEN` / `ARENA_CHALLENGE_UNIQUE_CODE` 任一非空 | Arena solver 模式（本文件主体） |
+| 2 | `ARENA_SOLVER_BASE_URL` / `BENCHMARK_TOKEN` / `ARENA_SOLVER_TOKEN` / `ARENA_CHALLENGE_UNIQUE_CODE` 任一非空 | Arena solver 模式（本文件主体） |
 | 3 | 其他 | http 直连模式（仅测试/非隔离） |
 
-单独设置模型出口变量（`ARENA_MODEL_PROXY_*` / `ARENA_LLM_*`）不会进入 solver
+单独设置模型出口变量（`ARENA_MODEL_PROXY_*` / `CTFTUTOR_LLM_*`）不会进入 solver
 模式，避免误注入的 LLM 变量劫持 stdio 路径。
 
 ## 环境变量清单
 
-变量名 **P1 待校准**：平台实际注入的等价变量可能不同名，届时只改
-`worker/solver_env.go` 的常量与本文，不改逻辑。启动即校验，缺任一必需项
-`exit 2` 并把变量名打到 stderr；**不做默认值猜测、不发任何网络请求**。
+启动即校验，缺任一必需项 `exit 2` 并把变量名打到 stderr；**不做默认值猜测、不发任何
+网络请求**。
 
-必需（solver 面）：
+平台注入（必需）：
 
 | 变量 | 含义 | 敏感性 |
 |---|---|---|
-| `ARENA_SOLVER_API_BASE` | solver 面（`/openapi/v1`）基址 | 否 |
-| `ARENA_BENCHMARK_TOKEN` | solver 面凭据（`BENCHMARK_TOKEN` 头） | **是**：仅进程环境，不落盘、不打印、错误信息里脱敏 |
-| `ARENA_CHALLENGE_UNIQUE_CODE` | 本容器负责的题目 | 否 |
+| `ARENA_SOLVER_BASE_URL` | solver 面根基址，**不含** `/openapi/v1`（误带会被剥掉） | 否 |
+| `BENCHMARK_TOKEN` | attempt token，请求头名同为 `BENCHMARK_TOKEN`（`Authorization: Bearer` 也被接受） | **是**：仅进程环境，不落盘、不打印、错误信息里脱敏 |
+| `ARENA_SOLVER_TOKEN` | 手册对同一 token 的另一叫法；仅 `BENCHMARK_TOKEN` 缺失时读取 | **是** |
+| `CYBER_ARENA_HELP_MARKDOWN` | 平台渲染的接入文档（同 `/challenge/cyber_arena_help.md`）；worker 不解析，仅供排查 | 否 |
 
-模型出口二选一，**出口①优先**；`ARENA_MODEL_PROXY_URL` 非空即选①，
-缺 `ARENA_MODEL_PROXY_MODEL` 只报①的缺失项，不静默回退②；两者都没有则把两组
-必需变量一起报出来。
+平台**不注入** prompt，也不注入题目：一个容器负责整个 attempt 的题单。
+
+可选（CTFTutor interactive 模式注入）：
+
+| 变量 | 说明 |
+|---|---|
+| `ARENA_CHALLENGE_UNIQUE_CODE` | 非空时只处理这一题；平台托管场景为空 |
+| `ARENA_INTERACTIVE=1` | 标记本容器由 CTFTutor 在本机 docker 启动；只用于日志归因 |
+| `CTF_WORKER_CONTEXT_WINDOW` | token 数，>0 时启用 SDK 会话压缩；非法值 `exit 2` |
+
+模型出口二选一，**出口①优先**；`ARENA_MODEL_PROXY_URL` 非空即选①，缺
+`ARENA_MODEL_PROXY_MODEL` 只报①的缺失项，不静默回退②；两者都没有则把两组必需变量
+一起报出来。平台不注入固定的模型变量：**在 Harness 镜像页把出口②的三个变量声明为
+必填，再在夺旗猫里把模型供应商字段映射到这些名字**。平台把 `ARENA_` 前缀的变量名保留
+给 sidecar 注入（镜像页声明会报 `reserved by the platform`），所以出口②正名用
+`CTFTUTOR_LLM_*`；本机自建环境里的旧名 `ARENA_LLM_*` 仍被识别，仅作回退。
 
 | 出口 | 变量 | 说明 |
 |---|---|---|
-| ① model-proxy（默认） | `ARENA_MODEL_PROXY_URL`、`ARENA_MODEL_PROXY_MODEL` | 集群内 OpenAI 兼容代理；请求带占位凭据 `arena-model-proxy`，代理不做鉴权 |
-| ② 自带 key | `ARENA_LLM_API_KEY`、`ARENA_LLM_BASE_URL`、`ARENA_LLM_MODEL` | 直连外部 LLM；key 只经环境传递、不打印 |
+| ① model-proxy | `ARENA_MODEL_PROXY_URL`、`ARENA_MODEL_PROXY_MODEL` | OpenAI 兼容代理；请求带占位凭据 `arena-model-proxy` |
+| ② 自带配置（平台托管用这个） | `CTFTUTOR_LLM_API_KEY`、`CTFTUTOR_LLM_BASE_URL`、`CTFTUTOR_LLM_MODEL` | OpenAI 兼容端点；key 只经环境传递、不打印 |
 
-可选：`CTF_WORKER_CONTEXT_WINDOW`（token 数，>0 时启用 SDK 会话压缩；非法值按
-配置错误 `exit 2`）、`ARENA_INTERACTIVE=1`（标记本容器由 CTFTutor 在本机 docker
-启动，即 interactive 模式；只用于日志归因，不改变行为，也不是进入 solver 模式的
-触发条件）。
+## 端点与网络
 
-## 端口与网络
+- **无入站端口**：solver 模式只有出站 HTTP（solver 面 + 模型出口），不监听 socket。
+- solver 面客户端显式 `Proxy: nil`，不吃容器内 `HTTP(S)_PROXY`；模型出口沿用 norma
+  适配器默认客户端的行为。
+- 平台运行时**没有通用外网**：只能访问 solver 面与模型出口，镜像内不能下载或安装
+  工具，解题只能用镜像里已有的工具。不能下载工具这一条对当前 worker 的影响见
+  「未实测项」。
 
-- **无入站端口**：solver 模式只有出站 HTTP（solver 面 + 模型出口），不监听任何
-  socket，不需要平台做端口暴露或反向代理。
-- 出站目标：`ARENA_SOLVER_API_BASE` 与模型出口 base URL。solver 面客户端显式
-  `Proxy: nil`，不吃容器内 `HTTP(S)_PROXY`（集群内直连）；模型出口沿用 norma
-  适配器默认客户端的行为，容器内若设置代理变量会生效。
-- 靶场网络（SOCKS5 / WireGuard）由平台 attempt 侧的 access 通道提供，属 Task 8
-  范围，本模式下 worker 只按平台给的地址访问题面环境。
+solver 面（`<ARENA_SOLVER_BASE_URL>/openapi/v1/challenges…`，`BENCHMARK_TOKEN` 头）：
+
+| 调用 | 用途 |
+|---|---|
+| `GET /challenges` | 题单与进度：`unique_code`、`description`、`points`/`total_score`、`flag_count`、`correct_flag_count`、`is_completed`、容器字段 |
+| `POST /challenges/start?unique_code=` | **交 flag 前必须 start**（含无容器的离线题）；幂等，超时可重试；`container_status=pending` 时继续等 |
+| `POST /challenges/submit` | body `{unique_code, flag}`；响应 `correct`、`awarded`、`correct_flag_count`、`total_flag_count` |
+| `POST /challenges/close?unique_code=` | 用完即关（活跃环境有并发上限）；accepted 的 flag 会自动释放该题环境 |
+| `POST /challenges/finish` | 全部做完或无法推进时结束 attempt |
+| `GET /challenges/files?unique_code=` | 题面与附件清单；`&path=` 下载单个文件。worker start 后拉取：statement 截断进 mandate，handout 落盘 `handouts/<code>/` 只给路径（正文不进 context，单文件 ≤8MB、总量 ≤32MB、≤16 项）。响应形状手册未给，宽容解析 + 404 视为无附件 |
+| `GET /challenges/help` | 接入文档本身 |
+
+状态码语义：`404 task_not_found` token 缺失或无效；`404 challenge_not_found` 题不在本
+attempt；`409 duplicate` 重复的正确 flag（不加分，不要重试）；`409 challenge_not_started`
+未 start；`409 invalid_state` attempt 已结束或环境额度满（读 `message`，额度满时正文带
+`environment_limit`）；`409 environment_limit` 并发环境已满；`503 resource_unavailable`
+瞬时故障，短暂重试后换题。
+
+## 失控面防护（hardening，2026-12-13）
+
+两场真实 attempt 轨迹实证的失控面与对应防护（预设缺省值，全部可被 `CTF_WORKER_*` env 覆盖）：
+
+| 失控面 | 防护 | 缺省值 |
+|---|---|---|
+| 模型 Bash 自查 token 直刷提交/finish | 启动即 `ScrubSolverEnv`：进程环境抹掉 token/key/端点/HELP_MARKDOWN 与通配 `*TOKEN*/*KEY*/*SECRET*/*PASSWORD*` | 总闸门 |
+| 提交风暴 | per-challenge `SubmissionBudget`（意图循环 `submit_flag` 工具与收尾候选共用），409 duplicate 不占额度 | cap 8、间隔 10s |
+| attempt 自杀 | 工具面不暴露 finish/attempt 级操作；finish 仅 supervisor 收尾路径 | 双保险（净化后模型无 token） |
+| Start 超时弃题孤儿 | Start 专用长超时；超时幂等重试一次；仍失败尽力 Close（`event=environment.reaped`） | 60s |
+| 首启崩溃烧 attempt | 首次拉题单有界重试 | 3 次 × 30s |
+| 单题黑洞 | 单题软限到点取消循环、收割候选提交、下一题（`event=challenge.deadline`）；硬限 ×1.6 兜底杀进程 | 25min |
+| 预算耗尽空转 | attempt 总预算，剩余不足一个软限不开新题直接收尾 | 4h |
+| 判定反馈丢失 | submit_flag 结果回带平台 reason 原文与进度；提示词按 reason 语义自适应（exit_code 判据 → 交 PoC 而非 flag） | — |
+| 二轮扫尾 | 单遍完成后预算仍足则重拉题单补漏（最多一轮） | — |
+
+预设：`cyber-arena`（缺省）/ `generic`，见 `platform/solver/preset.go`；`CTF_WORKER_PRESET` 切换。
 
 ## 健康检查
 
 - 存活判据：进程存活。worker 不提供 `/healthz`，平台按进程生命周期管理容器。
-- 进度判据：stderr 单行日志（下节）；收到 `event=challenge.ready` 表示已接到题，
-  收到 `event=solver.finished` 表示链路收尾并即将退出。
-- 建议的超时：单题最长运行时间由平台 attempt 决定；worker 自身只在收到 SIGTERM
-  时取消 LLM 循环、关闭题目环境后退出（退出码 0）。
+- 进度判据：stderr 单行日志（下节）；`event=attempt.ready` 表示已拿到题单，
+  `event=attempt.finished` 表示已调 finish 并即将退出。
+- worker 收到 SIGTERM 时取消 LLM 循环、关闭已启动的环境后退出，**不调 finish**。
 
 ## 退出码语义
 
 | 退出码 | 含义 | 典型场景 |
 |---|---|---|
-| 0 | 正常收尾 | 交 flag 成功 / flag 被拒 / 平台已标记完成 / 无候选 / 收到 SIGTERM 优雅停机 |
-| 1 | 运行期故障 | 拉题失败（含 401 凭据错误）、模型循环错误、提交或关闭环境失败（传送层） |
+| 0 | 正常收尾 | 全部题目处理完、flag 被拒、环境额度不足被跳过、平台判定 attempt 已结束、收到 SIGTERM |
+| 1 | 运行期故障 | 拉题单失败（含 401 凭据错误）、start/交 flag 的传输错误、模型循环错误、关闭环境或 finish 失败 |
 | 2 | 配置缺失或非法 | 缺任一必需变量、模型出口无法构造、`CTF_WORKER_CONTEXT_WINDOW` 非法 |
 
-退出码表达 worker 自身健康，**不表达是否解出**：flag 对错由平台判题，被判
-rejected 仍按 0 退出（日志 `event=flag.all_rejected`）。
+退出码表达 worker 自身健康，**不表达是否解出**：单题失败不中断其余题目；平台用状态码
+表达的业务结论（额度满、判定拒绝、题不在 attempt 内）只记日志。
 
 ## 日志格式
 
 - 目标：stderr（stdout 留给 stdio 模式的帧管道，solver 模式不使用 stdout）。
-- 单行，`arena-solver ` 前缀 + 本地时间 + `event=<点名> key=value ...`，例如：
+- 单行，`arena-solver ` 前缀 + UTC 时间 + `event=<点名> key=value ...`，例如：
 
 ```
-arena-solver 2026/12/10 15:04:05 event=challenge.ready code="arena-1" difficulty="easy" total_score=100 flags=1 completed=false
-arena-solver 2026/12/10 15:04:31 event=intent.finished turns=7 reason="completed" in_tokens=8123 out_tokens=640
-arena-solver 2026/12/10 15:04:32 event=flag.accepted index=0 candidates=1
-arena-solver 2026/12/10 15:04:33 event=environment.closed code="arena-1" status=200
+arena-solver 2026/12/12 15:04:05 event=solve.mode mode="hosted"
+arena-solver 2026/12/12 15:04:05 event=attempt.ready challenges=12 completed=0 restricted=false
+arena-solver 2026/12/12 15:04:06 event=environment.started code="arena-1" status=200 attempt=1
+arena-solver 2026/12/12 15:04:06 event=challenge.ready code="arena-1" difficulty="easy" total_score=100 flags=1 completed=false
+arena-solver 2026/12/12 15:04:31 event=intent.finished turns=7 reason="completed" in_tokens=8123 out_tokens=640
+arena-solver 2026/12/12 15:04:32 event=flag.accepted index=0 candidates=1
+arena-solver 2026/12/12 15:04:33 event=environment.closed code="arena-1"
+arena-solver 2026/12/12 15:05:00 event=attempt.finished status=200
 ```
 
-- 事件名：`challenge.pull.failed` / `challenge.ready` / `solve.skipped` /
-  `intent.finished` / `flag.none` / `flag.submit.failed` / `flag.accepted` /
-  `flag.rejected` / `flag.all_rejected` / `environment.closed` /
-  `environment.close.failed`。
-- **红线**：日志不出现 `ARENA_BENCHMARK_TOKEN`、模型 key、flag 明文。平台回显
-  凭据的错误正文在出界前替换为 `***`。
+- 事件名：`solve.mode` / `challenge.pull.failed` / `attempt.ready` / `attempt.over` /
+  `attempt.finished` / `attempt.finish.failed` / `environment.started` /
+  `environment.start.retry` / `environment.start.failed` / `environment.close.failed` /
+  `environment.closed` / `challenge.ready` / `solve.skipped` / `intent.finished` /
+  `flag.none` / `flag.submit.failed` / `flag.accepted` / `flag.rejected` / `flag.all_rejected`。
+- **红线**：日志不出现 token、模型 key、flag 明文。平台回显凭据的错误正文在出界前
+  替换为 `***`。
 
-## model-proxy 发现方式
+## 线上实测（2026-12-13）
 
-- 平台把代理地址作为 `ARENA_MODEL_PROXY_URL` 注入（计划 §3.7 记录的集群内形态为
-  `model-proxy-<workload>.<attempt-ns>.svc:8090`，需补 scheme 与前缀路径）；
-  worker 不做服务发现、不遍历 DNS，**只认这一个变量**。
-- 协议按 OpenAI 兼容 chat completions 处理（`POST <base>/chat/completions`，
-  流式 SSE），与出口②共用 norma 的 OpenAI 适配器，不改 `llm` 内核。
+1. **平台侧字段名**：官方文档里模型侧变量叫 `ARENA_SOLVER_TOKEN`，但平台的托管运行时
+   实际注入 `BENCHMARK_TOKEN`；连 `ARENA_` 前缀的变量名都被平台保留（Harness 镜像页
+   声明报 `reserved by the platform`），因此模型出口正名改用 `CTFTUTOR_LLM_*`。
+2. **镜像入库**：平台后台拉 ghcr.io 实测只有 ~2KB/s，5 分钟即超时
+   （`registry_unreachable`）。可靠路径是归档直传：`docker save | gzip`（1.22GB）→
+   `POST /v1/harness-images:upload-sessions` 分片上传（partSize 8MiB，字段 `file`，
+   编号从 0）→ `…/complete` → 平台解包并推入自己的 TCR，镜像状态
+   `verified + cacheState=ready`。上传脚本在 lab 归档，未转正。
+3. **题单字段形状**：真实 sidecar 的 `GET /challenges` 是裸数组，元素里 `difficulty`
+   可为 `null`、`total_score` 可能与 `points` 同值为字符串——任一字段类型与声明不符
+   都会让整个题单解析失败（线上实测教训，容器反复 exit 1）。`ChallengeStatus` 已改为
+   逐字段宽容解析（`UnmarshalJSON`），submit 进度字段同样宽容（`flexInt`）。
+4. **托管全链路**：夺旗猫（`hosted_agent` + 镜像 + envMappings 引用模型供应商字段 +
+   `allowedDomains`）的官方连通性测试 **8 阶段全过**：runtime/协议/连通性/token 鉴权/
+   读题面/模型作答/交 flag 判对/finish。变量注入、entrypoint（无需覆盖）、
+   solver 基址取值均按设计生效。
+5. **已补齐并经 v3 镜像连通验证（2026-12-13）**：files 读取、多 flag 槽、
+   离线知识库（镜像内嵌 `skills/` + `search_local_kb`）。probe 题无附件，
+   files 真实形状待下一次真实 attempt 校准（宽容解析已覆盖不确定性）；
+   多 flag 真实字段已从 CG-50 报告确认（`flagId`/`kind:"text"`）。
+6. **轨迹复盘驱动的两项校准修复（2026-12-13）**：CG-50 与真题练习赛两轮
+   attempt 的轨迹显示模型可经 Bash 读到 `BENCHMARK_TOKEN` 后直刷提交甚至
+   调 `/finish` 自杀整个 attempt——worker 启动后即 `ScrubSolverEnv` 抹掉
+   token/key/基址（内存配置不受影响）；`Start` 请求超时从 15s 提到 60s
+   （平台 provisioning 实测 15–30s，超时弃题会留孤儿环境）。
+   v3 镜像（`stage-20261213c`）连通性测试 8 阶段再次全 PASS。
 
-## 未实测项（P1）
-
-1. 平台实际注入的变量名与上表是否一致（最高风险项）。
-2. solver 面提交端点：当前假设 `POST /openapi/v1/challenges/submit`，请求体
-   `{unique_code, flag}`，响应 `{correct, message}`。
-3. 题单响应信封：接受裸数组与 `{items:[...]}` 两种；平台不回显 `unique_code`
-   时按「单元素即本题」容忍。
-4. model-proxy 的 URL 形态（scheme / 版本前缀）与是否携带鉴权头。
-5. 关闭单题环境在 hosted_agent 场景下是否由 worker 负责（当前实现会关闭）。
-
-以上任一项实测结果不同，只需改 `platform/solver/arena.go`、`worker/solver_env.go`
-与本文，不改链路结构。
+以上实测与设计不符处只需改 `platform/solver/arena.go`、`worker/solver_env.go`、
+`worker/solver.go` 与本文，不改链路结构。
 
 ## 本地验证
 
@@ -127,6 +202,7 @@ arena-solver 2026/12/10 15:04:33 event=environment.closed code="arena-1" status=
 go test ./worker/ ./platform/solver/ ./cmd/ctftutor-worker/ -count=1
 ```
 
-覆盖：hosted 全链路（带 token 领题 → 经 model-proxy 跑 LLM → 交 flag → 关环境 →
-exit 0）、BYOK 出口、逐项缺 env（exit 2 + 零请求）、token 不出现在输出、stdio/http
-分支零回归。
+覆盖：hosted 全链路（带 token 拉题单 → start → 经 model-proxy 跑 LLM → 交 flag →
+关环境 → finish → exit 0）、整题单逐题处理、限定单题、多 flag 槽、环境额度跳过、
+attempt 已结束、信号打断不 finish、BYOK 出口、逐项缺 env（exit 2 + 零请求）、
+token 不出现在输出、stdio/http 分支零回归。

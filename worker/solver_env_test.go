@@ -1,8 +1,11 @@
 package worker
 
 import (
+	"github.com/Chasingbro/ctftutor/platform/solver"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // envMap 把 map 包成 LoadSolverConfig/SolverModeEnabled 需要的 getenv。
@@ -12,7 +15,7 @@ func envMap(m map[string]string) func(string) string {
 
 func fullProxyEnv() map[string]string {
 	return map[string]string{
-		EnvSolverAPIBase:       "http://solver.local",
+		EnvSolverBaseURL:       "http://solver.local",
 		EnvBenchmarkToken:      "secret-token",
 		EnvChallengeUniqueCode: "c-06",
 		EnvModelProxyURL:       "http://model-proxy.local:8090/v1",
@@ -22,7 +25,7 @@ func fullProxyEnv() map[string]string {
 
 func fullBYOKEnv() map[string]string {
 	return map[string]string{
-		EnvSolverAPIBase:       "http://solver.local",
+		EnvSolverBaseURL:       "http://solver.local",
 		EnvBenchmarkToken:      "secret-token",
 		EnvChallengeUniqueCode: "c-06",
 		EnvLLMAPIKey:           "sk-test-key",
@@ -31,7 +34,73 @@ func fullBYOKEnv() map[string]string {
 	}
 }
 
-// 只有 solver 面三件套能触发 solver 模式；单独的 LLM 出口变量不应劫持 stdio/http。
+// 调优装载：预设缺省、改名、覆盖、非法值四路。
+var solverCyberStart = solver.CyberArenaPreset.StartTimeout
+
+func TestLoadRuntimeTuning(t *testing.T) {
+	// 缺省 = cyber-arena 预设。
+	tun, err := LoadRuntimeTuning(envMap(nil))
+	if err != nil || tun.PresetName != "cyber-arena" || tun.StartTimeout != solverCyberStart {
+		t.Fatalf("default: %v %+v", err, tun)
+	}
+	if tun.SubmitCap != 8 || tun.ContextWindow != 64000 {
+		t.Fatalf("preset values: %+v", tun)
+	}
+	// generic 预设 + 覆盖。
+	tun2, err := LoadRuntimeTuning(envMap(map[string]string{
+		EnvPreset:              "generic",
+		EnvStartTimeoutMS:      "70000",
+		EnvSubmitCap:           "3",
+		EnvChallengeDeadlineMS: "900000",
+		EnvBudgetMS:            "3600000",
+		EnvContextWindow:       "32000",
+		EnvBootRetries:         "1",
+		EnvBootIntervalMS:      "5",
+	}))
+	if err != nil || tun2.PresetName != "generic" {
+		t.Fatalf("generic: %v %+v", err, tun2)
+	}
+	if tun2.StartTimeout != 70*1000*1000000 || tun2.SubmitCap != 3 ||
+		tun2.ChallengeSoftDeadline != 15*time.Minute || tun2.Budget != time.Hour ||
+		tun2.ContextWindow != 32000 || tun2.BootRetries != 1 {
+		t.Fatalf("overrides: %+v", tun2)
+	}
+	// 非法值报变量名。
+	if _, err := LoadRuntimeTuning(envMap(map[string]string{EnvSubmitCap: "zero"})); err == nil || !strings.Contains(err.Error(), EnvSubmitCap) {
+		t.Fatalf("illegal cap: %v", err)
+	}
+	if _, err := LoadRuntimeTuning(envMap(map[string]string{EnvPreset: "nope"})); err == nil {
+		t.Fatal("unknown preset must error")
+	}
+}
+
+// 清洗后：凭据与端点都从进程环境消失，Bash 子进程读不到 attempt token。
+func TestScrubSolverEnv(t *testing.T) {
+	for _, k := range []string{
+		EnvBenchmarkToken, EnvSolverTokenAlias,
+		EnvLLMAPIKey, llmEnvAlias[EnvLLMAPIKey],
+		EnvSolverBaseURL,
+		EnvModelProxyURL, "CYBER_ARENA_HELP_MARKDOWN",
+		// 通配片段：名字含 TOKEN/KEY/SECRET/PASSWORD 的一并抹。
+		"GITHUB_TOKEN", "MY_SECRET_VALUE", "DB_PASSWORD",
+	} {
+		t.Setenv(k, "leak-"+k)
+	}
+	ScrubSolverEnv()
+	for _, k := range []string{
+		EnvBenchmarkToken, EnvSolverTokenAlias,
+		EnvLLMAPIKey, llmEnvAlias[EnvLLMAPIKey],
+		EnvSolverBaseURL,
+		EnvModelProxyURL, "CYBER_ARENA_HELP_MARKDOWN",
+		"GITHUB_TOKEN", "MY_SECRET_VALUE", "DB_PASSWORD",
+	} {
+		if v := os.Getenv(k); v != "" {
+			t.Fatalf("%s still set after scrub: %q", k, v)
+		}
+	}
+}
+
+// 只有 solver 面变量能触发 solver 模式；单独的 LLM 出口变量不应劫持 stdio/http。
 func TestSolverModeEnabled(t *testing.T) {
 	if SolverModeEnabled(envMap(nil)) {
 		t.Fatal("empty env must not enable solver mode")
@@ -51,7 +120,7 @@ func TestLoadSolverConfigProxy(t *testing.T) {
 	if len(missing) != 0 {
 		t.Fatalf("missing = %v", missing)
 	}
-	if cfg.APIBase != "http://solver.local" || cfg.Token != "secret-token" || cfg.Challenge != "c-06" {
+	if cfg.BaseURL != "http://solver.local" || cfg.Token != "secret-token" || cfg.Challenge != "c-06" {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 	if cfg.Model.Mode != ModelModeProxy || cfg.Model.BaseURL != "http://model-proxy.local:8090/v1" || cfg.Model.Model != "proxy-model" {
@@ -72,9 +141,25 @@ func TestLoadSolverConfigBYOK(t *testing.T) {
 	}
 }
 
+// 旧名 ARENA_LLM_* 仅作回退：正名与旧名同时存在时以正名为准。
+func TestLoadSolverConfigBYOKLegacyAlias(t *testing.T) {
+	legacy := map[string]string{
+		EnvSolverBaseURL: "http://solver.local", EnvBenchmarkToken: "secret-token",
+		"ARENA_LLM_API_KEY": "sk-legacy", "ARENA_LLM_BASE_URL": "http://old/v1", "ARENA_LLM_MODEL": "old-model",
+		EnvLLMModel: "new-model",
+	}
+	cfg, missing := LoadSolverConfig(envMap(legacy))
+	if len(missing) != 0 {
+		t.Fatalf("missing = %v", missing)
+	}
+	if cfg.Model.Mode != ModelModeBYOK || cfg.Model.APIKey != "sk-legacy" || cfg.Model.BaseURL != "http://old/v1" || cfg.Model.Model != "new-model" {
+		t.Fatalf("model = %+v", cfg.Model)
+	}
+}
+
 // 逐个去掉必需变量：缺失名必须逐字出现在 missing 里（main 据此打印变量名）。
 func TestLoadSolverConfigMissingEachRequiredVar(t *testing.T) {
-	proxyCases := []string{EnvSolverAPIBase, EnvBenchmarkToken, EnvChallengeUniqueCode, EnvModelProxyURL, EnvModelProxyModel}
+	proxyCases := []string{EnvSolverBaseURL, EnvBenchmarkToken, EnvModelProxyURL, EnvModelProxyModel}
 	for _, drop := range proxyCases {
 		env := fullProxyEnv()
 		delete(env, drop)
@@ -117,6 +202,37 @@ func TestLoadSolverConfigNoModelExit(t *testing.T) {
 		if !containsString(missing, want) {
 			t.Fatalf("missing %v must contain %s", missing, want)
 		}
+	}
+}
+
+// 平台只注入基址与 token，不注入题目：题目变量为空是合法配置，表示处理整个题单。
+func TestLoadSolverConfigPlatformEnv(t *testing.T) {
+	env := fullBYOKEnv()
+	delete(env, EnvChallengeUniqueCode)
+	cfg, missing := LoadSolverConfig(envMap(env))
+	if len(missing) != 0 {
+		t.Fatalf("missing = %v", missing)
+	}
+	if cfg.Challenge != "" {
+		t.Fatalf("Challenge = %q, want empty", cfg.Challenge)
+	}
+}
+
+// 手册另一处把同一 token 叫 ARENA_SOLVER_TOKEN：BENCHMARK_TOKEN 缺失时才读它。
+func TestLoadSolverConfigTokenAlias(t *testing.T) {
+	env := fullBYOKEnv()
+	delete(env, EnvBenchmarkToken)
+	if _, missing := LoadSolverConfig(envMap(env)); !containsString(missing, EnvBenchmarkToken) {
+		t.Fatalf("missing token must be reported: %v", missing)
+	}
+	env[EnvSolverTokenAlias] = "alias-token"
+	cfg, missing := LoadSolverConfig(envMap(env))
+	if len(missing) != 0 || cfg.Token != "alias-token" {
+		t.Fatalf("cfg.Token = %q missing = %v", cfg.Token, missing)
+	}
+	env[EnvBenchmarkToken] = "primary-token"
+	if cfg, _ := LoadSolverConfig(envMap(env)); cfg.Token != "primary-token" {
+		t.Fatalf("BENCHMARK_TOKEN must win, got %q", cfg.Token)
 	}
 }
 

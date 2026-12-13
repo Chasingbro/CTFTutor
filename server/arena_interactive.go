@@ -96,7 +96,7 @@ func arenaSolverToken(att db.ArenaAttempt) (string, error) {
 	return "", errors.New("solver token 引用只支持 env:NAME 或 file:路径")
 }
 
-// arenaSolverAPIBase 是 worker 的 ARENA_SOLVER_API_BASE：平台根基址，/openapi/v1
+// arenaSolverAPIBase 是 worker 的 ARENA_SOLVER_BASE_URL：平台根基址，/openapi/v1
 // 前缀由 worker 侧客户端自己拼（solver 面的路径是它的内部事实）。solver 面与
 // /v1 是否同源属 P1 待校准项（计划 §2）；本地容器访问宿主的地址通常与后端不同，
 // 用 CTF_ARENA_SOLVER_BASE_URL 覆盖。
@@ -155,7 +155,7 @@ func (s *Server) buildArenaInteractiveEnv(att db.ArenaAttempt, account db.Platfo
 		return env, errors.New("题卡 arena 段缺少 challenge_id 或 unique_code，无法启动 interactive worker")
 	}
 	env.Public = append(env.Public,
-		worker.EnvSolverAPIBase+"="+arenaSolverAPIBase(account),
+		worker.EnvSolverBaseURL+"="+arenaSolverAPIBase(account),
 		worker.EnvChallengeUniqueCode+"="+strings.TrimSpace(card.Arena.UniqueCode),
 		worker.EnvInteractive+"=1",
 	)

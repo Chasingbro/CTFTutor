@@ -7,7 +7,12 @@
 // 需要原文判定，当作传输错误吞掉会改变既有调度行为。
 package solver
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"strings"
+)
 
 // Solver 是 benchmark 调度器需要的确定性解题通道。
 type Solver interface {
@@ -35,6 +40,117 @@ type ChallengeStatus struct {
 
 	// ActiveWorker 不是平台字段：由后端按当前 running 意图补齐，随状态接口下发。
 	ActiveWorker string `json:"active_worker,omitempty"`
+}
+
+// UnmarshalJSON 逐字段宽容解析题单项。线上 sidecar 的题单字段类型并不稳定
+// （平台文档里 difficulty 可为 null、total_score 与 points 同值），任一字段类型
+// 与声明不一致都会让整个题单解析失败（2026-12-13 连通性实测教训），所以这里
+// 对 string/int 字段做 null/数字/数字字符串的宽容转换，未知字段照旧忽略。
+func (c *ChallengeStatus) UnmarshalJSON(raw []byte) error {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	c.UniqueCode = flexStr(m["unique_code"])
+	c.Description = flexStr(m["description"])
+	c.Difficulty = flexStr(m["difficulty"])
+	c.TotalScore = int(flexNum(m["total_score"]))
+	c.FlagCount = int(flexNum(m["flag_count"]))
+	c.CorrectFlagCount = int(flexNum(m["correct_flag_count"]))
+	var b bool
+	if v, ok := m["is_completed"]; ok {
+		json.Unmarshal(v, &b)
+	}
+	c.IsCompleted = b
+	c.ContainerStatus = flexStr(m["container_status"])
+	if v, ok := m["container_addr"]; ok && string(v) != "null" {
+		var arr []string
+		if json.Unmarshal(v, &arr) == nil {
+			c.ContainerAddr = arr
+		} else {
+			var one string
+			if json.Unmarshal(v, &one) == nil && one != "" {
+				c.ContainerAddr = []string{one}
+			}
+		}
+	}
+	c.ActiveWorker = flexStr(m["active_worker"])
+	return nil
+}
+
+// flexStr 宽容解析 JSON 字符串：string、数字都接受；null/缺失/其他类型返回空串。
+func flexStr(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var f float64
+	if json.Unmarshal(raw, &f) == nil {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return ""
+}
+
+// flexNum 宽容解析 JSON 数值：number、数字字符串都接受；null/缺失/其他类型返回 0。
+func flexNum(raw json.RawMessage) float64 {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0
+	}
+	var n int
+	if json.Unmarshal(raw, &n) == nil {
+		return float64(n)
+	}
+	var f float64
+	if json.Unmarshal(raw, &f) == nil {
+		return f
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+			return float64(n)
+		}
+	}
+	return 0
+}
+
+// ChallengeFile 是 files 清单的一项。线上响应形状手册未给（2026-12-13 实测教训：
+// 平台字段类型不稳定），字段逐个宽容解析；Path 为空表示该项不可用，调用方跳过。
+type ChallengeFile struct {
+	Path string `json:"path"`
+	Kind string `json:"kind,omitempty"` // statement / handout / 其他展示用
+	Name string `json:"name,omitempty"`
+	Size int64  `json:"size,omitempty"`
+}
+
+// UnmarshalJSON 逐字段宽容解析：string/int 任一方向都吞，未知字段忽略。
+func (f *ChallengeFile) UnmarshalJSON(raw []byte) error {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	f.Path = flexStr(m["path"])
+	f.Kind = flexStr(m["kind"])
+	f.Name = flexStr(m["name"])
+	f.Size = int64(flexNum(m["size"]))
+	return nil
+}
+
+// parseFileList 兼容裸数组与 {items:[...]} 两种清单形状。
+func parseFileList(raw []byte) ([]ChallengeFile, error) {
+	var list []ChallengeFile
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list, nil
+	}
+	var wrapped struct {
+		Items []ChallengeFile `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &wrapped); err != nil {
+		return nil, err
+	}
+	return wrapped.Items, nil
 }
 
 // StartResult 是一次启动调用的结果。

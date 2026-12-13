@@ -18,6 +18,7 @@ const (
 	maxResponseBytes = 512 * 1024
 
 	pathChallenges = "/openapi/v1/challenges"
+	pathFiles       = "/openapi/v1/challenges/files"
 	pathStart      = "/openapi/v1/challenges/start"
 	pathClose      = "/openapi/v1/challenges/close"
 )
@@ -71,6 +72,11 @@ func (c *TSecBench) do(ctx context.Context, method, path string) (int, []byte, e
 
 func challengePath(path, uniqueCode string) string {
 	return fmt.Sprintf("%s?unique_code=%s", path, url.QueryEscape(uniqueCode))
+}
+
+// filePath 在 files 端点上追加下载参数；path 来自 FilesList 的原样回传。
+func filePath(path, uniqueCode, file string) string {
+	return fmt.Sprintf("%s?unique_code=%s&path=%s", path, url.QueryEscape(uniqueCode), url.QueryEscape(file))
 }
 
 // Start 幂等启动单题环境。正文解析失败只意味着没有 container_addr，不算错误。
