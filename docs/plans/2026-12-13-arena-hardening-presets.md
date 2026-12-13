@@ -1,6 +1,6 @@
 # Arena worker 收紧面与通用面：失控修复 + 双预设固化
 
-状态：**已批**（2026-12-13 用户批准；阶段 G 线上校准仍逐项单独拍板）。基于 CG-50 与真题练习赛两场终态轨迹的实证结论。
+状态：**已批**（2026-12-13 用户批准；阶段 G 的镜像上传与官方连通性测试已单独授权并完成，8 阶段全 PASS；是否重跑 attempt 仍待拍板）。基于 CG-50 与真题练习赛两场终态轨迹的实证结论。
 实施收口（2026-12-13 晚，同会话）：A1–E4 全部落地——A1 以 in-process `ScrubSolverEnv` 实现（worker 进程 env 启动即净，子进程天然拿不到；含通配 TOKEN/KEY/SECRET/PASSWORD 与点名清单）、A2 `submit_flag` 工具（`worker/submit_tool.go`，预算/判定 reason/槽位回执全回）、A3 `SubmissionBudget`（工具与收尾共用，duplicate 天然不占额度）、B1/B2/B3、C1 软限+硬限看门狗、C2 预算门、C3 二轮扫尾、C4 预设 ContextWindow、D1 reason 回灌、D2 自适应提示词、E 双预设 `platform/solver/preset.go`。三包单测全绿；容器冒烟验证 files 容忍 + kb + 扫尾完成位识别 + exit 0。待阶段 G（镜像上传/连通性/重跑）逐项拍板。
 **核证与补差（2026-12-13 后续会话）**：A–E 已由 `9b2c9e7` 落地；本轮逐条核证 7 项验收并补差集——A3 supervisor 的 `409 duplicate` 分支误调 `Rollback`（本次提交未 `Commit`，回退会退还此前真实提交占掉的额度，合计可超 cap）已修；B1 `arena.go` 仍引用 tsecbench `requestTimeout` 且留死常量 `startRequestTimeout` 已清；D1 submit 判定原文解析补 `reason` / `submission.*` 容错（solver 面真实字段名未验证）。补 9 条可判定单测（变异验证：回灌缺陷即 FAIL）。**/proc 残留已修（用户追加授权，见 A6）**：re-exec + handoff 后，容器内实测 worker 自身 `/proc/1/environ` 的 token/key 命中数从 1 降到 0（旧镜像对照为 1），全链路仍 exit 0 且 solver 面鉴权正常。剩余残留见契约「安全模型」。阶段 F 文档与镜像 `stage-hardening` 已完成（本地构建 + 容器冒烟 PASS，未上传）。
 
@@ -81,7 +81,7 @@
 | C 预算 | A / 实现 Agent | deadline 用例（fake provider 永不停）、预算收尾、二轮扫尾 | 无 | 同上 |
 | D+E 反馈+预设 | C / 实现 Agent | reason 透传断言、双预设 table-driven、env 覆盖 | 无 | 同上 |
 | F 契约镜像 | D+E / 实现 Agent | 契约/架构/热状态同步、check-docs、镜像新 tag `stage-hardening` 本地构建 | 本地构建（授权内）；**上传/连通性/重跑不在内** | 同上 |
-| G 线上校准 | F / 主 Agent | 新镜像连通性 8 阶段全 PASS；是否重跑 attempt | **逐项等用户拍板（烧配额）**；2026-12-13 用户只授权本地部分——本地 8 阶段等价验证 8/8 PASS（fake 面，未上传、未重跑），平台官方测试仍未跑 | — |
+| G 线上校准 | F / 主 Agent | 新镜像连通性 8 阶段全 PASS；是否重跑 attempt | 2026-12-13 分两次授权：先本地 8 阶段等价验证 8/8 PASS（fake 面）；再授权上传登记并跑官方测试——`stage-hardening` 已上传登记为 `CTFTutor Arena Worker v5 (hardening r3)`（image `01a26e35-864f-7162-b333-996ec7611246`），participant 换绑后**官方连通性 8 阶段全 PASS**（run `01a26e37-bafe-74c2-a1ff-52145d2df654`）。**是否重跑 attempt 仍未拍板** | — |
 
 ## 验收（一条目标一条可判定证据）
 

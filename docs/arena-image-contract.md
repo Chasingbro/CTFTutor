@@ -258,6 +258,13 @@ arena-solver 2026/12/12 15:05:00 event=attempt.finished status=200
    （平台 provisioning 实测 15–30s，超时弃题会留孤儿环境）。
    v3 镜像（`stage-20261213c`）连通性测试 8 阶段再次全 PASS。
 
+7. **v5 镜像上传与官方连通性测试（2026-12-13）**：`stage-hardening`（本地构建 id `sha256:322cc323…`）经
+   `docker save | gzip`（1.22GB、146 分片 × 8MiB）直传，平台生成镜像记录 `01a26e35-864f-7162-b333-996ec7611246`
+   （digest `sha256:1cb27985…`，status verified、cacheState ready），登记为 `CTFTutor Arena Worker v5 (hardening r3)`；
+   participant `01a26b21-…` 换绑后跑平台官方连通性测试（run `01a26e37-bafe-74c2-a1ff-52145d2df654`）——
+   **8 阶段全 PASS**：runtime / protocol / connectivity / auth / materials / reply / submission / finish，
+   `resultMessage: the real attempt solved every probe challenge`。未重跑比赛 attempt。
+
 以上实测与设计不符处只需改 `platform/solver/arena.go`、`worker/solver_env.go`、
 `worker/solver.go` 与本文，不改链路结构。
 
@@ -284,7 +291,7 @@ hardening 差集补测（2026-12-13）：共用预算合计 ≤ cap（duplicate 
 本地 8 阶段等价验证（2026-12-13，`lab/2026-12-13-arena-hardening-audit/conn8_local.py`）：对 `stage-hardening`
 按平台测试的同样 8 个阶段边界（runtime / 协议 / 连通性 / token 鉴权 / 读题面 / 模型作答 / 交 flag 判对 / finish）
 逐阶段取证，**8/8 PASS**；鉴权阶段另跑负向对照（错 token → `404 task_not_found`、worker exit 1、无请求被接受）。
-**这不是平台官方连通性测试**——官方测试由平台用 probe attempt 跑，需先把镜像上传/登记到平台；本次未上传、未重跑 attempt。
+**这不是平台官方连通性测试**——官方测试由平台用 probe attempt 跑，需先上传/登记镜像；官方测试已于同日完成，见「线上实测」第 7 条（8 阶段全 PASS）。
 
 镜像 `ctftutor-arena-worker:stage-hardening`（本地构建，未上传）容器冒烟：fake solver 面 + fake
 模型出口下全链路（题单 → start → files 容忍 → 模型 → submit → close → 二轮扫尾 → finish），
