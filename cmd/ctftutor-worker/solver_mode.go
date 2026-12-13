@@ -100,6 +100,10 @@ func runSolverMode(ctx context.Context) int {
 		Concurrency:           tuning.Concurrency,
 		Budget:                tuning.Budget,
 		TokenBudget:           tuning.TokenBudget,
+		KBCorpusPath:          tuning.KBCorpusPath,
+		StrategyOrder:         tuning.StrategyOrder,
+		StrategyPosture:       tuning.StrategyPosture,
+		RaceForks:             tuning.RaceForks,
 		// A7/A8：数值已由预设 + env 解析完成；显式 0（如不重试）不得被兜底覆盖。
 		Preset:         preset,
 		BootRetriesSet: true,

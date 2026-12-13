@@ -360,6 +360,7 @@ func TestSolverSupervisorPartialFlags(t *testing.T) {
 	sup, logs := newTestSolverSupervisor(t, ch, textProvider{text: "flags: flag{one} flag{two}"})
 	// 部分接受不置完成位：收窄预算关掉 C3 扫尾（留 1s 余量避免亚毫秒时钟抖动触发 budget.exhausted）。
 	sup.cfg.Budget = sup.cfg.ChallengeSoftDeadline + time.Second
+	sup.cfg.SweepSoftDeadline = sup.cfg.Budget + time.Minute
 
 	if err := sup.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -520,7 +521,8 @@ func (f *timeoutStartChannel) Start(ctx context.Context, uniqueCode string) (sol
 func TestSolverSupervisorRejectedStillCloses(t *testing.T) {
 	ch := &fakeSolverChannel{submitOK: false}
 	sup, logs := newTestSolverSupervisor(t, ch, textProvider{text: "candidate flag{guess}"})
-	sup.cfg.Budget = sup.cfg.ChallengeSoftDeadline // 关掉 C3 扫尾，聚焦单遍语义
+	sup.cfg.Budget = sup.cfg.ChallengeSoftDeadline + time.Second // 关掉 C3 扫尾，聚焦单遍语义
+	sup.cfg.SweepSoftDeadline = sup.cfg.Budget + time.Minute
 
 	if err := sup.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -553,7 +555,8 @@ func TestSolverSupervisorPullFailureNoClose(t *testing.T) {
 func TestSolverSupervisorRunErrorStillCloses(t *testing.T) {
 	ch := &fakeSolverChannel{submitOK: true}
 	sup, _ := newTestSolverSupervisor(t, ch, textProvider{err: errors.New("model exploded")})
-	sup.cfg.Budget = sup.cfg.ChallengeSoftDeadline // 关掉 C3 扫尾，聚焦单遍语义
+	sup.cfg.Budget = sup.cfg.ChallengeSoftDeadline + time.Second // 关掉 C3 扫尾，聚焦单遍语义
+	sup.cfg.SweepSoftDeadline = sup.cfg.Budget + time.Minute
 
 	if err := sup.Run(context.Background()); err == nil {
 		t.Fatal("run error must surface")
@@ -570,7 +573,8 @@ func TestSolverSupervisorRunErrorStillCloses(t *testing.T) {
 func TestSolverSupervisorSubmitErrorCloses(t *testing.T) {
 	ch := &fakeSolverChannel{submitErr: errors.New("connection reset")}
 	sup, _ := newTestSolverSupervisor(t, ch, textProvider{text: "flag{abc}"})
-	sup.cfg.Budget = sup.cfg.ChallengeSoftDeadline // 关掉 C3 扫尾，聚焦单遍语义
+	sup.cfg.Budget = sup.cfg.ChallengeSoftDeadline + time.Second // 关掉 C3 扫尾，聚焦单遍语义
+	sup.cfg.SweepSoftDeadline = sup.cfg.Budget + time.Minute
 
 	if err := sup.Run(context.Background()); err == nil {
 		t.Fatal("submit error must surface")

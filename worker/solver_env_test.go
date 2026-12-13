@@ -122,8 +122,12 @@ func TestSolverModeEnabled(t *testing.T) {
 		EnvTokenBudget:     "100000",
 		EnvSweepModel:      "deepseek-reasoner",
 		EnvPoCSubmitCap:    "15",
+		EnvKBCorpus:        "/opt/arena/kb-corpus/corpus.jsonl",
+		EnvStrategyOrder:   StrategyOrderScoreRatio,
+		EnvStrategyPosture: StrategyPosturePoCFirst,
+		EnvRaceForks:       "2",
 	})) {
-		t.Fatal("parallel tuning vars alone must not enable solver mode")
+		t.Fatal("parallel/migration tuning vars alone must not enable solver mode")
 	}
 }
 
@@ -281,6 +285,7 @@ func TestRuntimeTuningPresetTable(t *testing.T) {
 			SubmitCap: 8, PoCSubmitCap: 15, SubmitInterval: 10 * time.Second,
 			ChallengeSoftDeadline: 18 * time.Minute, SweepSoftDeadline: 35 * time.Minute,
 			Concurrency: 3, Budget: 4 * time.Hour, ContextWindow: 64000,
+			StrategyOrder: StrategyOrderDefault, StrategyPosture: StrategyPostureBalanced, RaceForks: 1,
 		}},
 		{"generic", RuntimeTuning{
 			PresetName: "generic", BootRetries: 3, BootInterval: 30 * time.Second,
@@ -288,6 +293,7 @@ func TestRuntimeTuningPresetTable(t *testing.T) {
 			SubmitCap: 5, PoCSubmitCap: 10, SubmitInterval: 15 * time.Second,
 			ChallengeSoftDeadline: 18 * time.Minute, SweepSoftDeadline: 30 * time.Minute,
 			Concurrency: 2, Budget: 4 * time.Hour, ContextWindow: 64000,
+			StrategyOrder: StrategyOrderDefault, StrategyPosture: StrategyPostureBalanced, RaceForks: 1,
 		}},
 	}
 	for _, tc := range cases {
@@ -324,6 +330,10 @@ func TestRuntimeTuningPresetTable(t *testing.T) {
 		{EnvTokenBudget, "500000", func(t RuntimeTuning) bool { return t.TokenBudget == 500000 }},
 		{EnvSweepModel, "deepseek-reasoner", func(t RuntimeTuning) bool { return t.SweepModel == "deepseek-reasoner" }},
 		{EnvPoCSubmitCap, "20", func(t RuntimeTuning) bool { return t.PoCSubmitCap == 20 }},
+		{EnvKBCorpus, "/tmp/kb.jsonl", func(t RuntimeTuning) bool { return t.KBCorpusPath == "/tmp/kb.jsonl" }},
+		{EnvStrategyOrder, StrategyOrderHardFirst, func(t RuntimeTuning) bool { return t.StrategyOrder == StrategyOrderHardFirst }},
+		{EnvStrategyPosture, StrategyPosturePoCFirst, func(t RuntimeTuning) bool { return t.StrategyPosture == StrategyPosturePoCFirst }},
+		{EnvRaceForks, "3", func(t RuntimeTuning) bool { return t.RaceForks == 3 }},
 	}
 	for _, ov := range overrides {
 		tun, err := LoadRuntimeTuning(envMap(map[string]string{ov.env: ov.val}))

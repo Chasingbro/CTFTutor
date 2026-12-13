@@ -15,7 +15,7 @@
 - 离线知识库重建（已提交未 push，`7652279`→`0031ad3` 共 7 commit）：A/A2/B/C/D 落地，3 轮 GPT 审计修复；`db`/`server` 全绿，kb-pack 状态机独立库实测通过。owner 跨任务可读为已知非阻断项。
 - 已完成（历史）：工作台收口、侧栏帮填副驾、隔离执行 U10–U13、统一 planner_worker、精简收口、去上游镜像、工作区/Task13、runner U1–U6、Windows 连接器。索引见 [plans](../docs/plans/)。
 
-- [Arena 托管适配](../docs/arena-image-contract.md)：gaps/hardening A–F 与 v5 连通 8 阶段全 PASS；[并发与调度优化](../docs/plans/2026-12-13-arena-worker-parallel-impl.md) A–E 实施并三包 `-race` 全绿；待拍板：镜像构建上传与线上重跑、interactive 预算。
+- [Arena 托管适配](../docs/arena-image-contract.md)：gaps/hardening/v5 连通 PASS；[并发调度](../docs/plans/2026-12-13-arena-worker-parallel-impl.md)（`e1d65a4`）与[能力迁移](../docs/plans/2026-12-13-arena-capability-migration.md) M0–M3 档 2 实施并 `-race` 全绿；待拍板：镜像构建上传、重跑、interactive 预算。
 
 ## 阻塞与下一步
 

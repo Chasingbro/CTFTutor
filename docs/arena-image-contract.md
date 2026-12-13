@@ -98,6 +98,10 @@ Harness 托管不是「建 attempt 时指定镜像」，而是三步平台侧配
 | `CTF_WORKER_BUDGET_MS` | attempt 总墙钟预算；剩余不足当前轮软限不开新题 | 4h / 4h |
 | `CTF_WORKER_TOKEN_BUDGET` | attempt 级总 token 软上限（`0` = 不限） | 0 / 0 |
 | `CTF_WORKER_SWEEP_MODEL` | 扫尾轮可选模型名（空 = 沿用首轮模型） | 空 / 空 |
+| `CTF_WORKER_KB_CORPUS` | 离线知识库预分块 JSONL 路径（不存在时优雅降级仅用 playbook） | `/opt/arena/kb-corpus/corpus.jsonl` |
+| `CTF_WORKER_STRATEGY_ORDER` | 首轮排序姿态：`default`/`easy_first`/`hard_first`/`score_ratio` | `default` |
+| `CTF_WORKER_STRATEGY_POSTURE` | 解题姿态：`balanced`/`scout_first`/`poc_first` | `balanced` |
+| `CTF_WORKER_RACE_FORKS` | 二轮高价值题（Tier 2–4）单题异构赛马路数（`1` = 关闭，最大 `3`） | `1` |
 | `CTF_WORKER_BOOT_RETRIES` / `CTF_WORKER_BOOT_INTERVAL_MS` | 首次拉题单有界重试；`0` = 不重试（显式值，不被缺省覆盖） | 3 次 / 30s |
 | `CTF_WORKER_CONTEXT_WINDOW` | SDK 会话压缩窗口（token 数） | 64000 / 64000 |
 
@@ -254,6 +258,7 @@ arena-solver 2026/12/12 15:05:00 event=attempt.finished status=200
   `challenge.pull.retry`（boot 重试）、`budget.exhausted`、`token_budget.exhausted`、
   `sweep.round` / `sweep.skipped`（二轮扫尾）、`concurrency.reduced`、`env_limit.round_retry`、
   `attempt.finish.skipped`（全员 409 禁误调 Finish）、`submit.local_dup`、`submit.cap_expanded`、
+  `race.started` / `race.won`（二轮单题异构赛马）、
   `kb.ready`、`files.listed` / `files.empty` / `files.statement` / `files.saved` /
   `files.limit` / `files.skipped` / `files.fetch.failed` / `files.save.failed`；并发路日志带 `lane=<N>`。
 - **红线**：日志不出现 token、模型 key、flag 明文。平台回显凭据的错误正文在出界前

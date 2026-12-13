@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,9 +106,15 @@ type SolverSupervisorConfig struct {
 	// HandoutsDir / WorkDir 是附件与每题隔离工作目录的根；空值取默认相对目录。
 	HandoutsDir string
 	WorkDir     string
-	// KBDir 是镜像内嵌技能 playbook 的目录；空值取 kbDefaultDir（/opt/arena/skills）。
-	// 目录不存在时不注册 search_local_kb，行为与现状一致。
-	KBDir string
+	// KBDir / KBCorpusPath 是镜像内嵌技能 playbook 目录与离线知识库 JSONL 路径；
+	// 空值分别取默认路径；均不可用时不注册 search_local_kb。
+	KBDir        string
+	KBCorpusPath string
+	// StrategyOrder / StrategyPosture 是双轨轻量策略（M2）：首轮排序姿态与解题姿态。
+	StrategyOrder   string
+	StrategyPosture string
+	// RaceForks 是二轮高价值题（Tier 2–4）单题异构赛马路数（M3 档 2，默认 1 关闭，最大 3）。
+	RaceForks int
 	// BootRetries/BootInterval：首次拉题单的有界重试（hardening B3）；零值取 3 次/30s。
 	BootRetries  int
 	BootInterval time.Duration
@@ -226,6 +233,21 @@ func NewSolverSupervisor(cfg SolverSupervisorConfig) (*SolverSupervisor, error) 
 	if cfg.KBDir == "" {
 		cfg.KBDir = kbDefaultDir
 	}
+	if cfg.KBCorpusPath == "" {
+		cfg.KBCorpusPath = kbDefaultCorpusPath
+	}
+	if cfg.StrategyOrder == "" {
+		cfg.StrategyOrder = StrategyOrderDefault
+	}
+	if cfg.StrategyPosture == "" {
+		cfg.StrategyPosture = StrategyPostureBalanced
+	}
+	if cfg.RaceForks <= 0 {
+		cfg.RaceForks = 1
+	}
+	if cfg.RaceForks > 3 {
+		cfg.RaceForks = 3
+	}
 	// A8：零值数值字段的兜底预设由调用方给（cmd 按 CTF_WORKER_PRESET 传入），
 	// 不再写死 cyber-arena；零值预设仍取 cyber-arena 保持既有行为。
 	preset := cfg.Preset
@@ -272,9 +294,9 @@ func NewSolverSupervisor(cfg SolverSupervisorConfig) (*SolverSupervisor, error) 
 	if cfg.EnvLimitBackoff <= 0 {
 		cfg.EnvLimitBackoff = defaultEnvLimitBackoff
 	}
-	kb := kbToolFor(cfg.KBDir)
+	kb, corpusCnt := kbToolForSources(cfg.KBDir, cfg.KBCorpusPath)
 	if kb != nil {
-		logger.Printf("event=kb.ready dir=%q", cfg.KBDir)
+		logger.Printf("event=kb.ready dir=%q corpus_entries=%d", cfg.KBDir, corpusCnt)
 	}
 	return &SolverSupervisor{
 		cfg:    cfg,
@@ -366,7 +388,7 @@ func (s *SolverSupervisor) Run(ctx context.Context) error {
 	// P0-0：启动清道夫——回收重启前遗留的活跃孤儿环境，防 3 槽占满导致全员 409。
 	s.reapOrphanEnvironments(ctx, all, nil)
 
-	list := s.selectChallenges(all)
+	list := s.sortForFirstRound(s.selectChallenges(all))
 	done := 0
 	for _, ch := range list {
 		if ch.IsCompleted {
@@ -702,6 +724,132 @@ func (s *SolverSupervisor) selectChallenges(all []solver.ChallengeStatus) []solv
 	return out
 }
 
+// sortForFirstRound 按首轮排序策略（M2）排列题单；同值或缺失字段保原序。
+func (s *SolverSupervisor) sortForFirstRound(list []solver.ChallengeStatus) []solver.ChallengeStatus {
+	if s.cfg.StrategyOrder == "" || s.cfg.StrategyOrder == StrategyOrderDefault || len(list) <= 1 {
+		return list
+	}
+	out := append([]solver.ChallengeStatus(nil), list...)
+	parseDiff := func(raw string) (float64, bool) {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if s == "" {
+			return 0, false
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return f, true
+		}
+		switch s {
+		case "easy", "trivial", "beginner":
+			return 1, true
+		case "medium", "normal", "moderate":
+			return 2, true
+		case "hard", "difficult":
+			return 3, true
+		case "insane", "expert":
+			return 4, true
+		}
+		return 0, false
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		di, oki := parseDiff(out[i].Difficulty)
+		dj, okj := parseDiff(out[j].Difficulty)
+		switch s.cfg.StrategyOrder {
+		case StrategyOrderEasyFirst:
+			if oki && okj && di != dj {
+				return di < dj
+			}
+			return oki && !okj
+		case StrategyOrderHardFirst:
+			if oki && okj && di != dj {
+				return di > dj
+			}
+			if out[i].TotalScore != out[j].TotalScore {
+				return out[i].TotalScore > out[j].TotalScore
+			}
+			return oki && !okj
+		case StrategyOrderScoreRatio:
+			denI := di
+			if !oki || denI <= 0 {
+				denI = 1
+			}
+			denJ := dj
+			if !okj || denJ <= 0 {
+				denJ = 1
+			}
+			ri := float64(out[i].TotalScore) / denI
+			rj := float64(out[j].TotalScore) / denJ
+			if ri != rj {
+				return ri > rj
+			}
+			return false
+		default:
+			return false
+		}
+	})
+	return out
+}
+
+// posturePrompt 返回解题姿态附加系统提示词（M2）；balanced 返回空串。
+func posturePrompt(posture string) string {
+	switch posture {
+	case StrategyPostureScoutFirst:
+		return "Solving posture (scout_first): Spend your first 2-3 turns doing lightweight reconnaissance—" +
+			"identify challenge type, inspect handouts/binaries/protections/entry points, and form concrete hypotheses " +
+			"before committing to deep exploitation."
+	case StrategyPosturePoCFirst:
+		return "Solving posture (poc_first): Prioritize reproducing a minimal crash/ASan/exit-code trigger against " +
+			"the vulnerable target early. Validate PoC hypotheses via submit_flag as soon as you have a trigger, " +
+			"and do not waste turns searching for nonexistent flag{...} strings on behavior-judged challenges."
+	default:
+		return ""
+	}
+}
+
+// raceForkHint 为单题 K 路异构赛马的每一路提供差异化探索角度（M3 档 2）。
+func raceForkHint(fork int) string {
+	switch fork {
+	case 1:
+		return "Race fork 1 (static & root-cause): Focus on deep source/binary reading, data-flow tracing, " +
+			"and exact vulnerability root-cause analysis to craft a surgical exploit/PoC."
+	case 2:
+		return "Race fork 2 (dynamic & crash-driven): Focus on fast empirical probing, fuzzing/mutating inputs, " +
+			"and runtime instrumentation (gdb/ASan/stderr) to trigger a crash or leak quickly."
+	default:
+		return "Race fork 3 (alternative & boundary): Challenge previous assumptions; look for overlooked edge cases, " +
+			"integer/length overflows, alternate parsing paths, or secondary bug classes."
+	}
+}
+
+// firstWinSubmitter 在单题多路赛马中包装提交通道：任一路命中全部 flag 槽即刻取消其余分叉（M3 档 2）。
+type firstWinSubmitter struct {
+	inner     SolverChannel
+	onWin     func()
+	wonAtomic *atomic.Bool
+}
+
+func (w *firstWinSubmitter) Submit(ctx context.Context, uniqueCode, flag string) (solver.ArenaSubmitResult, error) {
+	out, err := w.inner.Submit(ctx, uniqueCode, flag)
+	if err == nil && out.Correct && (!out.HasProgress || out.CorrectFlagCount >= out.TotalFlagCount) {
+		if w.wonAtomic.CompareAndSwap(false, true) && w.onWin != nil {
+			w.onWin()
+		}
+	}
+	return out, err
+}
+
+func (w *firstWinSubmitter) SubmitKind(ctx context.Context, uniqueCode, flag, kind string) (solver.ArenaSubmitResult, error) {
+	if ks, ok := w.inner.(kindSubmitter); ok {
+		out, err := ks.SubmitKind(ctx, uniqueCode, flag, kind)
+		if err == nil && out.Correct && (!out.HasProgress || out.CorrectFlagCount >= out.TotalFlagCount) {
+			if w.wonAtomic.CompareAndSwap(false, true) && w.onWin != nil {
+				w.onWin()
+			}
+		}
+		return out, err
+	}
+	return w.Submit(ctx, uniqueCode, flag)
+}
+
 // sortForSweep 按首轮进度信号（progressTier 降序，同档保序）排列扫尾题单（P1-1）。
 func (s *SolverSupervisor) sortForSweep(list []solver.ChallengeStatus) []solver.ChallengeStatus {
 	out := append([]solver.ChallengeStatus(nil), list...)
@@ -849,11 +997,18 @@ func (s *SolverSupervisor) solveOne(
 	}
 	mandate := buildSolverMandate(cur, fi, prevNote)
 	budget := NewSubmissionBudgetWithPoC(s.cfg.SubmitCap, s.cfg.PoCSubmitCap, s.cfg.SubmitInterval)
-	sys := s.cfg.SystemPrompt
-	extra := []tool.CoreTool{SubmitFlagTool(s.cfg.Channel, code, budget, s.log)}
+	sys := append([]string(nil), s.cfg.SystemPrompt...)
+	if pp := posturePrompt(s.cfg.StrategyPosture); pp != "" {
+		sys = append(sys, pp)
+	}
 	if s.kbTool != nil {
-		sys = append(append([]string{}, s.cfg.SystemPrompt...), kbSystemHint)
-		extra = append(extra, s.kbTool)
+		sys = append(sys, kbSystemHint)
+	}
+
+	// M3 档 2：二轮高价值题（Tier 2–4）且 RaceForks > 1 时，共享同一已 Start 环境发起 K 路异构赛马。
+	forks := 1
+	if rcfg.round == 1 && s.cfg.RaceForks > 1 && prevNote != nil && prevNote.Tier >= 2 {
+		forks = s.cfg.RaceForks
 	}
 
 	// P0-1 + P0-2：原生 MaxDuration + Settlement 优雅收尾；外层 loopCtx 保底取消；
@@ -877,18 +1032,97 @@ func (s *SolverSupervisor) solveOne(
 		err error
 	}
 	doneCh := make(chan intentOut, 1)
-	go func() {
-		r, e := RunIntent(loopCtx, CoreConfig{
-			Provider:      rcfg.provider,
-			SystemPrompt:  sys,
-			ContextWindow: s.cfg.ContextWindow,
-			ExtraTools:    extra,
-			WorkingDir:    workDir,
-			MaxDuration:   workDur,
-			Settlement:    settlement,
-		}, mandate)
-		doneCh <- intentOut{res: r, err: e}
-	}()
+	if forks == 1 {
+		extra := []tool.CoreTool{SubmitFlagTool(s.cfg.Channel, code, budget, s.log)}
+		if s.kbTool != nil {
+			extra = append(extra, s.kbTool)
+		}
+		go func() {
+			r, e := RunIntent(loopCtx, CoreConfig{
+				Provider:      rcfg.provider,
+				SystemPrompt:  sys,
+				ContextWindow: s.cfg.ContextWindow,
+				ExtraTools:    extra,
+				WorkingDir:    workDir,
+				MaxDuration:   workDur,
+				Settlement:    settlement,
+			}, mandate)
+			doneCh <- intentOut{res: r, err: e}
+		}()
+	} else {
+		s.log.Printf("event=race.started lane=%d code=%q forks=%d", lane, code, forks)
+		go func() {
+			raceCtx, cancelRace := context.WithCancel(loopCtx)
+			defer cancelRace()
+			var won atomic.Bool
+			sub := &firstWinSubmitter{
+				inner:     s.cfg.Channel,
+				wonAtomic: &won,
+				onWin: func() {
+					s.log.Printf("event=race.won lane=%d code=%q", lane, code)
+					cancelRace()
+				},
+			}
+			var rwg sync.WaitGroup
+			var aggMu sync.Mutex
+			var combined CoreResult
+			var firstRunErr error
+			var summaries []string
+
+			for f := 1; f <= forks; f++ {
+				rwg.Add(1)
+				go func(forkID int) {
+					defer rwg.Done()
+					// 每路分叉独立 WorkingDir，结束后清理，防止互写 PoC。
+					fDir := filepath.Join(s.cfg.WorkDir, fmt.Sprintf("r%d-%s-f%d", rcfg.round, sanitizePathSegment(code), forkID))
+					if mkErr := os.MkdirAll(fDir, 0o755); mkErr != nil {
+						fDir = ""
+					} else {
+						if abs, aerr := filepath.Abs(fDir); aerr == nil {
+							fDir = abs
+						}
+						defer func(d string) { _ = os.RemoveAll(d) }(fDir)
+					}
+					fSys := append(append([]string(nil), sys...), raceForkHint(forkID))
+					fExtra := []tool.CoreTool{SubmitFlagTool(sub, code, budget, s.log)}
+					if s.kbTool != nil {
+						fExtra = append(fExtra, s.kbTool)
+					}
+					r, e := RunIntent(raceCtx, CoreConfig{
+						Provider:      rcfg.provider,
+						SystemPrompt:  fSys,
+						ContextWindow: s.cfg.ContextWindow,
+						ExtraTools:    fExtra,
+						WorkingDir:    fDir,
+						MaxDuration:   workDur,
+						Settlement:    settlement,
+					}, mandate)
+
+					aggMu.Lock()
+					combined.Turns += r.Turns
+					combined.Usage.InputTokens += r.Usage.InputTokens
+					combined.Usage.OutputTokens += r.Usage.OutputTokens
+					if r.Reason != "" && combined.Reason == "" {
+						combined.Reason = r.Reason
+					}
+					if s := strings.TrimSpace(r.Summary); s != "" {
+						summaries = append(summaries, s)
+					}
+					// 若因 First-Win 被 cancelRace 取消，不记为运行期错误。
+					if e != nil && !won.Load() && firstRunErr == nil {
+						firstRunErr = e
+					}
+					aggMu.Unlock()
+				}(f)
+			}
+			rwg.Wait()
+			combined.Summary = strings.Join(summaries, "\n\n")
+			if won.Load() {
+				firstRunErr = nil
+			}
+			doneCh <- intentOut{res: combined, err: firstRunErr}
+		}()
+	}
 
 	var res CoreResult
 	var runErr error
@@ -934,6 +1168,11 @@ func (s *SolverSupervisor) solveOne(
 	}
 	s.log.Printf("event=intent.finished lane=%d code=%q turns=%d reason=%q in_tokens=%d out_tokens=%d",
 		lane, code, res.Turns, res.Reason, res.Usage.InputTokens, res.Usage.OutputTokens)
+
+	// 已通过 submit_flag 工具全部解出时直接收尾，不再重复提交 Summary 里的候选。
+	if budget.Snapshot().Solved {
+		return nil
+	}
 
 	candidates := solverFlagCandidates(res.Summary)
 	accepted := 0

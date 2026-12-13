@@ -42,10 +42,13 @@ fi
 [ -n "$TAG" ] || TAG="ctftutor-arena-worker:$SUFFIX"
 
 OUT="dist/arena-worker"
-# Dockerfile 会 COPY skills/ 进镜像（离线知识库），构建前先暂存进 context。
-rm -rf "$OUT/skills"
+# Dockerfile 会 COPY skills/ 与 kb-corpus/ 进镜像（离线知识库），构建前先暂存进 context。
+rm -rf "$OUT/skills" "$OUT/kb-corpus"
+mkdir -p "$OUT/kb-corpus"
 cp -r skills "$OUT/skills"
-mkdir -p "$OUT"
+if [ -f "dist/kb-corpus/corpus.jsonl" ]; then
+    cp "dist/kb-corpus/corpus.jsonl" "$OUT/kb-corpus/corpus.jsonl"
+fi
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
     -ldflags "-s -w -buildid=" -o "$OUT/ctftutor-worker" ./cmd/ctftutor-worker
 

@@ -15,9 +15,10 @@ COPY --chown=0:0 ctftutor-worker /opt/arena/ctftutor-worker
 RUN chmod 0555 /opt/arena/ctftutor-worker \
  && install -d -m 0777 /workspace
 
-# 离线知识库：技能 playbook 只读进镜像，solver 的 search_local_kb 工具检索这里。
+# 离线知识库：技能 playbook 与静态语料只读进镜像，solver 的 search_local_kb 双源检索。
 COPY --chown=0:0 skills/ /opt/arena/skills/
-RUN chmod -R a+rX /opt/arena/skills
+COPY --chown=0:0 kb-corpus/ /opt/arena/kb-corpus/
+RUN chmod -R a+rX /opt/arena/skills /opt/arena/kb-corpus
 
 WORKDIR /workspace
 ENTRYPOINT ["/opt/arena/ctftutor-worker"]

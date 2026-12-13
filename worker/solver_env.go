@@ -65,6 +65,23 @@ const (
 	EnvTokenBudget     = "CTF_WORKER_TOKEN_BUDGET"
 	EnvSweepModel      = "CTF_WORKER_SWEEP_MODEL"
 	EnvPoCSubmitCap    = "CTF_WORKER_POC_SUBMIT_CAP"
+	// capability-migration 计划新增调优变量（均只影响行为/数值，不参与模式分流）。
+	EnvKBCorpus        = "CTF_WORKER_KB_CORPUS"
+	EnvStrategyOrder   = "CTF_WORKER_STRATEGY_ORDER"
+	EnvStrategyPosture = "CTF_WORKER_STRATEGY_POSTURE"
+	EnvRaceForks       = "CTF_WORKER_RACE_FORKS"
+)
+
+// 策略姿态合法枚举值（M2）。
+const (
+	StrategyOrderDefault    = "default"
+	StrategyOrderEasyFirst  = "easy_first"
+	StrategyOrderHardFirst  = "hard_first"
+	StrategyOrderScoreRatio = "score_ratio"
+
+	StrategyPostureBalanced   = "balanced"
+	StrategyPostureScoutFirst = "scout_first"
+	StrategyPosturePoCFirst   = "poc_first"
 )
 
 // RuntimeTuning 是预设缺省 + env 覆盖合成的运行时数值。
@@ -86,6 +103,10 @@ type RuntimeTuning struct {
 	TokenBudget           int64
 	SweepModel            string
 	ContextWindow         int
+	KBCorpusPath          string
+	StrategyOrder         string
+	StrategyPosture       string
+	RaceForks             int
 }
 
 // envMS 读毫秒时长覆盖；未设返回 (0,false,nil)，非法返回带变量名的错误。
@@ -127,6 +148,9 @@ func LoadRuntimeTuning(getenv func(string) string) (RuntimeTuning, error) {
 		Concurrency:           preset.Concurrency,
 		Budget:                preset.DefaultBudget,
 		ContextWindow:         preset.ContextWindow,
+		StrategyOrder:         StrategyOrderDefault,
+		StrategyPosture:       StrategyPostureBalanced,
+		RaceForks:             1,
 	}
 	for _, e := range []struct {
 		name string
@@ -174,6 +198,32 @@ func LoadRuntimeTuning(getenv func(string) string) (RuntimeTuning, error) {
 			return RuntimeTuning{}, fmt.Errorf("%s 非法: %q", EnvPoCSubmitCap, v)
 		}
 		t.PoCSubmitCap = n
+	}
+	if v := strings.TrimSpace(getenv(EnvKBCorpus)); v != "" {
+		t.KBCorpusPath = v
+	}
+	if v := strings.TrimSpace(getenv(EnvStrategyOrder)); v != "" {
+		switch v {
+		case StrategyOrderDefault, StrategyOrderEasyFirst, StrategyOrderHardFirst, StrategyOrderScoreRatio:
+			t.StrategyOrder = v
+		default:
+			return RuntimeTuning{}, fmt.Errorf("%s 非法: %q（可选 default/easy_first/hard_first/score_ratio）", EnvStrategyOrder, v)
+		}
+	}
+	if v := strings.TrimSpace(getenv(EnvStrategyPosture)); v != "" {
+		switch v {
+		case StrategyPostureBalanced, StrategyPostureScoutFirst, StrategyPosturePoCFirst:
+			t.StrategyPosture = v
+		default:
+			return RuntimeTuning{}, fmt.Errorf("%s 非法: %q（可选 balanced/scout_first/poc_first）", EnvStrategyPosture, v)
+		}
+	}
+	if v := strings.TrimSpace(getenv(EnvRaceForks)); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 3 {
+			return RuntimeTuning{}, fmt.Errorf("%s 非法: %q（可选 1–3）", EnvRaceForks, v)
+		}
+		t.RaceForks = n
 	}
 	if v := strings.TrimSpace(getenv(EnvBootRetries)); v != "" {
 		n, err := strconv.Atoi(v)
