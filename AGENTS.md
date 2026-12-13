@@ -31,7 +31,7 @@ CTFTutor 是基于 **ARTEX** 改造的 CTF 学习平台，提供题目管理、�
 | **改造计划书** | [CTF-Tutor-计划书.md](CTF-Tutor-计划书.md) | 原始总设计；后续设计按明确模块生效，完整 owner 见 docs/index |
 | **实施计划集** | [docs/plans/](docs/plans/)（详见 [docs/index.md](docs/index.md)） | 各模块设计与实施，按导航查阅 |
 | **架构与实现落点** | [docs/architecture.md](docs/architecture.md) | 包职责、能力→落点对照表、验证命令与测试库隔离规则 |
-| 部署手册 | [docs/deploy.md](docs/deploy.md) | 本机 Docker 构建、compose 与 `start.sh` 两套栈的差异、排障 |
+| 部署手册 | [docs/deploy.md](docs/deploy.md) | 本机 Docker 构建、compose/start.sh 两套栈、Arena 托管交付、排障 |
 | 闭环方法论 | [CTF教学闭环落地路线图.html](CTF教学闭环落地路线图.html) | 上游方法论（五层架构 L0–L4 / P0–P5 / hint ladder / CCI） |
 | 热状态 | `.context/PROJECT_STATE.md` | 当前阶段与阻塞 |
 | 实验层 | `lab/<YYYY-MM-DD>-<slug>/`（本机留存，gitignore） | 有代码跑过的试验脚本/临时测试；到期转正到 `scripts/` 或删除 |

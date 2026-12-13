@@ -1,10 +1,26 @@
-# 部署手册（本机 Docker）
+# 部署手册（本机 Docker 与 Arena 托管交付）
 
 > 状态型文档：记录当前脚本的操作方式，不维护活实例清单。全部命令从当前克隆的仓库根执行。
 > 构建、部署、重启、停止和数据销毁均需单独授权；本手册不是执行授权。
 >
 > **端口提示**：本机若同时运行上游 ARTEX（8787/8788/5173），CTFTutor 的 compose 与服务脚本
 > 使用 9787/9788/5174；容器内监听仍是 8787/8788。
+
+## 交付形态总览
+
+同一条主干、同一批源码，靠构建目标与环境变量分流，**不按形态开分支**。
+
+| 形态 | 交付物 | 谁运行 | 入口 |
+|---|---|---|---|
+| 本机热更新开发 | 宿主 Go + 前端 dev server + 容器 PG | 本机 | `./dev.sh` |
+| 自建镜像 compose 栈 | 完整平台（Web + API + PG + 工具链） | 本机 Docker | `docker compose build && docker compose up -d` |
+| 验收/演示栈 | 同上，独立容器名与卷 | 本机 Docker | `scripts/start.sh` |
+| runner 发布验收栈 | 四镜像 + 清单 `manifest-<sha>.json` | 本机 Docker（internal 网络） | `scripts/build-runner-release.sh` |
+| **Arena 镜像托管（hosted_agent）** | **只有 `ctftutor-worker` 一个二进制的镜像** | **外部平台按 attempt 拉起** | `scripts/build-arena-worker.sh` |
+| Arena interactive | 同一 worker 镜像 | CTFTutor 本机 docker 注入 token | 见 [arena-image-contract.md](arena-image-contract.md) |
+
+前四种是**自托管整套平台**（有入站端口、数据库卷与 `/setup` 管理员）；后两种是**托管交付**，
+只交付 worker 镜像：无入站端口、无数据库、无 Web，容器退出码即结果。
 
 ## 本机热更新开发
 
@@ -179,6 +195,26 @@ docker compose -f deploy/runner/docker-compose.runner.yml up -d   # 先 export �
 - 停栈用 `docker compose -f deploy/runner/docker-compose.runner.yml down`；
   `down -v` 会连本栈验收库一起删（不涉及开发库）。
 - 真实 Claude/pi 调用、凭据复制与正式切换须逐次授权；未授权时只跑假 CLI 与本地 fixture。
+
+## Arena 镜像托管交付（hosted_agent）
+
+把 `ctftutor-worker` 单一二进制打成镜像，交给长亭 Cyber Arena 托管运行。**细节 owner 是
+[arena-image-contract.md](arena-image-contract.md)**——环境变量、端点、退出码、失控面防护与
+线上实测都在那里，本节只给入口与边界。
+
+```bash
+scripts/build-arena-worker.sh                    # 构建并打本地标签 ctftutor-arena-worker:<提交短哈希>[-dirty]
+scripts/build-arena-worker.sh --base <镜像>      # 换工具链底座（默认冻结的 ctf-toolbox-slim:stage-20261204）
+scripts/build-arena-worker.sh --tag <tag>        # 指定镜像 tag
+scripts/build-arena-worker.sh --push <仓库前缀>  # 推送属对外发布，须单独授权
+```
+
+- 镜像 = 冻结工具链底座 + 交叉编译的 `ctftutor-worker` + 只读 `skills/`（离线知识库）；`deploy/arena/Dockerfile` 的 ENTRYPOINT 就是该二进制，与平台任务容器共用同一份工具链。
+- 平台侧三步：Harness 镜像页登记（平台解析摘要并推到平台仓库）→ 夺旗猫（participant）绑定镜像并映射模型出口变量 → 平台内置连通性测试；正式 attempt 仍由 `POST /v1/competitions/{id}/attempts` 创建。
+- 平台运行时没有通用外网：镜像内不能下载或安装工具，解题只能用镜像里已有的工具。
+- interactive 变体：CTFTutor 本机 docker 起同一镜像并注入 solver token（`ARENA_INTERACTIVE=1`，`ARENA_CHALLENGE_UNIQUE_CODE` 限定单题），与 hosted 共用 solver 模式代码，只换任务来源。
+- 已登记镜像即已发布版本：回滚靠平台换绑 participant，不靠改代码。镜像身份由 tag（提交短哈希）决定，脏检查只覆盖 `cmd/ctftutor-worker worker executor platform/solver go.mod go.sum third_party deploy/arena`。
+- 上传、登记、换绑与连通性测试都是平台写操作，逐次授权；本手册不是执行授权。
 
 ## Windows 本机连接器
 

@@ -8,7 +8,8 @@
 | 文档 | 类型 | 内容 |
 |---|---|---|
 | [architecture.md](architecture.md) | 状态 | 包职责、能力→落点、构建与验证命令、测试库隔离 |
-| [deploy.md](deploy.md) | 手册 | 本机 Docker/开发栈部署、镜像变体、日常运维与排障 |
+| [deploy.md](deploy.md) | 手册 | 本机 Docker/开发栈部署、镜像变体、交付形态总览（含 Arena 托管交付）、日常运维与排障 |
+| [arena-image-contract.md](arena-image-contract.md) | 契约 | Arena 托管 worker 镜像的运行契约：变量、端点、退出码、失控面防护与线上实测 |
 | [windows-connector.md](windows-connector.md) | 手册 | Windows 连接器：构建对账、配对、发现、授权与清理 |
 | [playbooks/](playbooks/README.md) | 手册集 | 上手、使用、概念、日常操作、收尾清理 |
 | [ctftutor-architecture.html](playbooks/ctftutor-architecture.html) | 架构图 | 组件、主链路与硬约束的可视化总览 |
@@ -62,6 +63,7 @@
 | 当前阶段 | [.context/PROJECT_STATE.md](../.context/PROJECT_STATE.md) | 开工与收尾 |
 | 当前实现 | [architecture.md](architecture.md) | 查能力落点 |
 | 操作 | [deploy.md](deploy.md) / playbooks | 执行前 |
+| Arena 托管契约 | [arena-image-contract.md](arena-image-contract.md) | 改 worker/solver、上传或登记镜像前 |
 | 功能交付 | `tasks/*/card.md` | 接手对应任务 |
 | 实施交接计划 | [../plans/README.md](../plans/README.md) | 接手 /improve 任务 |
 | 用户回答 | `feedback/*.md` | 回填反馈 |
