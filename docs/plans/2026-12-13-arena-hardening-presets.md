@@ -2,7 +2,7 @@
 
 状态：**已批**（2026-12-13 用户批准；阶段 G 线上校准仍逐项单独拍板）。基于 CG-50 与真题练习赛两场终态轨迹的实证结论。
 实施收口（2026-12-13 晚，同会话）：A1–E4 全部落地——A1 以 in-process `ScrubSolverEnv` 实现（worker 进程 env 启动即净，子进程天然拿不到；含通配 TOKEN/KEY/SECRET/PASSWORD 与点名清单）、A2 `submit_flag` 工具（`worker/submit_tool.go`，预算/判定 reason/槽位回执全回）、A3 `SubmissionBudget`（工具与收尾共用，duplicate 天然不占额度）、B1/B2/B3、C1 软限+硬限看门狗、C2 预算门、C3 二轮扫尾、C4 预设 ContextWindow、D1 reason 回灌、D2 自适应提示词、E 双预设 `platform/solver/preset.go`。三包单测全绿；容器冒烟验证 files 容忍 + kb + 扫尾完成位识别 + exit 0。待阶段 G（镜像上传/连通性/重跑）逐项拍板。
-**核证与补差（2026-12-13 后续会话）**：A–E 已由 `9b2c9e7` 落地；本轮逐条核证 7 项验收并补差集——A3 supervisor 的 `409 duplicate` 分支误调 `Rollback`（本次提交未 `Commit`，回退会退还此前真实提交占掉的额度，合计可超 cap）已修；B1 `arena.go` 仍引用 tsecbench `requestTimeout` 且留死常量 `startRequestTimeout` 已清；D1 submit 判定原文解析补 `reason` / `submission.*` 容错（solver 面真实字段名未验证）。补 9 条可判定单测（变异验证：回灌缺陷即 FAIL）。**未修残留**：`ScrubSolverEnv` 只清子进程环境，worker 自身 `/proc/<pid>/environ` 仍含 token（容器内实测），A4「双保险」在 /proc 路径上只成立一半，修法待拍板。阶段 F 文档与镜像 `stage-hardening` 已完成（本地构建 + 容器冒烟 PASS，未上传）。
+**核证与补差（2026-12-13 后续会话）**：A–E 已由 `9b2c9e7` 落地；本轮逐条核证 7 项验收并补差集——A3 supervisor 的 `409 duplicate` 分支误调 `Rollback`（本次提交未 `Commit`，回退会退还此前真实提交占掉的额度，合计可超 cap）已修；B1 `arena.go` 仍引用 tsecbench `requestTimeout` 且留死常量 `startRequestTimeout` 已清；D1 submit 判定原文解析补 `reason` / `submission.*` 容错（solver 面真实字段名未验证）。补 9 条可判定单测（变异验证：回灌缺陷即 FAIL）。**/proc 残留已修（用户追加授权，见 A6）**：re-exec + handoff 后，容器内实测 worker 自身 `/proc/1/environ` 的 token/key 命中数从 1 降到 0（旧镜像对照为 1），全链路仍 exit 0 且 solver 面鉴权正常。剩余残留见契约「安全模型」。阶段 F 文档与镜像 `stage-hardening` 已完成（本地构建 + 容器冒烟 PASS，未上传）。
 **先行实现备注（同日晚些）**：gaps 计划阶段 D 已落地两项与 A1/B1 重叠的简单版——`worker.ScrubSolverEnv`（main 加载配置后 in-process unset token/key/baseURL，v3 镜像连通 8 阶段 PASS 验证）与 Arena Start 60s 专用超时。实施本计划时 A1 需在其 denylist 基础上复核覆盖面（HELP_MARKDOWN、MODEL_PROXY、通配敏感名未含），B1 直接对齐/取代先行值；两者不重复造轮子。
 证据数据：`lab/2026-12-12-arena-hosted-adapt/export/`（本机留存，含两场 attempt 全套导出与轨迹 manifest）。
 前置基线：[arena-worker-gaps](2026-12-13-arena-worker-gaps.md) A/B/C 已全部落在当前未提交树（files 解析、matched_flag_index、search_local_kb 均已实现），本计划叠在其上继续，不回滚。
@@ -31,6 +31,7 @@
   - A3 频控预算：per-challenge `SubmissionBudget`（cap、最小间隔）；**工具提交与 supervisor 收尾提交共用同一预算**；`409 duplicate` 幂等不占额度。
   - A4 finish 守卫：`Finish` 仅 supervisor 收尾路径可调，工具面不暴露任何 attempt 级操作；A1 后模型无 token 直调不了，双保险。
   - A5 日志：新增单行事件 `event=submit.tool`、`event=submit.budget`、`event=environment.reaped`、`event=challenge.deadline`（不出现 flag/token 明文）。
+  - A6 `/proc` 环境残留修复（用户 2026-12-13 追加授权）：`os.Unsetenv` 抹不掉内核保留的原始环境块，同容器子进程可读 `/proc/<pid>/environ` 拿回 token。改为读配置前先 re-exec 自身：敏感变量写进 0600 handoff 文件（`CTF_WORKER_ENV_FILE`，新进程读后即删），新进程环境只保留非敏感变量（`ARENA_SOLVER_BASE_URL` 必须留，否则新进程会落到 http 分支），读回 handoff 装进内存配置后再 `ScrubSolverEnv`。re-exec 不可用（Windows 开发机）时退回进程内净化。落点 `worker/solver_env.go`（`SolverSecrets`/`SolverExecEnv`/`WriteSolverSecrets`/`ReadSolverSecrets`）、`cmd/ctftutor-worker/solver_mode.go`、新增 `solver_reexec_unix.go`/`solver_reexec_windows.go`。
 - [x] **B. 超时、重试与孤儿回收**（P0，堵事实 3/6）
   - B1 Arena client 自有超时：不再引用 tsecbench 常量；Start 60s（> 平台 30s start_wait 预算 + 余量），其余 15s；按预设取值。
   - B2 Start 超时＝结果未知 → 幂等重试一次；仍失败 → 尽力 Close（容忍 404/409）+ `event=environment.reaped`；Close defer 提前到 start 尝试后注册（当前仅成功后注册）。
@@ -74,7 +75,7 @@
 
 ## 验收（一条目标一条可判定证据）
 
-1. 净化：构造 executor env 后断言无 `BENCHMARK_TOKEN`/`ARENA_SOLVER_*`/`CTFTUTOR_LLM_*`（含关键词兜底扫描）；worker 自身 Start/Submit/Close 行为不变。
+1. 净化：构造 executor env 后断言无 `BENCHMARK_TOKEN`/`ARENA_SOLVER_*`/`CTFTUTOR_LLM_*`（含关键词兜底扫描）；worker 自身 Start/Submit/Close 行为不变；并断言 re-exec 后 worker 自身 `/proc/<pid>/environ` 不含 token/key（容器内实测，对照旧镜像为 1）。
 2. 预算：工具第 cap+1 次提交被本地拒绝并带剩余额度文案；interval 生效；duplicate 幂等；supervisor 收尾与工具共用额度（合计 ≤ cap）。
 3. 生命周期：慢 provisioning fake（缩放时钟）下 Start 超时→重试→失败→Close 被调 + reap 事件；boot 重试后成功不 exit 1。
 4. 预算感知：永不停的 fake provider 在软限被取消且部分候选照提；预算不足不开新题直接 finish；二轮扫尾命中未完成题。
@@ -84,7 +85,7 @@
 
 ## 文件清单
 
-必改：`worker/solver.go`、`worker/solver_env.go`、`worker/core.go`、`worker/solver_test.go`、`platform/solver/preset.go`（新）、`platform/solver/arena.go`、`platform/solver/arena_test.go`、`cmd/ctftutor-worker/solver_mode.go`(+test)、`docs/arena-image-contract.md`、`docs/architecture.md`、本计划、`.context/PROJECT_STATE.md`。
+必改：`worker/solver.go`、`worker/solver_env.go`、`worker/core.go`、`worker/solver_test.go`、`platform/solver/preset.go`（新）、`platform/solver/arena.go`、`platform/solver/arena_test.go`、`cmd/ctftutor-worker/solver_mode.go`(+test)、`cmd/ctftutor-worker/solver_reexec_unix.go`/`solver_reexec_windows.go`（A6 新增，按构建标签分流）、`docs/arena-image-contract.md`、`docs/architecture.md`、本计划、`.context/PROJECT_STATE.md`。
 可能改：`third_party/norma`（仅子进程 env 传递点，行为不变）、`server/arena_interactive.go`（interactive 注入 BUDGET 一行，若阶段 C2 需要真值）。
 明确不改：`engine/strategy.go`、`server/` 其余、`agent/`、前端、`db/`、stdio/http 分支、tsecbench、冻结底座镜像、gaps 已落地内容。
 

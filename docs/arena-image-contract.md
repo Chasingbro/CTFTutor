@@ -80,6 +80,9 @@ Harness 托管不是「建 attempt 时指定镜像」，而是三步平台侧配
 下列变量**只影响数值，不参与模式分流**（沿 `ARENA_MODEL_PROXY_*` 先例）；未设时取预设缺省，
 非法值 `exit 2` 并把变量名打到 stderr。
 
+另有一个 worker 自用变量 `CTF_WORKER_ENV_FILE`（re-exec 交接文件路径，见「安全模型」）：
+只由 worker 自己写入，平台无需注入，也不参与模式分流。
+
 | 变量 | 覆盖项 | 缺省（cyber-arena / generic） |
 |---|---|---|
 | `CTF_WORKER_PRESET` | 预设名；未知名 `exit 2` | `cyber-arena` |
@@ -160,13 +163,17 @@ attempt；`409 duplicate` 重复的正确 flag（不加分，不要重试）；`
 - **判定原文容错（D1）**：submit 响应的判定原文字段名未在真实 solver 面验证（平台轨迹事件用
   `reason`，participant 侧回执用 `submission.message`），解析同时接受 `message` / `reason` /
   `submission.message` / `submission.reason`，任一命中即随 `submit_flag` 工具结果回给模型。
-- **已知残留（未修，待拍板）**：`os.Unsetenv` 只影响本进程后续 fork/exec 的子进程环境，
-  **worker 进程自身的 `/proc/<pid>/environ` 仍保留启动时的原始环境（含 `BENCHMARK_TOKEN`）**——
-  同容器同 UID 的 Bash 子进程可读该文件恢复 token，因此「模型拿不到 token」在 /proc 读取路径上
-  不成立，A4 的「双保险」在真实容器里只成立一半。容器内实测（`lab/2026-12-13-arena-hardening-audit/procenv`）：
-  子进程 `env` 已无 token（child_env_count=0），但 `/proc/self/environ` 仍命中（proc_self_environ_has_token=true）。
-  可选修法（均未实施）：worker 以净化后的 env 重新 exec 自身；或在 executor 层禁止子进程读 /proc 路径。
-  阶段 G（上传/连通性/重跑）之前需就该残留单独拍板。
+- **`/proc` 环境残留（已修，2026-12-13）**：进程内 `os.Unsetenv` 抹不掉内核保留的原始环境块，
+  同容器子进程仍可读 `/proc/<pid>/environ` 拿回 token。现在 solver 模式在读配置前先 **re-exec 自身**：
+  敏感变量写进 0600 handoff 文件（`CTF_WORKER_ENV_FILE`，新进程读后即删），新进程环境只保留非敏感变量
+  （`ARENA_SOLVER_BASE_URL` 必须保留——它不是凭据，且是进入 solver 模式的分流条件，剥掉会落到 http 分支），
+  读回 handoff 装进内存配置后再 `ScrubSolverEnv`。容器内实测（`stage-hardening` 对照旧 `stage-20261213d`）：
+  `/proc/1/environ` 的 token/key 命中数 1 → 0，全链路仍 exit 0、solver 面鉴权正常、handoff 文件读后即删。
+  re-exec 不可用时（Windows 开发机）退回进程内净化。
+- **剩余残留（未处理）**：① worker 自身 `/proc/<pid>/environ` 仍可见 solver 基址（非凭据，无 token 无法提交或 finish）；
+  ② handoff 文件在「新进程启动 → 读完即删」这段窗口内存在（此时意图循环尚未启动）；
+  ③ token 在 worker 进程内存里，同 UID 且具备 ptrace 权限的进程仍可能读到（未验证、未处理）；
+  ④ Windows 开发机无 re-exec，只有进程内净化。
 
 ## 健康检查
 
