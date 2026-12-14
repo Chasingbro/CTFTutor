@@ -124,6 +124,24 @@ func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 					Detail:  h.Snippet,
 				})
 			}
+			// P1-1：search_local_kb 命中 skills/ 片段时同步记入 skill_usage（source='kb_search'），
+			// 修复任务命中面板 SkillHits 恒为 0 的记账断链（同一次查询内按 SkillName 去重）。
+			if s.m != nil && s.m.pg != nil && taskID > 0 && len(hits) > 0 {
+				seenSkill := map[string]bool{}
+				for _, h := range hits {
+					if h.Source != "skill" || h.Task == "" || seenSkill[h.Task] {
+						continue
+					}
+					seenSkill[h.Task] = true
+					_ = s.m.pg.InsertSkillUsage(&db.SkillUsage{
+						Skill:    h.Task,
+						AgentKey: "worker",
+						TaskID:   taskID,
+						Found:    true,
+						Source:   "kb_search",
+					})
+				}
+			}
 
 			pats := queryPatterns(q)
 			if s.m != nil && s.m.pg != nil {

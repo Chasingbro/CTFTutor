@@ -50,20 +50,23 @@ func TestSkillStatsByTask(t *testing.T) {
 	_, _ = d.Exec(`DELETE FROM skill_usage WHERE task_id=$1`, taskID)
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM skill_usage WHERE task_id=$1`, taskID) })
 
-	_ = d.InsertSkillUsage(&SkillUsage{Skill: "ctf-web", TaskID: taskID, Found: true})
-	_ = d.InsertSkillUsage(&SkillUsage{Skill: "ctf-web", TaskID: taskID, Found: true})
+	_ = d.InsertSkillUsage(&SkillUsage{Skill: "ctf-web", TaskID: taskID, Found: true, Source: "invoke"})
+	_ = d.InsertSkillUsage(&SkillUsage{Skill: "ctf-web", TaskID: taskID, Found: true, Source: "kb_search"})
 	_ = d.InsertSkillUsage(&SkillUsage{Skill: "ctf-pwn", TaskID: taskID, Found: true})
 
 	stats, err := d.SkillStatsByTask(taskID)
 	if err != nil {
 		t.Fatalf("stats: %v", err)
 	}
-	by := map[string]int{}
+	by := map[string]SkillStat{}
 	for _, s := range stats {
-		by[s.Skill] = s.Calls
+		by[s.Skill] = s
 	}
-	if by["ctf-web"] != 2 || by["ctf-pwn"] != 1 {
-		t.Fatalf("skill counts = %+v", by)
+	if by["ctf-web"].Calls != 2 || by["ctf-web"].InvokeCalls != 1 || by["ctf-web"].SearchCalls != 1 {
+		t.Fatalf("ctf-web stats = %+v, want calls=2 invoke=1 search=1", by["ctf-web"])
+	}
+	if by["ctf-pwn"].Calls != 1 || by["ctf-pwn"].InvokeCalls != 1 || by["ctf-pwn"].SearchCalls != 0 {
+		t.Fatalf("ctf-pwn stats = %+v, want calls=1 invoke=1 search=0", by["ctf-pwn"])
 	}
 	if stats[0].Skill != "ctf-web" {
 		t.Fatalf("not sorted desc: %s", stats[0].Skill)

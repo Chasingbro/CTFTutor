@@ -223,8 +223,10 @@ type taskKBHitsView struct {
 }
 
 type taskKBHitSkillRow struct {
-	Skill string `json:"skill"`
-	Calls int    `json:"calls"`
+	Skill       string `json:"skill"`
+	Calls       int    `json:"calls"`
+	InvokeCalls int    `json:"invoke_calls"`
+	SearchCalls int    `json:"search_calls"`
 }
 
 type taskKBHitNodeRow struct {
@@ -257,7 +259,12 @@ func (s *Server) taskKBHitsHandler(w http.ResponseWriter, r *http.Request) {
 		NodeHits:  make([]taskKBHitNodeRow, 0, len(nodeStats)),
 	}
 	for _, sk := range skills {
-		view.SkillHits = append(view.SkillHits, taskKBHitSkillRow{Skill: sk.Skill, Calls: sk.Calls})
+		view.SkillHits = append(view.SkillHits, taskKBHitSkillRow{
+			Skill:       sk.Skill,
+			Calls:       sk.Calls,
+			InvokeCalls: sk.InvokeCalls,
+			SearchCalls: sk.SearchCalls,
+		})
 		view.Total += sk.Calls
 	}
 	for _, ns := range nodeStats {

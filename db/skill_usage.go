@@ -22,17 +22,22 @@ type SkillUsage struct {
 	IntentID      int64  `json:"intent_id"`      // worker's intent node; 0 for planner/mainagent/chat
 	SessionID     string `json:"session_id"`     // chat conversation id; empty for task runs
 	ArgsLen       int    `json:"args_len"`
-	Found         bool   `json:"found"` // false = the model named a skill that does not exist
+	Found         bool   `json:"found"`  // false = the model named a skill that does not exist
+	Source        string `json:"source"` // "invoke" (Skill 元工具显式调用) | "kb_search" (search_local_kb 检索命中)
 }
 
 // InsertSkillUsage appends one ledger row. Best-effort: callers log and continue on
 // error (a lost metering row must never break a skill invocation).
 func (d *DB) InsertSkillUsage(u *SkillUsage) error {
+	src := strings.TrimSpace(u.Source)
+	if src == "" {
+		src = "invoke"
+	}
 	_, err := d.Exec(`
-INSERT INTO skill_usage(skill, agent_key, task_id, exploration_id, intent_id, session_id, args_len, found)
-VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8)`,
+INSERT INTO skill_usage(skill, agent_key, task_id, exploration_id, intent_id, session_id, args_len, found, source)
+VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8, $9)`,
 		u.Skill, u.AgentKey, nullIfZero(u.TaskID), nullIfZero(u.ExplorationID),
-		nullIfZero(u.IntentID), u.SessionID, u.ArgsLen, u.Found)
+		nullIfZero(u.IntentID), u.SessionID, u.ArgsLen, u.Found, src)
 	return err
 }
 
@@ -45,11 +50,13 @@ func nullIfZero(v int64) any {
 
 // SkillStat is one skill's aggregate usage, for the skills page.
 type SkillStat struct {
-	Skill    string     `json:"skill"`
-	Calls    int        `json:"calls"`
-	Tasks    int        `json:"tasks"`     // distinct tasks that loaded it (chat runs excluded)
-	Agents   []string   `json:"agents"`    // agent keys that loaded it, most-used first
-	LastUsed *time.Time `json:"last_used"` // nil when never called
+	Skill       string     `json:"skill"`
+	Calls       int        `json:"calls"`
+	InvokeCalls int        `json:"invoke_calls,omitempty"` // 显式 Skill() 调用次数
+	SearchCalls int        `json:"search_calls,omitempty"` // search_local_kb 检索命中次数
+	Tasks       int        `json:"tasks"`                  // distinct tasks that loaded it (chat runs excluded)
+	Agents      []string   `json:"agents"`                 // agent keys that loaded it, most-used first
+	LastUsed    *time.Time `json:"last_used"`              // nil when never called
 }
 
 // SkillStats aggregates the whole ledger grouped by skill, most-used first. Skills

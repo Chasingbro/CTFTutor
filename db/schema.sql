@@ -894,8 +894,10 @@ CREATE TABLE IF NOT EXISTS skill_usage (
     args_len       INTEGER NOT NULL DEFAULT 0,
     -- false = 模型点名了一个不存在的 skill(未命中)。这类行同样保留：它反映"想用但没有"
     -- 的缺口，是补 skill 的依据。
-    found          BOOLEAN NOT NULL DEFAULT true
+    found          BOOLEAN NOT NULL DEFAULT true,
+    source         TEXT NOT NULL DEFAULT 'invoke'
 );
+ALTER TABLE skill_usage ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'invoke';
 CREATE INDEX IF NOT EXISTS idx_skill_usage_skill ON skill_usage(skill, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_skill_usage_task  ON skill_usage(task_id);
 
@@ -2982,6 +2984,25 @@ ALTER TABLE task_runtime_retro_reports
     DROP CONSTRAINT IF EXISTS task_runtime_retro_reports_task_id_evidence_digest_key;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_task_runtime_retro_reports_owner_snapshot
     ON task_runtime_retro_reports(owner_id, task_id, evidence_digest);
+
+-- P3 异步 LLM Judge 复盘（docs/plans/2026-12-14-retro-judge-skills-regression.md）。
+-- 这几列只描述「对这份不可变快照的 AI 复盘」：不改写 evidence / recommendations，
+-- 提案一律停在待人工采纳态（judge_decisions 记采纳/忽略），绝不自动改生产知识库。
+ALTER TABLE task_runtime_retro_reports ADD COLUMN IF NOT EXISTS judge_status    TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE task_runtime_retro_reports ADD COLUMN IF NOT EXISTS judge_error     TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_runtime_retro_reports ADD COLUMN IF NOT EXISTS judge_payload   JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE task_runtime_retro_reports ADD COLUMN IF NOT EXISTS judge_decisions JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE task_runtime_retro_reports ADD COLUMN IF NOT EXISTS judge_updated_at TIMESTAMPTZ;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'ck_task_runtime_retro_judge_status'
+    ) THEN
+        ALTER TABLE task_runtime_retro_reports
+            ADD CONSTRAINT ck_task_runtime_retro_judge_status
+            CHECK (judge_status IN ('none','queued','running','done','failed'));
+    END IF;
+END $$;
 
 -- 人工采纳/验证标注与原报告分表：只更新这里的两个状态列，快照内容不改写。
 -- CHECK 兜底「必须先采纳才能验证」；取消采纳由条件更新重置验证状态。

@@ -588,6 +588,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if offlineMode {
 		sysBody += "\n\n【离线网络隔离】本任务处于远程托管/评测离线模式，已关闭外网搜索；如需查阅漏洞思路或历史解题套路，请调用 `search_local_kb` 检索本地知识库与历史已解题经验。"
 	}
+	sysBody += "\n\n【专项 Skill 优先调用指引】遇到以下明确场景时，优先显式调用对应 `Skill`（或先调 `search_local_kb` 检索）获取标准工具命令与验证模板，避免盲目试探：" +
+		"组件/版本指纹与 CVE/N-day 排查 → `cve-fingerprint-nday`；" +
+		"反序列化/SSTI/SpEL/OGNL/JNDI 表达式注入 → `web-deser-expr`；" +
+		"JWT/Session/OAuth 鉴权绕过、SSRF、任意文件读写/LFI → `web-auth-ssrf-lfi`；" +
+		"C/C++ 内存破坏崩溃复现、ASan/gdb 定位与最小 PoC 合成 → `pwn-crash-poc`；" +
+		"Linux 提权与授权靶网横向收集 → `pentest-privesc-lateral`。"
 	sysBody += "\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。"
 	system, boundary := deferredSystem(sysBody, def)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。

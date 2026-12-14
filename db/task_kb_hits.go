@@ -58,7 +58,11 @@ ORDER BY COUNT(*) DESC, node_id`, taskID)
 // SkillStatsByTask 汇总某任务内被加载的技能，按次数降序（只计 found=true 的成功加载）。
 func (d *DB) SkillStatsByTask(taskID int64) ([]SkillStat, error) {
 	rows, err := d.Query(`
-SELECT skill, COUNT(*) AS calls, MAX(ts) AS last_used
+SELECT skill,
+       COUNT(*) AS calls,
+       COUNT(*) FILTER (WHERE COALESCE(source, 'invoke') <> 'kb_search') AS invoke_calls,
+       COUNT(*) FILTER (WHERE source = 'kb_search') AS search_calls,
+       MAX(ts) AS last_used
 FROM skill_usage
 WHERE task_id=$1 AND found
 GROUP BY skill
@@ -71,7 +75,7 @@ ORDER BY COUNT(*) DESC, skill`, taskID)
 	for rows.Next() {
 		var s SkillStat
 		var lastUsed sql.NullTime
-		if err := rows.Scan(&s.Skill, &s.Calls, &lastUsed); err != nil {
+		if err := rows.Scan(&s.Skill, &s.Calls, &s.InvokeCalls, &s.SearchCalls, &lastUsed); err != nil {
 			return nil, err
 		}
 		if lastUsed.Valid {
