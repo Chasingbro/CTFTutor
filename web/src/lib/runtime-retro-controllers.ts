@@ -3,7 +3,9 @@ import type {
   RuntimeRetroBulkResponse,
   RuntimeRetroBulkResult,
   RuntimeRetroEligibility,
+  RuntimeRetroJudgeStartResponse,
   RuntimeRetroListResponse,
+  RuntimeRetroProposalDecisionResponse,
   RuntimeRetroRecommendation,
   RuntimeRetroRecommendationPatch,
   RuntimeRetroReport,
@@ -19,6 +21,8 @@ import type {
 // 放在控制器里，保证界面按钮与异步守卫共用同一套规则。
 const ADOPTION_VALUES: RuntimeRetroAdoptionState[] = ["pending", "adopted", "rejected"];
 const VERIFICATION_VALUES: RuntimeRetroVerificationState[] = ["unverified", "verified", "failed"];
+// 本地拦截文案（judge decisions 只会是这两个状态）；展示层标签仍以 runtime-retro.ts 为准。
+const DECISION_STATE_TEXT: Record<string, string> = { adopted: "已采纳", ignored: "已忽略" };
 
 export function recommendationPatchError(
   recommendation: RuntimeRetroRecommendation,
@@ -52,6 +56,16 @@ export interface ReportViewSnapshot {
   error: string;
   actionError: string;
   busyKey: string;
+  // Judge 启动请求在途（POST 已发出、回读未落地）；用于按钮文案与防重复触发。
+  judging: boolean;
+  // Judge 启动/提案采纳失败信息；与建议区 actionError 分开，避免串位。
+  judgeError: string;
+}
+
+// busyKey 只有一份，动作互斥：judge、每条提案、每条建议用不同 key 避免误判「同一按钮」。
+export const JUDGE_BUSY_KEY = "judge";
+export function proposalBusyKey(proposalId: string): string {
+  return `proposal:${proposalId}`;
 }
 
 export interface RuntimeRetroReportApi {
@@ -61,6 +75,9 @@ export interface RuntimeRetroReportApi {
     key: string,
     patch: RuntimeRetroRecommendationPatch,
   ) => Promise<{ ok: boolean }>;
+  startJudge: (reportId: string) => Promise<RuntimeRetroJudgeStartResponse>;
+  adoptProposal: (reportId: string, proposalId: string) => Promise<RuntimeRetroProposalDecisionResponse>;
+  ignoreProposal: (reportId: string, proposalId: string) => Promise<RuntimeRetroProposalDecisionResponse>;
 }
 
 export interface ReportController {
@@ -71,6 +88,11 @@ export interface ReportController {
     recommendation: RuntimeRetroRecommendation,
     patch: RuntimeRetroRecommendationPatch,
   ) => Promise<void>;
+  // 启动异步 Judge；已排队/生成中时不重复提交。
+  startJudge: () => Promise<void>;
+  // 提案只做「采纳落盘」或「忽略」；已有决策的提案不再提交。
+  adoptProposal: (proposalId: string) => Promise<void>;
+  ignoreProposal: (proposalId: string) => Promise<void>;
 }
 
 const EMPTY_REPORT_VIEW: ReportViewSnapshot = {
@@ -80,6 +102,8 @@ const EMPTY_REPORT_VIEW: ReportViewSnapshot = {
   error: "",
   actionError: "",
   busyKey: "",
+  judging: false,
+  judgeError: "",
 };
 
 export function initialReportView(): ReportViewSnapshot {
@@ -106,7 +130,9 @@ export function createReportController(
     try {
       const report = await api.getReport(reportId);
       if (!isCurrent(startedGeneration, reportId)) return;
-      emit({ report, loading: false, error: "" });
+      // 回读落地即视为「启动中」结束：judge 状态与 decisions 都从这份快照读，
+      // 失败原因（judge.error）由界面直接读 report.judge，不复制进本地快照。
+      emit({ report, loading: false, error: "", judging: false });
     } catch (cause) {
       if (!isCurrent(startedGeneration, reportId)) return;
       emit({
@@ -127,6 +153,8 @@ export function createReportController(
       error: "",
       actionError: "",
       busyKey: "",
+      judging: false,
+      judgeError: "",
     };
     onChange(snapshot);
     if (reportId) void load(reportId, generation);
@@ -136,7 +164,7 @@ export function createReportController(
     if (!selectedId || snapshot.busyKey) return;
     generation += 1;
     const reportId = selectedId;
-    emit({ loading: true, error: "", actionError: "" });
+    emit({ loading: true, error: "", actionError: "", judgeError: "" });
     void load(reportId, generation);
   };
 
@@ -170,11 +198,79 @@ export function createReportController(
     }
   };
 
+  // 启动 Judge：已在排队/生成中时不重复提交（后端也会 409，这里先挡一次误点）。
+  const startJudge = async () => {
+    const report = snapshot.report;
+    if (!report || String(report.id) !== selectedId) return;
+    if (snapshot.busyKey) return;
+    const status = report.judge?.status ?? "none";
+    if (status === "queued" || status === "running") {
+      emit({ judgeError: "AI 复盘已在运行，等待当前结果即可" });
+      return;
+    }
+    const startedGeneration = generation;
+    const reportId = selectedId;
+    emit({ busyKey: JUDGE_BUSY_KEY, judging: true, judgeError: "" });
+    try {
+      await api.startJudge(reportId);
+      if (!isCurrent(startedGeneration, reportId)) return;
+      // 成功后整份重读：状态与提案全部来自服务端，前端不本地推进状态机。
+      await load(reportId, startedGeneration);
+      if (!isCurrent(startedGeneration, reportId)) return;
+      emit({ busyKey: "", judging: false });
+    } catch (cause) {
+      if (!isCurrent(startedGeneration, reportId)) return;
+      emit({
+        judging: false,
+        busyKey: "",
+        judgeError: cause instanceof Error ? cause.message : "启动 AI 复盘失败",
+      });
+    }
+  };
+
+  // 采纳/忽略共用一条路径：本地已决的提案不再提交（避免无谓 409），
+  // 服务端 409/400 的 {error} 直接落到 judgeError。
+  const decideProposal = async (proposalId: string, action: "adopt" | "ignore") => {
+    const report = snapshot.report;
+    if (!report || String(report.id) !== selectedId) return;
+    if (snapshot.busyKey) return;
+    const id = String(proposalId);
+    if (!id) return;
+    const existing = report.judge?.decisions?.[id];
+    if (existing) {
+      emit({ judgeError: `该提案已处理（${DECISION_STATE_TEXT[existing.state] ?? existing.state}）` });
+      return;
+    }
+    const startedGeneration = generation;
+    const reportId = selectedId;
+    emit({ busyKey: proposalBusyKey(id), judgeError: "" });
+    try {
+      if (action === "adopt") await api.adoptProposal(reportId, id);
+      else await api.ignoreProposal(reportId, id);
+      if (!isCurrent(startedGeneration, reportId)) return;
+      await load(reportId, startedGeneration);
+      if (!isCurrent(startedGeneration, reportId)) return;
+      emit({ busyKey: "" });
+    } catch (cause) {
+      if (!isCurrent(startedGeneration, reportId)) return;
+      emit({
+        busyKey: "",
+        judgeError: cause instanceof Error ? cause.message : action === "adopt" ? "采纳提案失败" : "忽略提案失败",
+      });
+    }
+  };
+
+  const adoptProposal = (proposalId: string) => decideProposal(proposalId, "adopt");
+  const ignoreProposal = (proposalId: string) => decideProposal(proposalId, "ignore");
+
   return {
     getSnapshot: () => snapshot,
     select,
     refresh,
     updateRecommendation,
+    startJudge,
+    adoptProposal,
+    ignoreProposal,
   };
 }
 

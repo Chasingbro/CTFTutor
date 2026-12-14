@@ -19,6 +19,8 @@
 > 本节只列 `docs/plans/` 的设计与实施计划；`/improve` 产出的交接计划与状态见 [../plans/README.md](../plans/README.md)。
 
 - [任务工作台剩余事项收口](plans/2026-12-12-task-workbench-closeout.md)：先验 Work，再补系统审计浏览器证据；附新会话 Prompt。
+- [Arena 托管 worker 平台能力迁移](plans/2026-12-13-arena-capability-migration.md)：草案——策略语义/漏洞知识库/赛马三线迁移本地已验证能力；M0 盘点先行，待审计后执行。
+- [Arena worker 并发多路与调度优化提案](plans/2026-12-13-arena-worker-parallel-proposals.md)：草案待审计——并发 3 路/两段式软限/难度调度等七项建议，含审计要点清单；未批未实施。
 - [Arena 托管 worker 短板修复](plans/2026-12-13-arena-worker-gaps.md)：files 读取、多 flag 槽、离线知识库三阶段；线上校准（阶段 D）等 attempt 终态后单独授权。
 - 任务工作台原始意图计划：[系统审计与证据对账](plans/2026-12-11-system-audit-evidence.md) · [Work 会话整理](plans/2026-12-11-work-session-organization.md) · [知识库与设置融合](plans/2026-12-11-knowledge-settings-hub.md) · [Agent 模型策略](plans/2026-12-11-agent-model-policy.md) · [任务审计 Agent](plans/2026-12-11-task-audit-agent.md) · [任务复盘中心](plans/2026-12-11-task-retro-center.md)。
 

@@ -43,6 +43,9 @@ export function TaskKBHitsCard({ taskID }: { taskID: number | string }) {
   const skills = data?.skill_hits ?? [];
   const nodes = data?.node_hits ?? [];
   const total = data?.total ?? 0;
+  const invokeTotal = skills.reduce((acc, s) => acc + (s.invoke_calls ?? 0), 0);
+  const searchTotal = skills.reduce((acc, s) => acc + (s.search_calls ?? 0), 0);
+  const nodeTotal = nodes.reduce((acc, n) => acc + n.calls, 0);
 
   function renderBody() {
     if (loading) {
@@ -57,6 +60,17 @@ export function TaskKBHitsCard({ taskID }: { taskID: number | string }) {
     }
     return (
       <>
+        <div className="flex flex-wrap gap-1.5 text-[11px]" data-testid="task-kb-hits-breakdown">
+          <Badge variant="outline" className="text-[10px]">
+            技能调用 {invokeTotal}
+          </Badge>
+          <Badge variant="outline" className="text-[10px]">
+            技能检索命中 {searchTotal}
+          </Badge>
+          <Badge variant="outline" className="text-[10px]">
+            知识节点命中 {nodeTotal}
+          </Badge>
+        </div>
         <section>
           <h4 className="mb-1 font-medium text-foreground">命中技能（{skills.length}）</h4>
           {skills.length === 0 ? (
@@ -73,6 +87,12 @@ export function TaskKBHitsCard({ taskID }: { taskID: number | string }) {
                   <Badge variant="outline" className="text-[9px]" data-testid="task-kb-skill-calls">
                     {s.calls}
                   </Badge>
+                  {(s.invoke_calls ?? 0) > 0 ? (
+                    <span className="text-[10px] text-muted-foreground">调用 {s.invoke_calls}</span>
+                  ) : null}
+                  {(s.search_calls ?? 0) > 0 ? (
+                    <span className="text-[10px] text-muted-foreground">检索 {s.search_calls}</span>
+                  ) : null}
                 </span>
               ))}
             </div>

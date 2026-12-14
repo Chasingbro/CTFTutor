@@ -438,6 +438,8 @@ export interface SharedKBSkillHit {
 export interface TaskKBHitSkill {
   skill: string;
   calls: number;
+  invoke_calls?: number;
+  search_calls?: number;
 }
 
 export interface TaskKBHitNode {

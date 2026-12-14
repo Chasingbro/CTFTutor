@@ -13,9 +13,18 @@ import {
   evidencePointLabel,
   evidenceStateLabel,
   isStaleRetroRequest,
+  judgeProposalDecision,
+  judgeRejectedFieldsNotice,
+  judgeShouldPoll,
+  judgeStatusLabel,
+  kbProposalKindLabel,
   normalizeRuntimeRetroCoverage,
   partitionEligible,
+  proposalDecisionLabel,
   RUNTIME_RETRO_EVIDENCE_WINDOW_NOTE,
+  RUNTIME_RETRO_JUDGE_POLL_INTERVAL_MS,
+  strategyKeyLabel,
+  strategyValueLabel,
   summarizeBulkResults,
   verificationStateLabel,
 } from "./runtime-retro.ts";
@@ -160,4 +169,62 @@ test("coverage missing or unrecognized is unknown, and complete only means the w
   assert.match(complete.text, /未截断/);
   assert.match(complete.text, /不代表/);
   assert.match(complete.text, /全部历史/);
+});
+
+test("judge polling only runs while queued or running", () => {
+  assert.equal(judgeShouldPoll("queued"), true);
+  assert.equal(judgeShouldPoll("running"), true);
+  assert.equal(judgeShouldPoll("done"), false);
+  assert.equal(judgeShouldPoll("failed"), false);
+  assert.equal(judgeShouldPoll("none"), false);
+  assert.equal(judgeShouldPoll("surprise"), false);
+  assert.equal(RUNTIME_RETRO_JUDGE_POLL_INTERVAL_MS, 3000);
+});
+
+test("judge status and proposal labels never invent meaning for unknown values", () => {
+  assert.equal(judgeStatusLabel("none"), "未启动");
+  assert.equal(judgeStatusLabel("queued"), "排队中");
+  assert.equal(judgeStatusLabel("running"), "生成中");
+  assert.equal(judgeStatusLabel("done"), "已完成");
+  assert.equal(judgeStatusLabel("failed"), "生成失败");
+  assert.match(judgeStatusLabel("weird"), /未知状态（weird）/);
+  assert.match(judgeStatusLabel(""), /未知/);
+
+  assert.equal(proposalDecisionLabel("adopted"), "已采纳");
+  assert.equal(proposalDecisionLabel("ignored"), "已忽略");
+  assert.match(proposalDecisionLabel("pending"), /未知状态（pending）/);
+
+  assert.equal(kbProposalKindLabel("technique"), "技巧");
+  assert.equal(kbProposalKindLabel("heuristic"), "启发式");
+  assert.equal(kbProposalKindLabel("future-kind"), "future-kind");
+});
+
+test("strategy proposals render keys and values readably, including booleans and numbers", () => {
+  assert.equal(strategyKeyLabel("attitude_strategy"), "出题顺序策略");
+  assert.equal(strategyKeyLabel("scout_first"), "先侦察");
+  assert.equal(strategyKeyLabel("unknown_key"), "unknown_key");
+  assert.equal(strategyValueLabel("hard_first"), "先难后易");
+  assert.equal(strategyValueLabel("remote_offline"), "远程离线");
+  assert.equal(strategyValueLabel(true), "开启");
+  assert.equal(strategyValueLabel(false), "关闭");
+  assert.equal(strategyValueLabel(2), "2");
+  assert.equal(strategyValueLabel("future_value"), "future_value");
+});
+
+test("judgeProposalDecision returns null until the server records a decision", () => {
+  assert.equal(judgeProposalDecision(undefined, "kb-1"), null);
+  assert.equal(judgeProposalDecision({ status: "done" }, "kb-1"), null);
+  const judge = {
+    status: "done",
+    decisions: { "kb-1": { state: "adopted", at: "2026-12-14T03:01:00Z", result: { kind: "kb", node_id: "judge-12-1" } } },
+  };
+  assert.equal(judgeProposalDecision(judge, "kb-1").state, "adopted");
+  assert.equal(judgeProposalDecision(judge, "kb-2"), null);
+});
+
+test("rejected fields produce one explicit notice only when the list is non-empty", () => {
+  assert.equal(judgeRejectedFieldsNotice(undefined), "");
+  assert.equal(judgeRejectedFieldsNotice([]), "");
+  assert.equal(judgeRejectedFieldsNotice(["posture"]), "模型输出了被拒绝的键（posture），已丢弃。");
+  assert.match(judgeRejectedFieldsNotice(["posture", "max_continuations"]), /posture、max_continuations/);
 });

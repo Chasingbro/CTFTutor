@@ -3,7 +3,9 @@ import {
   createReportController,
   createTaskRetroController,
   failedTaskIds,
+  JUDGE_BUSY_KEY,
   mergeBulkResults,
+  proposalBusyKey,
 } from "./runtime-retro-controllers.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -550,4 +552,280 @@ test("older list readback cannot overwrite a newer list request for the same tas
   );
   assert.equal(controller.getSnapshot().error, "");
   assert.equal(controller.getSnapshot().refreshing, false);
+});
+
+// ---- Judge（P3-3）：启动异步分析 + 提案采纳/忽略 ----
+
+const JUDGE_PAYLOAD = {
+  model: "deepseek-chat",
+  generated_at: "2026-12-14T03:00:00Z",
+  evidence_bytes: 12345,
+  root_causes: [{ id: "rc-1", summary: "s", detail: "d", evidence: ["intent:12", "tool:nmap"] }],
+  kb_proposals: [{ id: "kb-1", name: "n", category: "web", kind: "technique", content: "c" }],
+  skill_proposals: [{ id: "skill-1", skill_name: "sk", section: "第二步", patch: "p", patch_summary: "ps" }],
+  strategy_proposals: [{ id: "strategy-1", key: "attitude_strategy", value: "hard_first", reason: "r" }],
+  rejected_fields: ["posture"],
+};
+
+function judgedReport(id, judge = {}) {
+  return report(id, {
+    judge: { status: "none", error: "", updated_at: null, payload: null, decisions: {}, ...judge },
+  });
+}
+
+function judgeHarness() {
+  const api = {
+    gets: [],
+    patches: [],
+    starts: [],
+    adopts: [],
+    ignores: [],
+    getReport(id) {
+      const request = deferred();
+      api.gets.push({ id, request });
+      return request.promise;
+    },
+    patchRecommendation(id, key, patch) {
+      const request = deferred();
+      api.patches.push({ id, key, patch, request });
+      return request.promise;
+    },
+    startJudge(id) {
+      const request = deferred();
+      api.starts.push({ id, request });
+      return request.promise;
+    },
+    adoptProposal(id, proposalId) {
+      const request = deferred();
+      api.adopts.push({ id, proposalId, request });
+      return request.promise;
+    },
+    ignoreProposal(id, proposalId) {
+      const request = deferred();
+      api.ignores.push({ id, proposalId, request });
+      return request.promise;
+    },
+  };
+  return api;
+}
+
+function statusError(message, status) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+test("judge start posts once, then rereads the report and keeps the queued status", async () => {
+  const api = judgeHarness();
+  const controller = createReportController(api, () => undefined);
+
+  controller.select("7");
+  api.gets[0].request.resolve(judgedReport("7"));
+  await flush();
+  assert.equal(controller.getSnapshot().judging, false);
+
+  const pending = controller.startJudge();
+  assert.equal(api.starts.length, 1);
+  assert.equal(api.starts[0].id, "7");
+  assert.equal(controller.getSnapshot().busyKey, JUDGE_BUSY_KEY);
+  assert.equal(controller.getSnapshot().judging, true);
+
+  await controller.startJudge();
+  assert.equal(api.starts.length, 1, "double click while the start is in flight must not resubmit");
+
+  api.starts[0].request.resolve({ ok: true, judge_status: "queued" });
+  await flush();
+  assert.equal(api.gets.length, 2, "a successful start rereads the same report");
+
+  api.gets[1].request.resolve(judgedReport("7", { status: "queued" }));
+  await pending;
+  await flush();
+
+  assert.equal(controller.getSnapshot().busyKey, "");
+  assert.equal(controller.getSnapshot().judging, false);
+  assert.equal(controller.getSnapshot().judgeError, "");
+  assert.equal(controller.getSnapshot().report.judge.status, "queued");
+});
+
+test("judge start is not resubmitted while queued or running and reports why", async () => {
+  const api = judgeHarness();
+  const controller = createReportController(api, () => undefined);
+
+  controller.select("7");
+  api.gets[0].request.resolve(judgedReport("7", { status: "running" }));
+  await flush();
+
+  await controller.startJudge();
+  assert.equal(api.starts.length, 0, "a running judge must not be started again");
+  assert.match(controller.getSnapshot().judgeError, /已在运行/);
+  assert.equal(controller.getSnapshot().busyKey, "");
+});
+
+test("judge start conflicts (409) and missing LLM (503) surface the server message without reloading", async () => {
+  const api = judgeHarness();
+  const controller = createReportController(api, () => undefined);
+
+  controller.select("7");
+  api.gets[0].request.resolve(judgedReport("7"));
+  await flush();
+
+  const conflict = controller.startJudge();
+  api.starts[0].request.reject(statusError("该复盘已在运行", 409));
+  await conflict;
+  await flush();
+  assert.match(controller.getSnapshot().judgeError, /已在运行/);
+  assert.equal(controller.getSnapshot().busyKey, "");
+  assert.equal(controller.getSnapshot().judging, false);
+  assert.equal(api.gets.length, 1, "a rejected start must not trigger a reload");
+
+  const unavailable = controller.startJudge();
+  api.starts[1].request.reject(statusError("未配置可用 LLM", 503));
+  await unavailable;
+  await flush();
+  assert.match(controller.getSnapshot().judgeError, /未配置可用 LLM/);
+  assert.equal(controller.getSnapshot().busyKey, "");
+  assert.equal(controller.getSnapshot().judging, false);
+  assert.equal(api.gets.length, 1);
+});
+
+test("adopting a proposal posts once, rereads the report, and shows the recorded decision", async () => {
+  const api = judgeHarness();
+  const controller = createReportController(api, () => undefined);
+
+  controller.select("7");
+  api.gets[0].request.resolve(judgedReport("7", { status: "done", payload: JUDGE_PAYLOAD }));
+  await flush();
+
+  const pending = controller.adoptProposal("kb-1");
+  assert.equal(api.adopts.length, 1);
+  assert.equal(api.adopts[0].proposalId, "kb-1");
+  assert.equal(controller.getSnapshot().busyKey, proposalBusyKey("kb-1"));
+  assert.notEqual(proposalBusyKey("kb-1"), JUDGE_BUSY_KEY);
+
+  const decision = { state: "adopted", at: "2026-12-14T03:01:00Z", result: { kind: "kb", node_id: "judge-12-1", status: "draft" } };
+  api.adopts[0].request.resolve({ ok: true, decision });
+  await flush();
+  assert.equal(api.gets.length, 2, "a successful decision rereads the whole report");
+
+  api.gets[1].request.resolve(
+    judgedReport("7", { status: "done", payload: JUDGE_PAYLOAD, decisions: { "kb-1": decision } }),
+  );
+  await pending;
+  await flush();
+
+  assert.equal(controller.getSnapshot().busyKey, "");
+  assert.equal(controller.getSnapshot().judgeError, "");
+  assert.equal(controller.getSnapshot().report.judge.decisions["kb-1"].state, "adopted");
+});
+
+test("ignoring a proposal records the ignored decision on the reread report", async () => {
+  const api = judgeHarness();
+  const controller = createReportController(api, () => undefined);
+
+  controller.select("7");
+  api.gets[0].request.resolve(judgedReport("7", { status: "done", payload: JUDGE_PAYLOAD }));
+  await flush();
+
+  const pending = controller.ignoreProposal("skill-1");
+  assert.equal(api.ignores.length, 1);
+  assert.equal(api.ignores[0].proposalId, "skill-1");
+  assert.equal(controller.getSnapshot().busyKey, proposalBusyKey("skill-1"));
+
+  const decision = { state: "ignored", at: "2026-12-14T03:02:00Z" };
+  api.ignores[0].request.resolve({ ok: true, decision });
+  await flush();
+  api.gets[1].request.resolve(
+    judgedReport("7", { status: "done", payload: JUDGE_PAYLOAD, decisions: { "skill-1": decision } }),
+  );
+  await pending;
+  await flush();
+
+  assert.equal(controller.getSnapshot().busyKey, "");
+  assert.equal(controller.getSnapshot().report.judge.decisions["skill-1"].state, "ignored");
+});
+
+test("a duplicate decision rejected by the server (409) surfaces the error and clears busy", async () => {
+  const api = judgeHarness();
+  const controller = createReportController(api, () => undefined);
+
+  controller.select("7");
+  api.gets[0].request.resolve(judgedReport("7", { status: "done", payload: JUDGE_PAYLOAD }));
+  await flush();
+
+  const pending = controller.adoptProposal("strategy-1");
+  api.adopts[0].request.reject(statusError("该提案已处理", 409));
+  await pending;
+  await flush();
+
+  assert.match(controller.getSnapshot().judgeError, /已处理/);
+  assert.equal(controller.getSnapshot().busyKey, "");
+  assert.equal(controller.getSnapshot().judging, false);
+  assert.equal(api.gets.length, 1, "a rejected decision must not trigger a reload");
+  assert.deepEqual(controller.getSnapshot().report.judge.decisions, {});
+});
+
+test("a proposal already decided on the server is not submitted again", async () => {
+  const api = judgeHarness();
+  const controller = createReportController(api, () => undefined);
+
+  controller.select("7");
+  api.gets[0].request.resolve(
+    judgedReport("7", {
+      status: "done",
+      payload: JUDGE_PAYLOAD,
+      decisions: { "kb-1": { state: "ignored", at: "2026-12-14T03:02:00Z" } },
+    }),
+  );
+  await flush();
+
+  await controller.adoptProposal("kb-1");
+  assert.equal(api.adopts.length, 0, "already decided proposals stay read-only");
+  assert.match(controller.getSnapshot().judgeError, /已处理/);
+  assert.match(controller.getSnapshot().judgeError, /已忽略/);
+  assert.equal(controller.getSnapshot().busyKey, "");
+});
+
+test("judge responses landing after switching reports are discarded without reload, busy, or error", async () => {
+  const api = judgeHarness();
+  const controller = createReportController(api, () => undefined);
+
+  controller.select("7");
+  api.gets[0].request.resolve(judgedReport("7"));
+  await flush();
+
+  const pending = controller.startJudge();
+  controller.select("8");
+  api.gets[1].request.resolve(judgedReport("8"));
+  await flush();
+
+  api.starts[0].request.resolve({ ok: true, judge_status: "queued" });
+  await pending;
+  await flush();
+
+  assert.equal(api.gets.length, 2, "must not reread the old report after the start resolves");
+  assert.equal(controller.getSnapshot().reportId, "8");
+  assert.equal(controller.getSnapshot().report.id, "8");
+  assert.equal(controller.getSnapshot().busyKey, "");
+  assert.equal(controller.getSnapshot().judging, false);
+  assert.equal(controller.getSnapshot().judgeError, "");
+});
+
+test("an in-flight judge start blocks the recommendation patch instead of sharing its busy key", async () => {
+  const api = judgeHarness();
+  const controller = createReportController(api, () => undefined);
+
+  controller.select("7");
+  api.gets[0].request.resolve(judgedReport("7"));
+  await flush();
+
+  const pending = controller.startJudge();
+  await controller.updateRecommendation(recommendation(), { adoption_state: "adopted" });
+  assert.equal(api.patches.length, 0, "one busy key serializes judge and recommendation actions");
+
+  api.starts[0].request.resolve({ ok: true, judge_status: "queued" });
+  await flush();
+  api.gets[1].request.resolve(judgedReport("7", { status: "queued" }));
+  await pending;
+  await flush();
+  assert.equal(controller.getSnapshot().busyKey, "");
 });

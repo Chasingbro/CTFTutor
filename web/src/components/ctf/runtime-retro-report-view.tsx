@@ -4,7 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { AlertTriangle, CheckCircle2, ClipboardList, Loader2, RefreshCw, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ClipboardList, Loader2, RefreshCw, Sparkles, XCircle } from "lucide-react";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -16,17 +16,130 @@ import {
   evidenceKey,
   evidencePointLabel,
   evidenceStateLabel,
+  judgeProposalDecision,
+  judgeRejectedFieldsNotice,
+  judgeShouldPoll,
+  judgeStatusLabel,
+  kbProposalKindLabel,
   normalizeRuntimeRetroCoverage,
+  proposalDecisionLabel,
   RUNTIME_RETRO_EVIDENCE_WINDOW_NOTE,
+  RUNTIME_RETRO_JUDGE_POLL_INTERVAL_MS,
+  strategyKeyLabel,
+  strategyValueLabel,
+  type RuntimeRetroJudgeDecision,
   verificationStateLabel,
 } from "@/lib/runtime-retro";
-import { patchRuntimeRetroRecommendation, runtimeRetroReport } from "@/lib/runtime-retro-api";
-import { createReportController, initialReportView, type ReportViewSnapshot } from "@/lib/runtime-retro-controllers";
+import {
+  adoptRuntimeRetroProposal,
+  ignoreRuntimeRetroProposal,
+  patchRuntimeRetroRecommendation,
+  runtimeRetroReport,
+  startRuntimeRetroJudge,
+} from "@/lib/runtime-retro-api";
+import {
+  createReportController,
+  initialReportView,
+  JUDGE_BUSY_KEY,
+  proposalBusyKey,
+  type ReportViewSnapshot,
+} from "@/lib/runtime-retro-controllers";
 
 function verificationBadgeVariant(state: string): "default" | "secondary" | "destructive" {
   if (state === "verified") return "default";
   if (state === "failed") return "destructive";
   return "secondary";
+}
+
+function judgeBadgeVariant(status: string): "default" | "secondary" | "destructive" | "outline" {
+  if (status === "done") return "default";
+  if (status === "failed") return "destructive";
+  if (status === "queued" || status === "running") return "secondary";
+  return "outline";
+}
+
+// 一类提案一个分组；没有内容的分组整块不渲染，避免空标题占位。
+function ProposalSection({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count: number;
+  children: React.ReactNode;
+}) {
+  if (count === 0) return null;
+  return (
+    <div className="border-t first:border-t-0">
+      <div className="bg-muted/20 px-2.5 py-1 font-medium text-[11px] text-muted-foreground">
+        {title} <span>({count})</span>
+      </div>
+      <div className="divide-y">{children}</div>
+    </div>
+  );
+}
+
+// 单条提案：已决策只读展示状态与落盘结果，未决策才给「采纳落盘 / 忽略」。
+function JudgeProposalRow({
+  title,
+  meta,
+  body,
+  decision,
+  busy,
+  disabled,
+  onAdopt,
+  onIgnore,
+}: {
+  title: string;
+  meta?: string;
+  body: string;
+  decision: RuntimeRetroJudgeDecision | null;
+  busy: boolean;
+  disabled: boolean;
+  onAdopt: () => void;
+  onIgnore: () => void;
+}) {
+  const decided = decision !== null;
+  return (
+    <div className="flex flex-col gap-1.5 px-2.5 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium">{title}</span>
+        <div className="flex items-center gap-1.5">
+          {meta ? (
+            <Badge variant="outline" className="text-[10px]">
+              {meta}
+            </Badge>
+          ) : null}
+          {decision ? (
+            <Badge variant={decision.state === "adopted" ? "default" : "secondary"} className="text-[10px]">
+              提案 {proposalDecisionLabel(decision.state)}
+            </Badge>
+          ) : null}
+        </div>
+      </div>
+      <p className="whitespace-pre-wrap break-words text-muted-foreground">{body}</p>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button size="sm" className="h-6 gap-1 px-2 text-[11px]" disabled={disabled || decided} onClick={onAdopt}>
+          {busy ? <Loader2 className="size-3 animate-spin" /> : <CheckCircle2 className="size-3" />} 采纳落盘
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-6 gap-1 px-2 text-[11px]"
+          disabled={disabled || decided}
+          onClick={onIgnore}
+        >
+          <XCircle className="size-3" /> 忽略
+        </Button>
+        {decision?.result?.node_id ? (
+          <span className="text-[11px] text-muted-foreground">
+            落盘节点 {decision.result.node_id}
+            {decision.result.status ? ` · ${decision.result.status}` : ""}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
 }
 
 export interface RuntimeRetroReportViewProps {
@@ -40,7 +153,13 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
   const [snapshot, setSnapshot] = React.useState<ReportViewSnapshot>(initialReportView);
   const [controller] = React.useState(() =>
     createReportController(
-      { getReport: runtimeRetroReport, patchRecommendation: patchRuntimeRetroRecommendation },
+      {
+        getReport: runtimeRetroReport,
+        patchRecommendation: patchRuntimeRetroRecommendation,
+        startJudge: startRuntimeRetroJudge,
+        adoptProposal: adoptRuntimeRetroProposal,
+        ignoreProposal: ignoreRuntimeRetroProposal,
+      },
       setSnapshot,
     ),
   );
@@ -49,8 +168,21 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
     controller.select(reportId ?? "");
   }, [controller, reportId]);
 
-  const { report, loading, error, actionError, busyKey } = snapshot;
+  const { report, loading, error, actionError, busyKey, judging, judgeError } = snapshot;
   const anyBusy = busyKey !== "";
+
+  // Judge 处于排队/生成中时每 3 秒重读一次报告（同 solve-run-panel 的轮询写法）；
+  // done/failed/none 立即停轮询，刷新建议等动作忙时由控制器自行忽略。
+  const judgePolling = judgeShouldPoll(report?.judge?.status ?? "none");
+  const pollJudge = React.useCallback(() => {
+    controller.refresh();
+  }, [controller]);
+
+  React.useEffect(() => {
+    if (!judgePolling) return;
+    const timer = setInterval(pollJudge, RUNTIME_RETRO_JUDGE_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [judgePolling, pollJudge]);
 
   if (!reportId) {
     return (
@@ -84,6 +216,17 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
   const hasEvidence = report.evidence.length > 0;
   const insufficient = report.evidence_state === "insufficient" || !hasEvidence;
   const coverageInfo = coverageNotice(normalizeRuntimeRetroCoverage(report.coverage));
+
+  // Judge 数据全部来自服务端快照：payload 只在 done 时有值，decisions 决定提案是否还能操作。
+  const judge = report.judge;
+  const judgeStatus = judge?.status ?? "none";
+  const judgePayload = judge?.payload ?? null;
+  const rootCauses = judgePayload?.root_causes ?? [];
+  const kbProposals = judgePayload?.kb_proposals ?? [];
+  const skillProposals = judgePayload?.skill_proposals ?? [];
+  const strategyProposals = judgePayload?.strategy_proposals ?? [];
+  const proposalCount = kbProposals.length + skillProposals.length + strategyProposals.length;
+  const rejectedNotice = judgeRejectedFieldsNotice(judgePayload?.rejected_fields);
 
   return (
     <div className="flex flex-col gap-3 text-xs">
@@ -163,6 +306,163 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
                 </Badge>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      <div className="rounded border">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-2.5 py-1.5">
+          <span className="flex flex-wrap items-center gap-1.5 font-medium">
+            AI 深度复盘
+            <Badge variant={judgeBadgeVariant(judgeStatus)} className="text-[10px]">
+              {judgeStatusLabel(judgeStatus)}
+            </Badge>
+            {judge?.updated_at ? (
+              <span className="font-normal text-[11px] text-muted-foreground">
+                {new Date(judge.updated_at).toLocaleString()}
+              </span>
+            ) : null}
+          </span>
+          <Button
+            size="sm"
+            className="h-6 gap-1 px-2 text-[11px]"
+            onClick={() => void controller.startJudge()}
+            disabled={anyBusy || judgePolling}
+          >
+            {busyKey === JUDGE_BUSY_KEY ? (
+              <Loader2 className="size-3 animate-spin" />
+            ) : (
+              <Sparkles className="size-3" />
+            )}
+            {judging ? "启动中…" : judgePolling ? "AI 分析中…" : "启动 AI 深度复盘（LLM Judge）"}
+          </Button>
+        </div>
+        {judgeError ? (
+          <div className="border-b border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-destructive">
+            {judgeError}
+          </div>
+        ) : null}
+        {judgeStatus === "failed" ? (
+          <div className="flex items-start gap-2 border-b border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-destructive">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span>AI 复盘失败：{judge?.error || "原因未知，可重试启动"}</span>
+          </div>
+        ) : null}
+        <div className="px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          Judge 只读本次冻结快照与已提交证据；提案落盘为 draft / 待审状态，不直接改写已发布知识库与 skills。
+        </div>
+      </div>
+
+      <div className="rounded border">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-2.5 py-1.5">
+          <span className="font-medium">
+            根因诊断 <span className="text-muted-foreground">({rootCauses.length})</span>
+          </span>
+          {judgePayload ? (
+            <span className="text-muted-foreground">
+              {judgePayload.model ? `模型 ${judgePayload.model}` : "模型未知"}
+              {typeof judgePayload.evidence_bytes === "number"
+                ? ` · 证据 ${judgePayload.evidence_bytes} 字节`
+                : ""}
+              {judgePayload.generated_at ? ` · ${new Date(judgePayload.generated_at).toLocaleString()}` : ""}
+            </span>
+          ) : null}
+        </div>
+        {rootCauses.length === 0 ? (
+          <div className="px-2.5 py-2 text-muted-foreground">
+            暂无根因诊断{judgePolling ? "（AI 正在生成，完成后自动刷新）" : ""}
+          </div>
+        ) : (
+          <div className="divide-y">
+            {rootCauses.map((rootCause, index) => (
+              <div key={rootCause.id || `root-cause-${index}`} className="flex flex-col gap-1 px-2.5 py-2">
+                <span className="font-medium">{rootCause.summary}</span>
+                {rootCause.detail ? (
+                  <p className="whitespace-pre-wrap break-words text-muted-foreground">{rootCause.detail}</p>
+                ) : null}
+                {(rootCause.evidence ?? []).length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[11px] text-muted-foreground">证据引用：</span>
+                    {(rootCause.evidence ?? []).map((ref, refIndex) => (
+                      <Badge
+                        key={`${rootCause.id}-${ref}-${refIndex}`}
+                        variant="outline"
+                        className="h-4 px-1 font-mono text-[10px]"
+                      >
+                        {ref}
+                      </Badge>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="rounded border">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-2.5 py-1.5">
+          <span className="font-medium">
+            落地提案 <span className="text-muted-foreground">({proposalCount})</span>
+          </span>
+          <span className="text-muted-foreground">采纳后才落盘；已决策的提案不可重复处理</span>
+        </div>
+        {rejectedNotice ? (
+          <div className="border-b px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-400">
+            {rejectedNotice}
+          </div>
+        ) : null}
+        {proposalCount === 0 ? (
+          <div className="px-2.5 py-2 text-muted-foreground">
+            暂无落地提案{judgePolling ? "（AI 正在生成，完成后自动刷新）" : ""}
+          </div>
+        ) : (
+          <div>
+            <ProposalSection title="知识库节点" count={kbProposals.length}>
+              {kbProposals.map((proposal) => (
+                <JudgeProposalRow
+                  key={`kb-${proposal.id}`}
+                  title={proposal.name}
+                  meta={`${proposal.category} · ${kbProposalKindLabel(proposal.kind)}`}
+                  body={proposal.content}
+                  decision={judgeProposalDecision(judge, proposal.id)}
+                  busy={busyKey === proposalBusyKey(proposal.id)}
+                  disabled={anyBusy}
+                  onAdopt={() => void controller.adoptProposal(proposal.id)}
+                  onIgnore={() => void controller.ignoreProposal(proposal.id)}
+                />
+              ))}
+            </ProposalSection>
+            <ProposalSection title="Skill 修订" count={skillProposals.length}>
+              {skillProposals.map((proposal) => (
+                <JudgeProposalRow
+                  key={`skill-${proposal.id}`}
+                  title={proposal.skill_name}
+                  meta={proposal.section}
+                  body={`摘要：${proposal.patch_summary}\n补丁：${proposal.patch}`}
+                  decision={judgeProposalDecision(judge, proposal.id)}
+                  busy={busyKey === proposalBusyKey(proposal.id)}
+                  disabled={anyBusy}
+                  onAdopt={() => void controller.adoptProposal(proposal.id)}
+                  onIgnore={() => void controller.ignoreProposal(proposal.id)}
+                />
+              ))}
+            </ProposalSection>
+            <ProposalSection title="策略调优" count={strategyProposals.length}>
+              {strategyProposals.map((proposal) => (
+                <JudgeProposalRow
+                  key={`strategy-${proposal.id}`}
+                  title={strategyKeyLabel(proposal.key)}
+                  meta={strategyValueLabel(proposal.value)}
+                  body={`理由：${proposal.reason}`}
+                  decision={judgeProposalDecision(judge, proposal.id)}
+                  busy={busyKey === proposalBusyKey(proposal.id)}
+                  disabled={anyBusy}
+                  onAdopt={() => void controller.adoptProposal(proposal.id)}
+                  onIgnore={() => void controller.ignoreProposal(proposal.id)}
+                />
+              ))}
+            </ProposalSection>
           </div>
         )}
       </div>

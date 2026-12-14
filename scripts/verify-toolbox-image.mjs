@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+// 工具底座镜像冒烟（L1，零 LLM 成本、零外网依赖）。
+//
+// 用法：
+//   node scripts/verify-toolbox-image.mjs [镜像:tag] [--json]
+//   默认镜像：ctf-toolbox-slim:stage-20261214
+//
+// 判据：每个检查都在 `docker run --rm --network none` 的临时容器里跑，
+// 因此「工具可用」同时证明它不依赖外网（离线靶场/评测环境必须成立）。
+// 任何一项必需检查失败，进程以非零码退出；报告里逐项给出命令、退出码与首行输出。
+import { spawnSync } from 'node:child_process';
+
+const args = process.argv.slice(2);
+const asJson = args.includes('--json');
+const image = args.find(a => !a.startsWith('--')) || 'ctf-toolbox-slim:stage-20261214';
+const TIMEOUT_MS = 180_000;
+
+// 每项：name、cmd（在容器内用 sh -lc 执行）、expect（对合并输出的断言）、required。
+const CHECKS = [
+  {
+    name: 'nuclei 可执行',
+    cmd: 'command -v nuclei && nuclei -version',
+    expect: out => /nuclei/i.test(out),
+    required: true,
+  },
+  {
+    name: 'nuclei 离线模板存在',
+    cmd: 'find /opt/nuclei-templates -type f -name "*.yaml" | wc -l',
+    expect: out => Number.parseInt(firstLine(out), 10) > 0,
+    required: true,
+    detail: out => `模板数=${firstLine(out)}`,
+  },
+  {
+    name: 'nuclei 精选 cves 子集存在',
+    cmd: 'test -d /opt/nuclei-templates/cves && echo present',
+    expect: out => /present/.test(out),
+    required: true,
+  },
+  {
+    name: 'nuclei -duc 离线可用（不触发模板更新）',
+    // 目标不可达是预期的，所以退出码不作为判据；判据是「nuclei 真的存在并运行了，
+    // 且既没有未知参数错误，也没有尝试联网更新模板」。工具缺失必须判红，不能假通过。
+    cmd: 'command -v nuclei >/dev/null 2>&1 || { echo "nuclei-missing"; exit 0; }; nuclei -duc -t /opt/nuclei-templates/cves/ -u http://127.0.0.1:9/ -silent -nc -timeout 2 -retries 0 2>&1; echo "rc=$?"',
+    expect: out =>
+      !/nuclei-missing|not found/i.test(out) &&
+      !/unknown flag|unknown shorthand/i.test(out) &&
+      !/no templates (were )?(found|provided)/i.test(out) &&
+      !/failed to update|unable to update|downloading templates/i.test(out),
+    required: true,
+  },
+  { name: 'ffuf 可执行', cmd: 'ffuf -V', expect: out => /ffuf/i.test(out), required: true },
+  { name: 'sqlmap 可执行', cmd: 'sqlmap --version', expect: out => /sqlmap/i.test(out), required: true },
+  {
+    // 版本号在 pwnlib 上（pwn 本身没有 __version__），别再被 AttributeError 误判成缺工具。
+    name: 'pwntools 可导入',
+    cmd: 'python3 -c "import pwn, pwnlib; print(pwnlib.__version__)"',
+    expect: out => /\d+\.\d+/.test(out),
+    required: true,
+  },
+  {
+    // 离线靶场里每次 import pwn 都去连 PyPI 查更新，既慢又吵；新镜像必须关掉。
+    // 关闭方式：镜像内写 /etc/pwn.conf 的 [update] interval=never（或等效配置）。
+    name: 'pwntools 导入不触发联网更新检查',
+    cmd: 'python3 -c "import pwn" 2>&1',
+    expect: out => !/Checking for new versions of pwntools/i.test(out) && !/PyPI/i.test(out),
+    required: true,
+  },
+  {
+    name: 'checksec 可执行',
+    cmd: 'command -v checksec && (checksec --version 2>&1 || true)',
+    expect: out => /checksec/i.test(out),
+    required: true,
+  },
+  { name: 'nmap 可执行', cmd: 'nmap --version', expect: out => /nmap/i.test(out), required: true },
+  { name: 'gdb 可执行', cmd: 'gdb --version', expect: out => /gdb/i.test(out), required: true },
+  { name: 'jq 可执行', cmd: 'jq --version', expect: out => /jq/i.test(out), required: true },
+];
+
+function docker(argv, timeout = TIMEOUT_MS) {
+  const r = spawnSync('docker', argv, { encoding: 'utf8', timeout });
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), error: r.error };
+}
+
+function firstLine(text) {
+  return text.split(/\r?\n/).map(l => l.trim()).filter(Boolean)[0] || '';
+}
+
+function inspectImage() {
+  const r = docker(['image', 'inspect', image, '--format', '{{.Id}}|{{.Size}}'], 60_000);
+  if (r.code !== 0) return null;
+  const [id, size] = r.out.trim().split('|');
+  return { id, sizeBytes: Number.parseInt(size, 10) };
+}
+
+function runCheck(check) {
+  const r = docker(['run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh', image, '-lc', check.cmd]);
+  const out = r.out || '';
+  const ok = r.code === 0 ? check.expect(out) : false;
+  const detail = check.detail ? check.detail(out) : firstLine(out);
+  return {
+    name: check.name,
+    required: check.required,
+    ok,
+    exitCode: r.code,
+    detail,
+    error: r.error ? String(r.error.message || r.error) : '',
+  };
+}
+
+const meta = inspectImage();
+if (!meta) {
+  const msg = `镜像不存在或 docker 不可用：${image}`;
+  if (asJson) console.log(JSON.stringify({ image, ok: false, error: msg }, null, 2));
+  else console.error(msg);
+  process.exit(2);
+}
+
+const results = CHECKS.map(runCheck);
+const failed = results.filter(r => r.required && !r.ok);
+const report = {
+  image,
+  imageId: meta.id,
+  imageSizeBytes: meta.sizeBytes,
+  network: 'none（离线判据）',
+  passed: results.length - failed.length,
+  failed: failed.length,
+  results,
+};
+
+if (asJson) {
+  console.log(JSON.stringify(report, null, 2));
+} else {
+  console.log(`镜像 ${image}`);
+  console.log(`  id=${meta.id}`);
+  console.log(`  size=${(meta.sizeBytes / 1024 / 1024 / 1024).toFixed(2)}GB`);
+  console.log('  网络=none（离线判据）');
+  for (const r of results) {
+    const mark = r.ok ? 'PASS' : 'FAIL';
+    console.log(`  [${mark}] ${r.name} (exit=${r.exitCode}) ${r.detail}`);
+    if (!r.ok && r.error) console.log(`         error=${r.error}`);
+  }
+  console.log(`汇总：PASS ${report.passed} / FAIL ${report.failed}`);
+}
+
+process.exit(failed.length === 0 ? 0 : 1);

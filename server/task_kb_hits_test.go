@@ -21,9 +21,9 @@ func TestTaskKBHitsAPI(t *testing.T) {
 		_, _ = s.m.pg.Exec(`DELETE FROM tasks WHERE id=$1`, taskID)
 		_, _ = s.m.pg.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
 	})
-	// 造数据：技能 ctf-web ×2、节点 t004 ×1
-	_ = s.m.pg.InsertSkillUsage(&db.SkillUsage{Skill: "ctf-web", TaskID: taskID, Found: true})
-	_ = s.m.pg.InsertSkillUsage(&db.SkillUsage{Skill: "ctf-web", TaskID: taskID, Found: true})
+	// 造数据：技能 ctf-web ×2（1 次显式 invoke + 1 次 kb_search 检索命中）、节点 t004 ×1
+	_ = s.m.pg.InsertSkillUsage(&db.SkillUsage{Skill: "ctf-web", TaskID: taskID, Found: true, Source: "invoke"})
+	_ = s.m.pg.InsertSkillUsage(&db.SkillUsage{Skill: "ctf-web", TaskID: taskID, Found: true, Source: "kb_search"})
 	_ = s.m.pg.UpsertKBNode(db.KBNode{ID: "t004-ssti-engine-detect", Name: "SSTI 引擎识别", Category: "web", Kind: "technique", Status: "published"})
 	_ = s.m.pg.InsertTaskKBNodeHits(taskID, []string{"t004-ssti-engine-detect"})
 
@@ -40,7 +40,7 @@ func TestTaskKBHitsAPI(t *testing.T) {
 		t.Fatalf("skill_hits=%d node_hits=%d", len(sk), len(nh))
 	}
 	s0 := sk[0].(map[string]any)
-	if s0["skill"] != "ctf-web" || s0["calls"].(float64) != 2 {
+	if s0["skill"] != "ctf-web" || s0["calls"].(float64) != 2 || s0["invoke_calls"].(float64) != 1 || s0["search_calls"].(float64) != 1 {
 		t.Fatalf("skill row = %v", s0)
 	}
 	n0 := nh[0].(map[string]any)

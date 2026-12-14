@@ -1,6 +1,6 @@
 # 任务复盘 LLM Judge、CVE/渗透专项 Skills 与工具镜像回归计划
 
-状态：**已批（2026-12-14 用户「开工」，同日追加授权「可以直接把 P3 也做了」）**；P1 已验证，P2-1/P2-3 已落地，**P3 已实现并通过独立库验证**，**P2-2 新镜像未构建（已授权 2026-12-14，因 GitHub 网络中断暂停）**，P4 未开工。
+状态：**已批（2026-12-14 用户「开工」，同日追加授权「可以直接把 P3 也做了」）**；P1 已验证，P2-1/P2-3 已落地，**P3 已实现并通过独立库验证**，**P2-2 新镜像已构建并通过离线冒烟（2026-12-14）**，P4 未开工。
 
 ## 背景与代码核证诊断
 
@@ -33,7 +33,7 @@
     - 在 `agent/worker.go` 与 `agent/planner.go` 系统提示词中补充场景触发指引：遇到特定 CVE/中间件指纹、反序列化、鉴权绕过/SSRF、C/C++ 崩溃 PoC、提权场景时，优先显式调用对应专项 Skill（或 `search_local_kb`）获取标准化命令链与踩坑清单。
   - **验收**：单测覆盖 `search_local_kb` 命中 skill 片段后 `/api/tasks/{id}/kb-hits` 返回非零 `skill_hits` 且区分 `invoke`/`kb_search`；独立库 `artex_test` 全绿。
 
-- [ ] **阶段 P2：5 个 CVE/渗透专项 Skills + 工具底座镜像升级 + L1 回归套件**（P2-1 五个 Skill 已落地；P2-3 L1 召回回归与镜像冒烟脚本已落地；P2-2 新镜像待授权）
+- [x] **阶段 P2：5 个 CVE/渗透专项 Skills + 工具底座镜像升级 + L1 回归套件**（P2-1 五 Skill、P2-2 新镜像 `stage-20261214`（离线冒烟 12/12 + arena `--base` 继承通过）、P2-3 召回回归与冒烟脚本均已落地）
   - **P2-1 新增 5 个高密度专项 Skills**（放 `skills/`，含触发条件、指纹特征、精确工具命令、踩坑与验证模板）：
     1. `cve-fingerprint-nday`：组件/版本指纹提取 → `nuclei` 离线 CVE 模板精准扫描 → N-day 利用验证 SOP；
     2. `web-deser-expr`：Java/PHP/Python/Node.js 反序列化与模板/表达式注入（SSTI/SpEL/OGNL/JNDI）速查与最小 PoC；
@@ -91,13 +91,15 @@
 
 ## 本轮记录（2026-12-14）
 
-- **验证口径**：新建干净独立库 `artex_test_retro`（共享 `artex_test` 有历史脏数据，5 个与本次无关的失败：唯一键冲突 + 残留任务行）。`db` 包 363 PASS / 0 FAIL / 0 SKIP；`engine` 全包通过；前端 `tsc --noEmit` 通过；`server` 全包回归（独立库 `artex_test_retro`，`-timeout 40m` 流式汇总）**1257 PASS / 0 FAIL / 24 SKIP、未超时**（默认 10 分钟超时会在 607s 处 panic 于 `TestDeleteAccountBlockedByLedger`，属跑得久而非卡死）。
+- **验证口径**：新建干净独立库 `artex_test_retro`（共享 `artex_test` 有历史脏数据，5 个与本次无关的失败：唯一键冲突 + 残留任务行）。`db` 包 363 PASS / 0 FAIL / 0 SKIP；`engine` 全包通过；前端 `tsc --noEmit` 通过；`server` 全包回归（独立库 `artex_test_retro`，`-timeout 40m` 流式汇总）**1257 PASS / 0 FAIL / 24 SKIP、未超时**（默认 10 分钟超时会在 607s 处 panic 于 `TestDeleteAccountBlockedByLedger`，属跑得久而非卡死）。按当前代码（含 P3 修复）重跑：**1258 PASS / 1 FAIL / 24 SKIP、未超时**；唯一失败 `TestConnectorRunDefaultsNoBypass` 不是回归——旧测试库里部署级开关 `agent_platforms.connector_allow_bypass` 卡在 `1`（另有 211 条 bypass 连接残留，来自被超时杀掉的运行没跑到 cleanup），把开关复位为 `0` 后单跑即通过，全新库 `artex_test_clean` 上也通过；在全新库 `artex_test_clean` 上按当前代码重跑全包：**1260 PASS / 0 FAIL / 23 SKIP、未超时**（这条才是「全包绿」的干净依据）。
 - **P2-1**：`skills/` 现有 5 个专项 Skill（`cve-fingerprint-nday`、`web-deser-expr`、`web-auth-ssrf-lfi`、`pwn-crash-poc`、`pentest-privesc-lateral`），全部限定授权靶机范围。
 - **P2-3 召回/装载回归**：`engine/skill_regression_test.go`（5 Skill × 4 查询 = 20 子用例 + 装载门禁）全绿；诊断输出确认门槛有效——「Jinja2 SSTI 模板注入」被 `ctf-web` 压到第 2、「checksec 保护 NX Canary PIE」被 `ctf-pwn` 压到第 2。
 - **P2-3 镜像冒烟**：`scripts/verify-toolbox-image.mjs`（`--network none` 离线判据）。基线 `ctf-toolbox-slim:stage-20261204`（id `sha256:9a476644…`，4.49GB）PASS 5 / FAIL 7：缺 `nuclei`（含 `/opt/nuclei-templates`）、`ffuf`、`sqlmap`；`pwntools` 4.15.1 可导入，但每次 `import pwn` 都会尝试连 PyPI 查更新——新镜像需在镜像内写 `/etc/pwn.conf` 的 `[update] interval=never`。
 - **P3 实现口径（与卡片措辞的三处差异，按实际代码为准）**：表名是 `task_runtime_retro_reports`（卡片写的 `task_runtime_retros` 不存在）；策略提案只接受 `attitude_strategy`/`scout_first`/`easy_concurrency`/`medium_concurrency`/`hard_concurrency`/`scout_slots`/`network_mode` 七个键（卡片举例的 `posture`/`max_continuations` 在 `db.TaskStrategyConfig` 里不存在，模型给出即被丢弃并记 `rejected_fields`）；Skill 提案只入 `skill_proposals` 待审队列、**不写盘**（`batch_id` 非空外键，故为该报告建专用 `evaluation_batches` 容器，`status='canceled'` + `runtime_kind='llm_judge'`，避免被调度）。
 - **P3 验收证据**：`TestRuntimeRetroJudgeLifecycle` 覆盖 503（无模型且状态不得改成 queued）→ 404（越权启动/详情/提案动作）→ 202 异步跑到 done → 明文 flag 不得进提示词（必须出现 `[REDACTED_FLAG]`）→ 非法 kind / 不存在的技能 / 非法策略键 / 未知顶层键全部丢弃并记 `rejected_fields` → 根因 `rc-N` 不可执行（404）→ KB 落 `draft` 且 `source=agent` → Skill 只入队列且磁盘 `SKILL.md` 字节不变 → 策略只改该任务 `challenge_card.strategy` → 同一提案二次决策 409 → 运行中再次启动 409；`TestRuntimeRetroJudgeRejectsBadReply` 断言非 JSON 回包落 `failed` 且带原因。
 - **P3 修掉的两个问题**：① `postRuntimeRetroJudge` 原本先判「有没有模型」再判归属，没配模型的部署会用 503 把「这份复盘存在」泄漏给越权者——已改为归属先 404、再模型 503、再认领 409，并沿用归属查询读到的 `task_id` 省掉一次多余查询；② `artex_test_p3` 缺 `llm_usage` 表刷 `insert` 报错：根因是该表由启动流程 `EnsureLLMUsageTable()`（`server/manager.go`）创建、不在 `schema.sql`，而测试直接拼 `Server` 绕过了启动流程（`artex_test_retro` 有该表只是因为 `db` 包用例先跑过）——**与本次迁移无关**，P3 用例改为显式补建该表以对齐生产。
-- **P2-2 构建（已按用户要求暂停）**：新增 [deploy/toolbox/Dockerfile](../../deploy/toolbox/Dockerfile)，在冻结底座上叠加：apt 装 `sqlmap 1.7.2-1`/`checksec 2.6.0-2`；GitHub release 装 `nuclei 3.11.1`（真身 `nuclei-bin`，`/usr/local/bin/nuclei` 换成强制 `-duc` 的薄封装，调用方自带 `-duc` 时透传）与 `ffuf 2.3.0`；模板只留 `cves`/`exposed-panels`/`misconfiguration`/`helpers`（helpers 是部分模板的依赖）；`/etc/pwn.conf` 写 `[update] interval=never` 关掉 pwntools 导入时的联网检查。**前两层（apt、nuclei+ffuf）构建成功并已进构建缓存**，模板层失败：github.com 与 codeload.github.com 对代理与直连都 TLS 握手失败（`SSL_ERROR_SYSCALL`），curl 重试 10 次未果。**未产出 `ctf-toolbox-slim:stage-20261214` 标签**；旧冻结 tag `stage-20261204` 未动。网络恢复后重建会命中缓存、从模板层继续；镜像冒烟与 `deploy/arena/Dockerfile --base` 继承验证**都还没做**。
+- **P2-2 工具底座镜像（已构建并冒烟通过）**：`ctf-toolbox-slim:stage-20261214`，id `sha256:59e8e8d1069f…`，5.11GB（旧 `stage-20261204` 4.82GB，**+约 285MB**；旧 tag 未动，回滚只改 `BASE=`）。构建方式：[deploy/toolbox/Dockerfile](../../deploy/toolbox/Dockerfile) 在冻结底座上叠加——apt 装 `sqlmap 1.7.2-1`/`checksec 2.6.0-2`；GitHub release 装 `nuclei 3.11.1`（真身 `nuclei-bin`，`/usr/local/bin/nuclei` 是强制 `-duc` 的薄封装，调用方自带 `-duc` 时透传）与 `ffuf 2.3.0`；模板取 `nuclei-templates v10.5.4`，**该版本已改为「协议优先」布局**（CVE 在 `http/cves` 等），故保留 `http/cves`+`http/exposed-panels`+`http/misconfiguration`+各协议 `cves`+`helpers`（镜像内 38MB / 7594 个 yaml，整包 87MB），并建 `cves`/`exposed-panels`/`misconfiguration` 三个顶层软链，兼容既有技能与冒烟脚本路径；`/etc/pwn.conf` 写 `[update] interval=never`。模板层带「代理→直连交替 + `-C -` 续传 + `tar -tzf` 校验」重试（首次失败是 GitHub/codeload TLS 握手失败，不是 Dockerfile 问题）。
+- **P2-2 冒烟**：`node scripts/verify-toolbox-image.mjs ctf-toolbox-slim:stage-20261214` 在 `--network none` 下 **PASS 12 / FAIL 0**（nuclei 可执行 / 模板 7594 条 / cves 子集 / `-duc` 离线不触发更新、ffuf、sqlmap、pwntools 4.15.1 且导入不联网、checksec、nmap、gdb、jq）；旧基线是 PASS 5 / FAIL 7。
+- **P2-2 arena 继承**：`docker build --build-arg BASE=ctf-toolbox-slim:stage-20261214 -f deploy/arena/Dockerfile` 构建通过（验证 tag `ctftutor-arena-worker:stage-20261214-smoke`，5.13GB）：`ENTRYPOINT /opt/arena/ctftutor-worker`（0555 root）、13 个技能目录（含 5 个专项）、`kb-corpus/corpus.jsonl` 859,734 字节，nuclei/ffuf/sqlmap/checksec/nmap/gdb/jq、模板入口与 `/etc/pwn.conf` 全部继承。
 - **未提交**：本轮与上一轮改动都还在 `master` 工作区未提交（含与本卡无关的 `docs/index.md`、`web/AGENTS.md`）；提交需单独授权。
-- **任务卡统计**：读取文档约 12 份 / 改动文档 3 份（本卡、`.context/PROJECT_STATE.md`、新增 `deploy/toolbox/Dockerfile`）/ 纠正过期指令 1 次（本卡原写「未实施代码」，实际树里已有 P1 与 2 个 Skill 的未提交改动）/ 用户行动 4 次（开工批复、授权 P3、授权构建镜像、要求暂停构建）。
+- **任务卡统计**：读取文档约 12 份 / 改动文档 3 份（本卡、`.context/PROJECT_STATE.md`、新增 `deploy/toolbox/Dockerfile`）/ 纠正过期指令 1 次（本卡原写「未实施代码」，实际树里已有 P1 与 2 个 Skill 的未提交改动）/ 用户行动 5 次（开工批复、授权 P3、授权构建镜像、要求暂停构建、恢复构建）。

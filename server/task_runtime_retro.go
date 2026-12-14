@@ -30,6 +30,10 @@ func (s *Server) registerTaskRuntimeRetroRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/runtime-retros", s.listRuntimeRetros)
 	mux.HandleFunc("GET /api/runtime-retros/{id}", s.getRuntimeRetro)
 	mux.HandleFunc("PATCH /api/runtime-retros/{id}/recommendations/{key}", s.patchRuntimeRetroRecommendation)
+	// P3：异步 LLM Judge 与提案人工决策（实现见 task_runtime_retro_judge.go）。
+	mux.HandleFunc("POST /api/runtime-retros/{id}/judge", s.postRuntimeRetroJudge)
+	mux.HandleFunc("POST /api/runtime-retros/{id}/proposals/{pid}/adopt", s.postRuntimeRetroProposalAdopt)
+	mux.HandleFunc("POST /api/runtime-retros/{id}/proposals/{pid}/ignore", s.postRuntimeRetroProposalIgnore)
 }
 
 // parseCanonicalID 只接受规范十进制正整数串，拒绝符号、空白、前导零与溢出，
@@ -239,6 +243,12 @@ func (s *Server) getRuntimeRetro(w http.ResponseWriter, r *http.Request) {
 			"verification_state": rec.VerificationState,
 		})
 	}
+	// Judge 状态与提案决策随报告详情一起返回：前端不本地乐观写入，一律重读。
+	judge, err := s.runtimeRetroJudgeView(r.Context(), rep.ID, v.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取复盘 Judge 失败: "+err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":              idString(rep.ID),
 		"task_id":         idString(rep.TaskID),
@@ -248,6 +258,7 @@ func (s *Server) getRuntimeRetro(w http.ResponseWriter, r *http.Request) {
 		"coverage":        rep.Coverage,
 		"evidence":        evidence,
 		"recommendations": recs,
+		"judge":           judge,
 	})
 }
 

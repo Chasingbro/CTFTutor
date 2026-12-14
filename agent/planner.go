@@ -535,6 +535,12 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystem(goal, p.workDir, taskDir)
+	sysBody += "\n\n【专项 Skill 优先调用指引】规划或派发子意图时，如遇以下场景，请在意图说明中明确提示执行器优先显式调用对应 `Skill`（或先调 `search_local_kb` 检索）获取标准命令链与验证模板：" +
+		"组件/版本指纹与 CVE/N-day 排查 → `cve-fingerprint-nday`；" +
+		"反序列化/SSTI/SpEL/OGNL/JNDI 表达式注入 → `web-deser-expr`；" +
+		"JWT/Session/OAuth 鉴权绕过、SSRF、任意文件读写/LFI → `web-auth-ssrf-lfi`；" +
+		"C/C++ 内存破坏崩溃复现、ASan/gdb 定位与最小 PoC 合成 → `pwn-crash-poc`；" +
+		"Linux 提权与授权靶网横向收集 → `pentest-privesc-lateral`。"
 	if p.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
 	}

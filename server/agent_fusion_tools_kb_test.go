@@ -101,6 +101,8 @@ Jinja2 渲染用户输入时先测 {{7*7}}，再用 __class__.__mro__ 绕过黑�
 	}
 
 	t.Cleanup(func() {
+		_, _ = pg.Exec(`DELETE FROM task_kb_node_hits WHERE task_id=$1`, taskID)
+		_, _ = pg.Exec(`DELETE FROM skill_usage WHERE task_id=$1`, taskID)
 		_, _ = pg.Exec(`DELETE FROM tasks WHERE id=$1`, taskID)
 		_, _ = pg.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
 		_, _ = pg.Exec(`DELETE FROM kb_nodes WHERE id='ssti-basic'`)
@@ -144,6 +146,15 @@ Jinja2 渲染用户输入时先测 {{7*7}}，再用 __class__.__mro__ 绕过黑�
 	}
 	if !sawRedacted {
 		t.Errorf("expected [REDACTED_FLAG] marker in solved_history summary")
+	}
+
+	// P1-1 验证：search_local_kb 命中 skills/ 片段后，skill_usage 已同步记账 source='kb_search'
+	skStats, err := pg.SkillStatsByTask(taskID)
+	if err != nil {
+		t.Fatalf("SkillStatsByTask: %v", err)
+	}
+	if len(skStats) != 1 || skStats[0].Skill != "ctf-web" || skStats[0].Calls != 1 || skStats[0].SearchCalls != 1 || skStats[0].InvokeCalls != 0 {
+		t.Fatalf("unexpected skill_usage stats after search_local_kb: %+v", skStats)
 	}
 }
 
