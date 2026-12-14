@@ -52,6 +52,17 @@ const (
 	retroJudgeFindingLimit     = 20
 )
 
+// retroJudgeKBKinds 是复盘 KB 提案允许的 kind 白名单，与 db/schema.sql 的
+// kb_nodes_kind_check 一致（K4 在旧四类上新增 playbook / antipattern）。
+var retroJudgeKBKinds = map[string]bool{
+	db.KBKindConcept:   true,
+	db.KBKindTechnique: true,
+	db.KBKindTool:      true,
+	db.KBKindHeuristic: true,
+	"playbook":         true,
+	"antipattern":      true,
+}
+
 var (
 	errRetroJudgeNoLLM  = fmt.Errorf("未配置可用的 LLM")
 	errRetroJudgeNoJSON = fmt.Errorf("模型未返回合法 JSON 对象")
@@ -74,6 +85,9 @@ type retroJudgeKBProposal struct {
 	Category string `json:"category"`
 	Kind     string `json:"kind"`
 	Content  string `json:"content"`
+	// Playbook 是可选结构化实战卡（playbook/antipattern 提案携带 fingerprints /
+	// verify_cmd / exploit_steps / pitfalls 等）；不强制必填。
+	Playbook json.RawMessage `json:"playbook,omitempty"`
 }
 
 type retroJudgeSkillProposal struct {
@@ -112,13 +126,13 @@ const retroJudgeSystemPrompt = `你是 CTF 解题平台的复盘分析器。输�
 只根据证据诊断，不臆造输入里没有的事实；不要输出 flag、凭据或可直接执行的利用步骤。
 只输出一个 JSON 对象，不要任何多余文字：
 {"root_causes":[{"summary":"","detail":"","evidence":["intent:12","tool:nmap"]}],
- "kb_proposals":[{"name":"","category":"","kind":"concept|technique|tool|heuristic","content":""}],
+ "kb_proposals":[{"name":"","category":"","kind":"concept|technique|tool|heuristic|playbook|antipattern","content":"","playbook":{"fingerprints":[],"verify_cmd":"","exploit_steps":[],"expected_signal":"","pitfalls":[]}}],
  "skill_proposals":[{"skill_name":"","section":"","patch":"","patch_summary":""}],
  "strategy_proposals":[{"key":"","value":null,"reason":""}]}
 约束：
 - 每类最多 8 条；没有依据的类别给空数组。
 - root_causes[].evidence 只能引用输入里出现过的 intent:<id> 或 tool:<name>。
-- kb_proposals[].kind 只能是 concept/technique/tool/heuristic。
+- kb_proposals[].kind 只能是 concept/technique/tool/heuristic/playbook/antipattern；playbook 与 antipattern 提案应尽量在 playbook 字段给出 fingerprints/verify_cmd/exploit_steps/pitfalls 等结构化内容（antipattern 另给 alternative_action 思路更佳），其余 kind 可省略 playbook。
 - skill_proposals[].skill_name 必须来自输入的「可用技能」列表；patch 是不含 frontmatter 的 markdown 小节正文，不超过 2000 字节。
 - strategy_proposals[].key 只能是 attitude_strategy(easy_first|hard_first|score_ratio|balanced)、scout_first(true|false)、easy_concurrency|medium_concurrency|hard_concurrency(1-3 整数)、scout_slots(0-2 整数)、network_mode(auto|local_online|remote_offline)。`
 
@@ -153,6 +167,34 @@ func retroJudgePayloadText(raw []byte) string {
 		return ""
 	}
 	return string(b)
+}
+
+// retroJudgeExtractKBQuery 从 search_local_kb 的 tool_use 行稳定提取真实查询文本。
+// agent/capture.go 把工具入参写入 detail（完整 JSON 输入）与 summary（"search_local_kb
+// {json...}"）；旧版曾误读从未写入的 metadata->>'input'，导致 #2775 复盘里 51 次调用
+// 的查询内容全空（rc-4）。这里先按 JSON 的 query 字段取，再回退到 summary 原文。
+func retroJudgeExtractKBQuery(summary, detail string) string {
+	for _, raw := range []string{detail, summary} {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		// summary 形如 "search_local_kb {...}"：剥掉工具名前缀，从首个 { 开始解析。
+		if i := strings.Index(raw, "{"); i > 0 {
+			raw = raw[i:]
+		}
+		var m map[string]any
+		if json.Unmarshal([]byte(raw), &m) == nil {
+			if q, ok := m["query"].(string); ok && strings.TrimSpace(q) != "" {
+				return strings.TrimSpace(q)
+			}
+		}
+	}
+	// 兜底：detail 是实质内容则用它，否则退回 summary 原文（避免只剩工具名）。
+	if d := strings.TrimSpace(detail); d != "" && d != "{}" {
+		return d
+	}
+	return strings.TrimSpace(summary)
 }
 
 // retroJudgeSkillNames 列出磁盘上真实存在的技能名，作为 skill_proposals 的白名单。
@@ -275,19 +317,28 @@ GROUP BY 1 ORDER BY 2 DESC LIMIT 10`, expID); err != nil {
 
 	b.WriteString("\n## search_local_kb 查询（最近优先）\n")
 	if rows, err := pg.QueryContext(ctx, `
-SELECT COALESCE(metadata->>'input','')
+SELECT COALESCE(summary,''), COALESCE(detail,'')
 FROM activity WHERE exploration_id=$1 AND tool='search_local_kb' AND kind='tool_use'
 ORDER BY id DESC LIMIT $2`, expID, retroJudgeQueryLimit); err != nil {
 		b.WriteString("（读取失败）\n")
 	} else {
+		wrote := false
 		for rows.Next() {
-			var input string
-			if rows.Scan(&input) != nil {
+			var summary, detail string
+			if rows.Scan(&summary, &detail) != nil {
 				continue
 			}
-			b.WriteString(retroJudgeText(input, retroJudgeSummaryMaxRunes) + "\n")
+			q := retroJudgeExtractKBQuery(summary, detail)
+			if strings.TrimSpace(q) == "" {
+				q = "(空查询)"
+			}
+			b.WriteString(retroJudgeText(q, retroJudgeSummaryMaxRunes) + "\n")
+			wrote = true
 		}
 		rows.Close()
+		if !wrote {
+			b.WriteString("（无）\n")
+		}
 	}
 
 	b.WriteString("\n## 已命中的技能与知识节点\n")
@@ -529,10 +580,11 @@ func (s *Server) parseRetroJudgeReply(reply, model string, evidenceBytes int) (r
 			Evidence []string `json:"evidence"`
 		} `json:"root_causes"`
 		KBProposals []struct {
-			Name     string `json:"name"`
-			Category string `json:"category"`
-			Kind     string `json:"kind"`
-			Content  string `json:"content"`
+			Name     string          `json:"name"`
+			Category string          `json:"category"`
+			Kind     string          `json:"kind"`
+			Content  string          `json:"content"`
+			Playbook json.RawMessage `json:"playbook"`
 		} `json:"kb_proposals"`
 		SkillProposals []struct {
 			SkillName    string `json:"skill_name"`
@@ -593,7 +645,7 @@ func (s *Server) parseRetroJudgeReply(reply, model string, evidenceBytes int) (r
 		if kind == "" {
 			kind = db.KBKindConcept
 		}
-		if !db.ValidKBKind(kind) {
+		if !retroJudgeKBKinds[kind] {
 			out.RejectedFields = append(out.RejectedFields, fmt.Sprintf("kb_proposals[%d].kind", i))
 			continue
 		}
@@ -601,12 +653,17 @@ func (s *Server) parseRetroJudgeReply(reply, model string, evidenceBytes int) (r
 		if category == "" {
 			category = "misc"
 		}
+		var playbook json.RawMessage
+		if rawPB := strings.TrimSpace(string(p.Playbook)); rawPB != "" && rawPB != "null" && json.Valid(p.Playbook) {
+			playbook = p.Playbook
+		}
 		out.KBProposals = append(out.KBProposals, retroJudgeKBProposal{
 			ID:       fmt.Sprintf("kb-%d", len(out.KBProposals)+1),
 			Name:     name,
 			Category: category,
 			Kind:     kind,
 			Content:  content,
+			Playbook: playbook,
 		})
 	}
 

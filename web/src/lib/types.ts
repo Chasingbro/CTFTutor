@@ -2094,6 +2094,40 @@ export interface ChallengeStatesResponse {
   summary: ChallengeStatesSummary;
 }
 
+// ---- 知识库向量化（Embedding 混合检索）----
+// 状态查询与配置保存共用同一份返回体；api_key 绝不明文回传，只用 api_key_set 表示是否已配置。
+export interface KBEmbeddingStatus {
+  total_nodes: number;
+  embedded: number;
+  index_size: number;
+  model: string;
+  base_url?: string;
+  base_url_set: boolean;
+  api_key_set: boolean;
+  enabled: boolean;
+  trigram: boolean;
+}
+
+export interface KBEmbeddingConfigInput {
+  base_url: string;
+  model: string;
+  // 留空表示保持已有密钥不变；clear_api_key 显式清空。
+  api_key?: string;
+  clear_api_key?: boolean;
+}
+
+export interface KBEmbeddingSyncStats {
+  enabled: boolean;
+  total: number;
+  embedded: number;
+  newly_embedded: number;
+  skipped: number;
+  failed: number;
+  model: string;
+  dims: number;
+  error?: string;
+}
+
 export interface ChallengeStateManualPatch {
   phase?: ChallengePhase;
   repro_script?: string;

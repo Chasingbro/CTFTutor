@@ -68,6 +68,9 @@ import type {
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
+  KBEmbeddingConfigInput,
+  KBEmbeddingStatus,
+  KBEmbeddingSyncStats,
   LLMPoolStatus,
   LLMProfile,
   LLMRecordDetail,
@@ -833,6 +836,12 @@ export const api = {
       proxy,
       profile_id,
     }),
+
+  // ---- 知识库向量化（Embedding 混合检索，仅 owner）----
+  kbEmbeddingStatus: () => get<KBEmbeddingStatus>("/system/kb-embeddings/status"),
+  updateKBEmbeddingConfig: (body: KBEmbeddingConfigInput) =>
+    put<KBEmbeddingStatus>("/system/kb-embeddings/config", body),
+  syncKBEmbeddings: () => post<KBEmbeddingSyncStats>("/system/kb-embeddings/sync"),
 
   // ---- agents ----
   agents: () => get<{ agents: Agent[] }>("/agents").then((r) => arr(r.agents)),

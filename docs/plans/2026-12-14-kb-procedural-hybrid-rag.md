@@ -1,6 +1,6 @@
 # 知识库程序性实战化与混合语义检索升级计划（K1–K5）
 
-状态：**待批**（2026-12-14 经论文/开源架构对账与 1 轮 Grill 收敛起草，未实施代码）。
+状态：**已落地（K1–K5 代码、38 张种子卡与前后端单测/类型检查全部通过，待提交与实题对照验收）**（2026-12-14）。
 前置基线：`a0d6143` 已完成 `search_local_kb` 相关性打分、最低阈值与场景白名单过滤，并已补齐 19 项离线工具镜像（`ctf-toolbox-slim:stage-20261214-lateral`）。本计划在现有 Postgres（`postgres:16-alpine`，无需替换 PG 镜像、零 pgdata 迁移风险）之上，将知识库从「2,500 条一句碎语词典」升级为 **混合语义检索 + 可执行程序性实战卡（Playbook）+ L1 指纹主动推送 + 死路反例闭环**。
 
 ## 实测基线与设计依据
@@ -76,11 +76,11 @@
 
 | 阶段 | 依赖 | 核心产物 | 验收标准 |
 |---|---|---|---|
-| K1 Schema + 联表 `kb_steps` + `kind` 加权 | `a0d6143` | `playbook`/`antipattern` 类型、`kb_node_embeddings`、联表正文返回 | `artex_test` 迁移与排序单测 PASS |
-| K2 Embedding + 内存向量 + RRF 混合检索 | K1 | `kb_embedding.go`、`kb_vector.go`、RRF 融合与离线降级 | 跨词面召回与降级单测 PASS |
-| K3 L1 指纹主动推卡 | K1 | `kb_fingerprint_push.go`、Worker 置顶注入实战卡 | 指纹命中→Prompt 注入单测 PASS |
-| K4 死路反例（Anti-Pattern）+ Judge 闭环 | K1 | Judge 反例提案、审批落库、检索返回避坑警告 | Judge 解析与采纳单测 PASS |
-| K5 首批精品实战卡 + 前端配置/命中面板 | K2–K4 | 100+ 精品实战/避坑卡、Embedding 配置 UI、命中分类展示 | `tsc` + 隔离库 + 实题对照 PASS |
+| K1 Schema + 联表 `kb_steps` + `kind` 加权 | `a0d6143` | `playbook`/`antipattern` 类型、`kb_node_embeddings`、联表正文返回 | 已完成（`artex_test` PASS） |
+| K2 Embedding + 内存向量 + RRF 混合检索 | K1 | `kb_embedding.go`、`kb_vector.go`、RRF 融合与离线降级 | 已完成（`artex_test` PASS） |
+| K3 L1 指纹主动推卡 | K1 | `kb_fingerprint_push.go`、Worker 置顶注入实战卡（≤1500B） | 已完成（`artex_test` PASS） |
+| K4 死路反例（Anti-Pattern）+ Judge 闭环 | K1 | Judge `playbook`/`antipattern` 提案、`#2775 rc-4` 检索日志修复、`[避坑]` 提示 | 已完成（`artex_test` PASS） |
+| K5 首批精品实战卡 + 前端配置/命中面板 | K2–K4 | 38 张种子卡（`seed_playbooks.jsonl` + 幂等加载器）、`/system/llm` Embedding 面板、`TaskKBHitsCard` 细分 | 已完成（`tsc` + `artex_test` PASS，待实题对照） |
 
 ## 风险与边界
 - **不替换 PG 镜像**：用 `REAL[]` + 内存归一化点积替代 `pgvector` 扩展，彻底规避 `ctftutor-postgres` 换镜像/重导数据风险；若未来升级 `pgvector` 镜像可平滑无缝切换。

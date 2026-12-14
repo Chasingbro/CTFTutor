@@ -199,8 +199,6 @@ func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 			if limit > 20 {
 				limit = 20
 			}
-			effCategory := inferKBCategory(a.Category, a.Scenario, q)
-			allowedCats := kbAllowedCategories(effCategory)
 			taskID, _ := strconv.ParseInt(task.ID, 10, 64)
 			var ownerID int64
 			if s.m != nil && s.m.pg != nil && taskID > 0 {
@@ -250,56 +248,32 @@ func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 			}
 
 			pats := queryPatterns(q)
-			specPats := kbSpecificPatterns(q)
-			fullPat := "%" + q + "%"
 			if s.m != nil && s.m.pg != nil {
-				// 2. 知识库概念节点（kb_nodes）：按相关性加权打分 + 最低阈值（>=3）+ 场景/分类强过滤，
-				//    按相关性降序而非字母序返回，根治「按字母序吐出标点开头杂项节点」的噪声问题。
+				// 2. 知识库节点（kb_nodes）：语义向量 + 关键词/pg_trgm 的 RRF 混合检索，
+				//    命中时联表带出 playbook（verify_cmd/指纹/期望信号/避坑）与关联 kb_steps，
+				//    单条字段有界截断防膨胀。未配置 Embedding 时自动降级为纯关键词加权。
 				remain := limit - len(hits)
 				if remain > 0 {
-					catFilterSQL := ""
-					qArgs := []any{fullPat, specPats, remain}
-					if len(allowedCats) > 0 {
-						qArgs = append(qArgs, allowedCats)
-						catFilterSQL = fmt.Sprintf(" AND LOWER(COALESCE(category, '')) = ANY($%d::text[])", len(qArgs))
+					results := s.HybridSearchKBNodes(ctx, q, a.Category, a.Scenario, remain)
+					hitIDs := make([]string, 0, len(results))
+					for _, r := range results {
+						hitIDs = append(hitIDs, r.ID)
+						summary := preview(r.Name, 180)
+						// K4-2：避坑卡在摘要前加显式前缀，Worker 一眼识别「这是死路」。
+						if r.Kind == "antipattern" && !strings.Contains(summary, "反模式") && !strings.Contains(summary, "避坑") {
+							summary = "[避坑] " + summary
+						}
+						hits = append(hits, kbHit{
+							Source:  "kb_concept",
+							Task:    r.ID,
+							Kind:    r.Kind,
+							Summary: summary,
+							Detail:  preview(formatKBNodeDetail(r), 900),
+						})
 					}
-					kbSQL := `
-						WITH scored AS (
-							SELECT
-								id, name, category, array_to_string(aliases, ' ') AS alias_str,
-								(CASE WHEN name ILIKE $1 THEN 6 ELSE 0 END)
-								+ COALESCE((SELECT COUNT(*)::int * 3 FROM unnest($2::text[]) pat WHERE name ILIKE pat), 0)
-								+ COALESCE((SELECT COUNT(*)::int * 2 FROM unnest($2::text[]) pat WHERE EXISTS (SELECT 1 FROM unnest(aliases) al WHERE al ILIKE pat)), 0)
-								AS score
-							FROM kb_nodes
-							WHERE 1=1` + catFilterSQL + `
-						)
-						SELECT id, name, category, alias_str
-						FROM scored
-						WHERE score >= 3
-						ORDER BY score DESC, char_length(name) ASC, name ASC
-						LIMIT $3`
-					if rows, err := s.m.pg.QueryContext(ctx, kbSQL, qArgs...); err == nil {
-						var hitIDs []string
-						for rows.Next() {
-							var id, name, cat, aliases string
-							if rows.Scan(&id, &name, &cat, &aliases) == nil {
-								detail := strings.TrimSpace(cat + " " + aliases)
-								hitIDs = append(hitIDs, id)
-								hits = append(hits, kbHit{
-									Source:  "kb_concept",
-									Task:    id,
-									Kind:    "concept",
-									Summary: preview(name, 180),
-									Detail:  preview(detail, 320),
-								})
-							}
-						}
-						rows.Close()
-						// 任务内知识点命中统计（best-effort，不阻塞检索返回）。
-						if len(hitIDs) > 0 {
-							_ = s.m.pg.InsertTaskKBNodeHits(taskID, hitIDs)
-						}
+					// 任务内知识点命中统计（best-effort，不阻塞检索返回）。
+					if len(hitIDs) > 0 {
+						_ = s.m.pg.InsertTaskKBNodeHits(taskID, hitIDs)
 					}
 				}
 

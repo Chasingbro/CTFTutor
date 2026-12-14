@@ -478,11 +478,16 @@ func renderChallengeStatesSummary(ts *db.ExplorationStore, taskID int64) string 
 	if err != nil || len(states) == 0 {
 		return ""
 	}
-	// 统计每题当前 open / running 意图数，精准识别断链孤儿题。
+	// 统计每题当前 open / running 意图数及最新意图终态，仅把最新终态为 exhausted 的未通关题标记为被迫断链。
 	activeByKey := map[string][2]int{} // [0]=running, [1]=open
+	type latestIntentInfo struct {
+		id    int64
+		state string
+	}
+	latestByKey := map[string]latestIntentInfo{}
 	if nodes, nerr := ts.Nodes(300); nerr == nil {
 		for _, n := range nodes {
-			if n.Kind != db.KindIntent || (n.State != "running" && n.State != "open") {
+			if n.Kind != db.KindIntent {
 				continue
 			}
 			var p struct {
@@ -494,13 +499,18 @@ func renderChallengeStatesSummary(ts *db.ExplorationStore, taskID int64) string 
 			if ck == "" {
 				continue
 			}
-			c := activeByKey[ck]
-			if n.State == "running" {
-				c[0]++
-			} else {
-				c[1]++
+			if n.State == "running" || n.State == "open" {
+				c := activeByKey[ck]
+				if n.State == "running" {
+					c[0]++
+				} else {
+					c[1]++
+				}
+				activeByKey[ck] = c
 			}
-			activeByKey[ck] = c
+			if cur, ok := latestByKey[ck]; !ok || n.ID > cur.id {
+				latestByKey[ck] = latestIntentInfo{id: n.ID, state: n.State}
+			}
 		}
 	}
 
@@ -541,13 +551,14 @@ func renderChallengeStatesSummary(ts *db.ExplorationStore, taskID int64) string 
 		lines = append(lines, line)
 		if st.Phase != db.ChallengePhaseCompleted && cnt[0] == 0 && cnt[1] == 0 &&
 			(st.FlagsTotal == 0 || st.FlagsSolved < st.FlagsTotal) &&
-			strings.HasPrefix(st.ChallengeKey, "chal:") {
+			strings.HasPrefix(st.ChallengeKey, "chal:") &&
+			latestByKey[st.ChallengeKey].state == "exhausted" {
 			orphaned = append(orphaned, st.ChallengeKey)
 		}
 	}
 	header := "\n\n【题目活态战果账本（Phase 1/2 推进状态）】\n" + strings.Join(lines, "\n")
 	if len(orphaned) > 0 {
-		header += fmt.Sprintf("\n【紧急·断链补派硬约束】以下未通关题目当前【0 Worker 在跑、0 意图排队】（热容器将在 TTL 到期后关闭）：%s。切勿因为其他题目仍有在跑意图就空转退出！本轮必须为上述每道断链题目调用 `add_intent` 派发一条换思路/深挖新意图（显式带上 `challenge_key`），或明确写出放弃理由。",
+		header += fmt.Sprintf("\n【断链提示】以下未通关题目因 `exhausted` 熔断当前 0 Worker 在跑：%s。请先核对任务目标（多 Flag 题未收齐全部槽位前勿提前将整题标为已达成）；若符合当前做题策略且有空余槽位，请调用 `add_intent` 派发换思路新意图（显式带 `challenge_key`）；若按策略决定暂缓或放弃，请在文字说明中明确写清理由。",
 			strings.Join(orphaned, "、"))
 	}
 	if hasPhase2 {

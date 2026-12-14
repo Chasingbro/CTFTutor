@@ -1476,9 +1476,25 @@ ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS aliases TEXT[] NOT NULL DEFAULT '{
 ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS teaching JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'seed';
 ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
-ALTER TABLE kb_nodes DROP CONSTRAINT IF EXISTS kb_nodes_kind_check;
-ALTER TABLE kb_nodes ADD  CONSTRAINT kb_nodes_kind_check
-    CHECK (kind IN ('concept','technique','tool','heuristic'));
+-- K1-1：playbook 列承载可执行程序性实战卡（fingerprints / verify_cmd / exploit_steps /
+-- expected_signal / pitfalls 等），heuristic 类节点保持空对象。
+ALTER TABLE kb_nodes ADD COLUMN IF NOT EXISTS playbook JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- 条件重建 kind 约束：新增 playbook（可执行程序性实战卡）与 antipattern（高频死路避坑卡）。
+-- 只在旧约束缺新类型时重建，避免每次启动都 DROP/ADD 同一约束。
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='kb_nodes'::regclass
+          AND conname='kb_nodes_kind_check'
+          AND pg_get_constraintdef(oid) LIKE '%playbook%'
+          AND pg_get_constraintdef(oid) LIKE '%antipattern%'
+    ) THEN
+        ALTER TABLE kb_nodes DROP CONSTRAINT IF EXISTS kb_nodes_kind_check;
+        ALTER TABLE kb_nodes ADD CONSTRAINT kb_nodes_kind_check
+            CHECK (kind IN ('concept','technique','tool','heuristic','playbook','antipattern'));
+    END IF;
+END $$;
 ALTER TABLE kb_nodes DROP CONSTRAINT IF EXISTS kb_nodes_status_check;
 ALTER TABLE kb_nodes ADD  CONSTRAINT kb_nodes_status_check
     CHECK (status IN ('draft','review','published','archived'));
@@ -1486,6 +1502,25 @@ ALTER TABLE kb_nodes DROP CONSTRAINT IF EXISTS kb_nodes_source_check;
 ALTER TABLE kb_nodes ADD  CONSTRAINT kb_nodes_source_check
     CHECK (source IN ('seed','agent','human'));
 CREATE INDEX IF NOT EXISTS idx_kb_nodes_status ON kb_nodes(status, category);
+
+-- K1-1 / K2：向量嵌入存储。复用 postgres:16-alpine 内置的 REAL[] 承载 L2 归一化向量，
+-- 不引入 pgvector，避免替换 PG 镜像/迁移数据卷风险；检索在 Go 内存索引里做余弦点积。
+-- content_hash 用于增量同步：仅在节点内容摘要变化时重算向量。
+CREATE TABLE IF NOT EXISTS kb_node_embeddings (
+    node_id      TEXT PRIMARY KEY REFERENCES kb_nodes(id) ON DELETE CASCADE,
+    model        TEXT NOT NULL DEFAULT '',
+    dims         INT NOT NULL DEFAULT 0,
+    vec          REAL[] NOT NULL DEFAULT '{}',
+    content_hash TEXT NOT NULL DEFAULT '',
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 容错启用 pg_trgm：混合检索第二路用 similarity() 做模糊词面召回。镜像通常已内置，
+-- 但极小概率权限不足，失败静默降级为纯关键词加权（不影响启动）。
+DO $$ BEGIN
+    CREATE EXTENSION IF NOT EXISTS pg_trgm;
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
 
 -- 通用边。kb_prereq 继续存在，作为旧 API/旧数据的兼容视图来源。
 CREATE TABLE IF NOT EXISTS kb_edges (

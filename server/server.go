@@ -198,6 +198,11 @@ type Server struct {
 	// collabProviderOverride 是协作 profile provider 构造的测试注入点（生产 nil，
 	// 走 collabProviderForProfile 真实构造）；预算链单测用它注入 fake provider。
 	collabProviderOverride func(int64) (llm.Provider, agent.Config, bool)
+
+	// kbVecMu / kbVecIdx 是本进程的知识库向量内存索引（懒初始化）。为空表示尚未构建，
+	// 交由 SyncKBEmbeddings 按 content_hash 增量填充；查询侧在未就绪时自动降级为关键词路。
+	kbVecMu  sync.Mutex
+	kbVecIdx *KBVectorIndex
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -234,6 +239,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		agentTokens: map[string]agentTokenEntry{}, selfCheck: newSelfCheckRegistry(), startedAt: time.Now()}
 	s.initSideQuestions()
 	s.engine.prepareWorkerRun = s.prepareBenchmarkWorkerRun
+	s.engine.pushPlaybooks = s.PushPlaybooksForText
 	s.engine.resolveBranchProvider = s.resolveBranchLLMProvider
 	s.engine.onIntentFinish = s.onRaceIntentFinish
 	s.engine.onCandidateFlag = s.onRaceCandidateFlag
@@ -274,6 +280,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		} else if len(ids) > 0 {
 			log.Printf("[agenthub] 已将 %d 个过期租约的 cli 运行置为 interrupted: %v", len(ids), ids)
 		}
+	}
+	// K5-1：种子 Playbook 幂等入库。文件缺失不阻塞启动；只覆盖 source='seed' 节点。
+	if loaded, err := s.LoadSeedPlaybooks(context.Background(), defaultSeedPlaybooksPath); err != nil {
+		log.Printf("[kb-seed] 加载种子实战卡失败: %v", err)
+	} else if loaded > 0 {
+		log.Printf("[kb-seed] 已同步 %d 张种子实战卡", loaded)
 	}
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
@@ -873,6 +885,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/system/self-check", s.ownerOnly(s.getSelfCheck))
 	// 手动探活只有 docker 一个固定动作，写接口与读面板分开，避免 GET 触发外部命令。
 	mux.HandleFunc("POST /api/system/self-check/probe", s.ownerOnly(s.postSelfCheckProbe))
+	// 知识库向量化状态与增量同步（仅 owner）。状态接口绝不回显明文 api_key。
+	mux.HandleFunc("GET /api/system/kb-embeddings/status", s.ownerOnly(s.getKBEmbeddingStatus))
+	mux.HandleFunc("POST /api/system/kb-embeddings/sync", s.ownerOnly(s.postKBEmbeddingSync))
+	mux.HandleFunc("PUT /api/system/kb-embeddings/config", s.ownerOnly(s.putKBEmbeddingConfig))
 
 	mux.HandleFunc("GET /api/tasks", s.listTasks)
 	mux.HandleFunc("POST /api/tasks", s.createTask)

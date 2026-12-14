@@ -8,12 +8,21 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import type { TaskKBHitsResponse } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 const KIND_LABEL: Record<string, string> = {
   concept: "概念",
   technique: "技能",
   tool: "工具",
   heuristic: "原子",
+  playbook: "实战打法",
+  antipattern: "避坑反模式",
+};
+
+// playbook / antipattern 用更醒目的语义配色，其余 kind 保持中性描边。
+const KIND_BADGE_CLS: Record<string, string> = {
+  playbook: "border-emerald-500/50 text-emerald-600 dark:text-emerald-400",
+  antipattern: "border-amber-500/50 text-amber-600 dark:text-amber-400",
 };
 
 // TaskKBHitsCard 展示当前任务命中知识库的统计：命中总次数、命中技能、命中知识节点。
@@ -46,6 +55,8 @@ export function TaskKBHitsCard({ taskID }: { taskID: number | string }) {
   const invokeTotal = skills.reduce((acc, s) => acc + (s.invoke_calls ?? 0), 0);
   const searchTotal = skills.reduce((acc, s) => acc + (s.search_calls ?? 0), 0);
   const nodeTotal = nodes.reduce((acc, n) => acc + n.calls, 0);
+  const playbookTotal = nodes.reduce((acc, n) => acc + (n.kind === "playbook" ? n.calls : 0), 0);
+  const antipatternTotal = nodes.reduce((acc, n) => acc + (n.kind === "antipattern" ? n.calls : 0), 0);
 
   function renderBody() {
     if (loading) {
@@ -70,6 +81,22 @@ export function TaskKBHitsCard({ taskID }: { taskID: number | string }) {
           <Badge variant="outline" className="text-[10px]">
             知识节点命中 {nodeTotal}
           </Badge>
+          {playbookTotal > 0 ? (
+            <Badge
+              variant="outline"
+              className="border-emerald-500/50 text-[10px] text-emerald-600 dark:text-emerald-400"
+            >
+              实战打法 {playbookTotal}
+            </Badge>
+          ) : null}
+          {antipatternTotal > 0 ? (
+            <Badge
+              variant="outline"
+              className="border-amber-500/50 text-[10px] text-amber-600 dark:text-amber-400"
+            >
+              避坑反模式 {antipatternTotal}
+            </Badge>
+          ) : null}
         </div>
         <section>
           <h4 className="mb-1 font-medium text-foreground">命中技能（{skills.length}）</h4>
@@ -113,7 +140,10 @@ export function TaskKBHitsCard({ taskID }: { taskID: number | string }) {
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate">{n.name}</span>
                     {n.kind ? (
-                      <Badge variant="outline" className="shrink-0 text-[9px]">
+                      <Badge
+                        variant="outline"
+                        className={cn("shrink-0 text-[9px]", KIND_BADGE_CLS[n.kind])}
+                      >
                         {KIND_LABEL[n.kind] ?? n.kind}
                       </Badge>
                     ) : null}

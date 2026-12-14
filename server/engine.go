@@ -100,6 +100,9 @@ type Engine struct {
 	// prepareWorkerRun 允许上层（如无人评测调度器）在 Worker 执行意图前注入
 	// 单题硬熔断预算与确定性容器租约，并在退出时 defer 释放容器。
 	prepareWorkerRun func(ctx context.Context, t *Task, intent *db.Node) (context.Context, func())
+	// pushPlaybooks 在 Worker 启动前按任务描述/意图文本做 L1 指纹确定性推卡；
+	// 由 Server 接线（server/kb_fingerprint_push.go），nil 时不注入。
+	pushPlaybooks func(ctx context.Context, taskID int64, contextText string, maxCards int) (string, []string)
 	// resolveBranchProvider resolves an optional branch-level LLM profile override.
 	resolveBranchProvider func(profileID int64) (llm.Provider, string)
 	// onIntentFinish notifies RaceCoordinator when a worker finishes an intent.
@@ -1182,10 +1185,26 @@ func (e *Engine) plannerLoopWithScope(ctx context.Context, t *Task, collab *coll
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
+		// 观测本轮 Planner 是否有显式决策动作或文字说明，用于严格区分「真异常/静默早退」与「按策略主动不派发」。
+		var sawActionTool, sawDecisionText bool
+		observedEmit := func(rec db.Activity) {
+			switch rec.Kind {
+			case "tool_use":
+				switch rec.Tool {
+				case "add_intent", "prove_goal", "goal_met", "steer_work", "kill_work", "dispatch_scout", "launch_race_group":
+					sawActionTool = true
+				}
+			case "text":
+				if strings.TrimSpace(rec.Summary) != "" || strings.TrimSpace(rec.Detail) != "" {
+					sawDecisionText = true
+				}
+			}
+			emit(rec)
+		}
 		// 自愈①：Planner 单轮硬超时保护（180s），防止长思考模型或上游 API 挂起锁死规划协程。
 		roundCtx, roundCancel := context.WithTimeout(ectx, plannerRoundTimeout)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(roundCtx, taskIDInt, e.m.assets, store, t.Goal, triggers, emit)
+		met, reason, err := planner.Plan(roundCtx, taskIDInt, e.m.assets, store, t.Goal, triggers, observedEmit)
 		e.EndLLMCall(t.ID)
 		roundCancel()
 
@@ -1197,9 +1216,10 @@ func (e *Engine) plannerLoopWithScope(ctx context.Context, t *Task, collab *coll
 				Kind:    "text",
 				Summary: "检测到规划上下文超限，已自动切换极简态势模式重试本轮。",
 			})
+			sawActionTool, sawDecisionText = false, false
 			retryCtx, retryCancel := context.WithTimeout(agent.WithCompactSituational(ectx), plannerRoundTimeout)
 			e.BeginLLMCall(t.ID)
-			met, reason, err = planner.Plan(retryCtx, taskIDInt, e.m.assets, store, t.Goal, triggers, emit)
+			met, reason, err = planner.Plan(retryCtx, taskIDInt, e.m.assets, store, t.Goal, triggers, observedEmit)
 			e.EndLLMCall(t.ID)
 			retryCancel()
 		}
@@ -1241,47 +1261,72 @@ func (e *Engine) plannerLoopWithScope(ctx context.Context, t *Task, collab *coll
 			log.Printf("[planner] task %s 规划完成", t.ID)
 		}
 
-		// 自愈③：断链孤儿题二级兜底（第 1 次 15s 补唤醒给 Planner 重试；连续第 2 次仍 0 意图则由引擎确定性兜底派发）。
-		if !met && taskIDInt > 0 && store != nil && store.DB() != nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
-			orphaned := findOrphanedChallenges(store, taskIDInt)
-			if len(orphaned) == 0 {
+		// 自愈③：断链孤儿题二级兜底（5 条硬护栏，绝不推翻 Planner 正常策略裁决或绕过目标核对）：
+		//   1) 仅在本轮发生真异常（超时 / 报错 / 无动作且无文字的静默早退）时介入；正常输出决策说明则尊重 Planner；
+		//   2) 任务已进入 settling 收尾期绝不补派；
+		//   3) 仅挽救最新意图为 exhausted 的被迫断链题，绝不复活 stopped(主动止损) 或 done 题；
+		//   4) 当前活跃题数已达 MaxActiveChallenges 上限时绝不强塞；
+		//   5) 用户启用自定义派题意图（custom_directive）时仅补唤醒 Planner 重判，绝不越权代派。
+		plannerMalfunction := roundTimedOut || (err != nil && ectx.Err() == nil) || (!sawActionTool && !sawDecisionText)
+		if !met && taskIDInt > 0 && store != nil && store.DB() != nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) && !e.isSettling(t.ID) {
+			orphaned, activeChallengeCnt := findOrphanedChallenges(store, taskIDInt)
+			if len(orphaned) == 0 || !plannerMalfunction {
 				e.orphanNoOpStreak.Delete(t.ID)
 			} else {
-				streak := 1
-				if prev, ok := e.orphanNoOpStreak.Load(t.ID); ok {
-					if n, ok2 := prev.(int); ok2 {
-						streak = n + 1
+				maxActive := 3
+				hasCustomDirective := false
+				if card, _, _, cerr := store.DB().TaskChallengeMeta(taskIDInt); cerr == nil {
+					if card.Benchmark != nil && card.Benchmark.MaxActiveChallenges > 0 {
+						maxActive = card.Benchmark.MaxActiveChallenges
+					}
+					if card.Strategy != nil && card.Strategy.AttitudeStrategy == "custom" && strings.TrimSpace(card.Strategy.CustomDirective) != "" {
+						hasCustomDirective = true
 					}
 				}
-				e.orphanNoOpStreak.Store(t.ID, streak)
-				now := time.Now()
-				allowAction := true
-				if prev, ok := e.orphanRetry.Load(t.ID); ok {
-					if ts, ok2 := prev.(time.Time); ok2 && now.Sub(ts) < 45*time.Second {
-						allowAction = false
+				if activeChallengeCnt >= maxActive {
+					// 活跃槽位已满，按策略本就应排队等待，不触发兜底。
+					e.orphanNoOpStreak.Delete(t.ID)
+				} else {
+					streak := 1
+					if prev, ok := e.orphanNoOpStreak.Load(t.ID); ok {
+						if n, ok2 := prev.(int); ok2 {
+							streak = n + 1
+						}
 					}
-				}
-				if allowAction {
-					e.orphanRetry.Store(t.ID, now)
-					if streak >= 2 {
-						spawned := spawnDeterministicOrphanFallback(t, store, taskIDInt, orphaned)
-						e.orphanNoOpStreak.Store(t.ID, 0)
-						if len(spawned) > 0 {
-							log.Printf("[planner-heal] task %s Planner 连续 %d 轮未覆盖断链题 %v，引擎确定性兜底派发意图 %v", t.ID, streak, orphaned, spawned)
-							e.emitActivity(t, db.Activity{
-								Worker:  "planner",
-								Kind:    "text",
-								Summary: fmt.Sprintf("Planner 连续 %d 轮未为断链未通关题（%s）派发任务，引擎已自动兜底派发恢复意图，防止热容器冷却。", streak, strings.Join(orphaned, "、")),
+					e.orphanNoOpStreak.Store(t.ID, streak)
+					now := time.Now()
+					allowAction := true
+					if prev, ok := e.orphanRetry.Load(t.ID); ok {
+						if ts, ok2 := prev.(time.Time); ok2 && now.Sub(ts) < 45*time.Second {
+							allowAction = false
+						}
+					}
+					if allowAction {
+						e.orphanRetry.Store(t.ID, now)
+						if streak >= 2 && !hasCustomDirective {
+							availSlots := maxActive - activeChallengeCnt
+							if availSlots < len(orphaned) {
+								orphaned = orphaned[:availSlots]
+							}
+							spawned := spawnDeterministicOrphanFallback(t, store, taskIDInt, orphaned)
+							e.orphanNoOpStreak.Store(t.ID, 0)
+							if len(spawned) > 0 {
+								log.Printf("[planner-heal] task %s Planner 连续 %d 轮异常/静默空转，引擎在空闲槽位内兜底派发 exhausted 断链题 %v -> %v", t.ID, streak, orphaned, spawned)
+								e.emitActivity(t, db.Activity{
+									Worker:  "planner",
+									Kind:    "text",
+									Summary: fmt.Sprintf("Planner 连续 %d 轮异常/静默早退，引擎已为被迫断链题（%s）兜底派发恢复意图，防止热容器冷却。", streak, strings.Join(orphaned, "、")),
+								})
+							}
+						} else {
+							log.Printf("[planner-heal] task %s 检测到 Planner 异常/静默空转且存在 exhausted 断链题 %v（streak=%d, custom=%v），15s 后补发唤醒由 Planner 重新裁决", t.ID, orphaned, streak, hasCustomDirective)
+							taskRef := t
+							time.AfterFunc(15*time.Second, func() {
+								if !e.IsPaused(taskRef.ID) && !e.IsDeleting(taskRef.ID) && !e.isSettling(taskRef.ID) {
+									taskRef.Notify()
+								}
 							})
 						}
-					} else {
-						log.Printf("[planner-heal] task %s 检测到断链未通关题 %v（0 Worker，streak=1），15s 后补发唤醒", t.ID, orphaned)
-						taskRef := t
-						time.AfterFunc(15*time.Second, func() {
-							if !e.IsPaused(taskRef.ID) && !e.IsDeleting(taskRef.ID) {
-								taskRef.Notify()
-							}
-						})
 					}
 				}
 			}
@@ -1491,14 +1536,23 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		workCtx, releaseBenchmark = e.prepareWorkerRun(workCtx, t, intent)
 		defer releaseBenchmark()
 	}
+	// K3：L1 指纹前置推卡。按任务描述 + 本次意图 payload 做确定性匹配，命中时把
+	// 紧凑实战卡块合并进意图副本的 payload（worker 启动上下文会渲染它）；不写回库。
+	execIntent := intent
+	if e.pushPlaybooks != nil {
+		contextText := strings.TrimSpace(t.Name + "\n" + t.Description + "\n" + t.Goal + "\n" + string(intent.Payload))
+		if block, _ := e.pushPlaybooks(workCtx, wTaskID, contextText, kbFingerprintPushMaxCards); strings.TrimSpace(block) != "" {
+			execIntent = intentWithKBPlaybookBlock(intent, block)
+		}
+	}
 	e.BeginLLMCall(t.ID)
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts
 	var err error
 	if hasChatMessage {
-		reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, t.NotifyFinding, requestID, message)
+		reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, execIntent, hooks, emit, t.NotifyFinding, requestID, message)
 	} else {
-		reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, t.NotifyFinding)
+		reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, execIntent, hooks, emit, t.NotifyFinding)
 	}
 	e.EndLLMCall(t.ID)
 	// model_error 收场 → 额外重跑几次（退避后再试）。仅在意图仍属本 work、任务
@@ -1515,9 +1569,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		e.BeginLLMCall(t.ID)
 		if hasChatMessage {
-			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, t.NotifyFinding, requestID, message)
+			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, execIntent, hooks, emit, t.NotifyFinding, requestID, message)
 		} else {
-			reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, t.NotifyFinding)
+			reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, execIntent, hooks, emit, t.NotifyFinding)
 		}
 		e.EndLLMCall(t.ID)
 	}
@@ -1702,20 +1756,26 @@ func spawnDeterministicOrphanFallback(t *Task, store *db.ExplorationStore, taskI
 	return ids
 }
 
-// findOrphanedChallenges 返回本任务下「未通关（phase!=completed）且当前 0 open/running 意图」的题目列表，
-// 用于 Planner 空转退出后 15s 自动补发唤醒，防止断链题目热容器过期变冷。
-func findOrphanedChallenges(store *db.ExplorationStore, taskID int64) []string {
+// findOrphanedChallenges 返回本任务下「未通关（phase!=completed）、最新意图为 exhausted 被迫断链、
+// 且当前 0 open/running 意图」的题目列表，以及当前活跃题目数。
+// 绝不把 Planner 主动 kill_work(stopped) 或已正常 done 的题目误判为断链孤儿题。
+func findOrphanedChallenges(store *db.ExplorationStore, taskID int64) ([]string, int) {
 	if store == nil || store.DB() == nil || taskID <= 0 {
-		return nil
+		return nil, 0
 	}
 	states, err := store.DB().ListTaskChallengeStates(taskID)
 	if err != nil || len(states) == 0 {
-		return nil
+		return nil, 0
 	}
 	active := map[string]bool{}
+	type latestInfo struct {
+		id    int64
+		state string
+	}
+	latest := map[string]latestInfo{}
 	if nodes, nerr := store.Nodes(300); nerr == nil {
 		for _, n := range nodes {
-			if n.Kind != db.KindIntent || (n.State != "running" && n.State != "open") {
+			if n.Kind != db.KindIntent {
 				continue
 			}
 			var p struct {
@@ -1723,8 +1783,15 @@ func findOrphanedChallenges(store *db.ExplorationStore, taskID int64) []string {
 				Summary      string `json:"summary"`
 			}
 			_ = json.Unmarshal(n.Payload, &p)
-			if ck := db.NormalizeChallengeKey(p.ChallengeKey, p.Summary); ck != "" {
+			ck := db.NormalizeChallengeKey(p.ChallengeKey, p.Summary)
+			if ck == "" {
+				continue
+			}
+			if n.State == "running" || n.State == "open" {
 				active[ck] = true
+			}
+			if cur, ok := latest[ck]; !ok || n.ID > cur.id {
+				latest[ck] = latestInfo{id: n.ID, state: n.State}
 			}
 		}
 	}
@@ -1739,11 +1806,15 @@ func findOrphanedChallenges(store *db.ExplorationStore, taskID int64) []string {
 		if st.FlagsTotal > 0 && st.FlagsSolved >= st.FlagsTotal {
 			continue
 		}
-		if !active[st.ChallengeKey] {
+		if active[st.ChallengeKey] {
+			continue
+		}
+		// 仅挽救因 exhausted 被迫断链的题目；stopped（主动止损）或 done 尊重 Planner 裁决。
+		if li, ok := latest[st.ChallengeKey]; ok && li.state == "exhausted" {
 			out = append(out, st.ChallengeKey)
 		}
 	}
-	return out
+	return out, len(active)
 }
 
 // maybeSpawnContinuationIntent 在 Worker 撞步数/时长上限（exhausted）时执行确定性自动续命（S1-2）：
