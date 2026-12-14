@@ -11,9 +11,12 @@ import (
 	"github.com/Chasingbro/ctftutor/db"
 )
 
-// effectiveChallengeKey returns a non-empty challenge key for the Foothold Vault,
-// falling back to "default" for single-challenge multi-stage tasks.
-func effectiveChallengeKey(ck string) string {
+// effectiveChallengeKey returns a normalized non-empty challenge key for the Foothold Vault,
+// normalizing bare codes (e.g. a-13 -> chal:a-13) and falling back to "default" for single-challenge tasks.
+func effectiveChallengeKey(ck, fallbackText string) string {
+	if norm := db.NormalizeChallengeKey(ck, fallbackText); norm != "" {
+		return norm
+	}
 	ck = strings.TrimSpace(ck)
 	if ck == "" {
 		return "default"
@@ -128,9 +131,9 @@ func (t *ToolSet) updateFootholdState() actool.CoreTool {
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return actool.Result{}, fmt.Errorf("参数解析失败: %w", err)
 			}
-			ck := strings.TrimSpace(in.ChallengeKey)
-			if ck == "" {
-				ck = effectiveChallengeKey(t.challengeKey)
+			ck := effectiveChallengeKey(in.ChallengeKey, t.challengeKey)
+			if ck == "default" && t.challengeKey != "" {
+				ck = effectiveChallengeKey(t.challengeKey, "")
 			}
 			// Default newly reported footholds/tunnels to active=true unless explicitly false.
 			// Because Go bool zero-value is false, parse raw to check whether active was omitted.
@@ -223,7 +226,11 @@ func renderFootholdVaultBlock(ts *db.ExplorationStore, taskID int64, intent *db.
 	if ts == nil || ts.DB() == nil || taskID <= 0 || intent == nil {
 		return ""
 	}
-	ck := effectiveChallengeKey(intent.RaceMeta().ChallengeKey)
+	var meta struct {
+		Summary string `json:"summary"`
+	}
+	_ = json.Unmarshal(intent.Payload, &meta)
+	ck := effectiveChallengeKey(intent.RaceMeta().ChallengeKey, meta.Summary)
 	st, err := ts.DB().GetTaskChallengeState(taskID, ck)
 	if err != nil || st == nil {
 		// Provide a lightweight convention hint even before first foothold so workers

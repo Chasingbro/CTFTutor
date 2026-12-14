@@ -119,3 +119,21 @@ func TestTaskChallengeStateLifecycle(t *testing.T) {
 		t.Fatalf("unexpected metrics: %+v", got.Metrics)
 	}
 }
+
+func TestNormalizeChallengeKey(t *testing.T) {
+	cases := []struct {
+		raw, fb, want string
+	}{
+		{"a-13", "", "chal:a-13"},
+		{"chal:B-02", "", "chal:b-02"},
+		{"", "解决 b-01（medium 1200）：企业门户渗透", "chal:b-01"},
+		{"default", "[冲刺高分] 解决 b-03（flag_count=4）", "chal:b-03"},
+		{"", "排查 CVE-2025-1234 和 UTF-8 编码问题", ""},
+		{"task:2773", "", "task:2773"},
+	}
+	for _, tc := range cases {
+		if got := NormalizeChallengeKey(tc.raw, tc.fb); got != tc.want {
+			t.Fatalf("NormalizeChallengeKey(%q, %q) = %q, want %q", tc.raw, tc.fb, got, tc.want)
+		}
+	}
+}

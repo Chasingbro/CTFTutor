@@ -1161,6 +1161,11 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			}
 		}
 	}
+	// 统一归一化（如 b-01 → chal:b-01）并在未传 challenge_key 时从 summary 自动识别题号，
+	// 根治 Planner 漏传导致的容器反复重启与账本分裂。
+	if norm := db.NormalizeChallengeKey(ck, it.Summary); norm != "" {
+		ck = norm
+	}
 	if ck != "" {
 		payload["challenge_key"] = ck
 	}

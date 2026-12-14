@@ -21,15 +21,23 @@ func TestBenchmarkBudgetForChallenge(t *testing.T) {
 		t.Fatalf("expected medium single-flag MaxTurns=30, got %d", b.MaxTurns)
 	}
 
-	// Multi-flag medium scales up to MultiFlagTurnBudget and 20m duration.
-	if b := benchmarkBudgetForChallenge("medium", 4, cfg); b.MaxTurns != 70 || b.MaxDuration != 20*time.Minute {
-		t.Fatalf("expected multi-flag MaxTurns=70 dur=20m, got %+v", b)
+	// Multi-flag medium scales up to MultiFlagTurnBudget and 25m duration.
+	if b := benchmarkBudgetForChallenge("medium", 4, cfg); b.MaxTurns != 70 || b.MaxDuration != 25*time.Minute {
+		t.Fatalf("expected multi-flag MaxTurns=70 dur=25m, got %+v", b)
 	}
 
-	// Hard single-flag scales up to MultiFlagTurnBudget and 15m duration.
+	// Hard single-flag scales up to MultiFlagTurnBudget and 22m duration.
 	customCfg := db.NormalizeStrategyConfig(&db.TaskStrategyConfig{MultiFlagTurnBudget: 85}, true)
-	if b := benchmarkBudgetForChallenge("hard", 1, customCfg); b.MaxTurns != 85 || b.MaxDuration != 15*time.Minute {
-		t.Fatalf("expected hard custom MaxTurns=85 dur=15m, got %+v", b)
+	if b := benchmarkBudgetForChallenge("hard", 1, customCfg); b.MaxTurns != 85 || b.MaxDuration != 22*time.Minute {
+		t.Fatalf("expected hard custom MaxTurns=85 dur=22m, got %+v", b)
+	}
+}
+
+func TestStripThinkingTags(t *testing.T) {
+	raw := "<think>let me analyze this carefully...\n{\"bad\": 1}</think>\n```json\n{\"root_causes\":[]}\n```"
+	got := stripJSONFence(stripThinkingTags(raw))
+	if got != `{"root_causes":[]}` {
+		t.Fatalf("unexpected stripped json: %q", got)
 	}
 }
 

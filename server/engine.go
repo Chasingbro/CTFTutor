@@ -1588,7 +1588,12 @@ func maybeSpawnContinuationIntent(t *Task, intent *db.Node, wrote agent.WriteCou
 		p = map[string]any{}
 	}
 	ck, _ := p["challenge_key"].(string)
-	ck = strings.TrimSpace(ck)
+	origSumRaw, _ := p["summary"].(string)
+	if norm := db.NormalizeChallengeKey(ck, origSumRaw); norm != "" {
+		ck = norm
+	} else {
+		ck = strings.TrimSpace(ck)
+	}
 	metricKey := ck
 	if metricKey == "" {
 		metricKey = "default"

@@ -597,6 +597,15 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		"JWT/Session/OAuth 鉴权绕过、SSRF、任意文件读写/LFI → `web-auth-ssrf-lfi`；" +
 		"C/C++ 内存破坏崩溃复现、ASan/gdb 定位与最小 PoC 合成 → `pwn-crash-poc`；" +
 		"Linux 提权与授权靶网横向收集 → `pentest-privesc-lateral`。"
+	sysBody += "\n\n【容器预装工具与按场景对症下药纪律】\n" +
+		"- 优先调用容器内已装成熟工具（先 `command -v` 确认），**严禁**在成熟工具适用时手写几十行 bash `for` 循环扫目录/手工盲注 SQLi：\n" +
+		"  - 端口与服务识别：`nmap -sV -Pn --top-ports 200`；\n" +
+		"  - Web 目录/参数 Fuzz：`ffuf`（并发比 bash 循环快 10 倍，配合 `-mc 200,301,302,403 -fs` 过滤噪声）；\n" +
+		"  - 已知组件/面板 CVE 快查：`nuclei`；\n" +
+		"  - 确认可疑 SQLi 后批量脱库/写文件：`sqlmap --batch --level=2`；\n" +
+		"  - 二进制/逆向/Pwn：`gdb`、`r2`/`radare2`、`python3`（`pwntools`）。\n" +
+		"- **场景对症下药**：运维/管理面板（如 1Panel/宝塔/监控平台）优先查版本指纹、默认入口、API 与面板自带文件/终端功能滥用；企业门户/业务 OA 优先弱口令+验证码绕过+上传/LFI/SQLi 拿 Webshell；内网横向优先持久化 `/work/chal_<key>/foothold.sh` + 隧道 + 凭据复用。\n" +
+		"- **KB 检索降噪**：调用 `search_local_kb` 时尽量带具体组件/漏洞关键字（并传 `category` 如 `web`/`pwn`/`rev`/`crypto`），避免用宽泛词捞出无关杂项节点。"
 	sysBody += "\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。"
 	system, boundary := deferredSystem(sysBody, def)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。

@@ -58,6 +58,30 @@ func (s *Server) recordVerifiedBenchmarkFlag(taskID int64, solverID, flag, detai
 		FoundAt:   nowRFC3339(),
 	})
 	_, _, _ = s.decideFlagPoolEntry(taskID, flag, "accepted", detail, false)
+	// P0-1：同步已验证 Flag 数量到 task_challenge_state，驱动 Milestone Bonus、热容器保活与前端战果展示。
+	if s.m != nil && s.m.pg != nil {
+		rawCode := strings.SplitN(strings.TrimSpace(solverID), "#", 2)[0]
+		ck := db.NormalizeChallengeKey(rawCode, detail)
+		if ck != "" {
+			solvedCnt := 1
+			if fp := s.loadFlagPool(taskID); fp != nil {
+				uniq := map[string]struct{}{}
+				for _, c := range fp.Candidates {
+					if c.Status != "accepted" {
+						continue
+					}
+					cCode := strings.SplitN(strings.TrimSpace(c.SolverID), "#", 2)[0]
+					if db.NormalizeChallengeKey(cCode, c.Detail) == ck {
+						uniq[strings.TrimSpace(c.Candidate)] = struct{}{}
+					}
+				}
+				if len(uniq) > solvedCnt {
+					solvedCnt = len(uniq)
+				}
+			}
+			_ = s.m.pg.RecordChallengeMetric(taskID, ck, db.ChallengeMetrics{}, nil, &solvedCnt, nil)
+		}
+	}
 }
 
 func nowRFC3339() string {

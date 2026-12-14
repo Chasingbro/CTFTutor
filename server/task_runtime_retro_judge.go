@@ -33,7 +33,9 @@ import (
 const (
 	retroJudgeEvidenceMaxBytes = 24 * 1024
 	retroJudgeTimeout          = 5 * time.Minute
-	retroJudgeMaxTokens        = 2000
+	// 推理/思考模型（如 glm-5.3-f / deepseek-v4.1-flash）会把 reasoning_tokens 与正文合算进 MaxTokens，
+	// 2000 极易被思维链吃空导致正文截断；提到 8192 确保思考后仍有充足预算输出完整 JSON。
+	retroJudgeMaxTokens        = 8192
 	retroJudgeMaxPerCategory   = 8
 	retroJudgeMaxEvidenceRefs  = 6
 	retroJudgeSummaryMaxRunes  = 300
@@ -393,12 +395,21 @@ func (s *Server) callRetroJudgeLLM(ctx context.Context, evidence string) (string
 		return "", cfg.Model, err
 	}
 	var sb strings.Builder
+	var thinkSB strings.Builder
 	for _, blk := range msg.Content {
-		if blk.Type == llm.BlockText {
+		switch blk.Type {
+		case llm.BlockText:
 			sb.WriteString(blk.Text)
+		case llm.BlockThinking:
+			thinkSB.WriteString(blk.Text)
 		}
 	}
-	return sb.String(), cfg.Model, nil
+	out := strings.TrimSpace(sb.String())
+	if out == "" && thinkSB.Len() > 0 {
+		// 极少数推理模型误把 JSON 输出在 thinking 块末尾时做只读兜底提取，仍过同一白名单校验。
+		out = thinkSB.String()
+	}
+	return out, cfg.Model, nil
 }
 
 // retroJudgeStrategyPatch 把一条策略提案转成 db.TaskStrategyConfig 补丁。
@@ -464,6 +475,17 @@ func retroJudgeStrategyPatch(key string, raw json.RawMessage) (db.TaskStrategyCo
 	}
 }
 
+var retroThinkTagRe = regexp.MustCompile(`(?is)<think>.*?</think>`)
+
+func stripThinkingTags(s string) string {
+	out := retroThinkTagRe.ReplaceAllString(s, "")
+	// 若模型未闭合 <think> 且在后面跟了 JSON，保底保留从首个 `{` 开始的内容。
+	if idx := strings.Index(strings.ToLower(out), "<think>"); idx >= 0 {
+		out = out[:idx] + out[idx+len("<think>"):]
+	}
+	return strings.TrimSpace(out)
+}
+
 // parseRetroJudgeReply 截取 JSON 对象、做字段白名单与取值校验，并给每条提案
 // 分配稳定 id（rc-N / kb-N / skill-N / strategy-N）。不合规的条目直接丢弃并记入
 // rejected_fields——绝不把模型原文原样落库。
@@ -478,15 +500,18 @@ func (s *Server) parseRetroJudgeReply(reply, model string, evidenceBytes int) (r
 		StrategyProposals: []retroJudgeStrategyProposal{},
 		RejectedFields:    []string{},
 	}
-	cleaned := stripJSONFence(reply)
+	cleaned := stripThinkingTags(reply)
+	cleaned = stripJSONFence(cleaned)
 	start, end := strings.Index(cleaned, "{"), strings.LastIndex(cleaned, "}")
 	if start < 0 || end <= start {
+		log.Printf("[retro-judge] model=%s returned no JSON object (len=%d)", model, len(reply))
 		return out, errRetroJudgeNoJSON
 	}
 	body := cleaned[start : end+1]
 
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(body), &top); err != nil {
+		log.Printf("[retro-judge] model=%s JSON unmarshal failed (len=%d): %v", model, len(body), err)
 		return out, errRetroJudgeNoJSON
 	}
 	for key := range top {

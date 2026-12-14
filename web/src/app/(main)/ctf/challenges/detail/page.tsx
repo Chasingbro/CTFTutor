@@ -36,6 +36,7 @@ import { WorkspaceAuditPanel } from "@/components/ctf/workspace-audit-panel";
 import { ChallengeOverviewDashboard } from "@/components/ctf/challenge-overview-dashboard";
 import { FlagReviewCard, type FlagReviewRecord } from "@/components/ctf/flag-review-card";
 import { IntelGraphWorkbench } from "@/components/ctf/intel-graph-workbench";
+import { TaskKBHitsCard } from "@/components/ctf/task-kb-hits-card";
 import { RetryTaskDialog } from "@/components/ctf/retry-task-dialog";
 import { RuntimeRetroTaskPanel } from "@/components/ctf/runtime-retro-task-panel";
 import { SolveRunSection } from "@/components/ctf/solve-run-section";
@@ -90,6 +91,7 @@ const EXEC_SUB_TABS = [
   { value: "overview", label: "总览" },
   { value: "runs", label: "会话" },
   { value: "intel", label: "大屏情报图" },
+  { value: "kb", label: "知识库命中" },
   { value: "findings", label: "发现" },
   { value: "report", label: "报告" },
   { value: "audit", label: "审计" },
@@ -768,6 +770,7 @@ function CtfChallengeDetailContent({
                   onJumpToWorkerSession={jumpToWorkerSession}
                 />
               ) : null}
+              {agg.can_manage && execSub === "kb" ? <TaskKBHitsCard taskID={taskId} /> : null}
               {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "report" ? <ReportTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "audit" ? <WorkspaceAuditPanel taskId={taskId} /> : null}

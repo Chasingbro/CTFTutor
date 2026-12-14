@@ -1098,6 +1098,7 @@ function IntelGraphWorkbenchInner({
   const [selectedId, setSelectedId] = React.useState<string | null>(focusNodeId ?? null);
   const [pulsingIds, setPulsingIds] = React.useState<Set<string>>(new Set());
   const prevNodeStatesRef = React.useRef<Map<string, string>>(new Map());
+  const prevGraphSigRef = React.useRef<string>("");
   const hasFittedRef = React.useRef(false);
 
   // 搜索与视图过滤
@@ -1186,7 +1187,14 @@ function IntelGraphWorkbenchInner({
         for (const n of res.nodes) nextMap.set(n.id, n.state);
         prevNodeStatesRef.current = nextMap;
 
-        setGraph(res);
+        // 静默轮询结构签名比对：节点/边/状态无变化时跳过 setGraph，避免 ReactFlow 每 3s 无故重建布局与丢失视口。
+        const sig = `${res.status}|${res.nodes.length}|${res.edges.length}|${res.nodes
+          .map((n) => `${n.id}:${n.state}:${n.payload?.length ?? 0}`)
+          .join(",")}`;
+        if (!silent || sig !== prevGraphSigRef.current) {
+          prevGraphSigRef.current = sig;
+          setGraph(res);
+        }
         setError("");
         setLastSync(new Date().toLocaleTimeString());
         if (fresh.size > 0) {
@@ -1221,14 +1229,36 @@ function IntelGraphWorkbenchInner({
     (nodeId: string) => {
       setSelectedId(nodeId);
       onSelectNodeChange?.(nodeId);
+      // 若处于目标大框总览模式且目标节点被折叠在某个 box 内，先自动进入该题子图再居中。
+      if (targetBoxMode && !focusedBoxId) {
+        const nodeObj = (graph?.nodes ?? []).find((n) => n.id === nodeId);
+        const ck = nodeObj ? parsePayload(nodeObj.payload).challenge_key : undefined;
+        if (ck) {
+          const boxId = `target-box:${ck}`;
+          setFocusedBoxId(boxId);
+        }
+      }
       window.setTimeout(() => {
         const rfNode = rf.getNode(nodeId);
         if (rfNode) {
-          void rf.setCenter(rfNode.position.x + 120, rfNode.position.y + 44, { zoom: 1.05, duration: 350 });
+          let absX = rfNode.position.x;
+          let absY = rfNode.position.y;
+          if (rfNode.parentId) {
+            const parent = rf.getNode(rfNode.parentId);
+            if (parent) {
+              absX += parent.position.x;
+              absY += parent.position.y;
+            }
+          }
+          if (Number.isFinite(absX) && Number.isFinite(absY)) {
+            void rf.setCenter(absX + 120, absY + 44, { zoom: 1.0, duration: 320 });
+            return;
+          }
         }
-      }, 60);
+        void rf.fitView({ padding: 0.16, duration: 280 });
+      }, 90);
     },
-    [rf, onSelectNodeChange],
+    [rf, onSelectNodeChange, targetBoxMode, focusedBoxId, graph?.nodes],
   );
 
   // 响应外部深链 ?node=<id>
@@ -1419,6 +1449,22 @@ function IntelGraphWorkbenchInner({
       }, 80);
     }
   }, [rfNodes.length, focusNodeId, rf]);
+
+  // 防止 focusedBoxId 在轮询重排后失效导致视图静默退回总览但视口仍停留在远端空白区（根治白屏 bug）
+  React.useEffect(() => {
+    if (!targetBoxMode || !focusedBoxId || !targetBoxLayout) return;
+    const stillExists = targetBoxLayout.boxes.some((b) => b.id === focusedBoxId);
+    if (!stillExists) {
+      setFocusedBoxId(null);
+      window.setTimeout(() => {
+        try {
+          void rf.fitView({ padding: 0.16, duration: 240 });
+        } catch {
+          // ignore
+        }
+      }, 60);
+    }
+  }, [targetBoxMode, focusedBoxId, targetBoxLayout, rf]);
 
   // 搜索匹配
   const searchMatches = React.useMemo(() => {
@@ -1645,6 +1691,15 @@ function IntelGraphWorkbenchInner({
               <Plus className="size-3.5" /> 新增线索
             </Button>
           )}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 gap-1 text-xs"
+            onClick={() => void rf.fitView({ padding: 0.16, duration: 240 })}
+            title="重置画布缩放并居中显示全部节点"
+          >
+            <Crosshair className="size-3" /> 居中
+          </Button>
           <Button size="sm" variant="ghost" className="h-7 gap-1 text-xs" onClick={() => setAutoRefresh((v) => !v)}>
             {autoRefresh ? <Pause className="size-3" /> : <Play className="size-3" />}
             {autoRefresh ? "自动刷新" : "已暂停"}

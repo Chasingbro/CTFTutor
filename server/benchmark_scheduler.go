@@ -87,9 +87,9 @@ func benchmarkBudgetForChallenge(diff string, flagCount int, cfg db.TaskStrategy
 		if turns < 30 {
 			turns = 70
 		}
-		dur := 15 * time.Minute
+		dur := 22 * time.Minute
 		if flagCount >= 2 {
-			dur = 20 * time.Minute
+			dur = 25 * time.Minute
 		}
 		return agent.RunBudgetOverride{MaxTurns: turns, MaxDuration: dur}
 	}

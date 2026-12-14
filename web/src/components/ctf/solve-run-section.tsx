@@ -14,7 +14,7 @@ import {
   SolveDispatchPanel,
 } from "@/components/ctf/solve-dispatch-panel";
 import { SolveRunPanel } from "@/components/ctf/solve-run-panel";
-import { TaskKBHitsCard } from "@/components/ctf/task-kb-hits-card";
+
 import { TaskExecutionPanel } from "@/components/ctf/task-execution-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -144,8 +144,8 @@ export function SolveRunSection({
 
   return (
     <div className="flex flex-col gap-4">
-      {/* 当前任务命中知识库统计：命中技能 + 命中知识节点（会话 tab 顶部） */}
-      <TaskKBHitsCard taskID={taskID} />
+
+
       {/* 顶部统一运行态与精确控制条（按对象分别操作，不混淆暂停与终止） */}
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">

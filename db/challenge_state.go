@@ -5,9 +5,64 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
+
+var (
+	bareChallengeCodeRe    = regexp.MustCompile(`(?i)^([a-z][a-z0-9]{0,12}-[0-9]{1,4})$`)
+	extractChallengeCodeRe = regexp.MustCompile(`(?i)\b([a-z][a-z0-9]{0,12}-[0-9]{1,4})\b`)
+	nonChallengeCodePrefix = map[string]bool{
+		"utf": true, "sha": true, "md": true, "aes": true, "rsa": true, "des": true,
+		"http": true, "https": true, "tls": true, "ssl": true, "cve": true, "cwe": true,
+		"rfc": true, "iso": true, "jwt": true, "base": true, "php": true, "py": true,
+		"win": true, "x86": true, "arm": true, "amd": true, "v1": true, "v2": true,
+		"pw": true, "step": true, "phase": true, "flag": true, "port": true,
+	}
+)
+
+// NormalizeChallengeKey 统一归一化题目 key（修复 a-13 vs chal:a-13 与 Planner 漏传 challenge_key 导致的热容器重启/账本分裂）：
+// - 裸题号（如 a-13、b-01、bctf2026-16）自动规范为 "chal:<lowercase>"；
+// - 若 raw 为空，尝试从 fallbackText（如意图 summary）中提取题号并规范化；
+// - 已有 "chal:" / "task:" 前缀或其他非空语义键保留小写规范形式。
+func NormalizeChallengeKey(raw, fallbackText string) string {
+	ck := strings.TrimSpace(raw)
+	if strings.EqualFold(ck, "default") {
+		ck = ""
+	}
+	if ck != "" {
+		low := strings.ToLower(ck)
+		if strings.HasPrefix(low, "chal:") {
+			rest := strings.TrimSpace(strings.TrimPrefix(low, "chal:"))
+			if rest != "" {
+				return "chal:" + rest
+			}
+		}
+		if bareChallengeCodeRe.MatchString(low) {
+			prefix := strings.SplitN(low, "-", 2)[0]
+			if !nonChallengeCodePrefix[prefix] {
+				return "chal:" + low
+			}
+		}
+		return ck
+	}
+	if fb := strings.TrimSpace(fallbackText); fb != "" {
+		matches := extractChallengeCodeRe.FindAllStringSubmatch(fb, -1)
+		for _, m := range matches {
+			if len(m) < 2 {
+				continue
+			}
+			cand := strings.ToLower(m[1])
+			prefix := strings.SplitN(cand, "-", 2)[0]
+			if nonChallengeCodePrefix[prefix] {
+				continue
+			}
+			return "chal:" + cand
+		}
+	}
+	return ""
+}
 
 // ChallengePhase 表示多阶段渗透题目的当前推进阶段（S2/S3）。
 const (
@@ -165,7 +220,10 @@ func scanTaskChallengeState(row interface {
 
 // GetTaskChallengeState 读取单题的活态战果账本；不存在返回 (nil, nil)。
 func (d *DB) GetTaskChallengeState(taskID int64, challengeKey string) (*TaskChallengeState, error) {
-	ck := strings.TrimSpace(challengeKey)
+	ck := NormalizeChallengeKey(challengeKey, "")
+	if ck == "" {
+		ck = strings.TrimSpace(challengeKey)
+	}
 	if taskID <= 0 || ck == "" {
 		return nil, nil
 	}
@@ -210,6 +268,9 @@ SELECT task_id, challenge_key, phase, flags_solved, flags_total, hot_container,
 func (d *DB) UpsertTaskChallengeState(st *TaskChallengeState) error {
 	if st == nil || st.TaskID <= 0 || strings.TrimSpace(st.ChallengeKey) == "" {
 		return fmt.Errorf("invalid task_challenge_state key")
+	}
+	if norm := NormalizeChallengeKey(st.ChallengeKey, ""); norm != "" {
+		st.ChallengeKey = norm
 	}
 	if st.Phase == "" {
 		st.Phase = ChallengePhaseReconEntry
@@ -262,7 +323,10 @@ func makeItemID(prefix string, parts ...string) string {
 // MergeChallengeFoothold 将增量战果合并进 task_challenge_state；若新增有效 foothold 且当前处于
 // recon_entry，自动跃迁到 intranet_lateral。返回更新后的账本以及本次是否发生了首次 foothold 跃迁。
 func (d *DB) MergeChallengeFoothold(taskID int64, challengeKey string, patch FootholdPatch) (*TaskChallengeState, bool, error) {
-	ck := strings.TrimSpace(challengeKey)
+	ck := NormalizeChallengeKey(challengeKey, "")
+	if ck == "" {
+		ck = strings.TrimSpace(challengeKey)
+	}
 	if taskID <= 0 || ck == "" {
 		return nil, false, fmt.Errorf("task_id 与 challenge_key 不能为空")
 	}
@@ -419,7 +483,10 @@ func (d *DB) MergeChallengeFoothold(taskID int64, challengeKey string, patch Foo
 
 // PatchTaskChallengeState 执行前端人工纠偏（标记隧道/Foothold 失效、补充凭据/主机、切换阶段）。
 func (d *DB) PatchTaskChallengeState(taskID int64, challengeKey string, req ChallengeStateManualPatch) (*TaskChallengeState, error) {
-	ck := strings.TrimSpace(challengeKey)
+	ck := NormalizeChallengeKey(challengeKey, "")
+	if ck == "" {
+		ck = strings.TrimSpace(challengeKey)
+	}
 	if taskID <= 0 || ck == "" {
 		return nil, fmt.Errorf("task_id 与 challenge_key 不能为空")
 	}
@@ -487,7 +554,10 @@ func (d *DB) PatchTaskChallengeState(taskID int64, challengeKey string, req Chal
 
 // RecordChallengeMetric 累加单题多阶段效能审计指标并同步热容器/Flag 进度。
 func (d *DB) RecordChallengeMetric(taskID int64, challengeKey string, delta ChallengeMetrics, hotContainer *bool, flagsSolved, flagsTotal *int) error {
-	ck := strings.TrimSpace(challengeKey)
+	ck := NormalizeChallengeKey(challengeKey, "")
+	if ck == "" {
+		ck = strings.TrimSpace(challengeKey)
+	}
 	if taskID <= 0 || ck == "" {
 		return nil
 	}
