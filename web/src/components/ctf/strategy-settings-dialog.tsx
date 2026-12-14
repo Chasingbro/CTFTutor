@@ -51,6 +51,11 @@ export function StrategySettingsDialog({ taskId }: StrategySettingsDialogProps) 
   const [scoutSlots, setScoutSlots] = React.useState("1");
   const [networkMode, setNetworkMode] = React.useState<"auto" | "local_online" | "remote_offline">("auto");
   const [effectiveOffline, setEffectiveOffline] = React.useState(false);
+  const [multiFlagTurnBudget, setMultiFlagTurnBudget] = React.useState("70");
+  const [maxContinuationDepth, setMaxContinuationDepth] = React.useState("4");
+  const [hotContainerTTLSec, setHotContainerTTLSec] = React.useState("300");
+  const [milestoneBonusEnabled, setMilestoneBonusEnabled] = React.useState(true);
+  const [phase2SingleChain, setPhase2SingleChain] = React.useState(true);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -64,6 +69,11 @@ export function StrategySettingsDialog({ taskId }: StrategySettingsDialogProps) 
       setScoutSlots(String(res.strategy.scout_slots));
       setNetworkMode(res.strategy.network_mode);
       setEffectiveOffline(res.effective_offline);
+      setMultiFlagTurnBudget(String(res.strategy.multi_flag_turn_budget ?? 70));
+      setMaxContinuationDepth(String(res.strategy.max_continuation_depth ?? 4));
+      setHotContainerTTLSec(String(res.strategy.hot_container_ttl_sec ?? 300));
+      setMilestoneBonusEnabled(res.strategy.milestone_bonus_enabled !== false);
+      setPhase2SingleChain(res.strategy.phase2_single_chain !== false);
     } catch {
       // ignore
     } finally {
@@ -86,6 +96,11 @@ export function StrategySettingsDialog({ taskId }: StrategySettingsDialogProps) 
         hard_concurrency: Math.max(1, Math.min(3, Number(hardN) || 2)),
         scout_slots: Math.max(0, Math.min(2, Number(scoutSlots) || 0)),
         network_mode: networkMode,
+        multi_flag_turn_budget: Math.max(30, Math.min(120, Number(multiFlagTurnBudget) || 70)),
+        max_continuation_depth: Math.max(0, Math.min(8, Number(maxContinuationDepth) || 4)),
+        hot_container_ttl_sec: Math.max(30, Math.min(1800, Number(hotContainerTTLSec) || 300)),
+        milestone_bonus_enabled: milestoneBonusEnabled,
+        phase2_single_chain: phase2SingleChain,
       });
       setEffectiveOffline(res.effective_offline);
       toast.success("策略配置已更新并唤醒 Planner 立即生效");
@@ -199,6 +214,53 @@ export function StrategySettingsDialog({ taskId }: StrategySettingsDialogProps) 
               <p className="text-[11px] text-muted-foreground">
                 离线模式下自动禁用外网搜索，全部 Agent 统一改用「本地知识库 + 历史已解题经验检索（search_local_kb）」。
               </p>
+            </div>
+
+            <div className="space-y-2 rounded-md border p-3">
+              <Label className="text-xs font-medium">多阶段渗透与弹性预算（Hard / 多 Flag）</Label>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="space-y-1">
+                  <Label className="text-[11px] text-muted-foreground">多 Flag 步数上限</Label>
+                  <Input
+                    type="number"
+                    min={30}
+                    max={120}
+                    value={multiFlagTurnBudget}
+                    onChange={(e) => setMultiFlagTurnBudget(e.target.value)}
+                    className="h-7 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] text-muted-foreground">最大接力深度</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={8}
+                    value={maxContinuationDepth}
+                    onChange={(e) => setMaxContinuationDepth(e.target.value)}
+                    className="h-7 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] text-muted-foreground">热容器保活(秒)</Label>
+                  <Input
+                    type="number"
+                    min={30}
+                    max={1800}
+                    value={hotContainerTTLSec}
+                    onChange={(e) => setHotContainerTTLSec(e.target.value)}
+                    className="h-7 text-xs"
+                  />
+                </div>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs">
+                <Checkbox checked={milestoneBonusEnabled} onCheckedChange={(v) => setMilestoneBonusEnabled(Boolean(v))} />
+                里程碑奖励（拿到新 Flag 或首立足点时重置续命深度消耗，保留零进展熔断）
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-xs">
+                <Checkbox checked={phase2SingleChain} onCheckedChange={(v) => setPhase2SingleChain(Boolean(v))} />
+                Phase 2 单链收敛（拿到立足点进入内网横向后自动收敛为 1 条主攻长链）
+              </label>
             </div>
           </div>
         )}

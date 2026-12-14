@@ -1573,33 +1573,88 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	return true
 }
 
-const maxWorkerContinuationDepth = 2 // 默认最多自动续命 2 次（单题连跑 3 轮）
+const maxWorkerContinuationDepth = 4 // 默认最多自动续命 4 次（S1-2 升级，可经 TaskStrategyConfig 盘中调整）
 
-// maybeSpawnContinuationIntent 在 Worker 撞步数/时长上限（exhausted）时执行确定性自动续命：
-// 双重熔断：① continuation_depth >= 2（达深度上限）；② 本轮零进展（Facts==0 && Findings==0）；
-// 以及题目已解出时禁止续命。满足条件则写入带 continues 边的新 open 意图并返回 (newID, "")。
+// maybeSpawnContinuationIntent 在 Worker 撞步数/时长上限（exhausted）时执行确定性自动续命（S1-2）：
+// 双重熔断：① continuation_depth >= maxDepth（默认 4，可盘中调整；若本轮达成里程碑则触发 Milestone Bonus 重置深度）；
+// ② 本轮零进展（Facts==0 && Findings==0），即使有 Milestone Bonus 也不绕过零进展熔断；
+// 满足条件则写入带 continues 边的新 open 意图并返回 (newID, "")。
 func maybeSpawnContinuationIntent(t *Task, intent *db.Node, wrote agent.WriteCounts) (int64, string) {
 	if t == nil || t.Store == nil || intent == nil {
 		return 0, ""
-	}
-	// 双重熔断②：零进展熔断——本轮未产生任何新事实/漏洞，说明方向停滞，交回 Planner 换策略或放弃。
-	if wrote.Facts == 0 && wrote.Findings == 0 {
-		return 0, "no_progress"
 	}
 	var p map[string]any
 	if err := json.Unmarshal(intent.Payload, &p); err != nil || p == nil {
 		p = map[string]any{}
 	}
+	ck, _ := p["challenge_key"].(string)
+	ck = strings.TrimSpace(ck)
+	metricKey := ck
+	if metricKey == "" {
+		metricKey = "default"
+	}
+	taskID, _ := strconv.ParseInt(strings.TrimSpace(t.ID), 10, 64)
+	pg := t.Store.DB()
+
+	recordCB := func(reason string) (int64, string) {
+		if pg != nil && taskID > 0 {
+			_ = pg.RecordChallengeMetric(taskID, metricKey, db.ChallengeMetrics{CircuitBreaks: 1}, nil, nil, nil)
+		}
+		return 0, reason
+	}
+
+	// 双重熔断②：零进展熔断——本轮未产生任何新事实/漏洞，说明方向停滞，交回 Planner 换策略或放弃。
+	if wrote.Facts == 0 && wrote.Findings == 0 {
+		return recordCB("no_progress")
+	}
+
+	// 读取任务级多阶段策略配置（弹性接力深度 + Milestone Bonus 开关）。
+	stratCfg := db.NormalizeStrategyConfig(nil, false)
+	if pg != nil && taskID > 0 {
+		if card, _, _, cerr := pg.TaskChallengeMeta(taskID); cerr == nil {
+			isBench := card.Benchmark != nil && card.Benchmark.Enabled
+			stratCfg = db.NormalizeStrategyConfig(card.Strategy, isBench)
+		}
+	}
+	maxDepth := stratCfg.MaxContinuationDepth
+	if maxDepth <= 0 {
+		maxDepth = maxWorkerContinuationDepth
+	}
+
 	depth := 0
 	if v, ok := p["continuation_depth"].(float64); ok {
 		depth = int(v)
 	}
-	// 双重熔断①：达到最大自动续命深度上限，交回 Planner 裁决。
-	if depth >= maxWorkerContinuationDepth {
-		return 0, "max_depth"
+
+	// S1-2 Milestone Bonus：若本轮新拿到 Flag 或首次突破至 Phase 2（intranet_lateral），
+	// 重置本轮深度消耗（nextDepth = 0），让真正推进到内网横向的长链不被硬深度掐断。
+	milestoneHit := false
+	curFlagsSolved := 0
+	curPhase := db.ChallengePhaseReconEntry
+	if pg != nil && taskID > 0 {
+		if st, serr := pg.GetTaskChallengeState(taskID, metricKey); serr == nil && st != nil {
+			curFlagsSolved = st.FlagsSolved
+			curPhase = st.Phase
+			if stratCfg.EffectiveMilestoneBonus() {
+				prevFlags := 0
+				if v, ok := p["prev_flags_solved"].(float64); ok {
+					prevFlags = int(v)
+				}
+				prevPhase, _ := p["prev_phase"].(string)
+				if prevPhase == "" {
+					prevPhase = db.ChallengePhaseReconEntry
+				}
+				if curFlagsSolved > prevFlags || (prevPhase == db.ChallengePhaseReconEntry && curPhase == db.ChallengePhaseIntranetLateral) {
+					milestoneHit = true
+				}
+			}
+		}
 	}
-	ck, _ := p["challenge_key"].(string)
-	ck = strings.TrimSpace(ck)
+
+	// 双重熔断①：达到最大自动续命深度上限（且本轮未达成里程碑），交回 Planner 裁决。
+	if depth >= maxDepth && !milestoneHit {
+		return recordCB("max_depth")
+	}
 
 	// 若同题已存在其他 open 待接力意图，不重复派发。
 	if ck != "" {
@@ -1625,19 +1680,28 @@ func maybeSpawnContinuationIntent(t *Task, intent *db.Node, wrote agent.WriteCou
 		}
 	}
 
+	nextDepth := depth + 1
+	bonusTag := ""
+	if milestoneHit {
+		nextDepth = 0
+		bonusTag = " · 里程碑重置"
+	}
+
 	origSummary, _ := p["summary"].(string)
 	origSummary = strings.TrimSpace(origSummary)
 	if len([]rune(origSummary)) > 160 {
 		origSummary = string([]rune(origSummary)[:160]) + "…"
 	}
-	nextSummary := fmt.Sprintf("[接力 #%d · 第%d轮] 承接前序进展（已写回 %s）继续推进：%s",
-		intent.ID, depth+2, wrote, origSummary)
+	nextSummary := fmt.Sprintf("[接力 #%d · 第%d轮%s] 承接前序进展（已写回 %s）继续推进：%s",
+		intent.ID, nextDepth+1, bonusTag, wrote, origSummary)
 
 	nextPayload := map[string]any{
 		"summary":            nextSummary,
 		"continues_from":     intent.ID,
-		"continuation_depth": depth + 1,
+		"continuation_depth": nextDepth,
 		"prev_work_dir":      fmt.Sprintf("/work/i%d", intent.ID),
+		"prev_flags_solved":  curFlagsSolved,
+		"prev_phase":         curPhase,
 	}
 	if ck != "" {
 		nextPayload["challenge_key"] = ck
@@ -1663,6 +1727,13 @@ func maybeSpawnContinuationIntent(t *Task, intent *db.Node, wrote agent.WriteCou
 	if err != nil {
 		log.Printf("[worker-continue] task %s 写入接力意图失败(prev=#%d): %v", t.ID, intent.ID, err)
 		return 0, "spawn_failed"
+	}
+	if pg != nil && taskID > 0 {
+		delta := db.ChallengeMetrics{AutoContinuations: 1}
+		if milestoneHit {
+			delta.MilestoneBonuses = 1
+		}
+		_ = pg.RecordChallengeMetric(taskID, metricKey, delta, nil, nil, nil)
 	}
 	return id, ""
 }

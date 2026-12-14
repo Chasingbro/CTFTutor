@@ -6,6 +6,7 @@ import Link from "next/link";
 
 import { AlertTriangle, CheckCircle2, ClipboardList, Loader2, RefreshCw, Sparkles, XCircle } from "lucide-react";
 
+import { MultistageEfficiencyAuditCard } from "@/components/ctf/challenge-vault-panel";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -309,6 +310,8 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
           </div>
         )}
       </div>
+
+      <MultistageEfficiencyAuditCard taskId={report.task_id} />
 
       <div className="rounded border">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-2.5 py-1.5">

@@ -88,6 +88,11 @@ func buildTaskStrategyPrompt(cfg db.TaskStrategyConfig, isBenchmark bool) string
 	} else {
 		sb.WriteString("- **网络模式（本地可联网）**：允许在必要时结合本地知识库（`search_local_kb`）与搜索工具查证公开 CVE/文档。\n")
 	}
+	fmt.Fprintf(&sb, "- **多阶段渗透与弹性预算**：多 Flag / Hard 题单 Worker 弹性步数=%d、最大自动接力深度=%d、里程碑重置=%v、热容器保活 TTL=%ds、Phase 2 单链收敛=%v。\n",
+		cfg.MultiFlagTurnBudget, cfg.MaxContinuationDepth, cfg.EffectiveMilestoneBonus(), cfg.HotContainerTTLSec, cfg.EffectivePhase2SingleChain())
+	if cfg.EffectivePhase2SingleChain() {
+		sb.WriteString("- **二阶段收敛策略已开启**：题目一旦拿到首个立足点或首 Flag 进入 Phase 2（intranet_lateral），立即收敛为 1 条主攻长链复用既有立足点/隧道/凭据向内网横向收割，不再另开外网破口路线。\n")
+	}
 	return sb.String()
 }
 
@@ -172,6 +177,23 @@ func (s *Server) updateTaskStrategyConfig(t *Task, taskID int64, patch db.TaskSt
 	}
 	if patch.NetworkMode != "" {
 		cur.NetworkMode = patch.NetworkMode
+	}
+	if patch.MultiFlagTurnBudget > 0 {
+		cur.MultiFlagTurnBudget = patch.MultiFlagTurnBudget
+	}
+	if patch.MaxContinuationDepth > 0 {
+		cur.MaxContinuationDepth = patch.MaxContinuationDepth
+	}
+	if patch.MilestoneBonusEnabled != nil {
+		v := *patch.MilestoneBonusEnabled
+		cur.MilestoneBonusEnabled = &v
+	}
+	if patch.Phase2SingleChain != nil {
+		v := *patch.Phase2SingleChain
+		cur.Phase2SingleChain = &v
+	}
+	if patch.HotContainerTTLSec > 0 {
+		cur.HotContainerTTLSec = patch.HotContainerTTLSec
 	}
 	norm := db.NormalizeStrategyConfig(&cur, isBench)
 	card.Strategy = &norm

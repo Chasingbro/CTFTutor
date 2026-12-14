@@ -938,6 +938,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/race-groups/{gid}/flag-decision", s.decideRaceGroupFlag)
 	mux.HandleFunc("GET /api/tasks/{id}/strategy-config", s.handleGetTaskStrategyConfig)
 	mux.HandleFunc("PATCH /api/tasks/{id}/strategy-config", s.handlePatchTaskStrategyConfig)
+	mux.HandleFunc("GET /api/tasks/{id}/challenge-states", s.getTaskChallengeStates)
+	mux.HandleFunc("PATCH /api/tasks/{id}/challenge-states/{key}", s.patchTaskChallengeState)
 	mux.HandleFunc("GET /api/tasks/{id}/intel/graph", s.getIntelGraph)
 	mux.HandleFunc("POST /api/tasks/{id}/intel/guidance", s.addIntelGuidance)
 	mux.HandleFunc("POST /api/tasks/{id}/intel/facts", s.addIntelHumanFact)

@@ -69,20 +69,33 @@ type TaskStrategyConfig struct {
 	ScoutSlots        int `json:"scout_slots,omitempty"`        // 独立轻量 Scout 槽位，默认 1（上限 2）
 	// NetworkMode: auto(本地可联网/远程托管禁网) | local_online(允许联网搜索) | remote_offline(强制禁外网，走本地知识库与历史题解)
 	NetworkMode string `json:"network_mode,omitempty"`
+	// 多阶段 / Hard / 多 Flag 渗透专项盘中策略参数（S1/S3）
+	MultiFlagTurnBudget   int   `json:"multi_flag_turn_budget,omitempty"`   // 多 Flag/Hard 单轮弹性步数上限（默认 70，范围 30-120）
+	MaxContinuationDepth  int   `json:"max_continuation_depth,omitempty"`   // 多阶段单题最大自动续命深度（默认 4，范围 0-8）
+	MilestoneBonusEnabled *bool `json:"milestone_bonus_enabled,omitempty"`  // 拿到新 Flag 或首 Foothold 时是否重置续命深度消耗（默认 true）
+	Phase2SingleChain     *bool `json:"phase2_single_chain,omitempty"`      // 进入 Phase 2 内网横向后是否自动收敛为 1 条主攻长链（默认 true）
+	HotContainerTTLSec    int   `json:"hot_container_ttl_sec,omitempty"`    // 热容器空闲保活兜底 TTL 秒数（默认 300，范围 30-1800）
 }
 
 // NormalizeStrategyConfig fills safe defaults for TaskStrategyConfig.
 func NormalizeStrategyConfig(in *TaskStrategyConfig, isBenchmark bool) TaskStrategyConfig {
 	out := TaskStrategyConfig{
-		AttitudeStrategy:  "easy_first",
-		EasyConcurrency:   1,
-		MediumConcurrency: 2,
-		HardConcurrency:   2,
-		ScoutSlots:        1,
-		NetworkMode:       "auto",
+		AttitudeStrategy:     "easy_first",
+		EasyConcurrency:      1,
+		MediumConcurrency:    2,
+		HardConcurrency:      2,
+		ScoutSlots:           1,
+		NetworkMode:          "auto",
+		MultiFlagTurnBudget:  70,
+		MaxContinuationDepth: 4,
+		HotContainerTTLSec:   300,
 	}
 	defaultScout := true
+	defaultMilestone := true
+	defaultPhase2 := true
 	out.ScoutFirst = &defaultScout
+	out.MilestoneBonusEnabled = &defaultMilestone
+	out.Phase2SingleChain = &defaultPhase2
 	if in == nil {
 		if isBenchmark {
 			out.NetworkMode = "remote_offline"
@@ -109,6 +122,23 @@ func NormalizeStrategyConfig(in *TaskStrategyConfig, isBenchmark bool) TaskStrat
 	if in.ScoutSlots >= 0 && in.ScoutSlots <= 2 {
 		out.ScoutSlots = in.ScoutSlots
 	}
+	if in.MultiFlagTurnBudget >= 30 && in.MultiFlagTurnBudget <= 120 {
+		out.MultiFlagTurnBudget = in.MultiFlagTurnBudget
+	}
+	if in.MaxContinuationDepth >= 0 && in.MaxContinuationDepth <= 8 {
+		out.MaxContinuationDepth = in.MaxContinuationDepth
+	}
+	if in.MilestoneBonusEnabled != nil {
+		v := *in.MilestoneBonusEnabled
+		out.MilestoneBonusEnabled = &v
+	}
+	if in.Phase2SingleChain != nil {
+		v := *in.Phase2SingleChain
+		out.Phase2SingleChain = &v
+	}
+	if in.HotContainerTTLSec >= 30 && in.HotContainerTTLSec <= 1800 {
+		out.HotContainerTTLSec = in.HotContainerTTLSec
+	}
 	switch in.NetworkMode {
 	case "auto", "local_online", "remote_offline":
 		out.NetworkMode = in.NetworkMode
@@ -130,6 +160,16 @@ func (c TaskStrategyConfig) EffectiveOffline(isBenchmark bool) bool {
 	default:
 		return isBenchmark
 	}
+}
+
+// EffectiveMilestoneBonus reports whether Milestone Bonus depth reset is enabled (default true).
+func (c TaskStrategyConfig) EffectiveMilestoneBonus() bool {
+	return c.MilestoneBonusEnabled == nil || *c.MilestoneBonusEnabled
+}
+
+// EffectivePhase2SingleChain reports whether Phase 2 auto-converges to a single main chain (default true).
+func (c TaskStrategyConfig) EffectivePhase2SingleChain() bool {
+	return c.Phase2SingleChain == nil || *c.Phase2SingleChain
 }
 
 // BenchmarkEvalConfig 描述一场 Agent 无人评测任务的运行参数（不存明文凭据）。

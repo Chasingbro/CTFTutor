@@ -1512,6 +1512,11 @@ export const api = {
         hard_concurrency: number;
         scout_slots: number;
         network_mode: "auto" | "local_online" | "remote_offline";
+        multi_flag_turn_budget: number;
+        max_continuation_depth: number;
+        milestone_bonus_enabled: boolean;
+        phase2_single_chain: boolean;
+        hot_container_ttl_sec: number;
       };
       is_benchmark: boolean;
       effective_offline: boolean;
@@ -1526,6 +1531,11 @@ export const api = {
       hard_concurrency?: number;
       scout_slots?: number;
       network_mode?: "auto" | "local_online" | "remote_offline";
+      multi_flag_turn_budget?: number;
+      max_continuation_depth?: number;
+      milestone_bonus_enabled?: boolean;
+      phase2_single_chain?: boolean;
+      hot_container_ttl_sec?: number;
     },
   ) =>
     patch<{
@@ -1538,10 +1548,30 @@ export const api = {
         hard_concurrency: number;
         scout_slots: number;
         network_mode: "auto" | "local_online" | "remote_offline";
+        multi_flag_turn_budget: number;
+        max_continuation_depth: number;
+        milestone_bonus_enabled: boolean;
+        phase2_single_chain: boolean;
+        hot_container_ttl_sec: number;
       };
       is_benchmark: boolean;
       effective_offline: boolean;
     }>(`/tasks/${encodeURIComponent(String(taskId))}/strategy-config`, patchBody),
+
+  // ---- 题目级「活态战果账本」与多阶段效能审计 (S4) ----
+  getTaskChallengeStates: (taskId: string | number) =>
+    get<import("./types").ChallengeStatesResponse>(
+      `/tasks/${encodeURIComponent(String(taskId))}/challenge-states`,
+    ),
+  patchTaskChallengeState: (
+    taskId: string | number,
+    challengeKey: string,
+    patchBody: import("./types").ChallengeStateManualPatch,
+  ) =>
+    patch<{ ok: boolean; state: import("./types").TaskChallengeState }>(
+      `/tasks/${encodeURIComponent(String(taskId))}/challenge-states/${encodeURIComponent(challengeKey)}`,
+      patchBody,
+    ),
 
   // ---- 固定评测指标与批次对比 ----
   // 指标只读；跨 owner 与不存在统一 404。

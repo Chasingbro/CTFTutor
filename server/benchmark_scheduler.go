@@ -78,15 +78,37 @@ func benchmarkBudgetForDifficulty(diff string) agent.RunBudgetOverride {
 	}
 }
 
+// benchmarkBudgetForChallenge 实现 S1-1 弹性步数预算：
+// 多 Flag（flagCount >= 2）或 Hard 题使用 TaskStrategyConfig.MultiFlagTurnBudget（默认 70，30–120），
+// 常规单 Flag Easy/Medium 保持 20/30 步轻量预算不变。
+func benchmarkBudgetForChallenge(diff string, flagCount int, cfg db.TaskStrategyConfig) agent.RunBudgetOverride {
+	if flagCount >= 2 || diff == "hard" {
+		turns := cfg.MultiFlagTurnBudget
+		if turns < 30 {
+			turns = 70
+		}
+		dur := 15 * time.Minute
+		if flagCount >= 2 {
+			dur = 20 * time.Minute
+		}
+		return agent.RunBudgetOverride{MaxTurns: turns, MaxDuration: dur}
+	}
+	return benchmarkBudgetForDifficulty(diff)
+}
+
 type benchmarkLeaseKey struct {
 	taskID     int64
 	uniqueCode string
 }
 
 type benchmarkLeaseEntry struct {
-	refcount int
-	addrs    []string
-	reconRan bool
+	refcount  int
+	addrs     []string
+	reconRan  bool
+	hotHeld   bool
+	hotSince  time.Time
+	idleTimer *time.Timer
+	closeFn   func()
 }
 
 type benchmarkLeaseManager struct {
@@ -250,7 +272,21 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 	}
 
 	meta := parseBenchmarkIntentMeta(intent.Payload)
-	budget := benchmarkBudgetForDifficulty(meta.Difficulty)
+	stratCfg := db.NormalizeStrategyConfig(card.Strategy, true)
+	flagCount := 1
+	if meta.UniqueCode != "" {
+		if st, serr := s.m.pg.GetTaskChallengeState(taskID, "chal:"+meta.UniqueCode); serr == nil && st != nil && st.FlagsTotal > flagCount {
+			flagCount = st.FlagsTotal
+		}
+	}
+	var payloadHints struct {
+		FlagCount int `json:"flag_count"`
+	}
+	_ = json.Unmarshal(intent.Payload, &payloadHints)
+	if payloadHints.FlagCount > flagCount {
+		flagCount = payloadHints.FlagCount
+	}
+	budget := benchmarkBudgetForChallenge(meta.Difficulty, flagCount, stratCfg)
 	budgetCtx := agent.WithRunBudget(ctx, budget)
 
 	if meta.UniqueCode == "" {
@@ -264,31 +300,71 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 	sc := solverForCreds(baseURL, token)
 
 	key := benchmarkLeaseKey{taskID: taskID, uniqueCode: meta.UniqueCode}
+	chalStateKey := "chal:" + meta.UniqueCode
 	configuredCap := card.Benchmark.MaxActiveChallenges
 	if configuredCap <= 0 {
 		configuredCap = 3
 	}
-	// 槽位互斥排队：若本任务活跃租约已达平台真实上限，先有序等待（最多 45s），避免盲目 start 撞额或互关别人容器。
+	// 槽位互斥排队：若本任务活跃租约已达平台真实上限，先优先回收其他题目的闲置热容器，
+	// 仍满槽时再有序等待（最多 45s），避免盲目 start 撞额或互关别人容器。
 	waitDeadline := time.Now().Add(45 * time.Second)
 	var entry *benchmarkLeaseEntry
 	firstAcquire := false
+	reusedHot := false
 	for {
+		var evictedClose func()
 		globalBenchmarkLeases.mu.Lock()
 		if cur := globalBenchmarkLeases.leases[key]; cur != nil {
+			if cur.idleTimer != nil {
+				cur.idleTimer.Stop()
+				cur.idleTimer = nil
+			}
+			if cur.hotHeld {
+				reusedHot = true
+				cur.hotHeld = false
+			}
 			entry = cur
 			entry.refcount++
 			globalBenchmarkLeases.mu.Unlock()
 			break
 		}
 		capN := globalBenchmarkLeases.capForTaskLocked(taskID, configuredCap)
+		if globalBenchmarkLeases.activeCountLocked(taskID) >= capN {
+			// 槽位已满时，优先驱逐同任务中最老的一条热保活闲置容器（refcount==0 && hotHeld），腾出真实槽位。
+			var oldestKey benchmarkLeaseKey
+			var oldest *benchmarkLeaseEntry
+			for k, v := range globalBenchmarkLeases.leases {
+				if k.taskID == taskID && k != key && v.refcount == 0 && v.hotHeld {
+					if oldest == nil || v.hotSince.Before(oldest.hotSince) {
+						oldest = v
+						oldestKey = k
+					}
+				}
+			}
+			if oldest != nil {
+				if oldest.idleTimer != nil {
+					oldest.idleTimer.Stop()
+					oldest.idleTimer = nil
+				}
+				evictedClose = oldest.closeFn
+				delete(globalBenchmarkLeases.leases, oldestKey)
+			}
+		}
 		if globalBenchmarkLeases.activeCountLocked(taskID) < capN || time.Now().After(waitDeadline) || ctx.Err() != nil {
 			entry = &benchmarkLeaseEntry{refcount: 1}
 			globalBenchmarkLeases.leases[key] = entry
 			firstAcquire = true
 			globalBenchmarkLeases.mu.Unlock()
+			if evictedClose != nil {
+				evictedClose()
+			}
 			break
 		}
 		globalBenchmarkLeases.mu.Unlock()
+		if evictedClose != nil {
+			evictedClose()
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return budgetCtx, noop
@@ -296,9 +372,22 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 		}
 	}
 
+	if reusedHot {
+		hot := true
+		_ = s.m.pg.RecordChallengeMetric(taskID, chalStateKey, db.ChallengeMetrics{HotReuses: 1}, &hot, nil, nil)
+		log.Printf("[benchmark-lease] task=%d hot-reused container %s (0 restart)", taskID, meta.UniqueCode)
+	}
+
 	if firstAcquire {
 		startRes, serr := sc.Start(ctx, meta.UniqueCode)
 		if serr == nil && startRes.StatusCode == http.StatusOK {
+			hot := true
+			var ftPtr *int
+			if flagCount > 1 {
+				fc := flagCount
+				ftPtr = &fc
+			}
+			_ = s.m.pg.RecordChallengeMetric(taskID, chalStateKey, db.ChallengeMetrics{ContainerRestarts: 1}, &hot, nil, ftPtr)
 			if len(startRes.ContainerAddr) > 0 {
 				var collisionPeers []string
 				globalBenchmarkLeases.mu.Lock()
@@ -351,8 +440,36 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 		}
 	}
 
+	closeRemote := func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		code, cerr := sc.Close(closeCtx, meta.UniqueCode)
+		hot := false
+		_ = s.m.pg.RecordChallengeMetric(taskID, chalStateKey, db.ChallengeMetrics{}, &hot, nil, nil)
+		if cerr != nil {
+			log.Printf("[benchmark-lease] task=%d close %s failed: %v", taskID, meta.UniqueCode, cerr)
+		} else {
+			log.Printf("[benchmark-lease] task=%d auto-closed %s (HTTP %d)", taskID, meta.UniqueCode, code)
+		}
+	}
+
 	released := false
 	release := func() {
+		// 先检查是否需要热保活（同题仍有待接力意图，或处于 Phase 2 / 未全通关且配置了 HotContainerTTLSec）。
+		holdHot := false
+		if t != nil && t.Store != nil {
+			if hasPending, herr := t.Store.HasOpenIntentForChallenge(chalStateKey); herr == nil && hasPending {
+				holdHot = true
+			}
+		}
+		if !holdHot && stratCfg.HotContainerTTLSec > 0 {
+			if st, serr := s.m.pg.GetTaskChallengeState(taskID, chalStateKey); serr == nil && st != nil {
+				if st.Phase == db.ChallengePhaseIntranetLateral || (st.FlagsTotal > 1 && st.FlagsSolved < st.FlagsTotal) {
+					holdHot = true
+				}
+			}
+		}
+
 		globalBenchmarkLeases.mu.Lock()
 		if released {
 			globalBenchmarkLeases.mu.Unlock()
@@ -364,6 +481,34 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 		if e != nil {
 			e.refcount--
 			if e.refcount <= 0 {
+				if holdHot {
+					ttl := time.Duration(stratCfg.HotContainerTTLSec) * time.Second
+					if ttl < 30*time.Second {
+						ttl = 300 * time.Second
+					}
+					e.refcount = 0
+					e.hotHeld = true
+					e.hotSince = time.Now()
+					e.closeFn = closeRemote
+					if e.idleTimer != nil {
+						e.idleTimer.Stop()
+					}
+					e.idleTimer = time.AfterFunc(ttl, func() {
+						globalBenchmarkLeases.mu.Lock()
+						cur := globalBenchmarkLeases.leases[key]
+						if cur == e && cur.refcount == 0 && cur.hotHeld {
+							delete(globalBenchmarkLeases.leases, key)
+							globalBenchmarkLeases.mu.Unlock()
+							log.Printf("[benchmark-lease] task=%d hot container %s idle TTL(%s) expired, closing", taskID, meta.UniqueCode, ttl)
+							closeRemote()
+							return
+						}
+						globalBenchmarkLeases.mu.Unlock()
+					})
+					globalBenchmarkLeases.mu.Unlock()
+					log.Printf("[benchmark-lease] task=%d hold hot container %s (TTL=%s)", taskID, meta.UniqueCode, ttl)
+					return
+				}
 				delete(globalBenchmarkLeases.leases, key)
 				shouldClose = true
 			}
@@ -371,22 +516,7 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 		globalBenchmarkLeases.mu.Unlock()
 
 		if shouldClose {
-			// 同题已有待接力的 open 意图（如 Worker exhausted 刚自动续命）时，暂缓关闭靶机容器，
-			// 保持热容器供下一任 Worker 无缝接管，省去 15-30s provisioning 开销。
-			if t != nil && t.Store != nil {
-				if hasPending, herr := t.Store.HasOpenIntentForChallenge("chal:" + meta.UniqueCode); herr == nil && hasPending {
-					log.Printf("[benchmark-lease] task=%d hold hot container %s for pending continuation intent", taskID, meta.UniqueCode)
-					return
-				}
-			}
-			closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			code, cerr := sc.Close(closeCtx, meta.UniqueCode)
-			if cerr != nil {
-				log.Printf("[benchmark-lease] task=%d close %s failed: %v", taskID, meta.UniqueCode, cerr)
-			} else {
-				log.Printf("[benchmark-lease] task=%d auto-closed %s (HTTP %d)", taskID, meta.UniqueCode, code)
-			}
+			closeRemote()
 		}
 	}
 	return budgetCtx, release

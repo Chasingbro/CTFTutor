@@ -338,6 +338,23 @@ WHERE task_id=$1 ORDER BY id DESC LIMIT $2`, taskID, retroJudgeFindingLimit); er
 		rows.Close()
 	}
 
+	b.WriteString("\n## 题目级活态战果与多阶段效能\n")
+	if states, serr := pg.ListTaskChallengeStates(taskID); serr == nil && len(states) > 0 {
+		sum := aggregateChallengeStates(states)
+		fmt.Fprintf(&b, "汇总: 题数=%d Phase1=%d Phase2=%d 通关=%d Flag=%d/%d 热复用=%d 重启=%d(复用率=%.0f%%) 自动续命=%d 里程碑重置=%d 熔断=%d\n",
+			sum.TotalChallenges, sum.Phase1Count, sum.Phase2Count, sum.CompletedCount,
+			sum.FlagsSolved, sum.FlagsTotal, sum.HotReuses, sum.ContainerRestarts,
+			sum.HotReuseRate*100, sum.AutoContinuations, sum.MilestoneBonuses, sum.CircuitBreaks)
+		for _, st := range states {
+			fmt.Fprintf(&b, "- %s | phase=%s | flags=%d/%d | footholds=%d tunnels=%d creds=%d hosts=%d | repro=%s\n",
+				retroJudgeText(st.ChallengeKey, 40), st.Phase, st.FlagsSolved, st.FlagsTotal,
+				len(st.Footholds), len(st.Tunnels), len(st.Creds), len(st.Hosts),
+				retroJudgeText(st.ReproScript, 80))
+		}
+	} else {
+		b.WriteString("（无）\n")
+	}
+
 	b.WriteString("\n## 可用技能\n")
 	names := s.retroJudgeSkillNames()
 	if len(names) == 0 {

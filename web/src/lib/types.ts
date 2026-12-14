@@ -1995,3 +1995,114 @@ export interface SelfCheckProbeResult {
   message: string;
   checked_at: string;
 }
+
+// ---- 多阶段 / Hard / 多 Flag 活态战果账本与效能审计 (S2/S4) ----
+
+export type ChallengePhase = "recon_entry" | "intranet_lateral" | "completed";
+
+export interface FootholdEntry {
+  id: string;
+  host: string;
+  access_kind: string;
+  endpoint?: string;
+  note?: string;
+  repro_script?: string;
+  active: boolean;
+  added_by?: string;
+  updated_at?: string;
+}
+
+export interface CredEntry {
+  id: string;
+  host?: string;
+  service?: string;
+  username?: string;
+  secret?: string;
+  kind?: string;
+  note?: string;
+  added_by?: string;
+  updated_at?: string;
+}
+
+export interface TunnelEntry {
+  id: string;
+  kind: string;
+  local_addr: string;
+  target_cidr?: string;
+  note?: string;
+  active: boolean;
+  added_by?: string;
+  updated_at?: string;
+}
+
+export interface IntranetHostEntry {
+  ip: string;
+  hostname?: string;
+  ports?: string;
+  services?: string;
+  note?: string;
+}
+
+export interface ChallengeMetrics {
+  hot_reuses: number;
+  container_restarts: number;
+  auto_continuations: number;
+  milestone_bonuses: number;
+  circuit_breaks: number;
+  phase1_turns: number;
+  phase2_turns: number;
+}
+
+export interface TaskChallengeState {
+  task_id: number;
+  challenge_key: string;
+  phase: ChallengePhase;
+  flags_solved: number;
+  flags_total: number;
+  hot_container: boolean;
+  repro_script?: string;
+  footholds: FootholdEntry[];
+  creds: CredEntry[];
+  tunnels: TunnelEntry[];
+  hosts: IntranetHostEntry[];
+  metrics: ChallengeMetrics;
+  updated_at: string;
+}
+
+export interface ChallengeStatesSummary {
+  total_challenges: number;
+  phase1_count: number;
+  phase2_count: number;
+  completed_count: number;
+  hot_containers: number;
+  flags_solved: number;
+  flags_total: number;
+  hot_reuses: number;
+  container_restarts: number;
+  hot_reuse_rate: number;
+  auto_continuations: number;
+  milestone_bonuses: number;
+  circuit_breaks: number;
+  phase1_turns: number;
+  phase2_turns: number;
+}
+
+export interface ChallengeStatesResponse {
+  task_id: number;
+  can_write: boolean;
+  states: TaskChallengeState[];
+  summary: ChallengeStatesSummary;
+}
+
+export interface ChallengeStateManualPatch {
+  phase?: ChallengePhase;
+  repro_script?: string;
+  toggle_tunnel_id?: string;
+  toggle_tunnel_active?: boolean;
+  toggle_foothold_id?: string;
+  toggle_foothold_active?: boolean;
+  add_foothold?: Partial<FootholdEntry>;
+  add_cred?: Partial<CredEntry>;
+  add_tunnel?: Partial<TunnelEntry>;
+  add_host?: IntranetHostEntry;
+}

@@ -912,6 +912,27 @@ CREATE TABLE IF NOT EXISTS task_kb_node_hits (
 );
 CREATE INDEX IF NOT EXISTS idx_task_kb_node_hits_task ON task_kb_node_hits(task_id, node_id);
 
+-- 题目级活态战果账本（Hard / 多 Flag / 多阶段渗透专项）：按 (task_id, challenge_key)
+-- 记录当前阶段（recon_entry / intranet_lateral / completed）、Flag 进度、热容器状态、
+-- 已控 Foothold/凭据/活跃隧道/内网主机、一键复现脚本路径与多阶段效能审计指标。
+CREATE TABLE IF NOT EXISTS task_challenge_state (
+    task_id        BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    challenge_key  TEXT NOT NULL,
+    phase          TEXT NOT NULL DEFAULT 'recon_entry',
+    flags_solved   INTEGER NOT NULL DEFAULT 0,
+    flags_total    INTEGER NOT NULL DEFAULT 0,
+    hot_container  BOOLEAN NOT NULL DEFAULT false,
+    repro_script   TEXT NOT NULL DEFAULT '',
+    footholds      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    creds          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    tunnels        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    hosts          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    metrics        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, challenge_key)
+);
+CREATE INDEX IF NOT EXISTS idx_task_challenge_state_task ON task_challenge_state(task_id, updated_at DESC);
+
 -- 工具调用账本（见 db/tool_usage.go）。一次实际 CoreTool.Call 一行，只记归属维度，
 -- 不保存工具参数或返回内容。刻意不设外键，任务、会话或自定义工具删除后仍保留统计。
 CREATE TABLE IF NOT EXISTS tool_usage (

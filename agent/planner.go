@@ -413,6 +413,57 @@ func renderContinuationChainsSummary(ts *db.ExplorationStore) string {
 	return "\n\n【同题接力链情势（供战略平衡与补救决策：对深度已满或多次耗尽无突破的链，及时换策略/发赛马或降权止损）】\n" + strings.Join(lines, "\n")
 }
 
+// renderChallengeStatesSummary 将题目级「活态战果账本」摘要注入 Planner 态势（S3-1），
+// 让 Planner 清楚区分 Phase 1（外网破口）与 Phase 2（内网横向），对 Phase 2 题目强制收敛为单主链。
+func renderChallengeStatesSummary(ts *db.ExplorationStore, taskID int64) string {
+	if ts == nil || ts.DB() == nil || taskID <= 0 {
+		return ""
+	}
+	states, err := ts.DB().ListTaskChallengeStates(taskID)
+	if err != nil || len(states) == 0 {
+		return ""
+	}
+	var lines []string
+	hasPhase2 := false
+	for _, st := range states {
+		phaseLabel := "Phase1·外网破口"
+		switch st.Phase {
+		case db.ChallengePhaseIntranetLateral:
+			phaseLabel = "Phase2·内网横向"
+			hasPhase2 = true
+		case db.ChallengePhaseCompleted:
+			phaseLabel = "已通关"
+		}
+		activeFH, activeTN := 0, 0
+		for _, f := range st.Footholds {
+			if f.Active {
+				activeFH++
+			}
+		}
+		for _, tn := range st.Tunnels {
+			if tn.Active {
+				activeTN++
+			}
+		}
+		hotLabel := "冷"
+		if st.HotContainer {
+			hotLabel = "热容器在线"
+		}
+		line := fmt.Sprintf("- %s [%s | Flag=%d/%d | %s]：活跃立足点=%d、隧道=%d、凭据=%d、内网主机=%d",
+			st.ChallengeKey, phaseLabel, st.FlagsSolved, st.FlagsTotal, hotLabel,
+			activeFH, activeTN, len(st.Creds), len(st.Hosts))
+		if st.ReproScript != "" {
+			line += fmt.Sprintf("、恢复脚本=%s", st.ReproScript)
+		}
+		lines = append(lines, line)
+	}
+	header := "\n\n【题目活态战果账本（Phase 1/2 推进状态）】\n" + strings.Join(lines, "\n")
+	if hasPhase2 {
+		header += "\n【Phase 2 收敛铁律】上述已进入 `Phase2·内网横向` 的题目已拿到有效立足点/首 Flag，严禁再派发新的外网破口探索或重复赛马；请收敛至 1 条主攻长链，要求 Worker 直接复用已有立足点/隧道/凭据向内网横向推进并收割剩余 Flag。"
+	}
+	return header
+}
+
 // plannerDefaultTmpl is the built-in EDITABLE body (段 [A]) of the planner prompt,
 // seeded into agent_prompts. Goal is a {{.Goal}} template var; the 中间产物输出规约
 // tail is code-owned (artifactSpec) and appended by plannerSystem after rendering.
@@ -518,7 +569,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 关键态势（刚完成的意图 + 预取的完整图）改放【本轮 user 输入】(见下方 input)，system
 	// 只留静态规划正文。move-out 让 system 每轮稳定、更利于缓存；代价是若单轮变长，态势可能
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
-	situational := renderTriggers(ts, triggers) + renderGraphOverview(tsx.graphOverviewData()) + renderContinuationChainsSummary(ts)
+	situational := renderTriggers(ts, triggers) + renderGraphOverview(tsx.graphOverviewData()) + renderChallengeStatesSummary(ts, taskID) + renderContinuationChainsSummary(ts)
 	if p.strategyContextFn != nil {
 		if extraCtx := strings.TrimSpace(p.strategyContextFn()); extraCtx != "" {
 			situational += "\n\n" + extraCtx

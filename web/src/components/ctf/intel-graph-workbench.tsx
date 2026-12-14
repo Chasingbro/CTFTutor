@@ -43,6 +43,7 @@ import {
   XCircle,
 } from "lucide-react";
 
+import { ChallengeVaultInspector, phaseMeta } from "@/components/ctf/challenge-vault-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -51,7 +52,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
-import type { Edge, IntelGraphResponse, IntelKBMatchesResponse, TaskNode } from "@/lib/types";
+import type {
+  ChallengeStatesResponse,
+  Edge,
+  IntelGraphResponse,
+  IntelKBMatchesResponse,
+  TaskChallengeState,
+  TaskNode,
+} from "@/lib/types";
 
 interface ParsedPayload {
   summary?: string;
@@ -411,6 +419,7 @@ interface TargetBoxData extends Record<string, unknown> {
   primaryIntentId?: string;
   focusedMode: boolean;
   collapsed: boolean;
+  challengeState?: TaskChallengeState;
   onEnterSubgraph: (boxId: string) => void;
   onJumpSession?: (intentId: string) => void;
 }
@@ -430,9 +439,38 @@ function TargetBoxNode({ data }: NodeProps<TargetBoxRFNode>) {
     primaryIntentId,
     focusedMode,
     collapsed,
+    challengeState,
     onEnterSubgraph,
     onJumpSession,
   } = data;
+
+  const vaultBadges = challengeState ? (
+    <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+      <span className={`rounded border px-1 py-0 font-medium ${phaseMeta(challengeState.phase).cls}`}>
+        {phaseMeta(challengeState.phase).label}
+      </span>
+      {challengeState.flags_total > 0 ? (
+        <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1 py-0 font-mono text-emerald-700 dark:text-emerald-300">
+          🚩 {challengeState.flags_solved}/{challengeState.flags_total}
+        </span>
+      ) : null}
+      {challengeState.hot_container ? (
+        <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1 py-0 text-emerald-700 dark:text-emerald-300">
+          🟢 热容器
+        </span>
+      ) : null}
+      {challengeState.footholds.filter((f) => f.active).length > 0 ? (
+        <span className="rounded bg-muted px-1 py-0 text-muted-foreground">
+          立足点 {challengeState.footholds.filter((f) => f.active).length}
+        </span>
+      ) : null}
+      {challengeState.tunnels.filter((t) => t.active).length > 0 ? (
+        <span className="rounded bg-sky-500/10 px-1 py-0 text-sky-700 dark:text-sky-300">
+          隧道 {challengeState.tunnels.filter((t) => t.active).length}
+        </span>
+      ) : null}
+    </div>
+  ) : null;
 
   // 总览视图下的紧凑子图卡片（已完成自动折叠为胶囊，在跑为固定大小子图卡，防止画布无限扩大）
   if (!focusedMode) {
@@ -473,6 +511,8 @@ function TargetBoxNode({ data }: NodeProps<TargetBoxRFNode>) {
             <span className="text-muted-foreground">{clueCount}线索</span>
           </div>
         </div>
+
+        {vaultBadges}
 
         {!collapsed && (
           <div className="mt-1.5 space-y-1 text-[11px] text-muted-foreground">
@@ -567,12 +607,29 @@ interface TargetBoxLayoutResult {
  *   全部按 3 列网格排列，保证单个窗口内画布不无限拉大。
  * - 单题子图模式（focusedBoxId != null）：原地切入该题专属视图，内部严格从左向右延伸完整线索链。
  */
+function lookupChallengeState(
+  map: Map<string, TaskChallengeState> | undefined,
+  boxId: string,
+  title: string,
+): TaskChallengeState | undefined {
+  if (!map || map.size === 0) return undefined;
+  const raw = boxId.replace(/^target-box:/, "");
+  return (
+    map.get(raw) ??
+    map.get(`chal:${raw}`) ??
+    map.get(raw.replace(/^chal:/, "")) ??
+    map.get(title) ??
+    map.get(`chal:${title}`)
+  );
+}
+
 function layoutTargetBoxes(
   nodes: TaskNode[],
   edges: Edge[],
   focusedBoxId: string | null,
   onEnterSubgraph: (boxId: string) => void,
   onJumpSession?: (intentId: string) => void,
+  challengeStatesMap?: Map<string, TaskChallengeState>,
 ): TargetBoxLayoutResult {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const parentIntentOf = new Map<string, string>();
@@ -716,6 +773,7 @@ function layoutTargetBoxes(
             primaryIntentId: firstActive?.id,
             focusedMode: false,
             collapsed: false,
+            challengeState: lookupChallengeState(challengeStatesMap, boxId, grp.title),
             onEnterSubgraph,
             onJumpSession,
           },
@@ -747,6 +805,7 @@ function layoutTargetBoxes(
           primaryIntentId: firstIntent?.id,
           focusedMode: false,
           collapsed: true,
+          challengeState: lookupChallengeState(challengeStatesMap, boxId, grp.title),
           onEnterSubgraph,
           onJumpSession,
         },
@@ -846,6 +905,7 @@ function layoutTargetBoxes(
       primaryIntentId: intents[0]?.id,
       focusedMode: true,
       collapsed: false,
+      challengeState: lookupChallengeState(challengeStatesMap, focusedBoxId, grp.title),
       onEnterSubgraph,
       onJumpSession,
     },
@@ -1027,6 +1087,8 @@ function IntelGraphWorkbenchInner({
   const rf = useReactFlow();
 
   const [graph, setGraph] = React.useState<IntelGraphResponse | null>(null);
+  const [challengeStates, setChallengeStates] = React.useState<ChallengeStatesResponse | null>(null);
+  const [inspectorTab, setInspectorTab] = React.useState<"node" | "vault">("node");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [autoRefresh, setAutoRefresh] = React.useState(true);
@@ -1095,11 +1157,20 @@ function IntelGraphWorkbenchInner({
   const [kbData, setKbData] = React.useState<IntelKBMatchesResponse | null>(null);
   const [kbLoading, setKbLoading] = React.useState(false);
 
+  const loadChallengeStates = React.useCallback(async () => {
+    try {
+      const res = await api.getTaskChallengeStates(taskId);
+      setChallengeStates(res);
+    } catch {
+      // ignore if endpoint unavailable or no permission
+    }
+  }, [taskId]);
+
   const loadGraph = React.useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const res = await api.intelGraph(taskId);
+        const [res] = await Promise.all([api.intelGraph(taskId), loadChallengeStates()]);
         // 检测新增或刚采纳的节点，触发 3s 脉冲光晕
         const prev = prevNodeStatesRef.current;
         const fresh = new Set<string>();
@@ -1184,10 +1255,29 @@ function IntelGraphWorkbenchInner({
     return (graph?.edges ?? []).filter((e) => visibleIdSet.has(e.src) && visibleIdSet.has(e.dst) && e.rel !== "covers");
   }, [graph?.edges, visibleIdSet]);
 
+  const challengeStatesMap = React.useMemo(() => {
+    const m = new Map<string, TaskChallengeState>();
+    for (const st of challengeStates?.states ?? []) {
+      m.set(st.challenge_key, st);
+      m.set(st.challenge_key.replace(/^chal:/, ""), st);
+    }
+    return m;
+  }, [challengeStates]);
+
   const positions = React.useMemo(() => layoutIntelGraph(visibleNodes, visibleEdges), [visibleNodes, visibleEdges]);
   const targetBoxLayout = React.useMemo(
-    () => (targetBoxMode ? layoutTargetBoxes(visibleNodes, visibleEdges, focusedBoxId, handleEnterSubgraph, onJumpToWorkerSession) : null),
-    [targetBoxMode, visibleNodes, visibleEdges, focusedBoxId, handleEnterSubgraph, onJumpToWorkerSession],
+    () =>
+      targetBoxMode
+        ? layoutTargetBoxes(
+            visibleNodes,
+            visibleEdges,
+            focusedBoxId,
+            handleEnterSubgraph,
+            onJumpToWorkerSession,
+            challengeStatesMap,
+          )
+        : null,
+    [targetBoxMode, visibleNodes, visibleEdges, focusedBoxId, handleEnterSubgraph, onJumpToWorkerSession, challengeStatesMap],
   );
 
   const spotlight = React.useMemo(() => computeLineageSpotlight(selectedId, visibleEdges), [selectedId, visibleEdges]);
@@ -1852,9 +1942,47 @@ function IntelGraphWorkbenchInner({
           </div>
         </div>
 
-        {/* 右侧：节点检查与精准干预抽屉 */}
+        {/* 右侧：节点检查与活态战果账本抽屉 */}
         <div className="flex flex-col gap-3 rounded-lg border bg-card p-3 text-xs">
-          {activeAction === "top_fact" ? (
+          <div className="flex items-center gap-1 border-b pb-2">
+            <Button
+              size="sm"
+              variant={inspectorTab === "node" ? "secondary" : "ghost"}
+              className="h-6 flex-1 text-[11px]"
+              onClick={() => setInspectorTab("node")}
+            >
+              节点检查
+            </Button>
+            <Button
+              size="sm"
+              variant={inspectorTab === "vault" ? "secondary" : "ghost"}
+              className="h-6 flex-1 gap-1 text-[11px]"
+              onClick={() => setInspectorTab("vault")}
+            >
+              活态战果账本
+              {(challengeStates?.states.length ?? 0) > 0 ? (
+                <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                  {challengeStates?.states.length}
+                </Badge>
+              ) : null}
+            </Button>
+          </div>
+
+          {inspectorTab === "vault" ? (
+            <ChallengeVaultInspector
+              taskId={taskId}
+              data={challengeStates}
+              selectedChallengeKey={
+                selectedNode
+                  ? parsePayload(selectedNode.payload).challenge_key ??
+                    (focusedBoxId ? focusedBoxId.replace(/^target-box:/, "") : null)
+                  : focusedBoxId
+                    ? focusedBoxId.replace(/^target-box:/, "")
+                    : null
+              }
+              onReload={loadChallengeStates}
+            />
+          ) : activeAction === "top_fact" ? (
             <div className="flex flex-col gap-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="font-semibold text-sm">新增顶层人工线索</h3>

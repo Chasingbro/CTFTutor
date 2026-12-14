@@ -561,8 +561,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if stratBlock := StrategyPromptBlock(raceMeta.Strategy); stratBlock != "" {
 		sysBody += stratBlock
 	}
-	// 意图块 → 同题前序接力上下文 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部。
+	// 意图块 → 题目级活态战果账本 → 同题前序接力上下文 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部。
 	sysBody += renderIntentTask(intent)
+	if vault := renderFootholdVaultBlock(ts, taskID, intent); vault != "" {
+		sysBody += vault
+	}
 	if handoff := renderContinuationHandoff(ts, intent, w.workDir, taskID); handoff != "" {
 		sysBody += handoff
 	}

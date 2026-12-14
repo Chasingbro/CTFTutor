@@ -524,8 +524,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// 统一情报图谱查询：Worker 运行中可主动读取全局态势、按关键字查其他并发 Worker 刚写回的 fact
 		// 与人工最新注入的 guidance，避免重复探测。
 		t.graphOverview(), t.listFacts(), t.listFindings(),
-		// 统一情报图谱受控写入：记录事实、更新假设状态（confirmed/dismissed）、上报发现、登记资产。
-		t.addFinding(), t.recordFact(), t.updateFactState(),
+		// 统一情报图谱受控写入：记录事实、更新假设状态（confirmed/dismissed）、上报发现、登记资产、更新活态战果账本。
+		t.addFinding(), t.recordFact(), t.updateFactState(), t.updateFootholdState(),
 		// asset management (handlers guard nil store internally)。
 		t.insertAssets(), t.listAssets(),
 		// 跨 work 回看：worker 也可复用其他 work 的观察，避免重复劳动。
