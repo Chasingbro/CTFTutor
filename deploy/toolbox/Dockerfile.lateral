@@ -1,0 +1,45 @@
+# 企业内网横向工具增量层（基于 ctf-toolbox-slim:stage-20261214）：
+# 补齐 hydra / proxychains4 / socat / sshpass / openssh-client / python3-impacket / chisel / gost / fscan。
+# 旧 tag（stage-20261214 / stage-20261204）不动；回滚 = docker tag 回旧版本。
+#
+# 构建：
+#   docker build -f deploy/toolbox/Dockerfile.lateral -t ctf-toolbox-slim:stage-20261214-lateral \
+#     --build-arg HTTPS_PROXY=http://host.docker.internal:7897 deploy/toolbox
+# 冒烟：
+#   node scripts/verify-toolbox-image.mjs ctf-toolbox-slim:stage-20261214-lateral
+
+ARG BASE=ctf-toolbox-slim:stage-20261214
+FROM ${BASE}
+
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 1. apt：内网爆破、代理链、端口转发、SSH 客户端与 Impacket 套件
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       hydra proxychains4 socat openssh-client sshpass python3-impacket \
+    && rm -rf /var/lib/apt/lists/*
+
+# 2. GitHub 静态二进制：chisel / gost / fscan（支持代理失败自动回退直连）
+ARG CHISEL_VERSION=1.10.1
+ARG GOST_VERSION=2.11.5
+ARG FSCAN_VERSION=1.8.4
+RUN set -eux; \
+    fetch() { \
+      out="$1"; url="$2"; \
+      if curl -fsSL --http1.1 --retry 5 --retry-delay 3 --retry-all-errors -o "$out" "$url"; then return 0; fi; \
+      env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
+        curl -fsSL --http1.1 --retry 5 --retry-delay 3 --retry-all-errors -o "$out" "$url"; \
+    }; \
+    fetch /tmp/chisel.gz "https://github.com/jpillora/chisel/releases/download/v${CHISEL_VERSION}/chisel_${CHISEL_VERSION}_linux_amd64.gz"; \
+    gzip -d /tmp/chisel.gz && install -m 0755 /tmp/chisel /usr/local/bin/chisel && rm -f /tmp/chisel; \
+    fetch /tmp/gost.gz "https://github.com/ginuerzh/gost/releases/download/v${GOST_VERSION}/gost-linux-amd64-${GOST_VERSION}.gz"; \
+    gzip -d /tmp/gost.gz && install -m 0755 /tmp/gost /usr/local/bin/gost && rm -f /tmp/gost; \
+    fetch /tmp/fscan "https://github.com/shadow1ng/fscan/releases/download/${FSCAN_VERSION}/fscan"; \
+    install -m 0755 /tmp/fscan /usr/local/bin/fscan && rm -f /tmp/fscan; \
+    chisel --version; gost -V; fscan -h 2>&1 | head -n 2
+
+# 3. 为默认 /usr/local/bin/python3 安装 impacket（apt 的 python3-impacket 仅落系统 /usr/bin/python3）
+RUN pip3 install --no-cache-dir --break-system-packages impacket \
+    && python3 -c "import impacket; print(impacket.__file__)"

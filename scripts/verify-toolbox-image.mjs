@@ -74,6 +74,13 @@ const CHECKS = [
   { name: 'nmap 可执行', cmd: 'nmap --version', expect: out => /nmap/i.test(out), required: true },
   { name: 'gdb 可执行', cmd: 'gdb --version', expect: out => /gdb/i.test(out), required: true },
   { name: 'jq 可执行', cmd: 'jq --version', expect: out => /jq/i.test(out), required: true },
+  { name: 'hydra 可执行', cmd: 'hydra -h 2>&1 | head -n 2', expect: out => /hydra/i.test(out), required: true },
+  { name: 'proxychains4 可执行', cmd: 'command -v proxychains4', expect: out => /proxychains4/.test(out), required: true },
+  { name: 'socat 可执行', cmd: 'socat -V 2>&1 | head -n 2', expect: out => /socat/i.test(out), required: true },
+  { name: 'chisel 可执行', cmd: 'chisel --version 2>&1', expect: out => /\d+\.\d+/.test(out), required: true },
+  { name: 'gost 可执行', cmd: 'gost -V 2>&1', expect: out => /gost/i.test(out), required: true },
+  { name: 'fscan 可执行', cmd: 'command -v fscan && (fscan -h 2>&1 | head -n 2 || true)', expect: out => /fscan/i.test(out), required: true },
+  { name: 'impacket 可导入', cmd: 'python3 -c "import impacket; print(impacket.__file__)"', expect: out => /impacket/.test(out), required: true },
 ];
 
 function docker(argv, timeout = TIMEOUT_MS) {

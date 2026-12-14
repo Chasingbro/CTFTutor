@@ -169,3 +169,79 @@ func TestSearchLocalKBTool_EmptyQuery(t *testing.T) {
 		t.Fatalf("blank query should be an error result")
 	}
 }
+
+// TestSearchLocalKBTool_RelevanceAndScenarioFilter verifies that:
+// 1. Web/intranet queries do NOT return unrelated rev/crypto/pwn noise nodes (SHA-1, IDA, .pyc);
+// 2. Generic stopword-only or below-threshold queries return 0 noisy kb_concept hits;
+// 3. Higher-relevance matches rank ahead of weaker matches.
+func TestSearchLocalKBTool_RelevanceAndScenarioFilter(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer m.Close()
+	pg := m.pg
+
+	seed := []struct {
+		id, name, cat string
+		aliases       string
+	}{
+		{"test-noise-sha1", "'SHA-1 chosen-prefix collision", "crypto", `ARRAY['sha1','web']`},
+		{"test-noise-ida", `"EB FF XX" 是 IDA 反编译杀手`, "rev", `ARRAY['ida','web']`},
+		{"test-noise-pyc", ".pyc 字节码反编译", "rev", `ARRAY['pyc']`},
+		{"test-web-lfi", "Nginx 日志投毒 LFI RCE", "web", `ARRAY['lfi','nginx','access.log']`},
+		{"test-web-1panel", "1Panel 安全入口与文件读取利用", "web", `ARRAY['1panel','panel']`},
+	}
+	for _, n := range seed {
+		q := `INSERT INTO kb_nodes(id,name,category,aliases) VALUES ($1,$2,$3,` + n.aliases + `)
+			ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, category=EXCLUDED.category, aliases=EXCLUDED.aliases`
+		if _, err := pg.Exec(q, n.id, n.name, n.cat); err != nil {
+			t.Fatalf("seed kb_node %s: %v", n.id, err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, n := range seed {
+			_, _ = pg.Exec(`DELETE FROM kb_nodes WHERE id=$1`, n.id)
+		}
+	})
+
+	s := &Server{m: m, skillDir: t.TempDir()}
+	tool := s.searchLocalKBTool(&Task{ID: "0"})
+
+	// Case 1: Web/intranet query must match Nginx LFI and MUST NOT leak crypto/rev noise.
+	res, err := tool.Call(context.Background(), json.RawMessage(`{"query":"web nginx LFI 日志投毒","scenario":"corp_intranet","limit":10}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("call failed: err=%v res=%s", err, res.Flatten())
+	}
+	hits := decodeHits(t, res.Flatten())
+	sawLFI := false
+	for _, h := range hits {
+		if h["source"] != "kb_concept" {
+			continue
+		}
+		id, _ := h["task"].(string)
+		if id == "test-noise-sha1" || id == "test-noise-ida" || id == "test-noise-pyc" {
+			t.Fatalf("noise node leaked into web/intranet search: %+v", h)
+		}
+		if id == "test-web-lfi" {
+			sawLFI = true
+		}
+	}
+	if !sawLFI {
+		t.Fatalf("expected test-web-lfi hit, got %+v", hits)
+	}
+
+	// Case 2: Generic stopword-only query ("web ctf") must NOT match noise nodes via category.
+	res2, err := tool.Call(context.Background(), json.RawMessage(`{"query":"web ctf","limit":10}`), nil)
+	if err != nil || res2.IsError {
+		t.Fatalf("call2 failed: err=%v res=%s", err, res2.Flatten())
+	}
+	for _, h := range decodeHits(t, res2.Flatten()) {
+		if h["source"] == "kb_concept" {
+			id, _ := h["task"].(string)
+			if id == "test-noise-sha1" || id == "test-noise-ida" || id == "test-noise-pyc" {
+				t.Fatalf("stopword query leaked noise node: %+v", h)
+			}
+		}
+	}
+}

@@ -13,6 +13,106 @@ import (
 	"github.com/Chasingbro/ctftutor/engine"
 )
 
+// kbStopTokens 是过于宽泛的泛词：若查询中还包含具体技术词，这些泛词不参与单独命中打分，
+// 避免「web 渗透」把整库 1000+ 条节点全捞出来再按字母序吐出标点开头的杂项噪声。
+var kbStopTokens = map[string]bool{
+	"web": true, "ctf": true, "flag": true, "http": true, "https": true,
+	"misc": true, "pwn": true, "rev": true, "crypto": true, "forensics": true,
+	"server": true, "admin": true, "api": true, "test": true, "check": true,
+	"scan": true, "get": true, "post": true, "file": true, "login": true,
+	"linux": true, "docker": true, "target": true, "pentest": true,
+}
+
+// inferKBCategory 根据显式 category、scenario 或查询词中的强特征推断目标分类，
+// 用于在检索 kb_nodes 时做场景强过滤（挡住 IDA/SHA-1/.pyc 等跨类噪声）。
+func inferKBCategory(explicitCat, scenario, q string) string {
+	cat := strings.ToLower(strings.TrimSpace(explicitCat))
+	if cat != "" {
+		return cat
+	}
+	switch strings.ToLower(strings.TrimSpace(scenario)) {
+	case "ops_panel", "corp_intranet", "web_business":
+		return "web"
+	case "binary_pwn":
+		return "pwn"
+	case "crypto_rev":
+		return "rev"
+	}
+	low := strings.ToLower(q)
+	webHints := []string{
+		"1panel", "nginx", "apache", "tomcat", "spring", "struts", "shiro", "fastjson",
+		"sqli", "sql注入", "lfi", "rfi", "ssrf", "ssti", "xss", "csrf", "xxe", "jwt",
+		"oauth", "webshell", "php", "jsp", "aspx", "oa", "portal", "intranet", "内网",
+		"横向", "upload", "上传", "deser", "反序列化", "ognl", "spel", "jndi", "velocity", "jinja",
+		"hugegraph", "mysql", "redis", "smb", "panel", "面板",
+	}
+	for _, h := range webHints {
+		if strings.Contains(low, h) {
+			return "web"
+		}
+	}
+	pwnHints := []string{"rop", "heap", "glibc", "pwntools", "gdb", "asan", "overflow", "栈溢出", "堆利用", "format string"}
+	for _, h := range pwnHints {
+		if strings.Contains(low, h) {
+			return "pwn"
+		}
+	}
+	cryptoHints := []string{"rsa", "aes", "lcg", "ecdsa", "chacha20", "lattice", "lll", "coppersmith", "cbc"}
+	for _, h := range cryptoHints {
+		if strings.Contains(low, h) {
+			return "crypto"
+		}
+	}
+	revHints := []string{"ida", "ghidra", "upx", "pyc", "decompyle", "逆向", "反编译"}
+	for _, h := range revHints {
+		if strings.Contains(low, h) {
+			return "rev"
+		}
+	}
+	return ""
+}
+
+// kbAllowedCategories 返回给定目标分类允许命中的 kb_nodes.category 白名单。
+func kbAllowedCategories(effCat string) []string {
+	switch effCat {
+	case "web":
+		return []string{"web", "pentest", "network", "cve", "infra", ""}
+	case "pwn", "rev", "crypto", "forensics", "misc":
+		return []string{effCat}
+	default:
+		return nil
+	}
+}
+
+// kbSpecificPatterns 从查询词提取高信噪比词元 LIKE 模式（剔除泛词；若全为泛词则保底保留整串）。
+func kbSpecificPatterns(q string) []string {
+	q = strings.TrimSpace(q)
+	fields := strings.FieldsFunc(q, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == ',' || r == ';' || r == '/' || r == '|' || r == '，' || r == '、'
+	})
+	var out []string
+	seen := map[string]bool{}
+	for _, f := range fields {
+		f = strings.TrimSpace(f)
+		if len([]rune(f)) < 2 {
+			continue
+		}
+		key := strings.ToLower(f)
+		if kbStopTokens[key] || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, "%"+f+"%")
+		if len(out) >= 6 {
+			break
+		}
+	}
+	if len(out) == 0 && q != "" {
+		out = append(out, "%"+q+"%")
+	}
+	return out
+}
+
 // queryPatterns 把查询拆成去重后的 LIKE 模式（整串 + 各长度≥2 的词元），
 // 使「Jinja2 SSTI」既能匹配整串，也能分别命中仅含单个术语的节点/历史经验。
 // 词元按空白与常见分隔符切分，最多保留 6 个，避免拼出过长的 OR 链。
@@ -75,13 +175,17 @@ func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 		"search_local_kb",
 		"离线检索本地知识库与历史已解题经验（技能 playbook 片段 + 知识库概念 + 历史 confirmed 线索与突破发现）。在远程托管/离线评测禁网模式下，遇未知组件、漏洞套路、加密/逆向手法时优先调用本工具，不依赖外网搜索。",
 		objSchema(map[string]any{
-			"query": strParam("检索关键词，如组件名、CVE、漏洞类型或算法名（如 HugeGraph / Velocity SSTI / LCG / ChaCha20 / UPX）"),
-			"limit": map[string]any{"type": "integer", "description": "最多返回条数，默认 8，上限 20"},
+			"query":    strParam("检索关键词，如组件名、CVE、漏洞类型或算法名（如 HugeGraph / Velocity SSTI / LCG / ChaCha20 / UPX）"),
+			"category": strParam("可选：限定题型分类以过滤无关噪声（web | pwn | rev | crypto | misc | forensics | pentest）"),
+			"scenario": strParam("可选：题目场景（ops_panel | corp_intranet | web_business | binary_pwn | crypto_rev），自动强化场景过滤"),
+			"limit":    map[string]any{"type": "integer", "description": "最多返回条数，默认 8，上限 20"},
 		}, "query"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				Query string `json:"query"`
-				Limit int    `json:"limit"`
+				Query    string `json:"query"`
+				Category string `json:"category"`
+				Scenario string `json:"scenario"`
+				Limit    int    `json:"limit"`
 			}
 			_ = json.Unmarshal(in, &a)
 			q := strings.TrimSpace(a.Query)
@@ -95,6 +199,8 @@ func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 			if limit > 20 {
 				limit = 20
 			}
+			effCategory := inferKBCategory(a.Category, a.Scenario, q)
+			allowedCats := kbAllowedCategories(effCategory)
 			taskID, _ := strconv.ParseInt(task.ID, 10, 64)
 			var ownerID int64
 			if s.m != nil && s.m.pg != nil && taskID > 0 {
@@ -144,20 +250,36 @@ func (s *Server) searchLocalKBTool(task *Task) actool.CoreTool {
 			}
 
 			pats := queryPatterns(q)
+			specPats := kbSpecificPatterns(q)
+			fullPat := "%" + q + "%"
 			if s.m != nil && s.m.pg != nil {
-				// 2. 知识库概念节点（kb_nodes）：按查询词元展开，命中 name/category/aliases。
+				// 2. 知识库概念节点（kb_nodes）：按相关性加权打分 + 最低阈值（>=3）+ 场景/分类强过滤，
+				//    按相关性降序而非字母序返回，根治「按字母序吐出标点开头杂项节点」的噪声问题。
 				remain := limit - len(hits)
 				if remain > 0 {
-					if rows, err := s.m.pg.QueryContext(ctx, `
-						SELECT id, name, category, array_to_string(aliases, ' ')
-						FROM kb_nodes
-						WHERE EXISTS (
-							SELECT 1 FROM unnest($1::text[]) pat
-							WHERE name ILIKE pat OR category ILIKE pat
-							   OR EXISTS (SELECT 1 FROM unnest(aliases) al WHERE al ILIKE pat)
+					catFilterSQL := ""
+					qArgs := []any{fullPat, specPats, remain}
+					if len(allowedCats) > 0 {
+						qArgs = append(qArgs, allowedCats)
+						catFilterSQL = fmt.Sprintf(" AND LOWER(COALESCE(category, '')) = ANY($%d::text[])", len(qArgs))
+					}
+					kbSQL := `
+						WITH scored AS (
+							SELECT
+								id, name, category, array_to_string(aliases, ' ') AS alias_str,
+								(CASE WHEN name ILIKE $1 THEN 6 ELSE 0 END)
+								+ COALESCE((SELECT COUNT(*)::int * 3 FROM unnest($2::text[]) pat WHERE name ILIKE pat), 0)
+								+ COALESCE((SELECT COUNT(*)::int * 2 FROM unnest($2::text[]) pat WHERE EXISTS (SELECT 1 FROM unnest(aliases) al WHERE al ILIKE pat)), 0)
+								AS score
+							FROM kb_nodes
+							WHERE 1=1` + catFilterSQL + `
 						)
-						ORDER BY name
-						LIMIT $2`, pats, remain); err == nil {
+						SELECT id, name, category, alias_str
+						FROM scored
+						WHERE score >= 3
+						ORDER BY score DESC, char_length(name) ASC, name ASC
+						LIMIT $3`
+					if rows, err := s.m.pg.QueryContext(ctx, kbSQL, qArgs...); err == nil {
 						var hitIDs []string
 						for rows.Next() {
 							var id, name, cat, aliases string
