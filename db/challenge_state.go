@@ -20,15 +20,19 @@ var (
 		"win": true, "x86": true, "arm": true, "amd": true, "v1": true, "v2": true,
 		"pw": true, "step": true, "phase": true, "flag": true, "port": true,
 	}
+	nonChallengeBareKeys = map[string]bool{
+		"default": true, "intent": true, "worker": true, "planner": true,
+		"mainagent": true, "scout": true, "solver": true, "unknown": true,
+	}
 )
 
 // NormalizeChallengeKey 统一归一化题目 key（修复 a-13 vs chal:a-13 与 Planner 漏传 challenge_key 导致的热容器重启/账本分裂）：
 // - 裸题号（如 a-13、b-01、bctf2026-16）自动规范为 "chal:<lowercase>"；
-// - 若 raw 为空，尝试从 fallbackText（如意图 summary）中提取题号并规范化；
-// - 已有 "chal:" / "task:" 前缀或其他非空语义键保留小写规范形式。
+// - 过滤掉 "intent"/"worker"/"default" 等非题号占位词，自动回退从 fallbackText 提取题号；
+// - 已有 "chal:" / "task:" 前缀或其他有效语义键保留规范形式。
 func NormalizeChallengeKey(raw, fallbackText string) string {
 	ck := strings.TrimSpace(raw)
-	if strings.EqualFold(ck, "default") {
+	if nonChallengeBareKeys[strings.ToLower(ck)] {
 		ck = ""
 	}
 	if ck != "" {

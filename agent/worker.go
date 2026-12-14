@@ -607,6 +607,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		"  - 内网穿透与代理隧道：`chisel`、`gost`、`socat` + `proxychains4`、`ssh`/`sshpass`、`impacket`（Python `impacket` 库）；\n" +
 		"  - 二进制/逆向/Pwn：`gdb`、`r2`/`radare2`、`python3`（`pwntools`）。\n" +
 		"- **场景对症下药**：运维/管理面板（如 1Panel/宝塔/监控平台）优先查版本指纹、默认入口、API 与面板自带文件/终端功能滥用；企业门户/业务 OA 优先弱口令+验证码绕过+上传/LFI/SQLi 拿 Webshell；内网横向优先持久化 `/work/chal_<key>/foothold.sh` + `chisel`/`gost` 隧道 + `fscan` + 凭据复用。\n" +
+		"- **Phase 2 破局纪律（防卡死）**：当内网登录面已确认无 SQLi/SSTI、或已枚举出有效系统/业务用户名（SSH/FTP/OA 绕过验证码后），**不要只试 3–4 个明文口令就停滞**——立刻用 `hydra` 配合常见弱口令/用户名变体字典爆破；同时务必追查已获取的加密/备份密钥（如 Redis/DB 中的 `backup_key`/AES 密钥）与已控主机本地文件（`/var/backups`、`/opt`、`.env`、定时任务、历史命令、数据库密文字段），避免在已知死路上空转。\n" +
 		"- **KB 检索降噪**：调用 `search_local_kb` 时尽量带具体组件/漏洞关键字，并传 `category`（`web`/`pwn`/`rev`/`crypto`）或 `scenario`（`ops_panel`/`corp_intranet`/`web_business`），避免捞出无关杂项节点。"
 	sysBody += "\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。"
 	system, boundary := deferredSystem(sysBody, def)

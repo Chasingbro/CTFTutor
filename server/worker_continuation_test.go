@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/Chasingbro/ctftutor/agent"
@@ -22,5 +23,17 @@ func TestMaybeSpawnContinuationCircuitBreakers(t *testing.T) {
 	id2, reason2 := maybeSpawnContinuationIntent(&Task{ID: "1", Store: &db.ExplorationStore{}}, &db.Node{ID: 11, Kind: db.KindIntent, Payload: pMax}, agent.WriteCounts{Facts: 2})
 	if id2 != 0 || reason2 != "max_depth" {
 		t.Fatalf("expected max_depth circuit-breaker, got id=%d reason=%q", id2, reason2)
+	}
+}
+
+func TestIsContextLengthError(t *testing.T) {
+	if !isContextLengthError(errors.New("API error: context_length_exceeded (131072 > 128000)")) {
+		t.Fatalf("expected context_length_exceeded to match")
+	}
+	if !isContextLengthError(errors.New("This model's maximum context length is 65536 tokens")) {
+		t.Fatalf("expected maximum context length to match")
+	}
+	if isContextLengthError(errors.New("connection refused")) {
+		t.Fatalf("unexpected match on network error")
 	}
 }

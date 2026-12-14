@@ -592,6 +592,7 @@ function TargetBoxNode({ data }: NodeProps<TargetBoxRFNode>) {
 }
 
 const nodeTypes = { intel: IntelNodeCard, targetBox: TargetBoxNode };
+const RF_PRO_OPTIONS = { hideAttribution: true };
 
 interface TargetBoxLayoutResult {
   boxes: TargetBoxRFNode[];
@@ -613,7 +614,7 @@ function lookupChallengeState(
   title: string,
 ): TaskChallengeState | undefined {
   if (!map || map.size === 0) return undefined;
-  const raw = boxId.replace(/^target-box:/, "");
+  const raw = boxId.replace(/^(?:target-box|box):/, "");
   return (
     map.get(raw) ??
     map.get(`chal:${raw}`) ??
@@ -1234,8 +1235,10 @@ function IntelGraphWorkbenchInner({
         const nodeObj = (graph?.nodes ?? []).find((n) => n.id === nodeId);
         const ck = nodeObj ? parsePayload(nodeObj.payload).challenge_key : undefined;
         if (ck) {
-          const boxId = `target-box:${ck}`;
-          setFocusedBoxId(boxId);
+          const boxId = `box:${ck}`;
+          if (rf.getNode(boxId)) {
+            setFocusedBoxId(boxId);
+          }
         }
       }
       window.setTimeout(() => {
@@ -1261,9 +1264,16 @@ function IntelGraphWorkbenchInner({
     [rf, onSelectNodeChange, targetBoxMode, focusedBoxId, graph?.nodes],
   );
 
-  // 响应外部深链 ?node=<id>
+  // 响应外部深链 ?node=<id>（仅在 focusNodeId 真正变化且首次出现时居中，避免因父组件回调重建引发循环）
+  const lastAppliedFocusRef = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (focusNodeId && graph?.nodes.some((n) => n.id === focusNodeId)) {
+    if (!focusNodeId) {
+      lastAppliedFocusRef.current = null;
+      return;
+    }
+    if (lastAppliedFocusRef.current === focusNodeId) return;
+    if (graph?.nodes.some((n) => n.id === focusNodeId)) {
+      lastAppliedFocusRef.current = focusNodeId;
       focusAndCenterNode(focusNodeId);
     }
   }, [focusNodeId, graph?.nodes, focusAndCenterNode]);
@@ -1923,7 +1933,7 @@ function IntelGraphWorkbenchInner({
                 }}
                 minZoom={0.2}
                 maxZoom={2}
-                proOptions={{ hideAttribution: true }}
+                proOptions={RF_PRO_OPTIONS}
               >
                 <Background gap={18} size={1} />
                 <Controls showInteractive={false} />
@@ -2030,9 +2040,9 @@ function IntelGraphWorkbenchInner({
               selectedChallengeKey={
                 selectedNode
                   ? parsePayload(selectedNode.payload).challenge_key ??
-                    (focusedBoxId ? focusedBoxId.replace(/^target-box:/, "") : null)
+                    (focusedBoxId ? focusedBoxId.replace(/^(?:target-box|box):/, "") : null)
                   : focusedBoxId
-                    ? focusedBoxId.replace(/^target-box:/, "")
+                    ? focusedBoxId.replace(/^(?:target-box|box):/, "")
                     : null
               }
               onReload={loadChallengeStates}

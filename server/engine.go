@@ -158,7 +158,9 @@ type Engine struct {
 	steerMu  sync.Mutex
 	steerBox map[int64][]string
 
-	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
+	plannerRound     sync.Map // taskID -> int, planner round counter (for UI round separators)
+	orphanRetry      sync.Map // taskID -> time.Time, last delayed retry wake for 0-worker unfinished challenges
+	orphanNoOpStreak sync.Map // taskID -> int, consecutive planner rounds leaving unfinished challenges at 0 workers
 
 	// 任务级超时(见 docs/任务级超时与收尾设计.md):
 	settling     sync.Map // taskID -> bool, 任务已进入收尾时序(停止派/领新意图)
@@ -331,6 +333,8 @@ func (e *Engine) StopTask(taskID string) {
 	e.paused.Delete(taskID)
 	e.dropCnt.Delete(taskID)
 	e.plannerRound.Delete(taskID)
+	e.orphanRetry.Delete(taskID)
+	e.orphanNoOpStreak.Delete(taskID)
 	e.settling.Delete(taskID)
 	e.deadline.Delete(taskID)
 	e.stamped.Delete(taskID)
@@ -1178,10 +1182,37 @@ func (e *Engine) plannerLoopWithScope(ctx context.Context, t *Task, collab *coll
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
+		// 自愈①：Planner 单轮硬超时保护（180s），防止长思考模型或上游 API 挂起锁死规划协程。
+		roundCtx, roundCancel := context.WithTimeout(ectx, plannerRoundTimeout)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, store, t.Goal, triggers, emit)
+		met, reason, err := planner.Plan(roundCtx, taskIDInt, e.m.assets, store, t.Goal, triggers, emit)
 		e.EndLLMCall(t.ID)
+		roundCancel()
+
+		// 自愈②：若撞上下文长度上限，立即切换极简态势模式（CompactSituational）在同轮重试一次。
+		if err != nil && ectx.Err() == nil && isContextLengthError(err) {
+			log.Printf("[planner-heal] task %s 触发上下文超限，切换极简态势模式自动重试: %v", t.ID, err)
+			e.emitActivity(t, db.Activity{
+				Worker:  "planner",
+				Kind:    "text",
+				Summary: "检测到规划上下文超限，已自动切换极简态势模式重试本轮。",
+			})
+			retryCtx, retryCancel := context.WithTimeout(agent.WithCompactSituational(ectx), plannerRoundTimeout)
+			e.BeginLLMCall(t.ID)
+			met, reason, err = planner.Plan(retryCtx, taskIDInt, e.m.assets, store, t.Goal, triggers, emit)
+			e.EndLLMCall(t.ID)
+			retryCancel()
+		}
+
+		roundTimedOut := err != nil && ectx.Err() == nil && errors.Is(err, context.DeadlineExceeded)
 		switch {
+		case roundTimedOut:
+			log.Printf("[planner-heal] task %s 本轮规划超 %s 自动中止，触发自愈巡检", t.ID, plannerRoundTimeout)
+			e.emitActivity(t, db.Activity{
+				Worker:  "planner",
+				Kind:    "text",
+				Summary: fmt.Sprintf("规划单轮耗时超过 %s 已自动熔断中止，避免阻塞任务调度。", plannerRoundTimeout),
+			})
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s 规划出错: %v", t.ID, err)
 		case met:
@@ -1208,6 +1239,52 @@ func (e *Engine) plannerLoopWithScope(ctx context.Context, t *Task, collab *coll
 			e.cancelExec(t.ID, agent.AbortGoalMet)
 		default:
 			log.Printf("[planner] task %s 规划完成", t.ID)
+		}
+
+		// 自愈③：断链孤儿题二级兜底（第 1 次 15s 补唤醒给 Planner 重试；连续第 2 次仍 0 意图则由引擎确定性兜底派发）。
+		if !met && taskIDInt > 0 && store != nil && store.DB() != nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
+			orphaned := findOrphanedChallenges(store, taskIDInt)
+			if len(orphaned) == 0 {
+				e.orphanNoOpStreak.Delete(t.ID)
+			} else {
+				streak := 1
+				if prev, ok := e.orphanNoOpStreak.Load(t.ID); ok {
+					if n, ok2 := prev.(int); ok2 {
+						streak = n + 1
+					}
+				}
+				e.orphanNoOpStreak.Store(t.ID, streak)
+				now := time.Now()
+				allowAction := true
+				if prev, ok := e.orphanRetry.Load(t.ID); ok {
+					if ts, ok2 := prev.(time.Time); ok2 && now.Sub(ts) < 45*time.Second {
+						allowAction = false
+					}
+				}
+				if allowAction {
+					e.orphanRetry.Store(t.ID, now)
+					if streak >= 2 {
+						spawned := spawnDeterministicOrphanFallback(t, store, taskIDInt, orphaned)
+						e.orphanNoOpStreak.Store(t.ID, 0)
+						if len(spawned) > 0 {
+							log.Printf("[planner-heal] task %s Planner 连续 %d 轮未覆盖断链题 %v，引擎确定性兜底派发意图 %v", t.ID, streak, orphaned, spawned)
+							e.emitActivity(t, db.Activity{
+								Worker:  "planner",
+								Kind:    "text",
+								Summary: fmt.Sprintf("Planner 连续 %d 轮未为断链未通关题（%s）派发任务，引擎已自动兜底派发恢复意图，防止热容器冷却。", streak, strings.Join(orphaned, "、")),
+							})
+						}
+					} else {
+						log.Printf("[planner-heal] task %s 检测到断链未通关题 %v（0 Worker，streak=1），15s 后补发唤醒", t.ID, orphaned)
+						taskRef := t
+						time.AfterFunc(15*time.Second, func() {
+							if !e.IsPaused(taskRef.ID) && !e.IsDeleting(taskRef.ID) {
+								taskRef.Notify()
+							}
+						})
+					}
+				}
+			}
 		}
 		e.touch(t.ID)
 	}
@@ -1573,7 +1650,101 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	return true
 }
 
-const maxWorkerContinuationDepth = 4 // 默认最多自动续命 4 次（S1-2 升级，可经 TaskStrategyConfig 盘中调整）
+const (
+	maxWorkerContinuationDepth = 4                 // 默认最多自动续命 4 次（S1-2 升级，可经 TaskStrategyConfig 盘中调整）
+	plannerRoundTimeout        = 180 * time.Second // Planner 单轮硬超时，防止长思考模型或 API 挂起锁死调度
+)
+
+// isContextLengthError 判断错误是否属于上游 LLM 上下文窗口超限，用于触发极简态势模式自愈重试。
+func isContextLengthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	for _, kw := range []string{
+		"context_length_exceeded",
+		"maximum context length",
+		"prompt is too long",
+		"too many tokens",
+		"context window",
+		"token limit",
+		"exceeds the maximum",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// spawnDeterministicOrphanFallback 在 Planner 连续 2 轮未为断链未通关题派发任务时，
+// 由引擎确定性派发一条换思路深挖意图，确保热容器不被空等冷却、任务永不静默停摆。
+func spawnDeterministicOrphanFallback(t *Task, store *db.ExplorationStore, taskID int64, orphaned []string) []int64 {
+	if t == nil || store == nil || len(orphaned) == 0 {
+		return nil
+	}
+	var ids []int64
+	for _, ck := range orphaned {
+		if hasOpen, err := store.HasOpenIntentForChallenge(ck); err == nil && hasOpen {
+			continue
+		}
+		code := strings.TrimPrefix(ck, "chal:")
+		summary := fmt.Sprintf("[自愈兜底 · 换思路深挖] 恢复 %s 推进：直接复用活态战果账本/foothold.sh，优先用 hydra 爆破已枚举用户、追查已发现密钥/备份与本机敏感文件以攻克剩余 Flag", code)
+		payload := map[string]any{
+			"summary":            summary,
+			"challenge_key":      ck,
+			"continuation_depth": 0,
+		}
+		if id, err := store.AddIntentWithLineage(payload, 7, nil, nil, "worker"); err == nil && id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// findOrphanedChallenges 返回本任务下「未通关（phase!=completed）且当前 0 open/running 意图」的题目列表，
+// 用于 Planner 空转退出后 15s 自动补发唤醒，防止断链题目热容器过期变冷。
+func findOrphanedChallenges(store *db.ExplorationStore, taskID int64) []string {
+	if store == nil || store.DB() == nil || taskID <= 0 {
+		return nil
+	}
+	states, err := store.DB().ListTaskChallengeStates(taskID)
+	if err != nil || len(states) == 0 {
+		return nil
+	}
+	active := map[string]bool{}
+	if nodes, nerr := store.Nodes(300); nerr == nil {
+		for _, n := range nodes {
+			if n.Kind != db.KindIntent || (n.State != "running" && n.State != "open") {
+				continue
+			}
+			var p struct {
+				ChallengeKey string `json:"challenge_key"`
+				Summary      string `json:"summary"`
+			}
+			_ = json.Unmarshal(n.Payload, &p)
+			if ck := db.NormalizeChallengeKey(p.ChallengeKey, p.Summary); ck != "" {
+				active[ck] = true
+			}
+		}
+	}
+	var out []string
+	for _, st := range states {
+		if !strings.HasPrefix(st.ChallengeKey, "chal:") {
+			continue
+		}
+		if st.Phase == db.ChallengePhaseCompleted {
+			continue
+		}
+		if st.FlagsTotal > 0 && st.FlagsSolved >= st.FlagsTotal {
+			continue
+		}
+		if !active[st.ChallengeKey] {
+			out = append(out, st.ChallengeKey)
+		}
+	}
+	return out
+}
 
 // maybeSpawnContinuationIntent 在 Worker 撞步数/时长上限（exhausted）时执行确定性自动续命（S1-2）：
 // 双重熔断：① continuation_depth >= maxDepth（默认 4，可盘中调整；若本轮达成里程碑则触发 Milestone Bonus 重置深度）；

@@ -128,6 +128,8 @@ func TestNormalizeChallengeKey(t *testing.T) {
 		{"chal:B-02", "", "chal:b-02"},
 		{"", "解决 b-01（medium 1200）：企业门户渗透", "chal:b-01"},
 		{"default", "[冲刺高分] 解决 b-03（flag_count=4）", "chal:b-03"},
+		{"intent", "无题号的普通提示", ""},
+		{"intent", "submit_flag(b-03) correct=true", "chal:b-03"},
 		{"", "排查 CVE-2025-1234 和 UTF-8 编码问题", ""},
 		{"task:2773", "", "task:2773"},
 	}
