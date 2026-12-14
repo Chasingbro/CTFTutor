@@ -372,6 +372,90 @@ func renderIntentTask(intent *db.Node) string {
 	return fmt.Sprintf("\n\n【你领到的意图（本次唯一任务：只做这一条、只产生事实、做完即停）】：\n%s\n意图 id: %d（写回 record_fact / report_finding 时传它）", string(intent.Payload), intent.ID)
 }
 
+// renderContinuationHandoff 为同题延续 Worker 拼装前序接力上下文与产物目录指针：
+// 汇总最近 1–3 条已结束/受阻前序意图的终态、摘要、已写回的 confirmed 事实/漏洞与
+// /work/i<prevID> 目录路径，确保接力 Worker 直接承接进度、不重复踩坑。
+func renderContinuationHandoff(ts *db.ExplorationStore, intent *db.Node, workDir string, taskID int64) string {
+	if ts == nil || intent == nil {
+		return ""
+	}
+	var meta struct {
+		ChallengeKey  string `json:"challenge_key"`
+		ContinuesFrom int64  `json:"continues_from"`
+		Depth         int    `json:"continuation_depth"`
+	}
+	_ = json.Unmarshal(intent.Payload, &meta)
+	ck := strings.TrimSpace(meta.ChallengeKey)
+
+	var preds []*db.Node
+	if ck != "" {
+		if list, err := ts.RecentChallengeIntents(ck, intent.ID, 3); err == nil {
+			preds = list
+		}
+	}
+	if len(preds) == 0 && meta.ContinuesFrom > 0 {
+		if p, err := ts.GetNode(meta.ContinuesFrom); err == nil && p != nil && p.Kind == db.KindIntent {
+			preds = []*db.Node{p}
+		}
+	}
+	if len(preds) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("\n\n【同题前序 Worker 接力上下文（务必先读再动手，禁止重复已失败路径）】\n")
+	if ck != "" {
+		fmt.Fprintf(&b, "- 题目归属：%s（当前接力轮次 depth=%d）\n", ck, meta.Depth)
+	}
+	for _, p := range preds {
+		var pp struct {
+			Summary string `json:"summary"`
+		}
+		_ = json.Unmarshal(p.Payload, &pp)
+		sum := strings.TrimSpace(pp.Summary)
+		if len([]rune(sum)) > 240 {
+			sum = string([]rune(sum)[:240]) + "…"
+		}
+		fmt.Fprintf(&b, "- 前序意图 #%d [终态=%s]", p.ID, p.State)
+		if p.BlockedReason != "" {
+			fmt.Fprintf(&b, " [阻塞=%s]", p.BlockedReason)
+		}
+		if sum != "" {
+			fmt.Fprintf(&b, "：%s", sum)
+		}
+		b.WriteByte('\n')
+		// 产物目录指针：同时给出容器内路径与本地路径（按运行形态择一访问）。
+		fmt.Fprintf(&b, "  前序产物目录：容器内 `/work/i%d`", p.ID)
+		if workDir != "" && taskID > 0 {
+			localPrev := filepath.Join(workDir, "tasks", strconv.FormatInt(taskID, 10), fmt.Sprintf("i%d", p.ID))
+			fmt.Fprintf(&b, "（本机 `%s`）", filepath.ToSlash(localPrev))
+		}
+		b.WriteByte('\n')
+		if yielded, err := ts.IntentYieldedNodes(p.ID, 6); err == nil && len(yielded) > 0 {
+			b.WriteString("  前序已写回结论：\n")
+			for _, yn := range yielded {
+				var yp struct {
+					Summary string `json:"summary"`
+					Title   string `json:"title"`
+				}
+				_ = json.Unmarshal(yn.Payload, &yp)
+				ys := strings.TrimSpace(yp.Summary)
+				if ys == "" {
+					ys = strings.TrimSpace(yp.Title)
+				}
+				if len([]rune(ys)) > 180 {
+					ys = string([]rune(ys)[:180]) + "…"
+				}
+				if ys != "" {
+					fmt.Fprintf(&b, "    * [%s #%d] %s\n", yn.Kind, yn.ID, ys)
+				}
+			}
+		}
+	}
+	b.WriteString("请直接承接前序已验证结论与脚本产物推进下一步验证/利用，不要重复前序已覆盖的无效探测。\n")
+	return b.String()
+}
+
 // renderWorkerGraphOverview folds the global situational snapshot into the worker's
 // launch USER message for AWARENESS ONLY. The framing is deliberately strong: the overview
 // must NOT widen the worker's job — it still does only its assigned intent. Its sole
@@ -477,8 +561,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if stratBlock := StrategyPromptBlock(raceMeta.Strategy); stratBlock != "" {
 		sysBody += stratBlock
 	}
-	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部（与 constraintBlock 同一套追加法）。
+	// 意图块 → 同题前序接力上下文 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部。
 	sysBody += renderIntentTask(intent)
+	if handoff := renderContinuationHandoff(ts, intent, w.workDir, taskID); handoff != "" {
+		sysBody += handoff
+	}
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {

@@ -1554,9 +1554,117 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if e.onIntentFinish != nil {
 		e.onIntentFinish(t, intent, state, wrote)
 	}
+	// 执行面确定性自动续命（含双重熔断）：exhausted 且有进展且未达最大接力深度时，
+	// 在释放容器租约前由引擎直接落盘下一条接力意图（带 continues 边），不再唤醒 Planner 占上下文；
+	// 触发零进展熔断或达最大深度时才唤醒 Planner 执行战略补救。
+	autoContinued := false
+	if state == "exhausted" && ctx.Err() == nil && !t.Paused {
+		if nextID, cbReason := maybeSpawnContinuationIntent(t, intent, wrote); nextID > 0 {
+			autoContinued = true
+			log.Printf("[worker %s] task %s 意图 #%d 撞限自动续命 → #%d (写回 %s)", name, t.ID, intent.ID, nextID, wrote)
+		} else if cbReason != "" {
+			log.Printf("[worker %s] task %s 意图 #%d 触发续命熔断(%s)，交回 Planner 裁决", name, t.ID, intent.ID, cbReason)
+		}
+	}
 	e.touch(t.ID)
-	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
+	if !autoContinued {
+		t.NotifyDone(intent.ID) // 异常/熔断/正常完成才唤醒 planner；正常自动续命不占 planner 上下文
+	}
 	return true
+}
+
+const maxWorkerContinuationDepth = 2 // 默认最多自动续命 2 次（单题连跑 3 轮）
+
+// maybeSpawnContinuationIntent 在 Worker 撞步数/时长上限（exhausted）时执行确定性自动续命：
+// 双重熔断：① continuation_depth >= 2（达深度上限）；② 本轮零进展（Facts==0 && Findings==0）；
+// 以及题目已解出时禁止续命。满足条件则写入带 continues 边的新 open 意图并返回 (newID, "")。
+func maybeSpawnContinuationIntent(t *Task, intent *db.Node, wrote agent.WriteCounts) (int64, string) {
+	if t == nil || t.Store == nil || intent == nil {
+		return 0, ""
+	}
+	// 双重熔断②：零进展熔断——本轮未产生任何新事实/漏洞，说明方向停滞，交回 Planner 换策略或放弃。
+	if wrote.Facts == 0 && wrote.Findings == 0 {
+		return 0, "no_progress"
+	}
+	var p map[string]any
+	if err := json.Unmarshal(intent.Payload, &p); err != nil || p == nil {
+		p = map[string]any{}
+	}
+	depth := 0
+	if v, ok := p["continuation_depth"].(float64); ok {
+		depth = int(v)
+	}
+	// 双重熔断①：达到最大自动续命深度上限，交回 Planner 裁决。
+	if depth >= maxWorkerContinuationDepth {
+		return 0, "max_depth"
+	}
+	ck, _ := p["challenge_key"].(string)
+	ck = strings.TrimSpace(ck)
+
+	// 若同题已存在其他 open 待接力意图，不重复派发。
+	if ck != "" {
+		if hasOpen, err := t.Store.HasOpenIntentForChallenge(ck); err == nil && hasOpen {
+			return 0, ""
+		}
+	}
+
+	// 收集本轮产出的最新事实/漏洞作为 derived_from 锚点（最多 4 条），强化图谱血缘。
+	var parents []int64
+	if yielded, err := t.Store.IntentYieldedNodes(intent.ID, 4); err == nil {
+		for _, yn := range yielded {
+			parents = append(parents, yn.ID)
+		}
+	}
+
+	var anchors []int64
+	if rawAnchors, ok := p["asset_ids"].([]any); ok {
+		for _, a := range rawAnchors {
+			if f, ok := a.(float64); ok && int64(f) > 0 {
+				anchors = append(anchors, int64(f))
+			}
+		}
+	}
+
+	origSummary, _ := p["summary"].(string)
+	origSummary = strings.TrimSpace(origSummary)
+	if len([]rune(origSummary)) > 160 {
+		origSummary = string([]rune(origSummary)[:160]) + "…"
+	}
+	nextSummary := fmt.Sprintf("[接力 #%d · 第%d轮] 承接前序进展（已写回 %s）继续推进：%s",
+		intent.ID, depth+2, wrote, origSummary)
+
+	nextPayload := map[string]any{
+		"summary":            nextSummary,
+		"continues_from":     intent.ID,
+		"continuation_depth": depth + 1,
+		"prev_work_dir":      fmt.Sprintf("/work/i%d", intent.ID),
+	}
+	if ck != "" {
+		nextPayload["challenge_key"] = ck
+	}
+	if len(anchors) > 0 {
+		nextPayload["asset_ids"] = anchors
+	}
+	if strat, ok := p["strategy"].(string); ok && strings.TrimSpace(strat) != "" {
+		nextPayload["strategy"] = strat
+	}
+	if rg, ok := p["race_group_id"].(string); ok && strings.TrimSpace(rg) != "" {
+		nextPayload["race_group_id"] = rg
+	}
+	if br, ok := p["branch_id"].(string); ok && strings.TrimSpace(br) != "" {
+		nextPayload["branch_id"] = br
+	}
+
+	prio := intent.Priority
+	if prio <= 0 {
+		prio = 6
+	}
+	id, err := t.Store.AddIntentWithLineage(nextPayload, prio, anchors, parents, "worker")
+	if err != nil {
+		log.Printf("[worker-continue] task %s 写入接力意图失败(prev=#%d): %v", t.ID, intent.ID, err)
+		return 0, "spawn_failed"
+	}
+	return id, ""
 }
 
 // runDetachedIntent runs one paused intent OUTSIDE the worker pool in its own

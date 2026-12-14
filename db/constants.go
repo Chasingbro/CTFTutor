@@ -51,6 +51,7 @@ const (
 	RelDerivedFrom = "derived_from"
 	RelYields      = "yields"
 	RelProves      = "proves"
-	RelCovers      = "covers" // digest --covers--> member (cold-digest-spec §1); source of truth for "which digest folds node X"
-	RelGuides      = "guides" // guidance --guides--> target node (solve 模式人工批注锚定关系)
+	RelCovers      = "covers"    // digest --covers--> member (cold-digest-spec §1); source of truth for "which digest folds node X"
+	RelGuides      = "guides"    // guidance --guides--> target node (solve 模式人工批注锚定关系)
+	RelContinues   = "continues" // prev_intent --continues--> next_intent (同题延续接力关系)
 )

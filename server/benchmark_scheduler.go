@@ -371,6 +371,14 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 		globalBenchmarkLeases.mu.Unlock()
 
 		if shouldClose {
+			// 同题已有待接力的 open 意图（如 Worker exhausted 刚自动续命）时，暂缓关闭靶机容器，
+			// 保持热容器供下一任 Worker 无缝接管，省去 15-30s provisioning 开销。
+			if t != nil && t.Store != nil {
+				if hasPending, herr := t.Store.HasOpenIntentForChallenge("chal:" + meta.UniqueCode); herr == nil && hasPending {
+					log.Printf("[benchmark-lease] task=%d hold hot container %s for pending continuation intent", taskID, meta.UniqueCode)
+					return
+				}
+			}
 			closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			code, cerr := sc.Close(closeCtx, meta.UniqueCode)

@@ -72,6 +72,9 @@ interface ParsedPayload {
   reflection_count?: number;
   latest_action?: string;
   race_outcome?: string;
+  continues_from?: number;
+  continuation_depth?: number;
+  prev_work_dir?: string;
 }
 
 function strategyLabel(key?: string): string {
@@ -573,6 +576,7 @@ function layoutTargetBoxes(
 ): TargetBoxLayoutResult {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const parentIntentOf = new Map<string, string>();
+  const upstreamParentsOf = new Map<string, string[]>();
   const childrenMap = new Map<string, string[]>();
   for (const n of nodes) childrenMap.set(n.id, []);
   for (const e of edges) {
@@ -582,20 +586,65 @@ function layoutTargetBoxes(
     if (e.rel === "yields" && srcNode?.type === "intent") {
       parentIntentOf.set(e.dst, e.src);
     }
+    if (e.rel === "continues" || e.rel === "derived_from") {
+      const list = upstreamParentsOf.get(e.dst) ?? [];
+      list.push(e.src);
+      upstreamParentsOf.set(e.dst, list);
+    }
   }
+
+  // 解析节点归属的 challenge_key（历史旧图兼容：若意图自身未带 challenge_key，
+  // 向上沿 continues / derived_from / yields 追溯最近一个带 challenge_key 的祖先）。
+  const resolveChallengeKey = (id: string, visited: Set<string>): string | null => {
+    if (visited.has(id)) return null;
+    visited.add(id);
+    const n = byId.get(id);
+    if (!n) return null;
+    const p = parsePayload(n.payload);
+    if (p.challenge_key) return p.challenge_key;
+    const pi = parentIntentOf.get(id);
+    if (pi) {
+      const ck = resolveChallengeKey(pi, visited);
+      if (ck) return ck;
+    }
+    const ups = upstreamParentsOf.get(id);
+    if (ups) {
+      for (const up of ups) {
+        const upNode = byId.get(up);
+        // 避免穿透到任务起点 origin fact 把无关题混在一起
+        if (upNode?.type === "fact" && upNode.state === "origin") continue;
+        const ck = resolveChallengeKey(up, visited);
+        if (ck) return ck;
+      }
+    }
+    return null;
+  };
 
   const groupKeyOf = (n: TaskNode): { key: string; title: string } => {
     const p = parsePayload(n.payload);
-    if (p.challenge_key) {
-      return { key: `box:${p.challenge_key}`, title: p.challenge_key.replace(/^chal:|^task:/, "目标 ") };
+    const ck = p.challenge_key || resolveChallengeKey(n.id, new Set<string>());
+    if (ck) {
+      return { key: `box:${ck}`, title: ck.replace(/^chal:|^task:/, "目标 ") };
     }
     if (p.race_group_id) {
       return { key: `box:${p.race_group_id}`, title: `赛马组 ${p.race_group_id}` };
     }
     if (n.type === "intent") {
-      const lbl = nodeLabel(n);
+      // 无 challenge_key 的单题接力链：沿 continues 追溯链首，归入同一框避免分裂。
+      let rootId = n.id;
+      const seen = new Set<string>([rootId]);
+      while (true) {
+        const prev = (upstreamParentsOf.get(rootId) ?? []).find(
+          (u) => !seen.has(u) && byId.get(u)?.type === "intent",
+        );
+        if (!prev) break;
+        seen.add(prev);
+        rootId = prev;
+      }
+      const rootNode = byId.get(rootId) ?? n;
+      const lbl = nodeLabel(rootNode);
       const shortTitle = lbl.length > 34 ? `${lbl.slice(0, 34)}…` : lbl;
-      return { key: `box:intent:${n.id}`, title: `#${n.id} · ${shortTitle}` };
+      return { key: `box:intent:${rootNode.id}`, title: `#${rootNode.id} · ${shortTitle}` };
     }
     const pi = parentIntentOf.get(n.id);
     if (pi && byId.has(pi)) {
@@ -1243,18 +1292,27 @@ function IntelGraphWorkbenchInner({
       .filter((e) => !hidden || (!hidden.has(e.src) && !hidden.has(e.dst)))
       .map((e) => {
       const isGuides = e.rel === "guides";
+      const isContinues = e.rel === "continues";
       const inSpot = spotlight === null || (spotlight.has(e.src) && spotlight.has(e.dst));
-      const stroke = isGuides ? "#f59e0b" : e.rel === "yields" ? "#10b981" : e.rel === "proves" ? "#059669" : "#64748b";
+      const stroke = isGuides
+        ? "#f59e0b"
+        : isContinues
+          ? "#0ea5e9"
+          : e.rel === "yields"
+            ? "#10b981"
+            : e.rel === "proves"
+              ? "#059669"
+              : "#64748b";
       return {
         id: `${e.src}-${e.rel}-${e.dst}`,
         source: e.src,
         target: e.dst,
-        animated: isGuides && inSpot,
-        label: isGuides ? "批注" : undefined,
+        animated: (isGuides || isContinues) && inSpot,
+        label: isGuides ? "批注" : isContinues ? "接力" : undefined,
         style: {
           stroke,
-          strokeWidth: isGuides ? 2 : 1.5,
-          strokeDasharray: isGuides ? "5 4" : undefined,
+          strokeWidth: isGuides || isContinues ? 2 : 1.5,
+          strokeDasharray: isGuides ? "5 4" : isContinues ? "6 4" : undefined,
           opacity: inSpot ? 0.9 : 0.15,
         },
         markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 14, height: 14 },

@@ -354,23 +354,165 @@ ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, p, RelDe
 					return err
 				}
 			}
-			return nil
-		}
-		var originID int64
-		err := tx.QueryRow(`SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state='origin' ORDER BY id LIMIT 1`, s.expID).Scan(&originID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if originID > 0 {
-			if _, err := tx.Exec(`
+		} else {
+			var originID int64
+			err := tx.QueryRow(`SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state='origin' ORDER BY id LIMIT 1`, s.expID).Scan(&originID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if originID > 0 {
+				if _, err := tx.Exec(`
 INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
 ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, originID, RelDerivedFrom, id); err != nil {
-				return err
+					return err
+				}
+			}
+		}
+
+		// 同题延续接力边（continues）：优先使用 payload["continues_from"]，否则按同 challenge_key
+		// 自动连向最近一条已结束/受阻的前序意图（不连当前并跑的同题赛马分支，避免并发分支误连）。
+		var prevID int64
+		switch v := payload["continues_from"].(type) {
+		case int64:
+			prevID = v
+		case int:
+			prevID = int64(v)
+		case float64:
+			prevID = int64(v)
+		}
+		if prevID <= 0 {
+			if ck, ok := payload["challenge_key"].(string); ok && strings.TrimSpace(ck) != "" {
+				err := tx.QueryRow(`
+SELECT id FROM exploration_nodes
+ WHERE exploration_id=$1 AND kind='intent' AND id<>$2
+   AND state IN ('done','exhausted','blocked','cancelled')
+   AND payload->>'challenge_key'=$3
+ ORDER BY id DESC LIMIT 1`, s.expID, id, strings.TrimSpace(ck)).Scan(&prevID)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+			}
+		}
+		if prevID > 0 && prevID != id {
+			var exists int
+			if err := tx.QueryRow(`SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND id=$2 AND kind='intent'`, s.expID, prevID).Scan(&exists); err == nil {
+				if _, err := tx.Exec(`
+INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
+ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, prevID, RelContinues, id); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	})
 	return id, err
+}
+
+// HasOpenIntentForChallenge 报告本探索图中是否存在指定 challenge_key 的待执行（open）意图。
+// 用于 benchmark 容器租约在释放前判断同题是否有接力 Worker 待命，避免热容器刚关又重开。
+func (s *ExplorationStore) HasOpenIntentForChallenge(challengeKey string) (bool, error) {
+	ck := strings.TrimSpace(challengeKey)
+	if ck == "" {
+		return false, nil
+	}
+	var exists int
+	err := s.db.QueryRow(`
+SELECT 1 FROM exploration_nodes
+ WHERE exploration_id=$1 AND kind='intent' AND state='open'
+   AND payload->>'challenge_key'=$2
+ LIMIT 1`, s.expID, ck).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ResolveNodeChallengeKey 提取节点的 challenge_key；若节点自身未带（如旧版 fact/finding），
+// 则沿 yields 入边追溯其来源意图的 challenge_key。
+func (s *ExplorationStore) ResolveNodeChallengeKey(nodeID int64) string {
+	if nodeID <= 0 {
+		return ""
+	}
+	var ck sql.NullString
+	err := s.db.QueryRow(`
+SELECT COALESCE(
+	NULLIF(n.payload->>'challenge_key', ''),
+	(SELECT p.payload->>'challenge_key'
+	   FROM exploration_edges e
+	   JOIN exploration_nodes p ON p.id = e.src_id AND p.exploration_id = e.exploration_id
+	  WHERE e.exploration_id = n.exploration_id AND e.dst_id = n.id AND e.rel = $2
+	    AND p.kind = 'intent' AND COALESCE(p.payload->>'challenge_key', '') <> ''
+	  ORDER BY p.id DESC LIMIT 1)
+)
+FROM exploration_nodes n
+WHERE n.exploration_id=$1 AND n.id=$3`, s.expID, RelYields, nodeID).Scan(&ck)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(ck.String)
+}
+
+// RecentChallengeIntents 返回同 challenge_key 下最近 limit 条已结束/受阻的前序意图（按 id 降序），
+// 供延续 Worker 构建接力上下文与产物目录指针。
+func (s *ExplorationStore) RecentChallengeIntents(challengeKey string, excludeID int64, limit int) ([]*Node, error) {
+	ck := strings.TrimSpace(challengeKey)
+	if ck == "" || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`
+SELECT id, kind, payload, priority, state, COALESCE(origin,''), COALESCE(owner,''), COALESCE(blocked_reason,''), created_at
+  FROM exploration_nodes
+ WHERE exploration_id=$1 AND kind='intent' AND id<>$2
+   AND state IN ('done','exhausted','blocked','cancelled')
+   AND payload->>'challenge_key'=$3
+ ORDER BY id DESC LIMIT $4`, s.expID, excludeID, ck, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Node
+	for rows.Next() {
+		var n Node
+		var raw string
+		if err := rows.Scan(&n.ID, &n.Kind, &raw, &n.Priority, &n.State, &n.Origin, &n.Owner, &n.BlockedReason, &n.CreatedAt); err != nil {
+			return nil, err
+		}
+		n.Payload = json.RawMessage(raw)
+		out = append(out, &n)
+	}
+	return out, rows.Err()
+}
+
+// IntentYieldedNodes 返回指定意图经 yields 产出的最近 limit 条有效事实/发现节点（排除 dismissed）。
+func (s *ExplorationStore) IntentYieldedNodes(intentID int64, limit int) ([]*Node, error) {
+	if intentID <= 0 || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`
+SELECT n.id, n.kind, n.payload, n.priority, n.state, COALESCE(n.origin,''), COALESCE(n.owner,''), COALESCE(n.blocked_reason,''), n.created_at
+  FROM exploration_edges e
+  JOIN exploration_nodes n ON n.id = e.dst_id AND n.exploration_id = e.exploration_id
+ WHERE e.exploration_id=$1 AND e.src_id=$2 AND e.rel=$3
+   AND n.kind IN ('fact','finding') AND n.state <> 'dismissed'
+ ORDER BY n.id DESC LIMIT $4`, s.expID, intentID, RelYields, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Node
+	for rows.Next() {
+		var n Node
+		var raw string
+		if err := rows.Scan(&n.ID, &n.Kind, &raw, &n.Priority, &n.State, &n.Origin, &n.Owner, &n.BlockedReason, &n.CreatedAt); err != nil {
+			return nil, err
+		}
+		n.Payload = json.RawMessage(raw)
+		out = append(out, &n)
+	}
+	return out, rows.Err()
 }
 
 // ProveGoal 在单一受守卫事务内将证据连边 proves→goal 并把 goal 置 met。

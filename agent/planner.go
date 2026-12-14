@@ -336,6 +336,83 @@ func renderGraphOverview(data map[string]any) string {
 	return "\n\n【本轮态势（graph_overview 预取，等同你调用该工具的返回；需要细节再按需调 node_detail/list_facts 等）】：\n" + string(b)
 }
 
+// renderContinuationChainsSummary 汇总当前探索图中存在接力链（continues / continuation_depth /
+// 同 challenge_key 多意图）的题目情势，帮助 Planner 从全局视角掌控策略与时间平衡，针对卡死/达上限链执行补救。
+func renderContinuationChainsSummary(ts *db.ExplorationStore) string {
+	if ts == nil {
+		return ""
+	}
+	nodes, err := ts.Nodes(300)
+	if err != nil || len(nodes) == 0 {
+		return ""
+	}
+	type chainStat struct {
+		key       string
+		total     int
+		running   int
+		open      int
+		exhausted int
+		blocked   int
+		maxDepth  int
+		latestID  int64
+		latestSt  string
+	}
+	byKey := map[string]*chainStat{}
+	for _, n := range nodes {
+		if n.Kind != db.KindIntent {
+			continue
+		}
+		var p struct {
+			ChallengeKey  string `json:"challenge_key"`
+			Depth         int    `json:"continuation_depth"`
+			ContinuesFrom int64  `json:"continues_from"`
+		}
+		_ = json.Unmarshal(n.Payload, &p)
+		ck := strings.TrimSpace(p.ChallengeKey)
+		if ck == "" && p.Depth == 0 && p.ContinuesFrom == 0 {
+			continue
+		}
+		if ck == "" {
+			ck = fmt.Sprintf("chain:#%d", p.ContinuesFrom)
+		}
+		st := byKey[ck]
+		if st == nil {
+			st = &chainStat{key: ck}
+			byKey[ck] = st
+		}
+		st.total++
+		if p.Depth > st.maxDepth {
+			st.maxDepth = p.Depth
+		}
+		if n.ID > st.latestID {
+			st.latestID = n.ID
+			st.latestSt = n.State
+		}
+		switch n.State {
+		case "running":
+			st.running++
+		case "open":
+			st.open++
+		case "exhausted":
+			st.exhausted++
+		case "blocked":
+			st.blocked++
+		}
+	}
+	var lines []string
+	for _, st := range byKey {
+		if st.total < 2 && st.maxDepth == 0 && st.exhausted == 0 && st.blocked == 0 {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- %s：累计 %d 轮（最大接力深度=%d，在跑=%d，排队=%d，耗尽=%d，受阻=%d，最新=#%d[%s]）",
+			st.key, st.total, st.maxDepth, st.running, st.open, st.exhausted, st.blocked, st.latestID, st.latestSt))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "\n\n【同题接力链情势（供战略平衡与补救决策：对深度已满或多次耗尽无突破的链，及时换策略/发赛马或降权止损）】\n" + strings.Join(lines, "\n")
+}
+
 // plannerDefaultTmpl is the built-in EDITABLE body (段 [A]) of the planner prompt,
 // seeded into agent_prompts. Goal is a {{.Goal}} template var; the 中间产物输出规约
 // tail is code-owned (artifactSpec) and appended by plannerSystem after rendering.
@@ -368,7 +445,7 @@ const plannerDefaultTmpl = `你是 CTF 解题系统的"规划者"，被频繁唤
    - 已有 open/running 覆盖 → 不再生成（正在处理）。
    - 在 recent_done 里出现过 → **先看该意图的 state（每条都带）分辨怎么停的，再决定**：
      · **done（正常跑完）**：已覆盖 → 不原样重派；是否死路看它 yields 出的 fact 结论、而非 state；仅出现【材料性新机理】（新事实/资产/参数/明显不同的打法）才重派，且 summary 写清与上次的不同；换措辞、"再试一次说不定行"不算，禁止重试。
-     · **exhausted（预算耗尽、探到一半被掐断，只写回部分）/ blocked（模型或网络失败、基本没探成）**：都是中途没善终、信息不全——先用 get_worker_trace / get_worker_output 看它实际做到哪、卡在哪，再从下列里选：接近突破被预算掐 → 派"接上次进度继续"；纯外部故障没跑成（blocked 常是）→ 直接重派同方向；每次卡同一处 → 换打法/方向。依据永远是 trace 里的真实进度，不是 state 本身。
+     · **exhausted（预算耗尽）/ blocked（外部或执行受阻）**：执行面对「有进展且未达最大接力深度」的 exhausted 意图已**自动派发接力 Worker（带 continues 边）**，你无需机械重派；当你因**零进展熔断**、**达最大接力深度**、或 **blocked** 被唤醒时，请专注做**战略补救**——先看下方「同题接力链情势」与 get_worker_trace：若接近突破但思路卡死 → 换打法/切换策略或调 launch_race_group 异构并攻；若连续空转收益过低 → 及时降权/放弃，把全局时间与并发槽让给更高胜率的方向。依据永远是 trace 里的真实进度，不是 state 本身。
    - 完全无任何意图覆盖的全新方向 → 生成。
    - 所有已知方向都被仍在 open/running 的意图覆盖 → 不生成、直接结束（有在跑/在排队的 work，等它们推进）；但若只剩 recent_done 覆盖、已无 open/running 而目标未达成 → 按顶部硬底线必须另开或续派。
    - **深度优先于覆盖度**：coverage 是下限/验收项、不是探索目标本身；发现高价值入口（可能通向权限绕过、代码执行或关键数据）后，优先派意图把那条路【往深打穿】，而不是为拉平覆盖度去铺广、逐个资产浅测。
@@ -441,7 +518,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 关键态势（刚完成的意图 + 预取的完整图）改放【本轮 user 输入】(见下方 input)，system
 	// 只留静态规划正文。move-out 让 system 每轮稳定、更利于缓存；代价是若单轮变长，态势可能
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
-	situational := renderTriggers(ts, triggers) + renderGraphOverview(tsx.graphOverviewData())
+	situational := renderTriggers(ts, triggers) + renderGraphOverview(tsx.graphOverviewData()) + renderContinuationChainsSummary(ts)
 	if p.strategyContextFn != nil {
 		if extraCtx := strings.TrimSpace(p.strategyContextFn()); extraCtx != "" {
 			situational += "\n\n" + extraCtx

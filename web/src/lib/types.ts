@@ -375,7 +375,7 @@ export type IntentState = "open" | "running" | "paused" | "done" | "blocked" | "
 export type FindingState = "confirmed" | "dismissed";
 export type HintState = "active" | "consumed";
 export type GuidanceState = "active" | "adopted" | "archived";
-export type ExploreRel = "spawns" | "derived_from" | "yields" | "proves" | "covers" | "guides";
+export type ExploreRel = "spawns" | "derived_from" | "yields" | "proves" | "covers" | "guides" | "continues";
 
 export interface IntelGraphStats {
   running_intents?: number;
