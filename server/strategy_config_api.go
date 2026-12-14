@@ -76,8 +76,14 @@ func buildTaskStrategyPrompt(cfg db.TaskStrategyConfig, isBenchmark bool) string
 		sb.WriteString("- 做题态度倾向：**性价比优先（单位耗时得分最高）** — 综合题目分值、类型与预估耗时，优先抢占高分易破题，避免在低分硬骨头上空转。\n")
 	case "balanced":
 		sb.WriteString("- 做题态度倾向：**混排均衡** — 保持约 2 道 Easy/Medium 稳步拿分 + 1 道 Hard 持续攻坚的并发组合，避免所有槽位同时卡死在难题。\n")
+	case "custom":
+		sb.WriteString("- 做题态度倾向：**自定义意图优先** — 严格优先按下方【用户自定义派题意图】派发题目；若无法理解意图或与题单无匹配，则自动回退默认「稳分保底（先易后难）」策略。\n")
 	default:
 		sb.WriteString("- 做题态度倾向：**稳分保底（先易后难）** — 优先快速清空 Easy 与常规 Medium 题稳定累积分数，再集中兵力攻克 Hard 题。\n")
+	}
+	if dir := strings.TrimSpace(cfg.CustomDirective); dir != "" {
+		fmt.Fprintf(&sb, "- **【用户自定义派题意图（最高优先级）】**：%s\n", dir)
+		sb.WriteString("  - 执行规则：若能清晰理解用户指定的目标题号、题型、优先顺序或做题数量上限（例如“优先解 b-03”、“只解 2 道题”），请严格遵循该意图派发并控制范围；若意图表述模糊、无法解析或当前题单中不存在对应题目，则忽略该自定义意图，自动按上述默认做题策略执行。\n")
 	}
 	scoutEnabled := cfg.ScoutFirst == nil || *cfg.ScoutFirst
 	fmt.Fprintf(&sb, "- 分难度并发配额（单题内部 Worker 上限，共享该题容器不额外占平台容器槽）：Easy=%d 路、Medium=%d 路（先 1 路、卡死可扩）、Hard=%d 路（建议先派 Scout 再并攻）；独立 Scout 轻量槽位=%d（L1 Scout 先行=%v）。\n",
@@ -158,6 +164,13 @@ func (s *Server) updateTaskStrategyConfig(t *Task, taskID int64, patch db.TaskSt
 	cur := db.NormalizeStrategyConfig(card.Strategy, isBench)
 	if patch.AttitudeStrategy != "" {
 		cur.AttitudeStrategy = patch.AttitudeStrategy
+	}
+	if patch.CustomDirective != "" || patch.AttitudeStrategy == "custom" {
+		cur.CustomDirective = strings.TrimSpace(patch.CustomDirective)
+	} else if patch.AttitudeStrategy != "" && patch.AttitudeStrategy != "custom" {
+		// 显式切回预设策略且未附带自定义指令时，保留空串或既有指令由前端传值控制；
+		// 若前端显式传空且非 custom，清空避免旧指令残留覆盖新策略。
+		cur.CustomDirective = ""
 	}
 	if patch.ScoutFirst != nil {
 		v := *patch.ScoutFirst

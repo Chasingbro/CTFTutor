@@ -23,7 +23,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { http } from "@/lib/api";
+import { api, http } from "@/lib/api";
+import type { TaskCategory } from "@/lib/types";
 
 interface BenchmarkProfile {
   account_id: number;
@@ -86,6 +87,8 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
   const [checkResult, setCheckResult] = React.useState<{ ok: boolean; checks: CheckItem[] } | null>(null);
 
   const [runName, setRunName] = React.useState("");
+  const [categories, setCategories] = React.useState<TaskCategory[]>([]);
+  const [selectedCategoryId, setSelectedCategoryId] = React.useState<string>("__none__");
   const [accessMode, setAccessMode] = React.useState<"ephemeral" | "reusable">("ephemeral");
   const [ephemAdapterId, setEphemAdapterId] = React.useState<number>(0);
   const [ephemBaseUrl, setEphemBaseUrl] = React.useState("");
@@ -98,7 +101,8 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
   const [maxActive, setMaxActive] = React.useState("3");
   const [autoSubmit, setAutoSubmit] = React.useState(true);
   const [targetAuthorized, setTargetAuthorized] = React.useState(false);
-  const [attitudeStrategy, setAttitudeStrategy] = React.useState<"easy_first" | "hard_first" | "score_ratio" | "balanced">("easy_first");
+  const [attitudeStrategy, setAttitudeStrategy] = React.useState<"easy_first" | "hard_first" | "score_ratio" | "balanced" | "custom">("easy_first");
+  const [customDirective, setCustomDirective] = React.useState("");
   const [scoutFirst, setScoutFirst] = React.useState(true);
   const [easyConcurrency, setEasyConcurrency] = React.useState("1");
   const [mediumConcurrency, setMediumConcurrency] = React.useState("2");
@@ -110,11 +114,15 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
   const loadProfiles = React.useCallback(async () => {
     setLoading(true);
     try {
-      const res = await http<{
-        profiles: BenchmarkProfile[];
-        adapters: AdapterOption[];
-        tool_image?: string;
-      }>("/ctf/benchmark/profiles");
+      const [res, cats] = await Promise.all([
+        http<{
+          profiles: BenchmarkProfile[];
+          adapters: AdapterOption[];
+          tool_image?: string;
+        }>("/ctf/benchmark/profiles"),
+        api.taskCategories().catch(() => [] as TaskCategory[]),
+      ]);
+      setCategories(cats);
       const list = res.profiles ?? [];
       const ads = res.adapters ?? [];
       setProfiles(list);
@@ -249,8 +257,11 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
     }
     setLaunching(true);
     try {
+      const categoryIdNum =
+        selectedCategoryId !== "__none__" && Number(selectedCategoryId) > 0 ? Number(selectedCategoryId) : undefined;
       const strategyPayload = {
         attitude_strategy: attitudeStrategy,
+        custom_directive: attitudeStrategy === "custom" ? customDirective.trim() : "",
         scout_first: scoutFirst,
         easy_concurrency: Math.max(1, Math.min(3, Number(easyConcurrency) || 1)),
         medium_concurrency: Math.max(1, Math.min(3, Number(mediumConcurrency) || 2)),
@@ -272,6 +283,7 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
                 .map((s) => s.trim())
                 .filter(Boolean),
               name: runName.trim(),
+              category_id: categoryIdNum,
               preflight_url: preflightUrl.trim(),
               time_limit_minutes: Number(timeLimit) || 120,
               max_active_challenges: Number(maxActive) || 3,
@@ -282,6 +294,7 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
           : {
               account_id: selectedAccountId,
               name: runName.trim(),
+              category_id: categoryIdNum,
               preflight_url: preflightUrl.trim(),
               time_limit_minutes: Number(timeLimit) || 120,
               max_active_challenges: Number(maxActive) || 3,
@@ -293,6 +306,9 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
         method: "POST",
         body: JSON.stringify(bodyPayload),
       });
+      if (categoryIdNum && res.task_id > 0) {
+        await api.updateTaskCategory(String(res.task_id), categoryIdNum).catch(() => {});
+      }
       toast.success(
         accessMode === "ephemeral"
           ? `无人评测已启动（任务 #${res.task_id}，临时 Token 与 VPN 仅绑定本任务，暂停/结束自动回收）`
@@ -635,10 +651,28 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
           {/* 3. 评测运行参数（零靶机/容器字段） */}
           <div className="space-y-3 rounded-md border p-3">
             <Label className="font-medium text-sm">3. 评测运行参数（动态拉题，无需填写靶机/容器位置）</Label>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="space-y-1">
                 <Label className="text-xs">任务名称（可选）</Label>
                 <Input value={runName} onChange={(e) => setRunName(e.target.value)} placeholder="自动生成" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">归属分组（可选）</Label>
+                <Select value={selectedCategoryId} onValueChange={setSelectedCategoryId}>
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="不分组" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__" className="text-xs">
+                      不分组
+                    </SelectItem>
+                    {categories.map((cat) => (
+                      <SelectItem key={cat.id} value={String(cat.id)} className="text-xs">
+                        {cat.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">总时限（分钟）</Label>
@@ -673,6 +707,7 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
                     <SelectItem value="hard_first" className="text-xs">冲刺高分（先难后易）</SelectItem>
                     <SelectItem value="score_ratio" className="text-xs">性价比优先（分值/耗时）</SelectItem>
                     <SelectItem value="balanced" className="text-xs">混排均衡（2 易/中 + 1 难）</SelectItem>
+                    <SelectItem value="custom" className="text-xs">自定义意图（按提示词优先派题）</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -690,6 +725,18 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
                 </Select>
               </div>
             </div>
+            {attitudeStrategy === "custom" ? (
+              <div className="space-y-1 pt-1">
+                <Label className="text-xs">自定义派题意图（Prompt，盘中可随时修改）</Label>
+                <Textarea
+                  value={customDirective}
+                  onChange={(e) => setCustomDirective(e.target.value)}
+                  rows={2}
+                  placeholder="例如：优先解 b-03 和 b-01；只解 Web 类题目；最多只解 2 道题。若留空或 Planner 无法理解，将自动按默认策略执行。"
+                  className="text-xs"
+                />
+              </div>
+            ) : null}
             <div className="grid grid-cols-4 gap-2 pt-1">
               <div className="space-y-1">
                 <Label className="text-[11px] text-muted-foreground">Easy 单题路数</Label>

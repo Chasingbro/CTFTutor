@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -58,8 +59,10 @@ type ArenaAttemptRef struct {
 
 // TaskStrategyConfig 外置的调度与网络策略配置，开测前可指定、盘中可由设置抽屉或主 Agent 热切换。
 type TaskStrategyConfig struct {
-	// AttitudeStrategy: easy_first(稳分保底) | hard_first(冲刺高分) | score_ratio(性价比优先) | balanced(混排均衡)
+	// AttitudeStrategy: easy_first(稳分保底) | hard_first(冲刺高分) | score_ratio(性价比优先) | balanced(混排均衡) | custom(自定义意图)
 	AttitudeStrategy string `json:"attitude_strategy,omitempty"`
+	// CustomDirective: 用户自然语言自定义派题意图（如“优先解 b-03，只解 2 道 Web 题”）；无法理解时 Planner 回退默认策略。
+	CustomDirective string `json:"custom_directive,omitempty"`
 	// ScoutFirst: 中难题是否先派独立 L1 Scout 侦察兵摸底再分叉
 	ScoutFirst *bool `json:"scout_first,omitempty"`
 	// 分难度单题内部并发 Worker 上限（共享同一题目容器槽位，不挤占平台容器数）
@@ -103,8 +106,15 @@ func NormalizeStrategyConfig(in *TaskStrategyConfig, isBenchmark bool) TaskStrat
 		return out
 	}
 	switch in.AttitudeStrategy {
-	case "easy_first", "hard_first", "score_ratio", "balanced":
+	case "easy_first", "hard_first", "score_ratio", "balanced", "custom":
 		out.AttitudeStrategy = in.AttitudeStrategy
+	}
+	if dir := strings.TrimSpace(in.CustomDirective); dir != "" {
+		runes := []rune(dir)
+		if len(runes) > 1000 {
+			dir = string(runes[:1000])
+		}
+		out.CustomDirective = dir
 	}
 	if in.ScoutFirst != nil {
 		v := *in.ScoutFirst

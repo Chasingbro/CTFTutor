@@ -20,6 +20,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 
 export const ATTITUDE_OPTIONS = [
@@ -27,6 +28,11 @@ export const ATTITUDE_OPTIONS = [
   { value: "hard_first", label: "冲刺高分（先难后易）", desc: "优先启动 Hard 高分题并给足多路并攻窗口" },
   { value: "score_ratio", label: "性价比优先", desc: "按单位预计耗时得分最高排序抢分" },
   { value: "balanced", label: "混排均衡", desc: "保持约 2 易/中 + 1 难混排，防全槽位卡死" },
+  {
+    value: "custom",
+    label: "自定义意图（按提示词优先派题）",
+    desc: "由 Planner 按下方自然语言意图优先/限定派发；若无法理解意图则自动按默认策略执行",
+  },
 ] as const;
 
 export const NETWORK_MODE_OPTIONS = [
@@ -43,7 +49,8 @@ export function StrategySettingsDialog({ taskId }: StrategySettingsDialogProps) 
   const [open, setOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
-  const [attitude, setAttitude] = React.useState<"easy_first" | "hard_first" | "score_ratio" | "balanced">("easy_first");
+  const [attitude, setAttitude] = React.useState<"easy_first" | "hard_first" | "score_ratio" | "balanced" | "custom">("easy_first");
+  const [customDirective, setCustomDirective] = React.useState("");
   const [scoutFirst, setScoutFirst] = React.useState(true);
   const [easyN, setEasyN] = React.useState("1");
   const [mediumN, setMediumN] = React.useState("2");
@@ -62,6 +69,7 @@ export function StrategySettingsDialog({ taskId }: StrategySettingsDialogProps) 
     try {
       const res = await api.getTaskStrategyConfig(taskId);
       setAttitude(res.strategy.attitude_strategy);
+      setCustomDirective(res.strategy.custom_directive ?? "");
       setScoutFirst(Boolean(res.strategy.scout_first));
       setEasyN(String(res.strategy.easy_concurrency));
       setMediumN(String(res.strategy.medium_concurrency));
@@ -90,6 +98,7 @@ export function StrategySettingsDialog({ taskId }: StrategySettingsDialogProps) 
     try {
       const res = await api.updateTaskStrategyConfig(taskId, {
         attitude_strategy: attitude,
+        custom_directive: customDirective.trim(),
         scout_first: scoutFirst,
         easy_concurrency: Math.max(1, Math.min(3, Number(easyN) || 1)),
         medium_concurrency: Math.max(1, Math.min(3, Number(mediumN) || 2)),
@@ -157,6 +166,18 @@ export function StrategySettingsDialog({ taskId }: StrategySettingsDialogProps) 
               <p className="text-[11px] text-muted-foreground">
                 {ATTITUDE_OPTIONS.find((o) => o.value === attitude)?.desc}
               </p>
+              {attitude === "custom" ? (
+                <div className="space-y-1 pt-1">
+                  <Label className="text-[11px] font-medium">自定义派题意图（Prompt）</Label>
+                  <Textarea
+                    value={customDirective}
+                    onChange={(e) => setCustomDirective(e.target.value)}
+                    rows={3}
+                    placeholder="例如：优先解 b-03 和 b-01；只解 Web 类题目；最多只解 2 道题。若留空或 Planner 无法理解，将自动按默认策略执行。"
+                    className="text-xs"
+                  />
+                </div>
+              ) : null}
             </div>
 
             <div className="space-y-2 rounded-md border p-3">

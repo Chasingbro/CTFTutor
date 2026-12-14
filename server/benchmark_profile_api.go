@@ -522,6 +522,7 @@ func trimCheckOutput(s string) string {
 type launchBenchmarkEvalReq struct {
 	AccountID           int64                  `json:"account_id"`
 	Name                string                 `json:"name,omitempty"`
+	CategoryID          *int64                 `json:"category_id,omitempty"`
 	PreflightURL        string                 `json:"preflight_url,omitempty"`
 	TimeLimitMinutes    int                    `json:"time_limit_minutes,omitempty"`
 	MaxActiveChallenges int                    `json:"max_active_challenges,omitempty"`
@@ -792,7 +793,7 @@ func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	pt, err := s.m.pg.CreateTaskTx(tx, desc, goal, db.TaskCreateOptions{Name: name})
+	pt, err := s.m.pg.CreateTaskTx(tx, desc, goal, db.TaskCreateOptions{Name: name, CategoryID: req.CategoryID})
 	if err != nil {
 		writeErr(w, 500, "创建评测任务失败: "+err.Error())
 		return

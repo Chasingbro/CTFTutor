@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Chasingbro/ctftutor/agent"
@@ -41,7 +42,22 @@ var (
 	// arenaEnsureWorkerBarrier 在工具容器创建拿到 attempt 锁之前被调用，供测试
 	// 制造「close 与 Ensure 交错」的确定性屏障（nil 表示不介入）。
 	arenaEnsureWorkerBarrier func()
+
+	benchmarkEnsureLocksMu sync.Mutex
+	benchmarkEnsureLocks   = map[int64]*sync.Mutex{}
 )
+
+func lockBenchmarkWorkerEnsure(taskID int64) func() {
+	benchmarkEnsureLocksMu.Lock()
+	mu := benchmarkEnsureLocks[taskID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		benchmarkEnsureLocks[taskID] = mu
+	}
+	benchmarkEnsureLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
 
 // arenaAttemptIDForTask 返回任务题卡绑定的 attempt id（未绑定返回 0）。
 func (s *Server) arenaAttemptIDForTask(taskID int64) int64 {
@@ -60,6 +76,11 @@ func (s *Server) arenaAttemptIDForTask(taskID int64) int64 {
 // OpenVPN 的网络命名空间：10.x 靶场网段透明走 tun0，TSecBench 公网 API 透明走 eth0，
 // 完全不受 Windows 宿主机 Clash 代理干扰，且原生支持 nc/nmap/pwntools/python/curl。
 func (s *Server) EnsureBenchmarkWorkerContainer(ctx context.Context, taskID int64, vpnConnID int64) (string, error) {
+	// 同一 taskID 并发调用 EnsureBenchmarkWorkerContainer（例如前端双击启动或
+	// 启动接口与 Worker 初始化交错）必须串行，避免双路同时 docker run 撞 125 Conflict。
+	unlockEnsure := lockBenchmarkWorkerEnsure(taskID)
+	defer unlockEnsure()
+
 	name := benchmarkWorkerContainerName(taskID)
 	// 绑定 Arena attempt 的任务，工具容器与 interactive 容器同属一次 attempt 的
 	// 本地资源：创建必须与 attempt 的 close 串行（同一把 attempt 锁），并在锁内

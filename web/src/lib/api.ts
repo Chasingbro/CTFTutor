@@ -1505,7 +1505,8 @@ export const api = {
   getTaskStrategyConfig: (taskId: string | number) =>
     get<{
       strategy: {
-        attitude_strategy: "easy_first" | "hard_first" | "score_ratio" | "balanced";
+        attitude_strategy: "easy_first" | "hard_first" | "score_ratio" | "balanced" | "custom";
+        custom_directive?: string;
         scout_first: boolean;
         easy_concurrency: number;
         medium_concurrency: number;
@@ -1524,7 +1525,8 @@ export const api = {
   updateTaskStrategyConfig: (
     taskId: string | number,
     patchBody: {
-      attitude_strategy?: "easy_first" | "hard_first" | "score_ratio" | "balanced";
+      attitude_strategy?: "easy_first" | "hard_first" | "score_ratio" | "balanced" | "custom";
+      custom_directive?: string;
       scout_first?: boolean;
       easy_concurrency?: number;
       medium_concurrency?: number;
@@ -1541,7 +1543,8 @@ export const api = {
     patch<{
       ok: boolean;
       strategy: {
-        attitude_strategy: "easy_first" | "hard_first" | "score_ratio" | "balanced";
+        attitude_strategy: "easy_first" | "hard_first" | "score_ratio" | "balanced" | "custom";
+        custom_directive?: string;
         scout_first: boolean;
         easy_concurrency: number;
         medium_concurrency: number;
@@ -1598,12 +1601,30 @@ export const api = {
       running_tasks_tokens: number;
       task_count_with_usage: number;
       avg_tokens_per_task: number;
+      solve_summary?: {
+        single_total: number;
+        single_solved: number;
+        single_completion_pct: number;
+        single_flags_solved: number;
+        single_avg_solve_sec: number;
+        benchmark_runs: number;
+        benchmark_solved_challenges: number;
+        benchmark_total_challenges: number;
+        benchmark_flags_solved: number;
+        benchmark_flags_total: number;
+      };
       top_tasks: Array<{
         task_id: string;
         name: string;
         status: string;
         mode: string;
+        task_kind?: "single" | "benchmark";
         category_name?: string;
+        solved_challenges?: number;
+        total_challenges?: number;
+        flags_solved?: number;
+        flags_total?: number;
+        solve_duration_sec?: number;
         input_tokens: number;
         output_tokens: number;
         cache_read_tokens: number;
@@ -1617,6 +1638,8 @@ export const api = {
         output_tokens: number;
         cache_read_tokens: number;
         total_tokens: number;
+        solved_count?: number;
+        flags_count?: number;
       }>;
     }>("/ctf/tokens/overview"),
 };

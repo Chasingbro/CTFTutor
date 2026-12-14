@@ -490,8 +490,8 @@ export default function CtfChallengesPage() {
         </div>
       </div>
 
-      {/* Token 消耗总仪表盘 */}
-      <TokenOverviewCard data={tokenOverview} loading={loading} />
+      {/* Token 消耗与题目解题总仪表盘 */}
+      <TokenOverviewCard data={tokenOverview} tasks={tasks} loading={loading} />
 
       {error ? (
         <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-destructive text-sm">

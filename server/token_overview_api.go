@@ -10,17 +10,23 @@ import (
 
 // ctfTokenTopTask is one row in the Top-N token-consuming CTF tasks list.
 type ctfTokenTopTask struct {
-	TaskID          string  `json:"task_id"`
-	Name            string  `json:"name"`
-	Status          string  `json:"status"`
-	Mode            string  `json:"mode"`
-	CategoryName    string  `json:"category_name,omitempty"`
-	InputTokens     int64   `json:"input_tokens"`
-	OutputTokens    int64   `json:"output_tokens"`
-	CacheReadTokens int64   `json:"cache_read_tokens"`
-	TotalTokens     int64   `json:"total_tokens"`
-	CacheHitPct     float64 `json:"cache_hit_pct"`
-	SharePct        float64 `json:"share_pct"`
+	TaskID           string  `json:"task_id"`
+	Name             string  `json:"name"`
+	Status           string  `json:"status"`
+	Mode             string  `json:"mode"`
+	TaskKind         string  `json:"task_kind"` // "single" | "benchmark"
+	CategoryName     string  `json:"category_name,omitempty"`
+	SolvedChallenges int     `json:"solved_challenges"`
+	TotalChallenges  int     `json:"total_challenges"`
+	FlagsSolved      int     `json:"flags_solved"`
+	FlagsTotal       int     `json:"flags_total"`
+	SolveDurationSec int64   `json:"solve_duration_sec,omitempty"`
+	InputTokens      int64   `json:"input_tokens"`
+	OutputTokens     int64   `json:"output_tokens"`
+	CacheReadTokens  int64   `json:"cache_read_tokens"`
+	TotalTokens      int64   `json:"total_tokens"`
+	CacheHitPct      float64 `json:"cache_hit_pct"`
+	SharePct         float64 `json:"share_pct"`
 }
 
 // ctfTokenDailyPoint is one day in the 7-day trend bar chart.
@@ -30,6 +36,23 @@ type ctfTokenDailyPoint struct {
 	OutputTokens    int64  `json:"output_tokens"`
 	CacheReadTokens int64  `json:"cache_read_tokens"`
 	TotalTokens     int64  `json:"total_tokens"`
+	SolvedCount     int    `json:"solved_count"`
+	FlagsCount      int    `json:"flags_count"`
+}
+
+// ctfSolveSummary aggregates deterministic solve & flag outcomes split by task kind
+// (single-challenge tasks vs multi-challenge benchmark runs).
+type ctfSolveSummary struct {
+	SingleTotal               int     `json:"single_total"`
+	SingleSolved              int     `json:"single_solved"`
+	SingleCompletionPct       float64 `json:"single_completion_pct"`
+	SingleFlagsSolved         int     `json:"single_flags_solved"`
+	SingleAvgSolveSec         int64   `json:"single_avg_solve_sec"`
+	BenchmarkRuns             int     `json:"benchmark_runs"`
+	BenchmarkSolvedChallenges int     `json:"benchmark_solved_challenges"`
+	BenchmarkTotalChallenges  int     `json:"benchmark_total_challenges"`
+	BenchmarkFlagsSolved      int     `json:"benchmark_flags_solved"`
+	BenchmarkFlagsTotal       int     `json:"benchmark_flags_total"`
 }
 
 // ctfTokenOverviewResponse is returned by GET /api/ctf/tokens/overview.
@@ -49,6 +72,7 @@ type ctfTokenOverviewResponse struct {
 	RunningTasksTokens    int64                `json:"running_tasks_tokens"`
 	TaskCountWithUsage    int64                `json:"task_count_with_usage"`
 	AvgTokensPerTask      int64                `json:"avg_tokens_per_task"`
+	SolveSummary          ctfSolveSummary      `json:"solve_summary"`
 	TopTasks              []ctfTokenTopTask    `json:"top_tasks"`
 	Daily                 []ctfTokenDailyPoint `json:"daily"`
 }
@@ -181,6 +205,103 @@ func (s *Server) ctfTokenOverview(w http.ResponseWriter, r *http.Request) {
 		resp.AvgTokensPerTask = resp.TotalTokens / resp.TaskCountWithUsage
 	}
 
+	// 1b. Dual-track solve & flag summary (single-challenge vs multi-challenge benchmark).
+	solveSQL := `
+		WITH cs AS (
+			SELECT
+				task_id,
+				COUNT(*)::int AS total_chals,
+				COUNT(*) FILTER (WHERE phase = 'completed')::int AS solved_chals,
+				COALESCE(SUM(flags_solved), 0)::int AS state_flags_solved,
+				COALESCE(SUM(flags_total), 0)::int AS state_flags_total
+			FROM task_challenge_state
+			GROUP BY task_id
+		),
+		ff AS (
+			SELECT
+				task_id,
+				COUNT(*)::int AS finding_flags
+			FROM findings
+			WHERE LOWER(vulnclass) LIKE '%flag%'
+			  AND status NOT IN ('false_positive', 'ignored', 'duplicate')
+			GROUP BY task_id
+		)
+		SELECT
+			t.id::text,
+			CASE WHEN COALESCE(t.challenge_card->'benchmark'->>'enabled', 'false') = 'true' THEN 'benchmark' ELSE 'single' END AS task_kind,
+			t.status,
+			t.paused,
+			t.queued,
+			COALESCE(cs.solved_chals, 0),
+			COALESCE(cs.total_chals, 0),
+			GREATEST(COALESCE(cs.state_flags_solved, 0), COALESCE(ff.finding_flags, 0)),
+			COALESCE(cs.state_flags_total, 0),
+			CASE WHEN t.completed_at IS NOT NULL AND t.completed_at > t.created_at
+				THEN EXTRACT(EPOCH FROM (t.completed_at - t.created_at))::bigint
+				ELSE 0 END
+		FROM tasks t
+		LEFT JOIN cs ON cs.task_id = t.id
+		LEFT JOIN ff ON ff.task_id = t.id
+		WHERE t.deleted_at IS NULL
+		  AND t.mode IN ('solve', 'coach')` + ownerClause
+
+	type taskSolveInfo struct {
+		kind             string
+		solvedChallenges int
+		totalChallenges  int
+		flagsSolved      int
+		flagsTotal       int
+		durationSec      int64
+	}
+	solveByTask := map[string]taskSolveInfo{}
+	var singleDurSum int64
+	var singleDurCnt int64
+	if rows, err := s.m.pg.Query(solveSQL, args...); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var tid, kind, dbStatus string
+			var paused, queued bool
+			var sChals, tChals, fSolved, fTotal int
+			var durSec int64
+			if rows.Scan(&tid, &kind, &dbStatus, &paused, &queued, &sChals, &tChals, &fSolved, &fTotal, &durSec) != nil {
+				continue
+			}
+			st := s.overviewTaskStatus(tid, dbStatus, paused, queued)
+			if kind == "benchmark" {
+				resp.SolveSummary.BenchmarkRuns++
+				resp.SolveSummary.BenchmarkSolvedChallenges += sChals
+				resp.SolveSummary.BenchmarkTotalChallenges += tChals
+				resp.SolveSummary.BenchmarkFlagsSolved += fSolved
+				resp.SolveSummary.BenchmarkFlagsTotal += fTotal
+			} else {
+				resp.SolveSummary.SingleTotal++
+				solved := st == "done" || fSolved > 0
+				if solved {
+					resp.SolveSummary.SingleSolved++
+					sChals = 1
+					if durSec > 0 {
+						singleDurSum += durSec
+						singleDurCnt++
+					}
+				}
+				tChals = 1
+				resp.SolveSummary.SingleFlagsSolved += fSolved
+			}
+			solveByTask[tid] = taskSolveInfo{
+				kind:             kind,
+				solvedChallenges: sChals,
+				totalChallenges:  tChals,
+				flagsSolved:      fSolved,
+				flagsTotal:       fTotal,
+				durationSec:      durSec,
+			}
+		}
+	}
+	resp.SolveSummary.SingleCompletionPct = calcPct(int64(resp.SolveSummary.SingleSolved), int64(resp.SolveSummary.SingleTotal))
+	if singleDurCnt > 0 {
+		resp.SolveSummary.SingleAvgSolveSec = singleDurSum / singleDurCnt
+	}
+
 	// 2. Top-5 token-consuming CTF tasks.
 	topSQL := `
 		SELECT
@@ -226,6 +347,16 @@ func (s *Server) ctfTokenOverview(w http.ResponseWriter, r *http.Request) {
 				item.TotalTokens = item.InputTokens + item.OutputTokens
 				item.CacheHitPct = calcPct(item.CacheReadTokens, item.InputTokens)
 				item.SharePct = calcPct(item.TotalTokens, resp.TotalTokens)
+				if si, ok := solveByTask[item.TaskID]; ok {
+					item.TaskKind = si.kind
+					item.SolvedChallenges = si.solvedChallenges
+					item.TotalChallenges = si.totalChallenges
+					item.FlagsSolved = si.flagsSolved
+					item.FlagsTotal = si.flagsTotal
+					item.SolveDurationSec = si.durationSec
+				} else {
+					item.TaskKind = "single"
+				}
 				resp.TopTasks = append(resp.TopTasks, item)
 			}
 		}
@@ -255,6 +386,56 @@ func (s *Server) ctfTokenOverview(w http.ResponseWriter, r *http.Request) {
 				resp.Daily = append(resp.Daily, pt)
 			}
 		}
+	}
+
+	// 3b. Daily solved tasks & verified flags (UTC) for hover tooltips.
+	dailySolved := map[string]int{}
+	dailyFlags := map[string]int{}
+	dailySolvedSQL := `
+		SELECT
+			TO_CHAR(DATE_TRUNC('day', t.completed_at AT TIME ZONE 'UTC'), 'MM-DD') AS day,
+			COUNT(*)::int
+		FROM tasks t
+		WHERE t.deleted_at IS NULL
+		  AND t.mode IN ('solve', 'coach')
+		  AND t.status = 'done'
+		  AND t.completed_at >= NOW() - INTERVAL '7 days'` + ownerClause + `
+		GROUP BY DATE_TRUNC('day', t.completed_at AT TIME ZONE 'UTC')`
+	if rows, err := s.m.pg.Query(dailySolvedSQL, args...); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var day string
+			var cnt int
+			if rows.Scan(&day, &cnt) == nil {
+				dailySolved[day] = cnt
+			}
+		}
+	}
+	dailyFlagsSQL := `
+		SELECT
+			TO_CHAR(DATE_TRUNC('day', f.created_at AT TIME ZONE 'UTC'), 'MM-DD') AS day,
+			COUNT(*)::int
+		FROM findings f
+		JOIN tasks t ON t.id = f.task_id
+		WHERE t.deleted_at IS NULL
+		  AND t.mode IN ('solve', 'coach')
+		  AND LOWER(f.vulnclass) LIKE '%flag%'
+		  AND f.status NOT IN ('false_positive', 'ignored', 'duplicate')
+		  AND f.created_at >= NOW() - INTERVAL '7 days'` + ownerClause + `
+		GROUP BY DATE_TRUNC('day', f.created_at AT TIME ZONE 'UTC')`
+	if rows, err := s.m.pg.Query(dailyFlagsSQL, args...); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var day string
+			var cnt int
+			if rows.Scan(&day, &cnt) == nil {
+				dailyFlags[day] = cnt
+			}
+		}
+	}
+	for i := range resp.Daily {
+		resp.Daily[i].SolvedCount = dailySolved[resp.Daily[i].Day]
+		resp.Daily[i].FlagsCount = dailyFlags[resp.Daily[i].Day]
 	}
 
 	writeJSON(w, 200, resp)
