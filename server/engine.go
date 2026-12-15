@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -891,7 +892,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		}
 		return
 	}
-	workers := e.m.Workers()
+	workers := effectiveWorkersForTask(t, t.Store, e.m.Workers())
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
@@ -1184,19 +1185,22 @@ func (e *Engine) plannerLoopWithScope(ctx context.Context, t *Task, collab *coll
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
-		// 物理 Worker 槽位满载感知：当全局并发 Worker 数已被多路赛马/在跑意图全部占满时，
-		// 明确告知 Planner 当前空闲槽位为 0，避免误以为还有空位继续盲目多路派发或把 Easy 题饿死在队列。
+		taskIDInt, _ := strconv.ParseInt(strings.TrimSpace(t.ID), 10, 64)
+		// Planner 首屏确定性实时题单板：汇总挑战状态与在跑/排队意图，替换零散的满载单行提示，
+		// 让规划模型首轮直接掌握全局槽位与队列，无需每轮重复调工具对账。
 		if e.m != nil && store != nil {
-			if workers := e.m.Workers(); workers > 0 {
-				if runningCnt := countRunningIntents(store); runningCnt >= workers {
+			if base := e.m.Workers(); base > 0 {
+				effectiveWorkers := effectiveWorkersForTask(t, store, base)
+				if board := buildPlannerLiveBoard(store, taskIDInt, effectiveWorkers); board != "" {
+					triggers = append(triggers, agent.TriggerEvent{Kind: "system", Detail: board})
+				} else if runningCnt := countRunningIntents(store); runningCnt >= effectiveWorkers {
 					triggers = append(triggers, agent.TriggerEvent{
 						Kind:   "system",
-						Detail: fmt.Sprintf("[物理 Worker 槽位满载] 当前运行中意图 %d / 全局并发上限 %d（空闲 0）；新派发的意图将排队等待，如需让 Easy 题立即开跑请避免对单题开过多赛马路数，或在系统设置调高并发 Worker 数。", runningCnt, workers),
+						Detail: fmt.Sprintf("[物理 Worker 槽位满载] 当前运行中意图 %d / 全局并发上限 %d（空闲 0）；新派发的意图将排队等待，如需让 Easy 题立即开跑请避免对单题开过多赛马路数，或在系统设置调高并发 Worker 数。", runningCnt, effectiveWorkers),
 					})
 				}
 			}
 		}
-		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		// 观测本轮 Planner 是否有显式决策动作或文字说明，用于严格区分「真异常/静默早退」与「按策略主动不派发」。
 		var sawActionTool, sawDecisionText bool
 		observedEmit := func(rec db.Activity) {
@@ -1774,6 +1778,156 @@ func spawnDeterministicOrphanFallback(t *Task, store *db.ExplorationStore, taskI
 
 // findOrphanedChallenges 返回本任务下「未通关（phase!=completed）、最新意图为 exhausted 被迫断链、
 // 且当前 0 open/running 意图」的题目列表，以及当前活跃题目数。
+const (
+	maxBenchmarkEffectiveWorkers = 10
+	maxPlannerBoardBytes         = 900
+	maxPlannerBoardItems         = 8
+)
+
+// effectiveBenchmarkWorkers 按任务策略计算无人评测任务所需的物理并发槽位：
+// 普通任务沿用配置值；无人评测任务按 simultaneously active 题数与分难度并发路数求和，
+// 至少留出 active+1 的补位槽位，并受 maxBenchmarkEffectiveWorkers 硬天花板约束。
+func effectiveBenchmarkWorkers(card db.ChallengeCard, configuredWorkers int) int {
+	if configuredWorkers < 1 {
+		configuredWorkers = 1
+	}
+	if card.Benchmark == nil || !card.Benchmark.Enabled {
+		return configuredWorkers
+	}
+	strat := db.NormalizeStrategyConfig(card.Strategy, true)
+	maxActive := card.Benchmark.MaxActiveChallenges
+	if maxActive <= 0 {
+		maxActive = 3
+	}
+	needed := maxActive + max(1, strat.HardConcurrency-1) + strat.ScoutSlots
+	if needed < maxActive+1 {
+		needed = maxActive + 1
+	}
+	if needed > maxBenchmarkEffectiveWorkers {
+		needed = maxBenchmarkEffectiveWorkers
+	}
+	return min(max(configuredWorkers, needed), maxBenchmarkEffectiveWorkers)
+}
+
+// effectiveWorkersForTask 读取任务题卡后折算有效并发槽位；DB 不可用或读取失败时回退配置值。
+func effectiveWorkersForTask(t *Task, store *db.ExplorationStore, base int) int {
+	if base < 1 {
+		base = 1
+	}
+	if t == nil || store == nil || store.DB() == nil {
+		return base
+	}
+	taskID, err := strconv.ParseInt(strings.TrimSpace(t.ID), 10, 64)
+	if err != nil || taskID <= 0 {
+		return base
+	}
+	card, _, _, cerr := store.DB().TaskChallengeMeta(taskID)
+	if cerr != nil {
+		return base
+	}
+	return effectiveBenchmarkWorkers(card, base)
+}
+
+func compactBoardList(parts []string, empty string) string {
+	if len(parts) == 0 {
+		return empty
+	}
+	if len(parts) <= maxPlannerBoardItems {
+		return strings.Join(parts, ", ")
+	}
+	return strings.Join(parts[:maxPlannerBoardItems], ", ") + fmt.Sprintf(" 等%d项", len(parts))
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// buildPlannerLiveBoard 确定性汇总挑战状态与意图队列，生成 Planner 首屏实时题单板（≤900 字节）。
+// 无挑战状态且无运行中意图时返回空串。
+func buildPlannerLiveBoard(store *db.ExplorationStore, taskID int64, effectiveWorkers int) string {
+	if store == nil || store.DB() == nil {
+		return ""
+	}
+	if effectiveWorkers < 1 {
+		effectiveWorkers = 1
+	}
+	states, _ := store.DB().ListTaskChallengeStates(taskID)
+	nodes, nerr := store.Nodes(300)
+	if nerr != nil && len(states) == 0 {
+		return ""
+	}
+	runningCounts := map[string]int{}
+	var runningOrder []string
+	var openParts []string
+	runningTotal := 0
+	for _, n := range nodes {
+		if n == nil || n.Kind != db.KindIntent {
+			continue
+		}
+		var p struct {
+			ChallengeKey string `json:"challenge_key"`
+			Summary      string `json:"summary"`
+		}
+		_ = json.Unmarshal(n.Payload, &p)
+		ck := db.NormalizeChallengeKey(p.ChallengeKey, p.Summary)
+		if ck == "" {
+			ck = "未分组"
+		}
+		switch n.State {
+		case "running":
+			if runningCounts[ck] == 0 {
+				runningOrder = append(runningOrder, ck)
+			}
+			runningCounts[ck]++
+			runningTotal++
+		case "open":
+			openParts = append(openParts, fmt.Sprintf("%s(#%d)", ck, n.ID))
+		}
+	}
+	if len(states) == 0 && runningTotal == 0 {
+		return ""
+	}
+	var completed []string
+	completedSeen := map[string]bool{}
+	for _, st := range states {
+		if st == nil {
+			continue
+		}
+		ck := strings.TrimSpace(st.ChallengeKey)
+		if ck == "" {
+			continue
+		}
+		if st.Phase == db.ChallengePhaseCompleted || (st.FlagsTotal > 0 && st.FlagsSolved >= st.FlagsTotal) {
+			if !completedSeen[ck] {
+				completedSeen[ck] = true
+				completed = append(completed, ck)
+			}
+		}
+	}
+	idle := max(effectiveWorkers-runningTotal, 0)
+	var runningParts []string
+	for _, ck := range runningOrder {
+		runningParts = append(runningParts, fmt.Sprintf("%s(%d路)", ck, runningCounts[ck]))
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "物理并发槽位：运行中 %d / 有效上限 %d（空闲 %d）\n", runningTotal, effectiveWorkers, idle)
+	b.WriteString("在跑题目（含路数）：" + compactBoardList(runningParts, "无") + "\n")
+	b.WriteString("排队中(open)：" + compactBoardList(openParts, "无") + "\n")
+	if len(completed) == 0 {
+		b.WriteString("已完成：0 题")
+	} else {
+		fmt.Fprintf(&b, "已完成：%d 题（%s）", len(completed), compactBoardList(completed, "无"))
+	}
+	return truncateUTF8Bytes(b.String(), maxPlannerBoardBytes)
+}
+
 // countRunningIntents 统计当前探索图谱中 state=='running' 的意图数，供物理 Worker 槽位感知使用。
 func countRunningIntents(store *db.ExplorationStore) int {
 	if store == nil {
@@ -1851,6 +2005,43 @@ func findOrphanedChallenges(store *db.ExplorationStore, taskID int64) ([]string,
 	return out, len(active)
 }
 
+// stripContinuationPrefix 循环剥离嵌套的旧接力前缀（[接力 #... · 第N轮...] 与 【收敛优先：...】），
+// 保留最核心的原始题目/目标摘要，避免多轮接力后 160 字截断把原始题号挤掉。
+func stripContinuationPrefix(s string) string {
+	s = strings.TrimSpace(s)
+	for {
+		changed := false
+		s = strings.TrimSpace(s)
+		if strings.HasPrefix(s, "【收敛优先：") {
+			if idx := strings.Index(s, "】"); idx >= 0 {
+				s = strings.TrimSpace(s[idx+len("】"):])
+				changed = true
+				continue
+			}
+		}
+		if strings.HasPrefix(s, "[接力 #") {
+			if end := strings.Index(s, "]"); end >= 0 {
+				rest := strings.TrimLeft(s[end+1:], " \t\r\n")
+				if strings.HasPrefix(rest, "【收敛优先：") {
+					if idx := strings.Index(rest, "】"); idx >= 0 {
+						rest = strings.TrimLeft(rest[idx+len("】"):], " \t\r\n")
+					}
+				}
+				if idx := strings.Index(rest, "继续推进："); idx >= 0 {
+					s = strings.TrimSpace(rest[idx+len("继续推进："):])
+				} else {
+					s = strings.TrimSpace(rest)
+				}
+				changed = true
+				continue
+			}
+		}
+		if !changed {
+			return s
+		}
+	}
+}
+
 // maybeSpawnContinuationIntent 在 Worker 撞步数/时长上限（exhausted）时执行确定性自动续命（S1-2）：
 // 双重熔断：① continuation_depth >= maxDepth（默认 4，可盘中调整；若本轮达成里程碑则触发 Milestone Bonus 重置深度）；
 // ② 本轮零进展（Facts==0 && Findings==0），即使有 Milestone Bonus 也不绕过零进展熔断；
@@ -1869,6 +2060,32 @@ func maybeSpawnContinuationIntent(t *Task, intent *db.Node, wrote agent.WriteCou
 		ck = norm
 	} else {
 		ck = strings.TrimSpace(ck)
+	}
+	// 血缘继承：当前意图漏写 challenge_key 时沿 continues_from 向上追溯祖先题号，
+	// 避免接力多轮后掉入「未分组」。
+	if ck == "" && t.Store.DB() != nil {
+		cur := intent
+		for hop := 0; hop < 16 && cur != nil; hop++ {
+			var cp map[string]any
+			if err := json.Unmarshal(cur.Payload, &cp); err != nil || cp == nil {
+				break
+			}
+			rawCK, _ := cp["challenge_key"].(string)
+			sumCK, _ := cp["summary"].(string)
+			if norm := db.NormalizeChallengeKey(rawCK, sumCK); norm != "" {
+				ck = norm
+				break
+			}
+			prevVal, ok := cp["continues_from"].(float64)
+			if !ok || prevVal <= 0 {
+				break
+			}
+			prev, gerr := t.Store.GetNode(int64(prevVal))
+			if gerr != nil || prev == nil {
+				break
+			}
+			cur = prev
+		}
 	}
 	metricKey := ck
 	if metricKey == "" {
@@ -1977,7 +2194,10 @@ func maybeSpawnContinuationIntent(t *Task, intent *db.Node, wrote agent.WriteCou
 	}
 
 	origSummary, _ := p["summary"].(string)
-	origSummary = strings.TrimSpace(origSummary)
+	origSummary = strings.TrimSpace(stripContinuationPrefix(origSummary))
+	if origSummary == "" {
+		origSummary = strings.TrimSpace(origSumRaw)
+	}
 	if len([]rune(origSummary)) > 160 {
 		origSummary = string([]rune(origSummary)[:160]) + "…"
 	}
@@ -2110,12 +2330,85 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 	}
 }
 
+// intentRaceGroup 解析意图所属赛马组 ID（非赛马意图返回空串）。
+func intentRaceGroup(n *db.Node) string {
+	if n == nil || n.Kind != db.KindIntent {
+		return ""
+	}
+	var p struct {
+		RaceGroupID string `json:"race_group_id"`
+	}
+	if err := json.Unmarshal(n.Payload, &p); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(p.RaceGroupID)
+}
+
+// reorderFrontierAntiStarvation 在多路赛马已占 ≥2 个运行槽位时，把同优先级（不高于前置赛马分支）
+// 的单路/Easy 补位意图提前，避免其被多分支 Hard 赛马在 open 队列里长期饿死。
+func reorderFrontierAntiStarvation(frontier, all []*db.Node) []*db.Node {
+	if len(frontier) <= 1 {
+		return frontier
+	}
+	raceMembers := map[string]int{}
+	for _, n := range all {
+		if rg := intentRaceGroup(n); rg != "" {
+			raceMembers[rg]++
+		}
+	}
+	isMultiLane := func(n *db.Node) bool {
+		rg := intentRaceGroup(n)
+		return rg != "" && raceMembers[rg] >= 2
+	}
+	activeMultiLane := 0
+	for _, n := range all {
+		if n != nil && n.Kind == db.KindIntent && n.State == "running" && isMultiLane(n) {
+			activeMultiLane++
+		}
+	}
+	if activeMultiLane < 2 {
+		return frontier
+	}
+	promoteIdx := -1
+	for i, n := range frontier {
+		if n != nil && !isMultiLane(n) {
+			promoteIdx = i
+			break
+		}
+	}
+	if promoteIdx <= 0 {
+		return frontier
+	}
+	easy := frontier[promoteIdx]
+	out := make([]*db.Node, 0, len(frontier))
+	inserted := false
+	for i, n := range frontier {
+		if i == promoteIdx {
+			continue
+		}
+		if !inserted && isMultiLane(n) && easy.Priority >= n.Priority {
+			out = append(out, easy)
+			inserted = true
+		}
+		out = append(out, n)
+	}
+	if !inserted {
+		return frontier
+	}
+	return out
+}
+
 func (e *Engine) claimNext(t *Task, name string) *db.Node {
 	// 等待人工平台验证期间不领新意图：DB 是唯一判据，重启后同样生效。
 	if e.flagReviewHeld(t.ID) {
 		return nil
 	}
 	fr, _ := t.Store.Frontier(20)
+	if len(fr) > 1 {
+		if all, err := t.Store.Nodes(300); err == nil {
+			fr = reorderFrontierAntiStarvation(fr, all)
+		}
+	}
 	for _, in := range fr {
 		if ok, _ := t.Store.ClaimIntent(in.ID, name); ok {
 			return in

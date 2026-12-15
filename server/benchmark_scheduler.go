@@ -447,9 +447,16 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 	budgetCtx, profileRelease := s.prepareProfileRun(budgetCtx, taskID, card, chalStateKey, t, intent)
 
 	closeRemote := func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		code, cerr := sc.Close(closeCtx, meta.UniqueCode)
+		code := 0
+		cerr := retryBenchmarkClose(context.Background(), 3, func(attemptCtx context.Context) error {
+			subCtx, cancel := context.WithTimeout(attemptCtx, benchmarkCloseAttemptTimeout)
+			defer cancel()
+			c, err := sc.Close(subCtx, meta.UniqueCode)
+			if err == nil {
+				code = c
+			}
+			return err
+		})
 		hot := false
 		_ = s.m.pg.RecordChallengeMetric(taskID, chalStateKey, db.ChallengeMetrics{}, &hot, nil, nil)
 		if cerr != nil {

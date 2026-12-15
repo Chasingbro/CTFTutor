@@ -1414,7 +1414,7 @@ export function SessionsTab({
         raceGroupId?: string;
       }
     >();
-    for (const node of allIntents) {
+    const records = allIntents.map((node) => {
       let title = `Intent ${node.id}`;
       let parsedPayload: unknown = node.payload;
       let strategy = "";
@@ -1440,8 +1440,65 @@ export function SessionsTab({
         }
       }
       const isScout = strategy === "scout_recon" || branchId === "scout" || title.includes("[L1侦察]");
-      const json = { ...node, payload: parsedPayload };
-      map.set(node.id, { title, json, deleted, deleteReason, isScout, strategy, turnUsed, turnBudget, raceOutcome, createdAt: node.ts, ...workSessionLabels(parsedPayload) });
+      const payloadObj =
+        parsedPayload && typeof parsedPayload === "object"
+          ? (parsedPayload as Record<string, unknown>)
+          : null;
+      const cf = payloadObj?.continues_from;
+      const continuesFrom =
+        typeof cf === "number" && Number.isFinite(cf) && cf > 0
+          ? String(Math.trunc(cf))
+          : typeof cf === "string" && /^\d+$/.test(cf.trim())
+            ? cf.trim()
+            : undefined;
+      return {
+        node,
+        title,
+        parsedPayload,
+        deleted,
+        deleteReason,
+        isScout,
+        strategy,
+        turnUsed,
+        turnBudget,
+        raceOutcome,
+        continuesFrom,
+        labels: workSessionLabels(parsedPayload),
+      };
+    });
+    const byId = new Map(records.map((r) => [r.node.id, r]));
+    for (const r of records) {
+      let challengeKey = r.labels.challengeKey;
+      let raceGroupId = r.labels.raceGroupId;
+      if (!challengeKey || !raceGroupId) {
+        const visited = new Set<string>([r.node.id]);
+        let cur = r.continuesFrom;
+        for (let hop = 0; cur && hop < 12; hop++) {
+          if (visited.has(cur)) break;
+          visited.add(cur);
+          const parent = byId.get(cur);
+          if (!parent) break;
+          if (!challengeKey && parent.labels.challengeKey) challengeKey = parent.labels.challengeKey;
+          if (!raceGroupId && parent.labels.raceGroupId) raceGroupId = parent.labels.raceGroupId;
+          if (challengeKey && raceGroupId) break;
+          cur = parent.continuesFrom;
+        }
+      }
+      const json = { ...r.node, payload: r.parsedPayload };
+      map.set(r.node.id, {
+        title: r.title,
+        json,
+        deleted: r.deleted,
+        deleteReason: r.deleteReason,
+        isScout: r.isScout,
+        strategy: r.strategy,
+        turnUsed: r.turnUsed,
+        turnBudget: r.turnBudget,
+        raceOutcome: r.raceOutcome,
+        createdAt: r.node.ts,
+        challengeKey,
+        raceGroupId,
+      });
     }
     return map;
   }, [allIntents]);

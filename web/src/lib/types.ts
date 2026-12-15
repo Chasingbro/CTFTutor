@@ -686,6 +686,7 @@ export interface Activity {
   is_error?: boolean;
   summary: string;
   detail?: string;
+  detail_len?: number;
   metadata?: {
     llm_transition?: LLMTransition;
   };
