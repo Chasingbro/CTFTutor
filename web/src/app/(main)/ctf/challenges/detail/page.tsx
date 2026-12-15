@@ -32,6 +32,7 @@ import { InterceptTab } from "@/app/(main)/function/tasks/detail/_tabs/intercept
 import { ReportTab } from "@/app/(main)/function/tasks/detail/_tabs/report-tab";
 import { AssistantPanelBody } from "@/components/assistant/assistant-sidebar";
 import { BenchmarkStatusBar } from "@/components/ctf/benchmark-status-bar";
+import { StudyStatsPanel } from "@/components/ctf/study-panel";
 import { WorkspaceAuditPanel } from "@/components/ctf/workspace-audit-panel";
 import { ChallengeOverviewDashboard } from "@/components/ctf/challenge-overview-dashboard";
 import { FlagReviewCard, type FlagReviewRecord } from "@/components/ctf/flag-review-card";
@@ -94,6 +95,7 @@ const EXEC_SUB_TABS = [
   { value: "kb", label: "知识库命中" },
   { value: "findings", label: "发现" },
   { value: "report", label: "报告" },
+  { value: "study", label: "题目统计" },
   { value: "audit", label: "审计" },
   { value: "retro", label: "复盘" },
 ] as const;
@@ -773,6 +775,7 @@ function CtfChallengeDetailContent({
               {agg.can_manage && execSub === "kb" ? <TaskKBHitsCard taskID={taskId} /> : null}
               {agg.can_manage && execSub === "findings" ? <FindingsTab taskId={taskId} /> : null}
               {agg.can_manage && execSub === "report" ? <ReportTab taskId={taskId} /> : null}
+              {agg.can_manage && execSub === "study" ? <StudyStatsPanel key={taskId} taskId={taskId} /> : null}
               {agg.can_manage && execSub === "audit" ? <WorkspaceAuditPanel taskId={taskId} /> : null}
               {agg.can_manage && execSub === "retro" ? <RuntimeRetroTaskPanel taskId={taskId} /> : null}
             </div>

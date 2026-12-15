@@ -19,6 +19,7 @@
 > 本节只列 `docs/plans/` 的设计与实施计划；`/improve` 产出的交接计划与状态见 [../plans/README.md](../plans/README.md)。
 
 - [TSecBench v1 测试前实施计划](plans/2026-12-14-tsecbench-v1-readiness.md) · 已接入本地观测、离线报告对比、实验变量与 Judge 抽检，含样例说明。
+- [题目统计与个人复盘资料](plans/2026-12-15-study-stats-review.md) · 累计计时、90 天对照、逐条审核、个人学习资料。
 - [任务运行质量与可观测性 S1–S6](plans/2026-12-14-runtime-quality-s1-s6.md) · 只读统计、会话展示、复盘和离线报告已实现，验收边界见 §11。
 
 - [任务工作台剩余事项收口](plans/2026-12-12-task-workbench-closeout.md)：先验 Work，再补系统审计浏览器证据；附新会话 Prompt。

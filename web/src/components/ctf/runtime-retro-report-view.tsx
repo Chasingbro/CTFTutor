@@ -7,6 +7,7 @@ import Link from "next/link";
 import { AlertTriangle, CheckCircle2, ClipboardList, Loader2, RefreshCw, Sparkles, XCircle } from "lucide-react";
 
 import { MultistageEfficiencyAuditCard } from "@/components/ctf/challenge-vault-panel";
+import { SavedStudyMaterials, StudyReview } from "@/components/ctf/study-panel";
 import { RetroQuality } from "@/components/ctf/retro-quality";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -91,7 +92,9 @@ function JudgeProposalRow({
   disabled,
   onAdopt,
   onIgnore,
+  study,
 }: {
+  study?: React.ReactNode;
   title: string;
   meta?: string;
   body: string;
@@ -122,7 +125,7 @@ function JudgeProposalRow({
       <p className="whitespace-pre-wrap break-words text-muted-foreground">{body}</p>
       <div className="flex flex-wrap items-center gap-1.5">
         <Button size="sm" className="h-6 gap-1 px-2 text-[11px]" disabled={disabled || decided} onClick={onAdopt}>
-          {busy ? <Loader2 className="size-3 animate-spin" /> : <CheckCircle2 className="size-3" />} 采纳落盘
+          {busy ? <Loader2 className="size-3 animate-spin" /> : <CheckCircle2 className="size-3" />} {study ? "提交原审核流程" : "采纳落盘"}
         </Button>
         <Button
           size="sm"
@@ -133,9 +136,10 @@ function JudgeProposalRow({
         >
           <XCircle className="size-3" /> 忽略
         </Button>
+        {!decided && study}
         {decision?.result?.node_id ? (
           <span className="text-[11px] text-muted-foreground">
-            落盘节点 {decision.result.node_id}
+            {decision.result.kind === "study" ? "个人资料" : "落盘节点"} {decision.result.node_id}
             {decision.result.status ? ` · ${decision.result.status}` : ""}
           </span>
         ) : null}
@@ -266,6 +270,7 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
         <div className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive">{error}</div>
       ) : null}
 
+      {judgeStatus === "done" && <SavedStudyMaterials key={report.id + ":" + Object.keys(judge?.decisions ?? {}).length} reportId={report.id} />}
       <RetroQuality key={report.id} reportId={report.id} taskId={report.task_id} />
 
       {insufficient ? (
@@ -355,7 +360,7 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
           </div>
         ) : null}
         <div className="px-2.5 py-1.5 text-[11px] text-muted-foreground">
-          Judge 只读本次冻结快照与已提交证据；提案落盘为 draft / 待审状态，不直接改写已发布知识库与 skills。
+          原审核流程保留草稿与待审队列。另存为个人资料时，仅保存概念正文或 Skill 学习摘要，不改写已发布内容。
         </div>
       </div>
 
@@ -411,7 +416,7 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
           <span className="font-medium">
             落地提案 <span className="text-muted-foreground">({proposalCount})</span>
           </span>
-          <span className="text-muted-foreground">采纳后才落盘；已决策的提案不可重复处理</span>
+          <span className="text-muted-foreground">个人资料与原采纳流程二选一，确认后不可重复处理</span>
         </div>
         {rejectedNotice ? (
           <div className="border-b px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-400">
@@ -431,6 +436,7 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
                   title={proposal.name}
                   meta={`${proposal.category} · ${kbProposalKindLabel(proposal.kind)}`}
                   body={proposal.content}
+                  study={proposal.kind === "concept" && <StudyReview key={report.id + proposal.id} reportId={report.id} pid={proposal.id} disabled={anyBusy} onSaved={()=>controller.refresh()} />}
                   decision={judgeProposalDecision(judge, proposal.id)}
                   busy={busyKey === proposalBusyKey(proposal.id)}
                   disabled={anyBusy}
@@ -445,6 +451,7 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
                   key={`skill-${proposal.id}`}
                   title={proposal.skill_name}
                   meta={proposal.section}
+                  study={proposal.patch_summary && <StudyReview key={report.id + proposal.id} reportId={report.id} pid={proposal.id} disabled={anyBusy} onSaved={()=>controller.refresh()} />}
                   body={`摘要：${proposal.patch_summary}\n补丁：${proposal.patch}`}
                   decision={judgeProposalDecision(judge, proposal.id)}
                   busy={busyKey === proposalBusyKey(proposal.id)}

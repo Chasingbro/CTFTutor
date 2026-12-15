@@ -3201,3 +3201,48 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_vpn_connections_account_singleton
     ON vpn_connections(account_id) WHERE arena_attempt_id IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_vpn_connections_arena_attempt
     ON vpn_connections(arena_attempt_id) WHERE arena_attempt_id IS NOT NULL;
+
+-- Read-only study reporting. A running interval belongs to one intent.
+-- Old intents have no start evidence and remain unknown, even if resumed.
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS study_run_since TIMESTAMPTZ;
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS study_run_ms BIGINT;
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS study_has_run BOOLEAN;
+CREATE OR REPLACE FUNCTION record_study_interval() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE stamp TIMESTAMPTZ := clock_timestamp();
+BEGIN
+    IF NEW.kind <> 'intent' THEN RETURN NEW; END IF;
+    IF TG_OP = 'INSERT' THEN
+        NEW.study_run_ms := 0;
+        NEW.study_has_run := NEW.state = 'running';
+        IF NEW.state = 'running' THEN NEW.study_run_since := stamp; END IF;
+    ELSIF OLD.state IS DISTINCT FROM NEW.state THEN
+        IF NEW.state = 'running' THEN
+            NEW.study_has_run := true;
+            NEW.study_run_since := stamp;
+        ELSIF OLD.state = 'running' THEN
+            NEW.study_run_ms := CASE WHEN stamp >= OLD.study_run_since
+                THEN OLD.study_run_ms + floor(extract(epoch FROM stamp - OLD.study_run_since)*1000)::bigint END;
+            NEW.study_run_since := NULL;
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS trg_study_interval ON exploration_nodes;
+CREATE TRIGGER trg_study_interval BEFORE INSERT OR UPDATE OF state ON exploration_nodes
+    FOR EACH ROW EXECUTE FUNCTION record_study_interval();
+
+-- Private, inert text only. Never a source of agent instructions or published KB.
+CREATE TABLE IF NOT EXISTS retro_study_materials (
+    id BIGSERIAL PRIMARY KEY,
+    owner_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    report_id BIGINT NOT NULL REFERENCES task_runtime_retro_reports(id) ON DELETE CASCADE,
+    proposal_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('concept','skill')),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    reviewed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(report_id,proposal_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_study_material_title
+    ON retro_study_materials(owner_id,kind,lower(title));
