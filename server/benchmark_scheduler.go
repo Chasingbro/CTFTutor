@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -114,16 +115,31 @@ type benchmarkLeaseEntry struct {
 type benchmarkLeaseManager struct {
 	mu               sync.Mutex
 	leases           map[benchmarkLeaseKey]*benchmarkLeaseEntry
-	effectiveCap     map[int64]int                       // taskID -> learned platform container hard cap (default min(config,3))
+	effectiveCap     map[int64]int                          // taskID -> learned platform container hard cap (default min(config,3))
 	ipUsage          map[int64]map[string]map[string]string // taskID -> ip -> uniqueCode -> addr
-	zeroYieldStreaks map[benchmarkLeaseKey]int           // consecutive exhausted intents with 0 new facts/findings
+	ipWarned         map[string]bool                        // 去重键：同任务同题同碰撞对只写一次告警节点
+	zeroYieldStreaks map[benchmarkLeaseKey]int              // consecutive exhausted intents with 0 new facts/findings
 }
 
 var globalBenchmarkLeases = &benchmarkLeaseManager{
 	leases:           map[benchmarkLeaseKey]*benchmarkLeaseEntry{},
 	effectiveCap:     map[int64]int{},
 	ipUsage:          map[int64]map[string]map[string]string{},
+	ipWarned:         map[string]bool{},
 	zeroYieldStreaks: map[benchmarkLeaseKey]int{},
+}
+
+func (m *benchmarkLeaseManager) clearIPUsageLocked(taskID int64, uniqueCode string) {
+	byIP := m.ipUsage[taskID]
+	if byIP == nil {
+		return
+	}
+	for ip, codes := range byIP {
+		delete(codes, uniqueCode)
+		if len(codes) == 0 {
+			delete(byIP, ip)
+		}
+	}
 }
 
 func (m *benchmarkLeaseManager) activeCountLocked(taskID int64) int {
@@ -350,6 +366,7 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 				}
 				evictedClose = oldest.closeFn
 				delete(globalBenchmarkLeases.leases, oldestKey)
+				globalBenchmarkLeases.clearIPUsageLocked(oldestKey.taskID, oldestKey.uniqueCode)
 			}
 		}
 		if globalBenchmarkLeases.activeCountLocked(taskID) < capN || time.Now().After(waitDeadline) || ctx.Err() != nil {
@@ -392,6 +409,7 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 			_ = s.m.pg.RecordChallengeMetric(taskID, chalStateKey, db.ChallengeMetrics{ContainerRestarts: 1}, &hot, nil, ftPtr)
 			if len(startRes.ContainerAddr) > 0 {
 				var collisionPeers []string
+				shouldEmitWarn := false
 				globalBenchmarkLeases.mu.Lock()
 				entry.addrs = startRes.ContainerAddr
 				if globalBenchmarkLeases.ipUsage[taskID] == nil {
@@ -406,16 +424,30 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 						globalBenchmarkLeases.ipUsage[taskID][ip] = map[string]string{}
 					}
 					for otherCode, otherAddr := range globalBenchmarkLeases.ipUsage[taskID][ip] {
-						if otherCode != meta.UniqueCode {
-							collisionPeers = append(collisionPeers, fmt.Sprintf("%s(%s)", otherCode, otherAddr))
+						if otherCode == meta.UniqueCode {
+							continue
 						}
+						// 仅对当前仍处于活跃租约中的其他题告警；已关闭/回收的旧题即时清出，避免平台复用动态 IP 池误报。
+						if _, stillActive := globalBenchmarkLeases.leases[benchmarkLeaseKey{taskID: taskID, uniqueCode: otherCode}]; !stillActive {
+							delete(globalBenchmarkLeases.ipUsage[taskID][ip], otherCode)
+							continue
+						}
+						collisionPeers = append(collisionPeers, fmt.Sprintf("%s(%s)", otherCode, otherAddr))
 					}
 					globalBenchmarkLeases.ipUsage[taskID][ip][meta.UniqueCode] = addr
 				}
+				if len(collisionPeers) > 0 {
+					sort.Strings(collisionPeers)
+					warnKey := fmt.Sprintf("%d:%s:%s", taskID, meta.UniqueCode, strings.Join(collisionPeers, ","))
+					if !globalBenchmarkLeases.ipWarned[warnKey] {
+						globalBenchmarkLeases.ipWarned[warnKey] = true
+						shouldEmitWarn = true
+					}
+				}
 				globalBenchmarkLeases.mu.Unlock()
 
-				// BUG-5 同 IP 多题复用告警：写入本题目局部黑板，防端口/目标混淆。
-				if len(collisionPeers) > 0 && t.Store != nil {
+				// BUG-5 同 IP 多题复用告警：仅在两题确实同时在线且未重复写入时记入本题目局部黑板。
+				if shouldEmitWarn && t.Store != nil {
 					_, _ = t.Store.AddNode(db.KindFact, map[string]any{
 						"summary":       fmt.Sprintf("⚠️ 同 IP 多题复用告警：%s 目标地址为 %s，同 IP 上存在其他题 %s，请严格只访问本题端口，切勿混淆或关闭其他题容器！", meta.UniqueCode, strings.Join(startRes.ContainerAddr, ", "), strings.Join(collisionPeers, ", ")),
 						"challenge_key": "chal:" + meta.UniqueCode,
@@ -511,6 +543,7 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 						cur := globalBenchmarkLeases.leases[key]
 						if cur == e && cur.refcount == 0 && cur.hotHeld {
 							delete(globalBenchmarkLeases.leases, key)
+							globalBenchmarkLeases.clearIPUsageLocked(key.taskID, key.uniqueCode)
 							globalBenchmarkLeases.mu.Unlock()
 							log.Printf("[benchmark-lease] task=%d hot container %s idle TTL(%s) expired, closing", taskID, meta.UniqueCode, ttl)
 							closeRemote()
@@ -523,6 +556,7 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 					return
 				}
 				delete(globalBenchmarkLeases.leases, key)
+				globalBenchmarkLeases.clearIPUsageLocked(key.taskID, key.uniqueCode)
 				shouldClose = true
 			}
 		}

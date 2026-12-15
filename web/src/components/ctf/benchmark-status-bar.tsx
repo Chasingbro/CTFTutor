@@ -2,12 +2,11 @@
 
 import * as React from "react";
 
-import { CheckCircle2, ChevronDown, ChevronUp, Copy, Eye, EyeOff, Flag, Loader2, RefreshCw, Trophy } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Copy, Eye, EyeOff, Flag, Loader2, RefreshCw, Trophy } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { http } from "@/lib/api";
 
 interface BenchmarkChallengeItem {
@@ -54,7 +53,7 @@ export function BenchmarkStatusBar({ taskId, running }: { taskId: string; runnin
   const [tab, setTab] = React.useState<"challenges" | "flags">("challenges");
   const [filter, setFilter] = React.useState<"all" | "active" | "solved" | "todo">("all");
   const [revealedFlags, setRevealedFlags] = React.useState<Record<number, boolean>>({});
-  const [hoveredCode, setHoveredCode] = React.useState<string | null>(null);
+  const [expandedCode, setExpandedCode] = React.useState<string | null>(null);
 
   const load = React.useCallback(async () => {
     if (!taskId) return;
@@ -197,85 +196,100 @@ export function BenchmarkStatusBar({ taskId, running }: { taskId: string; runnin
                       void navigator.clipboard.writeText(text);
                       toast.success(`已复制 ${c.unique_code} 完整题面`);
                     };
+                    const isRowOpen = expandedCode === c.unique_code;
                     return (
-                      <div key={c.unique_code} className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/40">
-                        <Popover
-                          open={hoveredCode === c.unique_code}
-                          onOpenChange={(o) => setHoveredCode(o ? c.unique_code : null)}
-                        >
-                          <PopoverTrigger asChild>
-                            <button
-                              type="button"
-                              onMouseEnter={() => setHoveredCode(c.unique_code)}
-                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                            >
-                              {c.is_completed ? (
-                                <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
-                              ) : (
-                                <span className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
-                              )}
-                              <span className="shrink-0 font-mono font-medium">{c.unique_code}</span>
-                              {c.difficulty ? (
-                                <Badge variant="outline" className="h-4 shrink-0 px-1 text-[10px]">
-                                  {c.difficulty}
-                                </Badge>
-                              ) : null}
-                              <span className="shrink-0 font-mono text-muted-foreground">{c.total_score}分</span>
-                              <span className="min-w-0 truncate text-muted-foreground hover:text-foreground">
-                                {c.description || "（无题面描述）"}
-                              </span>
-                            </button>
-                          </PopoverTrigger>
-                          <PopoverContent
-                            align="start"
-                            className="w-[460px] max-w-[90vw] space-y-2 p-3 text-xs"
-                            onMouseLeave={() => setHoveredCode(null)}
+                      <div key={c.unique_code} className="px-2.5 py-1.5 hover:bg-muted/30">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            aria-expanded={isRowOpen}
+                            onClick={() => setExpandedCode((prev) => (prev === c.unique_code ? null : c.unique_code))}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
                           >
-                            <div className="flex items-center justify-between gap-2 border-b pb-1.5">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-mono font-semibold text-sm">{c.unique_code}</span>
-                                {c.difficulty ? <Badge variant="outline" className="h-4 px-1 text-[10px]">{c.difficulty}</Badge> : null}
-                                <Badge variant="secondary" className="h-4 px-1 text-[10px]">{c.total_score} 分</Badge>
+                            {isRowOpen ? (
+                              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                            ) : (
+                              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                            )}
+                            {c.is_completed ? (
+                              <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
+                            ) : (
+                              <span className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
+                            )}
+                            <span className="shrink-0 font-mono font-medium">{c.unique_code}</span>
+                            {c.difficulty ? (
+                              <Badge variant="outline" className="h-4 shrink-0 px-1 text-[10px]">
+                                {c.difficulty}
+                              </Badge>
+                            ) : null}
+                            <span className="shrink-0 font-mono text-muted-foreground">{c.total_score}分</span>
+                            <span className="min-w-0 truncate text-muted-foreground hover:text-foreground">
+                              {c.description || "（无题面描述）"}
+                            </span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-5 text-muted-foreground hover:text-foreground"
+                              title="复制完整题目信息"
+                              onClick={copyFull}
+                            >
+                              <Copy className="size-3" />
+                            </Button>
+                            {c.active_worker ? (
+                              <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                                {c.active_worker}
+                              </Badge>
+                            ) : null}
+                            {c.container_status === "running" ? (
+                              <Badge className="h-4 bg-sky-500/15 px-1.5 text-[10px] text-sky-600 dark:text-sky-300">
+                                容器运行中
+                              </Badge>
+                            ) : null}
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {c.correct_flag_count}/{c.flag_count || 1}
+                            </span>
+                          </div>
+                        </div>
+                        {isRowOpen ? (
+                          <div className="mt-2 ml-5 space-y-2 rounded-md border bg-muted/40 p-2.5 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono font-semibold">{c.unique_code}</span>
+                                {c.difficulty ? (
+                                  <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                                    {c.difficulty}
+                                  </Badge>
+                                ) : null}
+                                <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                                  {c.total_score} 分
+                                </Badge>
+                                <span className="font-mono text-[11px] text-muted-foreground">
+                                  Flag {c.correct_flag_count}/{c.flag_count || 1}
+                                </span>
                               </div>
-                              <Button type="button" size="sm" variant="outline" className="h-6 gap-1 px-2 text-[11px]" onClick={copyFull}>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-6 gap-1 px-2 text-[11px]"
+                                onClick={copyFull}
+                              >
                                 <Copy className="size-3" /> 复制完整题面
                               </Button>
                             </div>
                             {c.container_addr?.length ? (
-                              <div className="rounded bg-muted/50 px-2 py-1 font-mono text-[11px]">
+                              <div className="rounded bg-background/80 px-2 py-1 font-mono text-[11px]">
                                 容器地址：{c.container_addr.join(" , ")}
                               </div>
                             ) : null}
                             <div className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words leading-relaxed text-foreground">
                               {c.description || "暂无题面描述"}
                             </div>
-                          </PopoverContent>
-                        </Popover>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="size-5 text-muted-foreground hover:text-foreground"
-                            title="复制完整题目信息"
-                            onClick={copyFull}
-                          >
-                            <Copy className="size-3" />
-                          </Button>
-                          {c.active_worker ? (
-                            <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-                              {c.active_worker}
-                            </Badge>
-                          ) : null}
-                          {c.container_status === "running" ? (
-                            <Badge className="h-4 bg-sky-500/15 px-1.5 text-[10px] text-sky-600 dark:text-sky-300">
-                              容器运行中
-                            </Badge>
-                          ) : null}
-                          <span className="font-mono text-[11px] text-muted-foreground">
-                            {c.correct_flag_count}/{c.flag_count || 1}
-                          </span>
-                        </div>
+                          </div>
+                        ) : null}
                       </div>
                     );
                   })}
