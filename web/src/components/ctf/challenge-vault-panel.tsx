@@ -4,6 +4,7 @@ import * as React from "react";
 
 import {
   Activity,
+  Binary,
   Eye,
   EyeOff,
   Flag,
@@ -49,6 +50,19 @@ export function phaseMeta(phase: ChallengePhase | string): { label: string; cls:
   }
 }
 
+export function profileMeta(profile: string): { label: string; cls: string } {
+  if (profile === "binary") {
+    return {
+      label: "binary · 二进制",
+      cls: "border-indigo-500/40 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300",
+    };
+  }
+  return {
+    label: "pentest · 渗透",
+    cls: "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  };
+}
+
 /**
  * 活态战果账本面板（S4 面板 2）：嵌入情报图右侧 Inspector，支持按题查看立足点/凭据/隧道/内网主机
  * 与 foothold.sh，并在 canWrite=true 时执行人工纠偏（标失效/恢复、切换阶段、补录凭据与内网主机）。
@@ -69,6 +83,7 @@ export function ChallengeVaultInspector({
   const [activeKey, setActiveKey] = React.useState<string>("");
   const [revealedCreds, setRevealedCreds] = React.useState<Record<string, boolean>>({});
   const [busy, setBusy] = React.useState(false);
+  const [profileBusy, setProfileBusy] = React.useState<"pentest" | "binary" | null>(null);
 
   // 人工补录凭据/内网主机表单
   const [credHost, setCredHost] = React.useState("");
@@ -109,6 +124,24 @@ export function ChallengeVaultInspector({
       toast.error(e instanceof Error ? e.message : "更新战果账本失败");
     } finally {
       setBusy(false);
+    }
+  };
+
+  // 题级 Profile 一键热切：切换后刷新账本，让 active_profiles 徽章即时生效。
+  const switchProfile = async (profile: "pentest" | "binary") => {
+    if (!current) return;
+    setProfileBusy(profile);
+    try {
+      await api.activateChallengeProfile(taskId, current.challenge_key, {
+        profile,
+        reason: "人工前端切换",
+      });
+      toast.success(`已激活 ${profile === "binary" ? "Binary" : "Pentest"} 工具箱`);
+      await onReload();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "切换题目 Profile 失败");
+    } finally {
+      setProfileBusy(null);
     }
   };
 
@@ -154,6 +187,17 @@ export function ChallengeVaultInspector({
           {/* 阶段与热容器概览 */}
           <div className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/20 p-2">
             <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${pm.cls}`}>{pm.label}</span>
+            {(current.active_profiles && current.active_profiles.length > 0
+              ? current.active_profiles
+              : ["pentest"]
+            ).map((p) => {
+              const pm2 = profileMeta(p);
+              return (
+                <Badge key={p} variant="outline" className={`h-5 px-1.5 text-[10px] ${pm2.cls}`}>
+                  {pm2.label}
+                </Badge>
+              );
+            })}
             {current.flags_total > 0 ? (
               <Badge variant="outline" className="h-5 gap-1 px-1.5 text-[10px]">
                 <Flag className="size-2.5 text-emerald-500" />
@@ -172,6 +216,28 @@ export function ChallengeVaultInspector({
                 冷态
               </Badge>
             )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={profileBusy !== null}
+              className="h-5 gap-1 px-1.5 text-[10px]"
+              onClick={() => void switchProfile("binary")}
+              title="切换到二进制/逆向工具箱（强推理模型）"
+            >
+              <Binary className="size-2.5" />
+              {profileBusy === "binary" ? "切换中…" : "激活 Binary 工具箱"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={profileBusy !== null}
+              className="h-5 gap-1 px-1.5 text-[10px]"
+              onClick={() => void switchProfile("pentest")}
+              title="切换到 Web/内网渗透工具箱"
+            >
+              <Network className="size-2.5" />
+              {profileBusy === "pentest" ? "切换中…" : "激活 Pentest 工具箱"}
+            </Button>
             {canWrite ? (
               <Select
                 value={current.phase}

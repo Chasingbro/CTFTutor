@@ -27,7 +27,33 @@ const (
 	kbFingerprintPushPitfallMax = 2
 )
 
+var kbWAFBlockSignals = []string{
+	"403 forbidden",
+	"406 not acceptable",
+	"429 too many requests",
+	"modsecurity",
+	"cloudflare",
+	"safeline",
+	"雷池",
+	"安全狗",
+	"waf",
+	"blocked by",
+	"rate limit",
+	"access denied",
+}
+
+// kbWAFSignalDetected 判断文本（应为小写）是否命中 WAF/限速拦截特征。
+func kbWAFSignalDetected(lowText string) bool {
+	for _, sig := range kbWAFBlockSignals {
+		if strings.Contains(lowText, sig) {
+			return true
+		}
+	}
+	return false
+}
+
 type kbFingerprintPlaybook struct {
+	Scenario       string   `json:"scenario"`
 	Fingerprints   []string `json:"fingerprints"`
 	VerifyCmd      string   `json:"verify_cmd"`
 	ExploitSteps   []string `json:"exploit_steps"`
@@ -72,6 +98,7 @@ WHERE status = 'published' AND kind IN ('playbook', 'antipattern')`)
 	}
 	defer rows.Close()
 
+	wafBlocked := kbWAFSignalDetected(text)
 	var cards []kbFingerprintCard
 	for rows.Next() {
 		var c kbFingerprintCard
@@ -82,6 +109,9 @@ WHERE status = 'published' AND kind IN ('playbook', 'antipattern')`)
 		_ = json.Unmarshal([]byte(aliasesRaw), &c.Aliases)
 		_ = json.Unmarshal([]byte(playbookRaw), &c.Playbook)
 		c.score = kbFingerprintScore(text, c.Aliases, c.Playbook.Fingerprints)
+		if wafBlocked && c.Playbook.Scenario == "waf_evasion" {
+			c.score += 2
+		}
 		if c.score > 0 {
 			cards = append(cards, c)
 		}

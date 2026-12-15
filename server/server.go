@@ -246,6 +246,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.evaluationLoop()
 	// 任务级只读运行审计：独立可取消 tick，只读已提交活动，不阻塞主任务。
 	go s.taskAuditLoop(s.ctx)
+	// 专精 Profile 工具容器（binary 等非主容器）空闲回收器：每 2 分钟巡检一次，
+	// 回收无活跃引用且空闲超 10 分钟的容器；ctx 取消即优雅退出，避免 goroutine 泄漏。
+	go s.profileContainerReaperLoop(s.ctx)
 	// 启动即对账技能补丁的崩溃窗口：磁盘已落盘但状态未推进的半应用，还原到基线。
 	if err := s.reconcileSkillApplyState(); err != nil {
 		log.Printf("[skill-apply] 启动对账失败: %v", err)
@@ -373,6 +376,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			return a.TaskTimeoutWrapupMaxTurns, true
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
+		// 紧随 wireAgentAugment 包装全局 ToolAugment：容器化 Worker 每次 run 额外挂载
+		// bg_run/bg_status/bg_stop 与 activate_profile（每次启动重设全局钩子，不叠加）。
+		s.installWorkerProfileTools()
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg)    // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)             // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
@@ -412,6 +418,59 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.startTaskArchiveWorker()
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
 	return s
+}
+
+// installWorkerProfileTools 在 wireAgentAugment 之后包装 agent.ToolAugment：
+// 容器化 Worker（Bash 经 docker exec 路由到工具容器）每次 run 额外挂载
+// bg_run/bg_status/bg_stop 与 activate_profile。Worker 的构造点只接受启动期固定的
+// extra 工具列表、没有逐 run 追加的公开入口，因此在工具装配处按每 run 的
+// RunInfo(TaskID/IntentID) 动态补齐；非容器化或非 worker run 原样透传。
+// 每次 New 都会先被 wireAgentAugment 重设全局钩子，故包装不会层层叠加。
+func (s *Server) installWorkerProfileTools() {
+	prev := agent.ToolAugment
+	agent.ToolAugment = func(ctx context.Context, agentKey string) ([]actool.CoreTool, agent.DeferredInfo, func()) {
+		var extra []actool.CoreTool
+		var def agent.DeferredInfo
+		cleanup := func() {}
+		if prev != nil {
+			extra, def, cleanup = prev(ctx, agentKey)
+		}
+		if agentKey != "worker" {
+			return extra, def, cleanup
+		}
+		ri := agent.RunInfoFrom(ctx)
+		if ri.TaskID <= 0 || ri.IntentID <= 0 {
+			return extra, def, cleanup
+		}
+		cfg := s.benchmarkDockerBashConfig(ri.TaskID)
+		if strings.TrimSpace(cfg.Container) == "" {
+			return extra, def, cleanup
+		}
+		if challengeKey, vpnConnID := s.workerRunProfileTarget(ri); challengeKey != "" {
+			extra = append(extra, s.activateProfileTool(ri.TaskID, challengeKey, vpnConnID))
+		}
+		extra = append(extra, agent.NewDockerBgTools(cfg)...)
+		return extra, def, cleanup
+	}
+}
+
+// workerRunProfileTarget 从本次 worker run 的意图节点解析归一化 challenge_key 与绑定的
+// VPN 通道 id，供 activate_profile 工具写入账本/懒拉起 binary 容器使用。
+func (s *Server) workerRunProfileTarget(ri agent.RunInfo) (string, int64) {
+	if s == nil || s.m == nil || s.m.pg == nil || ri.ExplorationID <= 0 || ri.IntentID <= 0 {
+		return "", 0
+	}
+	challengeKey, summary := "", ""
+	_ = s.m.pg.QueryRow(`
+SELECT COALESCE(payload->>'challenge_key',''), COALESCE(payload->>'summary','')
+  FROM exploration_nodes
+ WHERE exploration_id = $1 AND id = $2`, ri.ExplorationID, ri.IntentID).Scan(&challengeKey, &summary)
+	challengeKey = db.NormalizeChallengeKey(challengeKey, summary)
+	vpnConnID := int64(0)
+	if card, _, _, err := s.m.pg.TaskChallengeMeta(ri.TaskID); err == nil {
+		vpnConnID = s.benchmarkVPNConnID(card)
+	}
+	return challengeKey, vpnConnID
 }
 
 // Restored deadline and worker loops must inherit the same context as new tasks,
@@ -956,6 +1015,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/strategy-config", s.handlePatchTaskStrategyConfig)
 	mux.HandleFunc("GET /api/tasks/{id}/challenge-states", s.getTaskChallengeStates)
 	mux.HandleFunc("PATCH /api/tasks/{id}/challenge-states/{key}", s.patchTaskChallengeState)
+	mux.HandleFunc("POST /api/tasks/{id}/challenges/{key}/profile", s.postTaskChallengeProfile)
 	mux.HandleFunc("GET /api/tasks/{id}/intel/graph", s.getIntelGraph)
 	mux.HandleFunc("POST /api/tasks/{id}/intel/guidance", s.addIntelGuidance)
 	mux.HandleFunc("POST /api/tasks/{id}/intel/facts", s.addIntelHumanFact)

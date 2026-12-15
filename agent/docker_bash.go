@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/norma/permission"
@@ -145,6 +147,434 @@ func NewDockerBash(cfg DockerBashConfig, extraEnv func() []string) actool.CoreTo
 			return actool.Text(out), nil
 		},
 	})
+}
+
+// runDockerExec 是后台作业工具调用 docker 的执行缝（测试可替换）。
+var runDockerExec = func(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func dockerCatastrophicCommand(command string) bool {
+	for _, re := range dockerCatastrophicBash {
+		if re.MatchString(command) {
+			return true
+		}
+	}
+	return false
+}
+
+func dockerBashExecArgs(cfg DockerBashConfig, workDir string) []string {
+	args := []string{"exec", "-w", workDir}
+	if !cfg.KeepProxy {
+		args = append(args,
+			"-e", "HTTP_PROXY=",
+			"-e", "HTTPS_PROXY=",
+			"-e", "ALL_PROXY=",
+			"-e", "http_proxy=",
+			"-e", "https_proxy=",
+			"-e", "all_proxy=",
+		)
+	}
+	return args
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+var (
+	bgJobIDRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$`)
+	bgJobSeq       atomic.Uint64
+	bgRunTimeout   = 600
+	bgRunMaxTime   = 900
+	bgMaxJobs      = 2
+	bgLogTailMax   = 120
+	bgStatusDefau  = 40
+	bgTailByteMax  = 4096
+	bgDockerExecTO = 30 * time.Second
+)
+
+func newBgJobID() string {
+	return fmt.Sprintf("bg-%d-%d", time.Now().UnixNano(), bgJobSeq.Add(1))
+}
+
+func bgDirs(cfg DockerBashConfig) (workDir, bgDir string) {
+	workDir = strings.TrimSpace(cfg.WorkDir)
+	if workDir == "" {
+		workDir = "/work"
+	}
+	bgDir = strings.TrimRight(workDir, "/") + "/.bg"
+	return workDir, bgDir
+}
+
+func runBgDockerExec(ctx context.Context, args ...string) (string, error) {
+	runCtx, cancel := context.WithTimeout(ctx, bgDockerExecTO)
+	defer cancel()
+	return runDockerExec(runCtx, args...)
+}
+
+// NewDockerBgTools 返回后台异步作业工具组（bg_run / bg_status / bg_stop），
+// 用于在工具容器内启动长时任务（如 afl++ fuzz、长扫描）并轮询/终止。
+func NewDockerBgTools(cfg DockerBashConfig) []actool.CoreTool {
+	workDir, bgDir := bgDirs(cfg)
+	container := strings.TrimSpace(cfg.Container)
+
+	bgRun := actool.Build(actool.Spec{
+		Name:        "bg_run",
+		Description: "在隔离工具容器内后台启动长时命令（setsid + timeout 独立进程组），立即返回 job_id、PID 与日志路径。单容器最多同时 2 个存活后台作业，timeout_sec 默认 600、上限 900。",
+		Prompt:      "使用 bg_run 启动长时作业（如 afl-fuzz），不要用前台 Bash 死等。返回 job_id 后用 bg_status 轮询日志尾部与 AFL 统计，用 bg_stop 终止整个进程组。",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"command":     map[string]any{"type": "string", "description": "要在工具容器内后台执行的 shell 命令。"},
+				"timeout_sec": map[string]any{"type": "integer", "description": "最长运行秒数（默认 600，上限 900，超时由 timeout 自动终止）。"},
+			},
+			"required": []any{"command"},
+		},
+		Permissions: func(_ context.Context, input json.RawMessage, _ permission.Context) permission.Decision {
+			var in struct {
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(input, &in)
+			if dockerCatastrophicCommand(in.Command) {
+				return permission.Denied("denied: command appears irreversibly destructive and is blocked by the safety floor")
+			}
+			return permission.AskUser("run background container command: " + in.Command)
+		},
+		Run: func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var in struct {
+				Command    string `json:"command"`
+				TimeoutSec int    `json:"timeout_sec"`
+			}
+			if err := json.Unmarshal(input, &in); err != nil {
+				return actool.Errorf(fmt.Sprintf("Error: 参数解析失败: %v", err)), nil
+			}
+			command := strings.TrimSpace(in.Command)
+			if command == "" {
+				return actool.Errorf("Error: command is required"), nil
+			}
+			if dockerCatastrophicCommand(command) {
+				return actool.Errorf("Error: denied: command appears irreversibly destructive and is blocked by the safety floor"), nil
+			}
+			if container == "" {
+				return actool.Errorf("Error: tool container is not configured"), nil
+			}
+			timeoutSec := in.TimeoutSec
+			if timeoutSec <= 0 {
+				timeoutSec = bgRunTimeout
+			}
+			if timeoutSec > bgRunMaxTime {
+				timeoutSec = bgRunMaxTime
+			}
+			jobID := newBgJobID()
+			logPath := bgDir + "/" + jobID + ".log"
+			pidPath := bgDir + "/" + jobID + ".pid"
+			metaPath := bgDir + "/" + jobID + ".meta"
+			script := fmt.Sprintf(`set -u
+mkdir -p %s
+alive=0
+for f in %s/*.pid; do
+  [ -f "$f" ] || continue
+  p=$(cat "$f" 2>/dev/null || true)
+  case "$p" in ''|*[!0-9]*) continue;; esac
+  if kill -0 "$p" 2>/dev/null; then alive=$((alive+1)); fi
+done
+if [ "$alive" -ge %d ]; then
+  echo "BG_LIMIT: alive background jobs=$alive (max %d)"
+  exit 42
+fi
+setsid timeout %d sh -lc %s > %s 2>&1 < /dev/null &
+pid=$!
+echo "$pid" > %s
+printf 'command=%%s\ntimeout_sec=%%s\nstarted_at=%%s\npid=%%s\n' %s '%d' '%d' "$pid" > %s
+echo "JOB_ID=%s"
+echo "PID=$pid"
+echo "LOG=%s"
+`, shellSingleQuote(bgDir), shellSingleQuote(bgDir), bgMaxJobs, bgMaxJobs,
+				timeoutSec, shellSingleQuote(command), shellSingleQuote(logPath),
+				shellSingleQuote(pidPath), shellSingleQuote(command), timeoutSec, time.Now().Unix(),
+				shellSingleQuote(metaPath), jobID, logPath)
+
+			args := append(dockerBashExecArgs(cfg, workDir), container, "sh", "-lc", script)
+			out, err := runBgDockerExec(ctx, args...)
+			if strings.Contains(out, "BG_LIMIT") {
+				return actool.Errorf("Error: " + strings.TrimSpace(out)), nil
+			}
+			if err != nil {
+				return actool.Errorf(formatDockerBashExitErr(err, out)), nil
+			}
+			pid := parseBgKV(out, "PID")
+			return actool.Text(fmt.Sprintf("Background job started.\njob_id: %s\npid: %s\nlog: %s\ntimeout_sec: %d\nPoll with bg_status(job_id=%q); stop with bg_stop(job_id=%q).", jobID, pid, logPath, timeoutSec, jobID, jobID)), nil
+		},
+	})
+
+	bgStatus := actool.Build(actool.Spec{
+		Name:        "bg_status",
+		Description: "查看后台作业存活状态、已耗时、日志尾部（≤4096 字节）；检测到 afl++/fuzzer_stats/crashes 信息时附带结构化摘要（execs_done、execs_per_sec、saved_crashes、paths_total）。",
+		Prompt:      "入参 job_id 必填，tail_lines 可选（默认 40，上限 120）。",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"job_id":     map[string]any{"type": "string", "description": "bg_run 返回的 job_id。"},
+				"tail_lines": map[string]any{"type": "integer", "description": "日志尾部行数（默认 40，上限 120）。"},
+			},
+			"required": []any{"job_id"},
+		},
+		ReadOnly:   func(json.RawMessage) bool { return true },
+		Concurrent: func(json.RawMessage) bool { return true },
+		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+			return permission.Allowed()
+		},
+		Run: func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var in struct {
+				JobID     string `json:"job_id"`
+				TailLines int    `json:"tail_lines"`
+			}
+			if err := json.Unmarshal(input, &in); err != nil {
+				return actool.Errorf(fmt.Sprintf("Error: 参数解析失败: %v", err)), nil
+			}
+			jobID := strings.TrimSpace(in.JobID)
+			if jobID == "" {
+				return actool.Errorf("Error: job_id is required"), nil
+			}
+			if !bgJobIDRe.MatchString(jobID) {
+				return actool.Errorf("Error: invalid job_id"), nil
+			}
+			if container == "" {
+				return actool.Errorf("Error: tool container is not configured"), nil
+			}
+			tailLines := in.TailLines
+			if tailLines <= 0 {
+				tailLines = bgStatusDefau
+			}
+			if tailLines > bgLogTailMax {
+				tailLines = bgLogTailMax
+			}
+			logPath := bgDir + "/" + jobID + ".log"
+			pidPath := bgDir + "/" + jobID + ".pid"
+			metaPath := bgDir + "/" + jobID + ".meta"
+			script := fmt.Sprintf(`set -u
+pidfile=%s
+logfile=%s
+metafile=%s
+if [ ! -f "$pidfile" ]; then echo "JOB_MISSING"; exit 0; fi
+pid=$(cat "$pidfile" 2>/dev/null || true)
+alive=0
+case "$pid" in ''|*[!0-9]*) alive=0;; *) if kill -0 "$pid" 2>/dev/null; then alive=1; fi;; esac
+started=""
+if [ -f "$metafile" ]; then started=$(sed -n 's/^started_at=//p' "$metafile" 2>/dev/null | head -n 1); fi
+is_afl=0
+if [ -f "$metafile" ] && grep -qiE 'afl|fuzzer' "$metafile" 2>/dev/null; then is_afl=1; fi
+if [ -f "$logfile" ] && grep -qiE 'afl-fuzz|fuzzer_stats|american fuzzy lop' "$logfile" 2>/dev/null; then is_afl=1; fi
+echo "ALIVE=$alive"
+echo "PID=$pid"
+echo "STARTED_AT=$started"
+echo "IS_AFL=$is_afl"
+echo "---LOG---"
+if [ -f "$logfile" ]; then tail -n %d "$logfile" 2>/dev/null || true; fi
+`, shellSingleQuote(pidPath), shellSingleQuote(logPath), shellSingleQuote(metaPath), tailLines)
+
+			args := append(dockerBashExecArgs(cfg, workDir), container, "sh", "-lc", script)
+			out, err := runBgDockerExec(ctx, args...)
+			if err != nil {
+				return actool.Errorf(formatDockerBashExitErr(err, out)), nil
+			}
+			if strings.Contains(out, "JOB_MISSING") {
+				return actool.Errorf("Error: background job not found: " + jobID), nil
+			}
+			header, logTail := splitBgLogSection(out)
+			alive := parseBgKV(header, "ALIVE") == "1"
+			pid := parseBgKV(header, "PID")
+			startedRaw := parseBgKV(header, "STARTED_AT")
+			isAFL := parseBgKV(header, "IS_AFL") == "1"
+
+			elapsedText := "unknown"
+			if started, perr := strconv.ParseInt(strings.TrimSpace(startedRaw), 10, 64); perr == nil && started > 0 {
+				elapsedText = time.Since(time.Unix(started, 0)).Round(time.Second).String()
+			}
+
+			var statsRaw string
+			if isAFL {
+				statsScript := fmt.Sprintf(`f=$(find %s -maxdepth 5 -name fuzzer_stats -type f 2>/dev/null | head -n 1)
+if [ -n "$f" ]; then
+  cat "$f"
+else
+  n=$(find %s -maxdepth 5 -type d -name crashes 2>/dev/null | while read -r d; do find "$d" -maxdepth 1 -type f ! -name README.txt 2>/dev/null; done | wc -l)
+  if [ "$n" -gt 0 ] 2>/dev/null; then echo "saved_crashes : $n"; fi
+fi
+`, shellSingleQuote(workDir), shellSingleQuote(workDir))
+				statsArgs := append(dockerBashExecArgs(cfg, workDir), container, "sh", "-lc", statsScript)
+				if statsOut, serr := runBgDockerExec(ctx, statsArgs...); serr == nil {
+					statsRaw = statsOut
+				}
+			}
+
+			logTail = truncateTailBytes(logTail, bgTailByteMax)
+			state := "exited"
+			if alive {
+				state = "running"
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "job_id: %s\nstate: %s\npid: %s\nelapsed: %s\nlog: %s\n--- log tail ---\n%s", jobID, state, pid, elapsedText, logPath, logTail)
+			parseInput := strings.TrimSpace(statsRaw) + "\n" + logTail
+			if stats, ok := parseAFLFuzzerStats(parseInput); ok {
+				fmt.Fprintf(&b, "\n--- afl summary ---\nexecs_done=%d execs_per_sec=%.2f saved_crashes=%d paths_total=%d", stats.ExecsDone, stats.ExecsPerSec, stats.SavedCrashes, stats.PathsTotal)
+			}
+			return actool.Text(b.String()), nil
+		},
+	})
+
+	bgStop := actool.Build(actool.Spec{
+		Name:        "bg_stop",
+		Description: "按负 PGID 终止后台作业整组进程（TERM → 1s → KILL）并清理 .pid。",
+		Prompt:      "入参 job_id 必填。",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"job_id": map[string]any{"type": "string", "description": "bg_run 返回的 job_id。"},
+			},
+			"required": []any{"job_id"},
+		},
+		Permissions: func(_ context.Context, input json.RawMessage, _ permission.Context) permission.Decision {
+			var in struct {
+				JobID string `json:"job_id"`
+			}
+			_ = json.Unmarshal(input, &in)
+			return permission.AskUser("stop background container job: " + in.JobID)
+		},
+		Run: func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var in struct {
+				JobID string `json:"job_id"`
+			}
+			if err := json.Unmarshal(input, &in); err != nil {
+				return actool.Errorf(fmt.Sprintf("Error: 参数解析失败: %v", err)), nil
+			}
+			jobID := strings.TrimSpace(in.JobID)
+			if jobID == "" {
+				return actool.Errorf("Error: job_id is required"), nil
+			}
+			if !bgJobIDRe.MatchString(jobID) {
+				return actool.Errorf("Error: invalid job_id"), nil
+			}
+			if container == "" {
+				return actool.Errorf("Error: tool container is not configured"), nil
+			}
+			pidPath := bgDir + "/" + jobID + ".pid"
+			script := fmt.Sprintf(`set -u
+pidfile=%s
+if [ ! -f "$pidfile" ]; then echo "JOB_MISSING"; exit 0; fi
+pid=$(cat "$pidfile" 2>/dev/null || true)
+case "$pid" in
+  ''|*[!0-9]*) echo "INVALID_PID"; rm -f "$pidfile"; exit 0;;
+esac
+if kill -0 "$pid" 2>/dev/null; then
+  kill -TERM -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  sleep 1
+  kill -KILL -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+  echo "STOPPED=$pid"
+else
+  echo "ALREADY_EXITED=$pid"
+fi
+rm -f "$pidfile"
+`, shellSingleQuote(pidPath))
+
+			args := append(dockerBashExecArgs(cfg, workDir), container, "sh", "-lc", script)
+			out, err := runBgDockerExec(ctx, args...)
+			if err != nil {
+				return actool.Errorf(formatDockerBashExitErr(err, out)), nil
+			}
+			if strings.Contains(out, "JOB_MISSING") {
+				return actool.Text("background job not found or already cleaned: " + jobID), nil
+			}
+			return actool.Text(fmt.Sprintf("job_id: %s\n%s", jobID, strings.TrimSpace(out))), nil
+		},
+	})
+
+	return []actool.CoreTool{bgRun, bgStatus, bgStop}
+}
+
+func parseBgKV(out, key string) string {
+	prefix := key + "="
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(line, prefix))
+		}
+	}
+	return ""
+}
+
+func splitBgLogSection(out string) (header, logTail string) {
+	const marker = "---LOG---"
+	idx := strings.Index(out, marker)
+	if idx < 0 {
+		return out, out
+	}
+	header = out[:idx]
+	logTail = strings.TrimPrefix(out[idx+len(marker):], "\n")
+	return header, logTail
+}
+
+func truncateTailBytes(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	return s[len(s)-max:]
+}
+
+type aflFuzzerStats struct {
+	ExecsDone    int64
+	ExecsPerSec  float64
+	SavedCrashes int64
+	PathsTotal   int64
+}
+
+// parseAFLFuzzerStats 从 afl++ fuzzer_stats（或包含其内容的原始文本）解析关键指标。
+func parseAFLFuzzerStats(raw string) (aflFuzzerStats, bool) {
+	var stats aflFuzzerStats
+	found := false
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		if val == "" {
+			continue
+		}
+		switch key {
+		case "execs_done":
+			if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+				stats.ExecsDone = n
+				found = true
+			}
+		case "execs_per_sec":
+			if f, err := strconv.ParseFloat(val, 64); err == nil {
+				stats.ExecsPerSec = f
+				found = true
+			}
+		case "saved_crashes", "unique_crashes":
+			if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+				stats.SavedCrashes = n
+				found = true
+			}
+		case "paths_total":
+			if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+				stats.PathsTotal = n
+				found = true
+			}
+		}
+	}
+	low := strings.ToLower(raw)
+	indicated := strings.Contains(low, "fuzzer_stats") || strings.Contains(low, "crashes") || strings.Contains(low, "afl-fuzz")
+	return stats, found || indicated
 }
 
 // formatDockerBashExitErr 格式化容器内 Bash 的非零退出；对 pwn/内存安全场景中常见的

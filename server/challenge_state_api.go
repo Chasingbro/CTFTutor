@@ -144,3 +144,60 @@ func (s *Server) patchTaskChallengeState(w http.ResponseWriter, r *http.Request)
 		"state": updated,
 	})
 }
+
+// POST /api/tasks/{id}/challenges/{key}/profile
+//
+// 人工/前端显式激活某道题的能力域 Profile（D2 热切账本）。鉴权与 PATCH 战果账本
+// 完全一致（canWriteIntelTask：仅 owner 或任务归属人且 mode='solve'，越权统一 404），
+// 只做「把 profile 并入 active_profiles」这一件事；二进制工具容器的懒拉起交给
+// Worker 的 activate_profile 工具在需要时执行。
+func (s *Server) postTaskChallengeProfile(w http.ResponseWriter, r *http.Request) {
+	taskID, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("id")), 10, 64)
+	if err != nil || taskID <= 0 {
+		errTaskNotFound(w)
+		return
+	}
+	if _, _, code, msg := s.canWriteIntelTask(r, taskID); code != 0 {
+		writeErr(w, code, msg)
+		return
+	}
+	rawKey := strings.TrimSpace(r.PathValue("key"))
+	if unesc, uerr := url.PathUnescape(rawKey); uerr == nil {
+		rawKey = strings.TrimSpace(unesc)
+	}
+	if rawKey == "" {
+		writeErr(w, http.StatusBadRequest, "challenge_key 不能为空")
+		return
+	}
+	var req struct {
+		Profile string `json:"profile"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体 JSON 无效: "+err.Error())
+		return
+	}
+	profile := strings.ToLower(strings.TrimSpace(req.Profile))
+	if profile != ProfilePentest && profile != ProfileBinary {
+		writeErr(w, http.StatusBadRequest, `profile 只能是 "pentest" 或 "binary"`)
+		return
+	}
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	if err := s.RecordChallengeProfile(taskID, rawKey, profile); err != nil {
+		writeErr(w, http.StatusInternalServerError, "写入 active_profiles 失败: "+err.Error())
+		return
+	}
+	state, err := pg.GetTaskChallengeState(taskID, rawKey)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取战果账本失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"profile": profile,
+		"state":   state,
+	})
+}

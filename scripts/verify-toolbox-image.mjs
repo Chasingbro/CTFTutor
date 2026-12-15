@@ -2,18 +2,48 @@
 // 工具底座镜像冒烟（L1，零 LLM 成本、零外网依赖）。
 //
 // 用法：
-//   node scripts/verify-toolbox-image.mjs [镜像:tag] [--json]
-//   默认镜像：ctf-toolbox-slim:stage-20261214
+//   node scripts/verify-toolbox-image.mjs [镜像:tag] [--profile default|pentest|binary] [--json]
+//   默认镜像随 profile：default=ctf-toolbox-slim:stage-20261214
+//                     pentest=ctf-toolbox-pentest:local
+//                     binary=ctf-toolbox-binary:local
 //
 // 判据：每个检查都在 `docker run --rm --network none` 的临时容器里跑，
 // 因此「工具可用」同时证明它不依赖外网（离线靶场/评测环境必须成立）。
 // 任何一项必需检查失败，进程以非零码退出；报告里逐项给出命令、退出码与首行输出。
 import { spawnSync } from 'node:child_process';
 
+const DEFAULT_IMAGES = {
+  default: 'ctf-toolbox-slim:stage-20261214',
+  pentest: 'ctf-toolbox-pentest:local',
+  binary: 'ctf-toolbox-binary:local',
+};
+const TIMEOUT_MS = 180_000;
+
 const args = process.argv.slice(2);
 const asJson = args.includes('--json');
-const image = args.find(a => !a.startsWith('--')) || 'ctf-toolbox-slim:stage-20261214';
-const TIMEOUT_MS = 180_000;
+let profile = 'default';
+let image = null;
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === '--json') continue;
+  if (a === '--profile') {
+    profile = args[++i];
+    continue;
+  }
+  if (a.startsWith('--profile=')) {
+    profile = a.slice('--profile='.length);
+    continue;
+  }
+  if (a.startsWith('--')) continue;
+  if (image === null) image = a;
+}
+if (!Object.prototype.hasOwnProperty.call(DEFAULT_IMAGES, profile)) {
+  const msg = `未知 profile：${profile}（支持 default / pentest / binary）`;
+  if (asJson) console.log(JSON.stringify({ profile, ok: false, error: msg }, null, 2));
+  else console.error(msg);
+  process.exit(2);
+}
+if (image === null) image = DEFAULT_IMAGES[profile];
 
 // 每项：name、cmd（在容器内用 sh -lc 执行）、expect（对合并输出的断言）、required。
 const CHECKS = [
@@ -83,6 +113,69 @@ const CHECKS = [
   { name: 'impacket 可导入', cmd: 'python3 -c "import impacket; print(impacket.__file__)"', expect: out => /impacket/.test(out), required: true },
 ];
 
+const PENTEST_EXTRA = [
+  {
+    name: 'curl_cffi 可导入',
+    cmd: 'python3 -c "import curl_cffi; print(curl_cffi.__file__)"',
+    expect: out => /curl_cffi/.test(out),
+    required: true,
+  },
+  {
+    name: 'httpx 可执行',
+    cmd: 'command -v httpx && httpx -version 2>&1',
+    expect: out => /httpx/i.test(out) && /\d+\.\d+/.test(out),
+    required: true,
+  },
+  {
+    name: 'WAF 规避字典存在',
+    cmd: 'test -s /opt/wordlists/waf-bypass-headers.txt && wc -l < /opt/wordlists/waf-bypass-headers.txt',
+    expect: out => Number.parseInt(firstLine(out), 10) > 0,
+    required: true,
+    detail: out => `条目数=${firstLine(out)}`,
+  },
+];
+
+const BINARY_CHECKS = [
+  { name: 'gdb 可执行', cmd: 'gdb --version', expect: out => /gdb/i.test(out), required: true },
+  {
+    name: 'pwntools 可导入',
+    cmd: 'python3 -c "import pwn, pwnlib; print(pwnlib.__version__)"',
+    expect: out => /\d+\.\d+/.test(out),
+    required: true,
+  },
+  {
+    name: 'pwntools 导入不触发联网更新检查',
+    cmd: 'python3 -c "import pwn" 2>&1',
+    expect: out => !/Checking for new versions of pwntools/i.test(out) && !/PyPI/i.test(out),
+    required: true,
+  },
+  {
+    name: 'checksec 可执行',
+    cmd: 'command -v checksec && (checksec --version 2>&1 || true)',
+    expect: out => /checksec/i.test(out),
+    required: true,
+  },
+  { name: 'ROPgadget 可执行', cmd: 'ROPgadget --version 2>&1', expect: out => /ROPgadget/i.test(out), required: true },
+  { name: 'patchelf 可执行', cmd: 'patchelf --version 2>&1', expect: out => /patchelf/i.test(out), required: true },
+  { name: 'capstone 反汇编引擎可导入', cmd: 'python3 -c "import capstone; print(capstone.__version__)"', expect: out => /\d+\.\d+/.test(out), required: true },
+  { name: 'qemu-x86_64 可执行', cmd: 'qemu-x86_64 --version 2>&1', expect: out => /qemu/i.test(out), required: true },
+  { name: 'afl-fuzz 可执行', cmd: 'afl-fuzz -h 2>&1 | head -n 2', expect: out => /afl/i.test(out), required: true },
+  {
+    name: 'clang -fsanitize=address 可用',
+    cmd: 'd=$(mktemp -d) && printf "int main(void){return 0;}\\n" > "$d/t.c" && clang -fsanitize=address -o "$d/t" "$d/t.c" && "$d/t" && echo asan-ok; rc=$?; rm -rf "$d"; exit $rc',
+    expect: out => /asan-ok/.test(out),
+    required: true,
+  },
+  { name: 'z3 可导入', cmd: 'python3 -c "import z3; print(z3.get_version_string())"', expect: out => /\d+\.\d+/.test(out), required: true },
+  { name: 'gef.py 存在', cmd: 'test -s /opt/gef/gef.py && echo present', expect: out => /present/.test(out), required: true },
+];
+
+const PROFILE_CHECKS = {
+  default: CHECKS,
+  pentest: [...CHECKS, ...PENTEST_EXTRA],
+  binary: BINARY_CHECKS,
+};
+
 function docker(argv, timeout = TIMEOUT_MS) {
   const r = spawnSync('docker', argv, { encoding: 'utf8', timeout });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), error: r.error };
@@ -117,15 +210,16 @@ function runCheck(check) {
 const meta = inspectImage();
 if (!meta) {
   const msg = `镜像不存在或 docker 不可用：${image}`;
-  if (asJson) console.log(JSON.stringify({ image, ok: false, error: msg }, null, 2));
+  if (asJson) console.log(JSON.stringify({ image, profile, ok: false, error: msg }, null, 2));
   else console.error(msg);
   process.exit(2);
 }
 
-const results = CHECKS.map(runCheck);
+const results = PROFILE_CHECKS[profile].map(runCheck);
 const failed = results.filter(r => r.required && !r.ok);
 const report = {
   image,
+  profile,
   imageId: meta.id,
   imageSizeBytes: meta.sizeBytes,
   network: 'none（离线判据）',
@@ -138,6 +232,7 @@ if (asJson) {
   console.log(JSON.stringify(report, null, 2));
 } else {
   console.log(`镜像 ${image}`);
+  console.log(`  profile=${profile}`);
   console.log(`  id=${meta.id}`);
   console.log(`  size=${(meta.sizeBytes / 1024 / 1024 / 1024).toFixed(2)}GB`);
   console.log('  网络=none（离线判据）');

@@ -236,6 +236,18 @@ export default function AgentsPage() {
         />
       </div>
 
+      <div className="flex items-start gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/[0.06] px-3 py-2 text-xs text-muted-foreground">
+        <Bot className="mt-0.5 size-3.5 shrink-0 text-indigo-500" />
+        <p className="leading-relaxed">
+          多域模型调配：系统支持为{" "}
+          <code className="rounded bg-muted px-1 font-mono text-[11px]">worker-binary</code>{" "}
+          角色单独绑定强推理模型（用于 Pwn/逆向/Fuzz 二进制 Profile 题目），而默认{" "}
+          <code className="rounded bg-muted px-1 font-mono text-[11px]">worker</code>{" "}
+          保持高速低思考模型处理 Web 与内网渗透；未单独绑定时自动回退至{" "}
+          <code className="rounded bg-muted px-1 font-mono text-[11px]">worker</code> 模型。
+        </p>
+      </div>
+
       <Card>
         <CardHeader>
           <CardTitle>Agent 清单</CardTitle>

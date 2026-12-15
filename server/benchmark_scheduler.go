@@ -292,15 +292,17 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 	if meta.UniqueCode == "" {
 		return budgetCtx, noop
 	}
+	chalStateKey := "chal:" + meta.UniqueCode
 
 	baseURL, token := s.benchmarkPlatformCreds(card)
 	if baseURL == "" || token == "" {
-		return budgetCtx, noop
+		// 无平台凭据（如仅绑定 Arena attempt 的题）：仍按能力域 Profile 懒拉起专精
+		// 容器并配对租约，保证二进制镜像就绪与接力前隧道探活不缺席。
+		return s.prepareProfileRun(budgetCtx, taskID, card, chalStateKey, t, intent)
 	}
 	sc := solverForCreds(baseURL, token)
 
 	key := benchmarkLeaseKey{taskID: taskID, uniqueCode: meta.UniqueCode}
-	chalStateKey := "chal:" + meta.UniqueCode
 	configuredCap := card.Benchmark.MaxActiveChallenges
 	if configuredCap <= 0 {
 		configuredCap = 3
@@ -440,6 +442,10 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 		}
 	}
 
+	// D2/D4：按题面/账本判定本轮生效 Profile，懒拉起对应工具容器并记一次租约
+	// （release 时归还）；接力意图在启动前做一次 1 秒隧道探活，结果挂到 ctx 上。
+	budgetCtx, profileRelease := s.prepareProfileRun(budgetCtx, taskID, card, chalStateKey, t, intent)
+
 	closeRemote := func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -519,7 +525,186 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 			closeRemote()
 		}
 	}
+	baseRelease := release
+	release = func() {
+		profileRelease()
+		baseRelease()
+	}
 	return budgetCtx, release
+}
+
+// prepareProfileRun 在 Worker 真正开始执行意图前完成能力域 Profile 的容器与租约接线：
+//  1. 判定生效 Profile：账本 active_profiles 含 binary 或题名/描述/附件确定性初判为
+//     binary 时用 binary，否则 pentest；
+//  2. 按 (taskID, profile) 懒拉起专精工具容器；binary 镜像缺失等拉起失败仅记录日志并
+//     优雅降级回退 pentest 主容器，绝不阻断解题；
+//  3. 记一次 AcquireProfileContainer 活跃引用，返回的 release 负责配对释放；
+//  4. 接力意图（continues_from > 0）且主工具容器在跑时做一次 1 秒隧道探活，非空结果块
+//     挂到返回的 ctx 上，由 engine 合并进 Worker 的初始任务上下文。
+func (s *Server) prepareProfileRun(ctx context.Context, taskID int64, card db.ChallengeCard, chalStateKey string, t *Task, intent *db.Node) (context.Context, func()) {
+	noop := func() {}
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 {
+		return ctx, noop
+	}
+	effProfile := ProfilePentest
+	var chalState *db.TaskChallengeState
+	if st, serr := s.m.pg.GetTaskChallengeState(taskID, chalStateKey); serr == nil && st != nil {
+		chalState = st
+		for _, p := range st.ActiveProfiles {
+			if strings.EqualFold(strings.TrimSpace(p), ProfileBinary) {
+				effProfile = ProfileBinary
+				break
+			}
+		}
+	}
+	if effProfile != ProfileBinary {
+		title, desc := "", ""
+		if t != nil {
+			title, desc = t.Name, t.Description
+		}
+		if InferChallengeProfile(title, desc, card.Attachments) == ProfileBinary {
+			effProfile = ProfileBinary
+		}
+	}
+	vpnConnID := s.benchmarkVPNConnID(card)
+	if name, eerr := s.EnsureBenchmarkWorkerContainerForProfile(ctx, taskID, vpnConnID, effProfile); eerr != nil {
+		log.Printf("[profile] task=%d 拉起 %s 工具容器失败，降级回退 pentest 主容器: %v", taskID, effProfile, eerr)
+		if effProfile == ProfileBinary {
+			effProfile = ProfilePentest
+			if _, perr := s.EnsureBenchmarkWorkerContainerForProfile(ctx, taskID, vpnConnID, ProfilePentest); perr != nil {
+				log.Printf("[profile] task=%d 回退 pentest 主容器失败: %v", taskID, perr)
+			}
+		}
+	} else if effProfile == ProfileBinary {
+		log.Printf("[profile] task=%d 生效 Profile=binary（容器 %s）", taskID, name)
+	}
+	AcquireProfileContainer(taskID, effProfile)
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		ReleaseProfileContainer(taskID, effProfile)
+	}
+	if block := s.tunnelProbeBlockForRun(ctx, taskID, chalState, intent); block != "" {
+		ctx = withTunnelProbeBlock(ctx, block)
+	}
+	return ctx, release
+}
+
+// benchmarkVPNConnID 解析题卡 benchmark 段绑定的 VPN 通道（未显式绑定则按账号兜底）。
+func (s *Server) benchmarkVPNConnID(card db.ChallengeCard) int64 {
+	if card.Benchmark == nil || s == nil || s.m == nil || s.m.pg == nil {
+		return 0
+	}
+	if id := card.Benchmark.VPNConnectionID; id > 0 {
+		return id
+	}
+	if card.Benchmark.AccountID > 0 {
+		if c, err := s.m.pg.VPNConnectionByAccount(card.Benchmark.AccountID); err == nil && c.ID > 0 {
+			return c.ID
+		}
+	}
+	return 0
+}
+
+// tunnelProbeBlockForRun 在接力意图（continues_from > 0）启动前对账本/payload 中登记的
+// 本地转发端口做 1 秒 TCP 探活，返回紧凑提示块（无目标或探活为空返回空串）。
+func (s *Server) tunnelProbeBlockForRun(ctx context.Context, taskID int64, st *db.TaskChallengeState, intent *db.Node) string {
+	if intent == nil {
+		return ""
+	}
+	var meta struct {
+		ContinuesFrom int64 `json:"continues_from"`
+	}
+	_ = json.Unmarshal(intent.Payload, &meta)
+	if meta.ContinuesFrom <= 0 {
+		return ""
+	}
+	container := strings.TrimSpace(s.benchmarkDockerBashConfig(taskID).Container)
+	if container == "" {
+		return ""
+	}
+	text := string(intent.Payload)
+	if st != nil {
+		for _, tn := range st.Tunnels {
+			if !tn.Active {
+				continue
+			}
+			text += "\n" + tn.Kind + " " + tn.LocalAddr + " " + tn.Note
+		}
+	}
+	targets := ExtractTunnelTargets(text)
+	if len(targets) == 0 {
+		return ""
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return ProbeContainerTunnels(probeCtx, container, targets)
+}
+
+type tunnelProbeBlockCtxKey struct{}
+
+func withTunnelProbeBlock(ctx context.Context, block string) context.Context {
+	if strings.TrimSpace(block) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, tunnelProbeBlockCtxKey{}, block)
+}
+
+func tunnelProbeBlockFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(tunnelProbeBlockCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// intentWithTunnelProbeBlock 返回带接力前隧道探活块的意图副本（不落库）。Worker 的
+// renderIntentTask 会原样渲染 payload，因此块会出现在本次启动上下文里。
+func intentWithTunnelProbeBlock(intent *db.Node, block string) *db.Node {
+	if intent == nil || strings.TrimSpace(block) == "" {
+		return intent
+	}
+	var payload map[string]json.RawMessage
+	if len(intent.Payload) > 0 {
+		_ = json.Unmarshal(intent.Payload, &payload)
+	}
+	if payload == nil {
+		payload = map[string]json.RawMessage{}
+	}
+	blockRaw, err := json.Marshal(block)
+	if err != nil {
+		return intent
+	}
+	payload["tunnel_probe_block"] = blockRaw
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return intent
+	}
+	clone := *intent
+	clone.Payload = raw
+	return &clone
+}
+
+// profileContainerReaperLoop 周期回收空闲的专精 Profile 容器（binary 等非主容器）。
+// 2 分钟一轮、空闲 TTL 10 分钟；父 ctx 取消即返回，不遗留 goroutine。
+func (s *Server) profileContainerReaperLoop(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if reaped := ReapIdleProfileContainers(ctx, defaultProfileContainerIdleTTL); len(reaped) > 0 {
+				log.Printf("[profile-reaper] 回收空闲专精容器: %s", strings.Join(reaped, ", "))
+			}
+		}
+	}
 }
 
 // runDeterministicL1Scout 在任务 Docker 工具容器内执行 15 秒确定性横向快扫（HTTP 响应头/标题/端口探活），

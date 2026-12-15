@@ -1,0 +1,74 @@
+# 二进制专精镜像（与 Dockerfile.lateral 共享 stage-20261214 底座）：
+# 底座已自带 gdb / pwntools / checksec / python3；本层增量补齐
+# A 利用链：z3-solver / ROPgadget / ropper / one_gadget / radare2 / qemu-user / patchelf / gef
+# B 挖掘链：clang + ASan/UBSan / afl++。
+#
+# 构建：
+#   docker build -f deploy/toolbox/Dockerfile.binary -t ctf-toolbox-binary:local \
+#     --build-arg HTTPS_PROXY=http://host.docker.internal:7897 deploy/toolbox
+# 冒烟：
+#   node scripts/verify-toolbox-image.mjs ctf-toolbox-binary:local --profile binary
+#
+# 刻意不写 "# syntax=docker/dockerfile:1"：BuildKit 会因此去 Docker Hub 拉前端镜像。
+
+ARG BASE=ctf-toolbox-slim:stage-20261214
+FROM ${BASE}
+
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 1. apt：编译器/调试器/仿真器/Fuzzing 与反汇编工具链（走 deb.debian.org + 代理提速；Debian bookworm 无 radare2 包，由 objdump/capstone/gdb-gef 覆盖反汇编）
+RUN sed -i 's|http://mirrors.tuna.tsinghua.edu.cn/debian|http://deb.debian.org/debian|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true \
+    && apt-get -o Acquire::http::Pipeline-Depth=0 update \
+    && apt-get -o Acquire::http::Pipeline-Depth=0 install -y --no-install-recommends \
+       clang llvm afl++ qemu-user patchelf file binutils strace ltrace \
+       ruby ruby-dev build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# 2. pip：约束求解、反汇编引擎与 ROP 链生成（优先清华源直连提速）
+RUN (env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
+      pip3 install --no-cache-dir --break-system-packages --default-timeout=120 \
+      -i https://pypi.tuna.tsinghua.edu.cn/simple z3-solver capstone ROPgadget ropper \
+      || pip3 install --no-cache-dir --break-system-packages --default-timeout=120 z3-solver capstone ROPgadget ropper) \
+    && python3 -c "import z3, pwn, capstone, ropper; print(z3.get_version_string())"
+
+# 3. one_gadget（Ruby gem）：约束库版本定位 one-gadget，失败时保留完整构建日志
+RUN set -eux; \
+    gem install --no-document --clear-sources --source https://rubygems.org one_gadget \
+      || gem install --no-document one_gadget; \
+    one_gadget --version
+
+# 4. 离线 GDB 增强：单文件 gef.py，比 pwndbg 轻量且零启动依赖
+ARG GEF_REF=main
+RUN set -eux; \
+    fetch() { \
+      out="$1"; url="$2"; \
+      if curl -fsSL --http1.1 --retry 5 --retry-delay 3 --retry-all-errors -o "$out" "$url"; then return 0; fi; \
+      env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
+        curl -fsSL --http1.1 --retry 5 --retry-delay 3 --retry-all-errors -o "$out" "$url"; \
+    }; \
+    mkdir -p /opt/gef; \
+    fetch /opt/gef/gef.py "https://raw.githubusercontent.com/hugsy/gef/${GEF_REF}/gef.py"; \
+    test -s /opt/gef/gef.py; \
+    printf 'source /opt/gef/gef.py\n' > /root/.gdbinit; \
+    gdb -batch -ex "quit"
+
+# 5. 离线 import pwn 不联网检查更新
+RUN printf '[update]\ninterval=never\n' > /etc/pwn.conf && cat /etc/pwn.conf
+
+# 5.5. 补齐 clang ASan/UBSan 运行时静态库（--no-install-recommends 默认不装 recommended 的 libclang-rt-14-dev）
+RUN apt-get -o Acquire::http::Pipeline-Depth=0 update \
+    && apt-get -o Acquire::http::Pipeline-Depth=0 install -y --no-install-recommends libclang-rt-14-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# 6. 构建末工具链自检
+RUN set -eux; \
+    gdb -batch -ex "quit"; \
+    afl-fuzz -h 2>&1 | head -n 2; \
+    ROPgadget --version; \
+    python3 -c "import z3, pwn, capstone"; \
+    objdump --version | head -n 1; \
+    patchelf --version; \
+    qemu-x86_64 --version; \
+    clang --version

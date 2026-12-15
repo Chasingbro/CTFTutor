@@ -2060,6 +2060,8 @@ export interface TaskChallengeState {
   flags_solved: number;
   flags_total: number;
   hot_container: boolean;
+  /** 已激活的能力 Profile（"pentest" / "binary"）；题级工具箱热切用。 */
+  active_profiles?: string[];
   repro_script?: string;
   footholds: FootholdEntry[];
   creds: CredEntry[];

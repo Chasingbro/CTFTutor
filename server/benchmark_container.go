@@ -15,7 +15,15 @@ import (
 	"github.com/Chasingbro/ctftutor/db"
 )
 
-const defaultBenchmarkToolImage = "ctf-toolbox-slim:local"
+const (
+	defaultBenchmarkToolImage       = "ctf-toolbox-slim:local"
+	defaultBenchmarkBinaryToolImage = "ctf-toolbox-binary:local"
+
+	ProfilePentest = "pentest"
+	ProfileBinary  = "binary"
+
+	defaultProfileContainerIdleTTL = 10 * time.Minute
+)
 
 func benchmarkToolImage() string {
 	if v := strings.TrimSpace(os.Getenv("CTF_TOOL_IMAGE")); v != "" {
@@ -24,8 +32,34 @@ func benchmarkToolImage() string {
 	return defaultBenchmarkToolImage
 }
 
+func benchmarkToolImageForProfile(profile string) string {
+	if strings.EqualFold(strings.TrimSpace(profile), ProfileBinary) {
+		if v := strings.TrimSpace(os.Getenv("CTF_TOOL_IMAGE_BINARY")); v != "" {
+			return v
+		}
+		return defaultBenchmarkBinaryToolImage
+	}
+	return benchmarkToolImage()
+}
+
 func benchmarkWorkerContainerName(taskID int64) string {
 	return fmt.Sprintf("ctftutor-bench-worker-%d", taskID)
+}
+
+func benchmarkWorkerContainerNameForProfile(taskID int64, profile string) string {
+	p := strings.ToLower(strings.TrimSpace(profile))
+	if p == "" || p == ProfilePentest {
+		return benchmarkWorkerContainerName(taskID)
+	}
+	return fmt.Sprintf("%s-%s", benchmarkWorkerContainerName(taskID), p)
+}
+
+func canonicalProfileKey(profile string) string {
+	p := strings.ToLower(strings.TrimSpace(profile))
+	if p == "" {
+		return ProfilePentest
+	}
+	return p
 }
 
 func runDockerCLI(ctx context.Context, args ...string) (string, error) {
@@ -44,19 +78,143 @@ var (
 	arenaEnsureWorkerBarrier func()
 
 	benchmarkEnsureLocksMu sync.Mutex
-	benchmarkEnsureLocks   = map[int64]*sync.Mutex{}
+	benchmarkEnsureLocks   = map[benchmarkEnsureLockKey]*sync.Mutex{}
+
+	profileContainerLeasesMu sync.Mutex
+	profileContainerLeases   = map[profileContainerKey]*profileContainerLease{}
 )
 
+type benchmarkEnsureLockKey struct {
+	taskID  int64
+	profile string
+}
+
+type profileContainerKey struct {
+	taskID  int64
+	profile string
+}
+
+type profileContainerLease struct {
+	activeRefs    int
+	lastUsedAt    time.Time
+	containerName string
+}
+
 func lockBenchmarkWorkerEnsure(taskID int64) func() {
+	return lockBenchmarkWorkerEnsureForProfile(taskID, ProfilePentest)
+}
+
+func lockBenchmarkWorkerEnsureForProfile(taskID int64, profile string) func() {
+	key := benchmarkEnsureLockKey{taskID: taskID, profile: canonicalProfileKey(profile)}
 	benchmarkEnsureLocksMu.Lock()
-	mu := benchmarkEnsureLocks[taskID]
+	mu := benchmarkEnsureLocks[key]
 	if mu == nil {
 		mu = &sync.Mutex{}
-		benchmarkEnsureLocks[taskID] = mu
+		benchmarkEnsureLocks[key] = mu
 	}
 	benchmarkEnsureLocksMu.Unlock()
 	mu.Lock()
 	return mu.Unlock
+}
+
+func registerProfileContainerLease(taskID int64, profile, containerName string) {
+	if taskID <= 0 {
+		return
+	}
+	key := profileContainerKey{taskID: taskID, profile: canonicalProfileKey(profile)}
+	profileContainerLeasesMu.Lock()
+	lease := profileContainerLeases[key]
+	if lease == nil {
+		lease = &profileContainerLease{containerName: containerName}
+		profileContainerLeases[key] = lease
+	}
+	if containerName != "" {
+		lease.containerName = containerName
+	}
+	lease.lastUsedAt = time.Now()
+	profileContainerLeasesMu.Unlock()
+}
+
+// AcquireProfileContainer 记一次活跃意图引用；只要 activeRefs > 0，空闲回收器绝不回收该容器。
+func AcquireProfileContainer(taskID int64, profile string) {
+	if taskID <= 0 {
+		return
+	}
+	key := profileContainerKey{taskID: taskID, profile: canonicalProfileKey(profile)}
+	profileContainerLeasesMu.Lock()
+	lease := profileContainerLeases[key]
+	if lease == nil {
+		lease = &profileContainerLease{containerName: benchmarkWorkerContainerNameForProfile(taskID, profile)}
+		profileContainerLeases[key] = lease
+	}
+	lease.activeRefs++
+	lease.lastUsedAt = time.Now()
+	profileContainerLeasesMu.Unlock()
+}
+
+// ReleaseProfileContainer 释放一次活跃意图引用，并从此刻重新计算空闲 TTL。
+func ReleaseProfileContainer(taskID int64, profile string) {
+	if taskID <= 0 {
+		return
+	}
+	key := profileContainerKey{taskID: taskID, profile: canonicalProfileKey(profile)}
+	profileContainerLeasesMu.Lock()
+	if lease := profileContainerLeases[key]; lease != nil {
+		if lease.activeRefs > 0 {
+			lease.activeRefs--
+		}
+		lease.lastUsedAt = time.Now()
+	}
+	profileContainerLeasesMu.Unlock()
+}
+
+// ReapIdleProfileContainers 回收非主容器（pentest 之外）且无活跃引用、空闲已超 TTL 的容器。
+func ReapIdleProfileContainers(ctx context.Context, idleTTL time.Duration) []string {
+	if idleTTL <= 0 {
+		idleTTL = defaultProfileContainerIdleTTL
+	}
+	type victim struct {
+		key  profileContainerKey
+		name string
+	}
+	now := time.Now()
+	var victims []victim
+	profileContainerLeasesMu.Lock()
+	for key, lease := range profileContainerLeases {
+		if key.profile == ProfilePentest {
+			continue
+		}
+		if lease.activeRefs > 0 || now.Sub(lease.lastUsedAt) < idleTTL {
+			continue
+		}
+		name := lease.containerName
+		if strings.TrimSpace(name) == "" {
+			name = benchmarkWorkerContainerNameForProfile(key.taskID, key.profile)
+		}
+		victims = append(victims, victim{key: key, name: name})
+		delete(profileContainerLeases, key)
+	}
+	profileContainerLeasesMu.Unlock()
+
+	var reaped []string
+	for _, v := range victims {
+		_, _ = benchmarkDockerRun(ctx, "rm", "-f", v.name)
+		reaped = append(reaped, v.name)
+	}
+	return reaped
+}
+
+func clearProfileContainerLeases(taskID int64) {
+	if taskID <= 0 {
+		return
+	}
+	profileContainerLeasesMu.Lock()
+	for key := range profileContainerLeases {
+		if key.taskID == taskID {
+			delete(profileContainerLeases, key)
+		}
+	}
+	profileContainerLeasesMu.Unlock()
 }
 
 // arenaAttemptIDForTask 返回任务题卡绑定的 attempt id（未绑定返回 0）。
@@ -71,17 +229,23 @@ func (s *Server) arenaAttemptIDForTask(taskID int64) int64 {
 	return card.Arena.AttemptDBID
 }
 
-// EnsureBenchmarkWorkerContainer 为无人评测任务拉起（或复用）专属的 Linux 工具容器。
+// EnsureBenchmarkWorkerContainer 为无人评测任务拉起（或复用）主（pentest）工具容器。
 // 当绑定了 sidecar VPN（kind != "host"）时，容器以 `--network=container:<vpn>` 共享
 // OpenVPN 的网络命名空间：10.x 靶场网段透明走 tun0，TSecBench 公网 API 透明走 eth0，
 // 完全不受 Windows 宿主机 Clash 代理干扰，且原生支持 nc/nmap/pwntools/python/curl。
 func (s *Server) EnsureBenchmarkWorkerContainer(ctx context.Context, taskID int64, vpnConnID int64) (string, error) {
-	// 同一 taskID 并发调用 EnsureBenchmarkWorkerContainer（例如前端双击启动或
-	// 启动接口与 Worker 初始化交错）必须串行，避免双路同时 docker run 撞 125 Conflict。
-	unlockEnsure := lockBenchmarkWorkerEnsure(taskID)
+	return s.EnsureBenchmarkWorkerContainerForProfile(ctx, taskID, vpnConnID, ProfilePentest)
+}
+
+// EnsureBenchmarkWorkerContainerForProfile 按 (taskID, profile) 懒拉起或复用专精工具容器。
+// 同一 (taskID, profile) 串行防 125 Conflict，不同 Profile 互不阻塞；所有 Profile 共享
+// 同一 OpenVPN 网络命名空间与宿主机 `/work` 卷。
+func (s *Server) EnsureBenchmarkWorkerContainerForProfile(ctx context.Context, taskID int64, vpnConnID int64, profile string) (string, error) {
+	profile = canonicalProfileKey(profile)
+	unlockEnsure := lockBenchmarkWorkerEnsureForProfile(taskID, profile)
 	defer unlockEnsure()
 
-	name := benchmarkWorkerContainerName(taskID)
+	name := benchmarkWorkerContainerNameForProfile(taskID, profile)
 	// 绑定 Arena attempt 的任务，工具容器与 interactive 容器同属一次 attempt 的
 	// 本地资源：创建必须与 attempt 的 close 串行（同一把 attempt 锁），并在锁内
 	// 复核 attempt 仍 active——否则 close 收回之后还能建出一个带出口凭据的容器。
@@ -112,6 +276,7 @@ func (s *Server) EnsureBenchmarkWorkerContainer(ctx context.Context, taskID int6
 	// 只能删掉按新标签重建。非 Arena 路径保持原有复用语义。
 	if out, err := benchmarkDockerRun(ctx, "inspect", "-f", "{{.State.Running}}", name); err == nil && strings.TrimSpace(out) == "true" {
 		if arenaAttemptID <= 0 || s.arenaWorkerContainerLabeled(ctx, name, arenaAttemptID, taskID) {
+			registerProfileContainerLease(taskID, profile, name)
 			return name, nil
 		}
 	}
@@ -185,7 +350,7 @@ func (s *Server) EnsureBenchmarkWorkerContainer(ctx context.Context, taskID int6
 		}
 	}
 
-	img := benchmarkToolImage()
+	img := benchmarkToolImageForProfile(profile)
 	args = append(args, "--entrypoint", "tail", img, "-f", "/dev/null")
 
 	if out, err := benchmarkDockerRunEnv(ctx, dockerEnv, args...); err != nil {
@@ -198,6 +363,7 @@ func (s *Server) EnsureBenchmarkWorkerContainer(ctx context.Context, taskID int6
 		_, _ = benchmarkDockerRun(context.Background(), "rm", "-f", name)
 		return "", fmt.Errorf("评测工具容器就绪检查失败: %v: %s", err, strings.TrimSpace(out))
 	}
+	registerProfileContainerLease(taskID, profile, name)
 	return name, nil
 }
 
@@ -226,7 +392,33 @@ func cleanupBenchmarkWorkerContainer(taskID int64) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, _ = benchmarkDockerRun(ctx, "rm", "-f", benchmarkWorkerContainerName(taskID))
+
+	names := []string{benchmarkWorkerContainerName(taskID), benchmarkWorkerContainerNameForProfile(taskID, ProfileBinary)}
+	seen := map[string]bool{}
+	for _, n := range names {
+		seen[n] = true
+	}
+
+	profileContainerLeasesMu.Lock()
+	for key, lease := range profileContainerLeases {
+		if key.taskID != taskID {
+			continue
+		}
+		name := strings.TrimSpace(lease.containerName)
+		if name == "" {
+			name = benchmarkWorkerContainerNameForProfile(taskID, key.profile)
+		}
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+		delete(profileContainerLeases, key)
+	}
+	profileContainerLeasesMu.Unlock()
+
+	for _, name := range names {
+		_, _ = benchmarkDockerRun(ctx, "rm", "-f", name)
+	}
 }
 
 // ReattachBenchmarkContainersForVPN 在 OpenVPN/WireGuard sidecar 重建后，自动重建绑定该 VPN 的

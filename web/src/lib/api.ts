@@ -1584,6 +1584,15 @@ export const api = {
       `/tasks/${encodeURIComponent(String(taskId))}/challenge-states/${encodeURIComponent(challengeKey)}`,
       patchBody,
     ),
+  activateChallengeProfile: (
+    taskId: string | number,
+    challengeKey: string,
+    body: { profile: "pentest" | "binary"; reason?: string },
+  ) =>
+    post<{ ok: boolean; profile: string; state?: import("./types").TaskChallengeState }>(
+      `/tasks/${taskId}/challenges/${encodeURIComponent(challengeKey)}/profile`,
+      body,
+    ),
 
   // ---- 固定评测指标与批次对比 ----
   // 指标只读；跨 owner 与不存在统一 404。

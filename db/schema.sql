@@ -932,6 +932,7 @@ CREATE TABLE IF NOT EXISTS task_challenge_state (
     PRIMARY KEY (task_id, challenge_key)
 );
 CREATE INDEX IF NOT EXISTS idx_task_challenge_state_task ON task_challenge_state(task_id, updated_at DESC);
+ALTER TABLE task_challenge_state ADD COLUMN IF NOT EXISTS active_profiles TEXT[] NOT NULL DEFAULT '{}';
 
 -- 工具调用账本（见 db/tool_usage.go）。一次实际 CoreTool.Call 一行，只记归属维度，
 -- 不保存工具参数或返回内容。刻意不设外键，任务、会话或自定义工具删除后仍保留统计。

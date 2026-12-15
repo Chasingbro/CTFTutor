@@ -142,12 +142,15 @@ type TaskChallengeState struct {
 	FlagsTotal   int                 `json:"flags_total"`
 	HotContainer bool                `json:"hot_container"`
 	ReproScript  string              `json:"repro_script,omitempty"`
-	Footholds    []FootholdEntry     `json:"footholds"`
-	Creds        []CredEntry         `json:"creds"`
-	Tunnels      []TunnelEntry       `json:"tunnels"`
-	Hosts        []IntranetHostEntry `json:"hosts"`
-	Metrics      ChallengeMetrics    `json:"metrics"`
-	UpdatedAt    time.Time           `json:"updated_at"`
+	// ActiveProfiles 记录本题已激活的能力域 Profile（pentest / binary，D2 热切账本）；
+	// 读取时映射自 task_challenge_state.active_profiles TEXT[]。
+	ActiveProfiles []string            `json:"active_profiles,omitempty"`
+	Footholds      []FootholdEntry     `json:"footholds"`
+	Creds          []CredEntry         `json:"creds"`
+	Tunnels        []TunnelEntry       `json:"tunnels"`
+	Hosts          []IntranetHostEntry `json:"hosts"`
+	Metrics        ChallengeMetrics    `json:"metrics"`
+	UpdatedAt      time.Time           `json:"updated_at"`
 }
 
 // FootholdPatch 描述 Worker 或人工向战果账本增量写入的内容。
@@ -162,9 +165,11 @@ type FootholdPatch struct {
 }
 
 // ChallengeStateManualPatch 描述前端人工纠偏请求（S4）。
+// ActiveProfiles 非 nil 时整体覆写本题的 active_profiles（只接受 pentest / binary）。
 type ChallengeStateManualPatch struct {
 	Phase              string              `json:"phase,omitempty"`
 	ReproScript        *string             `json:"repro_script,omitempty"`
+	ActiveProfiles     *[]string           `json:"active_profiles,omitempty"`
 	ToggleTunnelID     string              `json:"toggle_tunnel_id,omitempty"`
 	ToggleTunnelActive *bool               `json:"toggle_tunnel_active,omitempty"`
 	ToggleFootholdID   string              `json:"toggle_foothold_id,omitempty"`
@@ -177,14 +182,15 @@ type ChallengeStateManualPatch struct {
 
 func defaultTaskChallengeState(taskID int64, ck string) *TaskChallengeState {
 	return &TaskChallengeState{
-		TaskID:       taskID,
-		ChallengeKey: strings.TrimSpace(ck),
-		Phase:        ChallengePhaseReconEntry,
-		Footholds:    []FootholdEntry{},
-		Creds:        []CredEntry{},
-		Tunnels:      []TunnelEntry{},
-		Hosts:        []IntranetHostEntry{},
-		UpdatedAt:    time.Now().UTC(),
+		TaskID:         taskID,
+		ChallengeKey:   strings.TrimSpace(ck),
+		Phase:          ChallengePhaseReconEntry,
+		ActiveProfiles: []string{},
+		Footholds:      []FootholdEntry{},
+		Creds:          []CredEntry{},
+		Tunnels:        []TunnelEntry{},
+		Hosts:          []IntranetHostEntry{},
+		UpdatedAt:      time.Now().UTC(),
 	}
 }
 
@@ -192,10 +198,10 @@ func scanTaskChallengeState(row interface {
 	Scan(dest ...any) error
 }) (*TaskChallengeState, error) {
 	var st TaskChallengeState
-	var fhRaw, credRaw, tunRaw, hostRaw, metRaw []byte
+	var fhRaw, credRaw, tunRaw, hostRaw, metRaw, apRaw []byte
 	if err := row.Scan(
 		&st.TaskID, &st.ChallengeKey, &st.Phase, &st.FlagsSolved, &st.FlagsTotal,
-		&st.HotContainer, &st.ReproScript, &fhRaw, &credRaw, &tunRaw, &hostRaw, &metRaw, &st.UpdatedAt,
+		&st.HotContainer, &st.ReproScript, &fhRaw, &credRaw, &tunRaw, &hostRaw, &metRaw, &apRaw, &st.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -207,6 +213,7 @@ func scanTaskChallengeState(row interface {
 	_ = json.Unmarshal(tunRaw, &st.Tunnels)
 	_ = json.Unmarshal(hostRaw, &st.Hosts)
 	_ = json.Unmarshal(metRaw, &st.Metrics)
+	_ = json.Unmarshal(apRaw, &st.ActiveProfiles)
 	if st.Footholds == nil {
 		st.Footholds = []FootholdEntry{}
 	}
@@ -218,6 +225,9 @@ func scanTaskChallengeState(row interface {
 	}
 	if st.Hosts == nil {
 		st.Hosts = []IntranetHostEntry{}
+	}
+	if st.ActiveProfiles == nil {
+		st.ActiveProfiles = []string{}
 	}
 	return &st, nil
 }
@@ -233,7 +243,8 @@ func (d *DB) GetTaskChallengeState(taskID int64, challengeKey string) (*TaskChal
 	}
 	st, err := scanTaskChallengeState(d.QueryRow(`
 SELECT task_id, challenge_key, phase, flags_solved, flags_total, hot_container,
-       COALESCE(repro_script, ''), footholds, creds, tunnels, hosts, metrics, updated_at
+       COALESCE(repro_script, ''), footholds, creds, tunnels, hosts, metrics,
+       COALESCE(array_to_json(active_profiles)::text, '[]'), updated_at
   FROM task_challenge_state
  WHERE task_id = $1 AND challenge_key = $2`, taskID, ck))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -249,7 +260,8 @@ func (d *DB) ListTaskChallengeStates(taskID int64) ([]*TaskChallengeState, error
 	}
 	rows, err := d.Query(`
 SELECT task_id, challenge_key, phase, flags_solved, flags_total, hot_container,
-       COALESCE(repro_script, ''), footholds, creds, tunnels, hosts, metrics, updated_at
+       COALESCE(repro_script, ''), footholds, creds, tunnels, hosts, metrics,
+       COALESCE(array_to_json(active_profiles)::text, '[]'), updated_at
   FROM task_challenge_state
  WHERE task_id = $1
  ORDER BY updated_at DESC, challenge_key ASC`, taskID)
@@ -287,8 +299,9 @@ func (d *DB) UpsertTaskChallengeState(st *TaskChallengeState) error {
 	_, err := d.Exec(`
 INSERT INTO task_challenge_state(
     task_id, challenge_key, phase, flags_solved, flags_total, hot_container,
-    repro_script, footholds, creds, tunnels, hosts, metrics, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now())
+    repro_script, footholds, creds, tunnels, hosts, metrics, active_profiles, updated_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
+    COALESCE(string_to_array(NULLIF($13,''), ','), '{}'::text[]), now())
 ON CONFLICT (task_id, challenge_key) DO UPDATE SET
     phase         = EXCLUDED.phase,
     flags_solved  = EXCLUDED.flags_solved,
@@ -300,10 +313,12 @@ ON CONFLICT (task_id, challenge_key) DO UPDATE SET
     tunnels       = EXCLUDED.tunnels,
     hosts         = EXCLUDED.hosts,
     metrics       = EXCLUDED.metrics,
+    active_profiles = EXCLUDED.active_profiles,
     updated_at    = now()`,
 		st.TaskID, strings.TrimSpace(st.ChallengeKey), st.Phase, st.FlagsSolved, st.FlagsTotal,
 		st.HotContainer, strings.TrimSpace(st.ReproScript),
-		string(fhRaw), string(credRaw), string(tunRaw), string(hostRaw), string(metRaw))
+		string(fhRaw), string(credRaw), string(tunRaw), string(hostRaw), string(metRaw),
+		strings.Join(st.ActiveProfiles, ","))
 	return err
 }
 
@@ -513,6 +528,21 @@ func (d *DB) PatchTaskChallengeState(taskID int64, challengeKey string, req Chal
 	}
 	if req.ReproScript != nil {
 		st.ReproScript = strings.TrimSpace(*req.ReproScript)
+	}
+	if req.ActiveProfiles != nil {
+		// 整体覆写（去重 + 只保留 pentest/binary），与 RecordChallengeProfile 的增量
+		// array_append 互补：人工纠偏以最后一次显式清单为准。
+		seen := map[string]bool{}
+		merged := []string{}
+		for _, p := range *req.ActiveProfiles {
+			p = strings.ToLower(strings.TrimSpace(p))
+			if (p != "pentest" && p != "binary") || seen[p] {
+				continue
+			}
+			seen[p] = true
+			merged = append(merged, p)
+		}
+		st.ActiveProfiles = merged
 	}
 	if req.ToggleTunnelID != "" && req.ToggleTunnelActive != nil {
 		for i := range st.Tunnels {

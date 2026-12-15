@@ -1538,11 +1538,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// K3：L1 指纹前置推卡。按任务描述 + 本次意图 payload 做确定性匹配，命中时把
 	// 紧凑实战卡块合并进意图副本的 payload（worker 启动上下文会渲染它）；不写回库。
+	// D4：接力意图的隧道探活块先并入同一意图副本，再由 K3 推卡叠加。
 	execIntent := intent
+	if probeBlock := tunnelProbeBlockFrom(workCtx); strings.TrimSpace(probeBlock) != "" {
+		execIntent = intentWithTunnelProbeBlock(execIntent, probeBlock)
+	}
 	if e.pushPlaybooks != nil {
 		contextText := strings.TrimSpace(t.Name + "\n" + t.Description + "\n" + t.Goal + "\n" + string(intent.Payload))
 		if block, _ := e.pushPlaybooks(workCtx, wTaskID, contextText, kbFingerprintPushMaxCards); strings.TrimSpace(block) != "" {
-			execIntent = intentWithKBPlaybookBlock(intent, block)
+			execIntent = intentWithKBPlaybookBlock(execIntent, block)
 		}
 	}
 	e.BeginLLMCall(t.ID)
