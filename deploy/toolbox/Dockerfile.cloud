@@ -1,0 +1,65 @@
+# 云原生逃逸专精镜像（基于 ctf-toolbox-slim:stage-20261214）：
+# 补齐 kubectl / cdk / etcdctl / crictl / trivy / yq 与 Python 云客户端 boto3 / kubernetes。
+#
+# 构建：
+#   docker build -f deploy/toolbox/Dockerfile.cloud -t ctf-toolbox-cloud:local \
+#     --build-arg HTTPS_PROXY=http://host.docker.internal:7897 deploy/toolbox
+# 冒烟：
+#   node scripts/verify-toolbox-image.mjs --profile cloud
+#
+# 刻意不写 "# syntax=docker/dockerfile:1"：BuildKit 会因此去 Docker Hub 拉前端镜像。
+
+ARG BASE=ctf-toolbox-slim:stage-20261214
+FROM ${BASE}
+
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 1. Linux amd64 静态二进制（支持代理失败自动回退直连）
+ARG KUBECTL_VERSION=v1.31.4
+ARG CDK_VERSION=v1.5.5
+ARG ETCD_VERSION=v3.5.17
+ARG CRICTL_VERSION=v1.31.1
+ARG TRIVY_VERSION=0.77.0
+ARG YQ_VERSION=v4.44.6
+RUN set -eux; \
+    fetch() { \
+      out="$1"; url="$2"; \
+      if curl -fsSL --http1.1 --retry 5 --retry-delay 3 --retry-all-errors -o "$out" "$url"; then return 0; fi; \
+      env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
+        curl -fsSL --http1.1 --retry 5 --retry-delay 3 --retry-all-errors -o "$out" "$url"; \
+    }; \
+    fetch /tmp/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+    install -m 0755 /tmp/kubectl /usr/local/bin/kubectl && rm -f /tmp/kubectl; \
+    fetch /tmp/cdk "https://github.com/cdk-team/CDK/releases/download/${CDK_VERSION}/cdk_linux_amd64"; \
+    install -m 0755 /tmp/cdk /usr/local/bin/cdk && rm -f /tmp/cdk; \
+    fetch /tmp/etcd.tar.gz "https://github.com/etcd-io/etcd/releases/download/${ETCD_VERSION}/etcd-${ETCD_VERSION}-linux-amd64.tar.gz"; \
+    tar -xzf /tmp/etcd.tar.gz -C /tmp; \
+    install -m 0755 "/tmp/etcd-${ETCD_VERSION}-linux-amd64/etcdctl" /usr/local/bin/etcdctl; \
+    rm -rf /tmp/etcd.tar.gz "/tmp/etcd-${ETCD_VERSION}-linux-amd64"; \
+    fetch /tmp/crictl.tar.gz "https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VERSION}/crictl-${CRICTL_VERSION}-linux-amd64.tar.gz"; \
+    tar -xzf /tmp/crictl.tar.gz -C /tmp crictl; \
+    install -m 0755 /tmp/crictl /usr/local/bin/crictl && rm -f /tmp/crictl.tar.gz /tmp/crictl; \
+    fetch /tmp/trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"; \
+    tar -xzf /tmp/trivy.tar.gz -C /tmp trivy; \
+    install -m 0755 /tmp/trivy /usr/local/bin/trivy && rm -f /tmp/trivy.tar.gz /tmp/trivy; \
+    fetch /tmp/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"; \
+    install -m 0755 /tmp/yq /usr/local/bin/yq && rm -f /tmp/yq
+
+# 2. Python 云客户端（优先清华源直连提速，失败回退默认源）
+RUN (env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
+      pip3 install --no-cache-dir --break-system-packages --default-timeout=120 \
+      -i https://pypi.tuna.tsinghua.edu.cn/simple boto3 kubernetes \
+      || pip3 install --no-cache-dir --break-system-packages --default-timeout=120 boto3 kubernetes) \
+    && python3 -c "import boto3, kubernetes; print(boto3.__version__)"
+
+# 3. 构建末自检
+RUN set -eux; \
+    kubectl version --client; \
+    cdk --help 2>&1 | head -n 2; \
+    etcdctl version | head -n 2; \
+    crictl --version; \
+    trivy --version | head -n 2; \
+    yq --version; \
+    python3 -c "import boto3, kubernetes; print(boto3.__version__)"

@@ -18,9 +18,11 @@ import (
 const (
 	defaultBenchmarkToolImage       = "ctf-toolbox-slim:local"
 	defaultBenchmarkBinaryToolImage = "ctf-toolbox-binary:local"
+	defaultBenchmarkToolImageCloud  = "ctf-toolbox-cloud:local"
 
 	ProfilePentest = "pentest"
 	ProfileBinary  = "binary"
+	ProfileCloud   = "cloud"
 
 	defaultProfileContainerIdleTTL = 10 * time.Minute
 )
@@ -33,11 +35,17 @@ func benchmarkToolImage() string {
 }
 
 func benchmarkToolImageForProfile(profile string) string {
-	if strings.EqualFold(strings.TrimSpace(profile), ProfileBinary) {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case ProfileBinary:
 		if v := strings.TrimSpace(os.Getenv("CTF_TOOL_IMAGE_BINARY")); v != "" {
 			return v
 		}
 		return defaultBenchmarkBinaryToolImage
+	case ProfileCloud:
+		if v := strings.TrimSpace(os.Getenv("CTF_TOOL_IMAGE_CLOUD")); v != "" {
+			return v
+		}
+		return defaultBenchmarkToolImageCloud
 	}
 	return benchmarkToolImage()
 }
@@ -393,7 +401,11 @@ func cleanupBenchmarkWorkerContainer(taskID int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	names := []string{benchmarkWorkerContainerName(taskID), benchmarkWorkerContainerNameForProfile(taskID, ProfileBinary)}
+	names := []string{
+		benchmarkWorkerContainerName(taskID),
+		benchmarkWorkerContainerNameForProfile(taskID, ProfileBinary),
+		benchmarkWorkerContainerNameForProfile(taskID, ProfileCloud),
+	}
 	seen := map[string]bool{}
 	for _, n := range names {
 		seen[n] = true

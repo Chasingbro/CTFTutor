@@ -30,6 +30,11 @@ func TestInferChallengeProfile(t *testing.T) {
 		{name: "intranet", title: "内网渗透", desc: "横向移动 获取 OA 面板权限", want: ProfilePentest},
 		{name: "property not rop", title: "Property Management", desc: "web portal admin panel", want: ProfilePentest},
 		{name: "plain misc", title: "Misc", desc: "no hints here", want: ProfilePentest},
+		{name: "cloud k8s rbac", title: "k8s_rbac", desc: "Kubernetes RBAC misconfiguration, enumerate serviceaccount token permissions", want: ProfileCloud},
+		{name: "cloud docker sock escape", title: "docker_sock_escape", desc: "container escape via mounted docker.sock in privileged pod", want: ProfileCloud},
+		{name: "cloud imds sts", title: "imds_sts", desc: "steal cloud IAM credentials from 169.254.169.254 IMDS and call STS", want: ProfileCloud},
+		{name: "cloud etcd unauth", title: "etcd_unauth", desc: "etcd 2379 unauthenticated access to read secrets in kubelet", want: ProfileCloud},
+		{name: "cloud zh container escape", title: "容器逃逸", desc: "特权容器 挂载 docker.sock", want: ProfileCloud},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -48,7 +53,8 @@ func TestNormalizeDomainProfileAndModelKey(t *testing.T) {
 		{"binary", ProfileBinary},
 		{" BINARY ", ProfileBinary},
 		{"pentest", ProfilePentest},
-		{"cloud", ProfilePentest},
+		{"cloud", ProfileCloud},
+		{" CLOUD ", ProfileCloud},
 		{"", ProfilePentest},
 	}
 	for _, tc := range cases {
@@ -59,6 +65,9 @@ func TestNormalizeDomainProfileAndModelKey(t *testing.T) {
 	s := &Server{}
 	if got := s.ResolveProfileModelKey(ProfileBinary); got != "worker-binary" {
 		t.Fatalf("binary model key = %q, want worker-binary", got)
+	}
+	if got := s.ResolveProfileModelKey(ProfileCloud); got != "worker-cloud" {
+		t.Fatalf("cloud model key = %q, want worker-cloud", got)
 	}
 	if got := s.ResolveProfileModelKey(ProfilePentest); got != "worker" {
 		t.Fatalf("pentest model key = %q, want worker", got)
@@ -137,6 +146,23 @@ func TestProfileContainerLeaseAndIdleReap(t *testing.T) {
 	lease.lastUsedAt = time.Now().Add(-time.Hour)
 	profileContainerLeasesMu.Unlock()
 
+	// cloud 容器同样受引用计数保护：有活跃引用时即使超过 TTL 也不回收。
+	AcquireProfileContainer(taskID, ProfileCloud)
+	cloudKey := profileContainerKey{taskID: taskID, profile: ProfileCloud}
+	profileContainerLeasesMu.Lock()
+	// 暂把 binary 租约刷新为活跃期，避免本次回收干扰 cloud 断言。
+	profileContainerLeases[key].lastUsedAt = time.Now()
+	profileContainerLeases[cloudKey].lastUsedAt = time.Now().Add(-time.Hour)
+	profileContainerLeasesMu.Unlock()
+	if got := ReapIdleProfileContainers(context.Background(), 10*time.Minute); len(got) != 0 {
+		t.Fatalf("reaped cloud with active refs: %v", got)
+	}
+	ReleaseProfileContainer(taskID, ProfileCloud)
+	profileContainerLeasesMu.Lock()
+	profileContainerLeases[key].lastUsedAt = time.Now().Add(-time.Hour)
+	profileContainerLeases[cloudKey].lastUsedAt = time.Now().Add(-time.Hour)
+	profileContainerLeasesMu.Unlock()
+
 	// 主容器（pentest）永不被空闲回收。
 	AcquireProfileContainer(taskID, ProfilePentest)
 	ReleaseProfileContainer(taskID, ProfilePentest)
@@ -147,22 +173,35 @@ func TestProfileContainerLeaseAndIdleReap(t *testing.T) {
 
 	reaped := ReapIdleProfileContainers(context.Background(), 10*time.Minute)
 	wantName := benchmarkWorkerContainerNameForProfile(taskID, ProfileBinary)
-	if len(reaped) != 1 || reaped[0] != wantName {
-		t.Fatalf("reaped = %v, want [%s]", reaped, wantName)
+	wantCloud := benchmarkWorkerContainerNameForProfile(taskID, ProfileCloud)
+	reapedSet := map[string]bool{}
+	for _, n := range reaped {
+		reapedSet[n] = true
+	}
+	if len(reaped) != 2 || !reapedSet[wantName] || !reapedSet[wantCloud] {
+		t.Fatalf("reaped = %v, want [%s %s]", reaped, wantName, wantCloud)
 	}
 	mu.Lock()
-	if len(rmCalls) != 1 || rmCalls[0] != wantName {
+	rmSet := map[string]bool{}
+	for _, n := range rmCalls {
+		rmSet[n] = true
+	}
+	if len(rmCalls) != 2 || !rmSet[wantName] || !rmSet[wantCloud] {
 		mu.Unlock()
-		t.Fatalf("rm calls = %v, want [%s]", rmCalls, wantName)
+		t.Fatalf("rm calls = %v, want [%s %s]", rmCalls, wantName, wantCloud)
 	}
 	mu.Unlock()
 
 	profileContainerLeasesMu.Lock()
 	_, binaryExists := profileContainerLeases[key]
+	_, cloudExists := profileContainerLeases[cloudKey]
 	_, pentestExists := profileContainerLeases[pkey]
 	profileContainerLeasesMu.Unlock()
 	if binaryExists {
 		t.Fatalf("binary lease should be removed after reap")
+	}
+	if cloudExists {
+		t.Fatalf("cloud lease should be removed after reap")
 	}
 	if !pentestExists {
 		t.Fatalf("pentest lease must never be reaped")
@@ -189,13 +228,18 @@ func TestCleanupBenchmarkWorkerContainerRemovesAllProfiles(t *testing.T) {
 
 	AcquireProfileContainer(taskID, ProfilePentest)
 	AcquireProfileContainer(taskID, ProfileBinary)
+	AcquireProfileContainer(taskID, ProfileCloud)
 
 	cleanupBenchmarkWorkerContainer(taskID)
 
 	wantPrimary := benchmarkWorkerContainerName(taskID)
 	wantBinary := benchmarkWorkerContainerNameForProfile(taskID, ProfileBinary)
+	wantCloud := benchmarkWorkerContainerNameForProfile(taskID, ProfileCloud)
 	if wantBinary != wantPrimary+"-binary" {
 		t.Fatalf("unexpected binary container name %q (primary %q)", wantBinary, wantPrimary)
+	}
+	if wantCloud != wantPrimary+"-cloud" {
+		t.Fatalf("unexpected cloud container name %q (primary %q)", wantCloud, wantPrimary)
 	}
 	mu.Lock()
 	got := append([]string(nil), rmNames...)
@@ -204,8 +248,8 @@ func TestCleanupBenchmarkWorkerContainerRemovesAllProfiles(t *testing.T) {
 	for _, n := range got {
 		seen[n] = true
 	}
-	if !seen[wantPrimary] || !seen[wantBinary] {
-		t.Fatalf("cleanup rm calls = %v, want both %s and %s", got, wantPrimary, wantBinary)
+	if !seen[wantPrimary] || !seen[wantBinary] || !seen[wantCloud] {
+		t.Fatalf("cleanup rm calls = %v, want %s, %s and %s", got, wantPrimary, wantBinary, wantCloud)
 	}
 
 	profileContainerLeasesMu.Lock()
@@ -227,11 +271,11 @@ func TestActivateProfileToolValidation(t *testing.T) {
 	if tool.Name() != "activate_profile" {
 		t.Fatalf("tool name = %q, want activate_profile", tool.Name())
 	}
-	res, err := tool.Call(context.Background(), json.RawMessage(`{"profile":"cloud","reason":"bad"}`), nil)
+	res, err := tool.Call(context.Background(), json.RawMessage(`{"profile":"unknown","reason":"bad"}`), nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !res.IsError || !strings.Contains(res.Flatten(), "pentest 或 binary") {
+	if !res.IsError || !strings.Contains(res.Flatten(), "pentest、binary 或 cloud") {
 		t.Fatalf("invalid profile not rejected: %+v", res)
 	}
 	// 无数据库绑定时应返回明确错误而不是 panic。
@@ -241,5 +285,13 @@ func TestActivateProfileToolValidation(t *testing.T) {
 	}
 	if !res.IsError {
 		t.Fatalf("expected DB unavailable error without server manager: %+v", res)
+	}
+	// cloud 已被校验放行；无数据库绑定时应走 DB 不可用错误而非参数拒绝。
+	res, err = tool.Call(context.Background(), json.RawMessage(`{"profile":"cloud"}`), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.IsError || strings.Contains(res.Flatten(), "必须是") {
+		t.Fatalf("expected DB unavailable error for cloud without server manager: %+v", res)
 	}
 }

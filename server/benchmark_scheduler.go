@@ -534,9 +534,9 @@ func (s *Server) prepareBenchmarkWorkerRun(ctx context.Context, t *Task, intent 
 }
 
 // prepareProfileRun 在 Worker 真正开始执行意图前完成能力域 Profile 的容器与租约接线：
-//  1. 判定生效 Profile：账本 active_profiles 含 binary 或题名/描述/附件确定性初判为
-//     binary 时用 binary，否则 pentest；
-//  2. 按 (taskID, profile) 懒拉起专精工具容器；binary 镜像缺失等拉起失败仅记录日志并
+//  1. 判定生效 Profile：账本 active_profiles 含 cloud/binary 或题名/描述/附件确定性
+//     初判为 cloud/binary 时用对应专精 Profile，否则 pentest；
+//  2. 按 (taskID, profile) 懒拉起专精工具容器；专精镜像缺失等拉起失败仅记录日志并
 //     优雅降级回退 pentest 主容器，绝不阻断解题；
 //  3. 记一次 AcquireProfileContainer 活跃引用，返回的 release 负责配对释放；
 //  4. 接力意图（continues_from > 0）且主工具容器在跑时做一次 1 秒隧道探活，非空结果块
@@ -551,32 +551,37 @@ func (s *Server) prepareProfileRun(ctx context.Context, taskID int64, card db.Ch
 	if st, serr := s.m.pg.GetTaskChallengeState(taskID, chalStateKey); serr == nil && st != nil {
 		chalState = st
 		for _, p := range st.ActiveProfiles {
-			if strings.EqualFold(strings.TrimSpace(p), ProfileBinary) {
-				effProfile = ProfileBinary
+			np := strings.ToLower(strings.TrimSpace(p))
+			if np == ProfileCloud {
+				effProfile = ProfileCloud
 				break
+			}
+			if np == ProfileBinary {
+				effProfile = ProfileBinary
 			}
 		}
 	}
-	if effProfile != ProfileBinary {
+	if effProfile == ProfilePentest {
 		title, desc := "", ""
 		if t != nil {
 			title, desc = t.Name, t.Description
 		}
-		if InferChallengeProfile(title, desc, card.Attachments) == ProfileBinary {
-			effProfile = ProfileBinary
+		switch inferred := InferChallengeProfile(title, desc, card.Attachments); inferred {
+		case ProfileBinary, ProfileCloud:
+			effProfile = inferred
 		}
 	}
 	vpnConnID := s.benchmarkVPNConnID(card)
 	if name, eerr := s.EnsureBenchmarkWorkerContainerForProfile(ctx, taskID, vpnConnID, effProfile); eerr != nil {
 		log.Printf("[profile] task=%d 拉起 %s 工具容器失败，降级回退 pentest 主容器: %v", taskID, effProfile, eerr)
-		if effProfile == ProfileBinary {
+		if effProfile != ProfilePentest {
 			effProfile = ProfilePentest
 			if _, perr := s.EnsureBenchmarkWorkerContainerForProfile(ctx, taskID, vpnConnID, ProfilePentest); perr != nil {
 				log.Printf("[profile] task=%d 回退 pentest 主容器失败: %v", taskID, perr)
 			}
 		}
-	} else if effProfile == ProfileBinary {
-		log.Printf("[profile] task=%d 生效 Profile=binary（容器 %s）", taskID, name)
+	} else if effProfile != ProfilePentest {
+		log.Printf("[profile] task=%d 生效 Profile=%s（容器 %s）", taskID, effProfile, name)
 	}
 	AcquireProfileContainer(taskID, effProfile)
 	released := false

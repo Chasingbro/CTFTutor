@@ -5,6 +5,7 @@ import * as React from "react";
 import {
   Activity,
   Binary,
+  Cloud,
   Eye,
   EyeOff,
   Flag,
@@ -57,6 +58,12 @@ export function profileMeta(profile: string): { label: string; cls: string } {
       cls: "border-indigo-500/40 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300",
     };
   }
+  if (profile === "cloud") {
+    return {
+      label: "cloud · 云原生",
+      cls: "border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300",
+    };
+  }
   return {
     label: "pentest · 渗透",
     cls: "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300",
@@ -83,7 +90,7 @@ export function ChallengeVaultInspector({
   const [activeKey, setActiveKey] = React.useState<string>("");
   const [revealedCreds, setRevealedCreds] = React.useState<Record<string, boolean>>({});
   const [busy, setBusy] = React.useState(false);
-  const [profileBusy, setProfileBusy] = React.useState<"pentest" | "binary" | null>(null);
+  const [profileBusy, setProfileBusy] = React.useState<"pentest" | "binary" | "cloud" | null>(null);
 
   // 人工补录凭据/内网主机表单
   const [credHost, setCredHost] = React.useState("");
@@ -128,7 +135,7 @@ export function ChallengeVaultInspector({
   };
 
   // 题级 Profile 一键热切：切换后刷新账本，让 active_profiles 徽章即时生效。
-  const switchProfile = async (profile: "pentest" | "binary") => {
+  const switchProfile = async (profile: "pentest" | "binary" | "cloud") => {
     if (!current) return;
     setProfileBusy(profile);
     try {
@@ -136,7 +143,9 @@ export function ChallengeVaultInspector({
         profile,
         reason: "人工前端切换",
       });
-      toast.success(`已激活 ${profile === "binary" ? "Binary" : "Pentest"} 工具箱`);
+      toast.success(
+        `已激活 ${profile === "binary" ? "Binary" : profile === "cloud" ? "Cloud" : "Pentest"} 工具箱`,
+      );
       await onReload();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "切换题目 Profile 失败");
@@ -237,6 +246,17 @@ export function ChallengeVaultInspector({
             >
               <Network className="size-2.5" />
               {profileBusy === "pentest" ? "切换中…" : "激活 Pentest 工具箱"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={profileBusy !== null}
+              className="h-5 gap-1 px-1.5 text-[10px]"
+              onClick={() => void switchProfile("cloud")}
+              title="切换到云原生/K8s 逃逸工具箱"
+            >
+              <Cloud className="size-2.5" />
+              {profileBusy === "cloud" ? "切换中…" : "激活 Cloud 工具箱"}
             </Button>
             {canWrite ? (
               <Select

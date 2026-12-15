@@ -1587,7 +1587,7 @@ export const api = {
   activateChallengeProfile: (
     taskId: string | number,
     challengeKey: string,
-    body: { profile: "pentest" | "binary"; reason?: string },
+    body: { profile: "pentest" | "binary" | "cloud"; reason?: string },
   ) =>
     post<{ ok: boolean; profile: string; state?: import("./types").TaskChallengeState }>(
       `/tasks/${taskId}/challenges/${encodeURIComponent(challengeKey)}/profile`,

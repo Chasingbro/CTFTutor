@@ -178,8 +178,8 @@ func (s *Server) postTaskChallengeProfile(w http.ResponseWriter, r *http.Request
 		return
 	}
 	profile := strings.ToLower(strings.TrimSpace(req.Profile))
-	if profile != ProfilePentest && profile != ProfileBinary {
-		writeErr(w, http.StatusBadRequest, `profile 只能是 "pentest" 或 "binary"`)
+	if profile != ProfilePentest && profile != ProfileBinary && profile != ProfileCloud {
+		writeErr(w, http.StatusBadRequest, `profile 只能是 "pentest"、"binary" 或 "cloud"`)
 		return
 	}
 	pg := s.pg(w)

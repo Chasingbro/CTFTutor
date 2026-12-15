@@ -42,14 +42,57 @@ var kbWAFBlockSignals = []string{
 	"access denied",
 }
 
-// kbWAFSignalDetected 判断文本（应为小写）是否命中 WAF/限速拦截特征。
-func kbWAFSignalDetected(lowText string) bool {
-	for _, sig := range kbWAFBlockSignals {
+var kbCloudK8sSignals = []string{
+	"/.dockerenv",
+	"docker.sock",
+	"kubernetes.default",
+	"169.254.169.254",
+	"10250",
+	"2379",
+	"serviceaccount",
+	"kubelet",
+	"k8s",
+}
+
+var kbSourceAuditSignals = []string{
+	"pom.xml",
+	"package.json",
+	"go.mod",
+	"requirements.txt",
+	"src/main/java",
+	"composer.json",
+	"source code",
+	"白盒",
+	"代码审计",
+}
+
+var kbCryptoForensicsSignals = []string{
+	".pcap",
+	".pcapng",
+	"wireshark",
+	"tshark",
+	"binwalk",
+	"padding oracle",
+	"rsa",
+	"aes",
+	"cipher",
+	"stego",
+	"取证",
+}
+
+// kbAnySignalDetected 判断文本（应为小写）是否命中特征列表中的任一子串。
+func kbAnySignalDetected(lowText string, signals []string) bool {
+	for _, sig := range signals {
 		if strings.Contains(lowText, sig) {
 			return true
 		}
 	}
 	return false
+}
+
+// kbWAFSignalDetected 判断文本（应为小写）是否命中 WAF/限速拦截特征。
+func kbWAFSignalDetected(lowText string) bool {
+	return kbAnySignalDetected(lowText, kbWAFBlockSignals)
 }
 
 type kbFingerprintPlaybook struct {
@@ -99,6 +142,9 @@ WHERE status = 'published' AND kind IN ('playbook', 'antipattern')`)
 	defer rows.Close()
 
 	wafBlocked := kbWAFSignalDetected(text)
+	cloudK8sDetected := kbAnySignalDetected(text, kbCloudK8sSignals)
+	sourceAuditDetected := kbAnySignalDetected(text, kbSourceAuditSignals)
+	cryptoForensicsDetected := kbAnySignalDetected(text, kbCryptoForensicsSignals)
 	var cards []kbFingerprintCard
 	for rows.Next() {
 		var c kbFingerprintCard
@@ -110,6 +156,15 @@ WHERE status = 'published' AND kind IN ('playbook', 'antipattern')`)
 		_ = json.Unmarshal([]byte(playbookRaw), &c.Playbook)
 		c.score = kbFingerprintScore(text, c.Aliases, c.Playbook.Fingerprints)
 		if wafBlocked && c.Playbook.Scenario == "waf_evasion" {
+			c.score += 2
+		}
+		if cloudK8sDetected && c.Playbook.Scenario == "cloud_k8s" {
+			c.score += 2
+		}
+		if sourceAuditDetected && c.Playbook.Scenario == "source_audit" {
+			c.score += 2
+		}
+		if cryptoForensicsDetected && c.Playbook.Scenario == "crypto_forensics" {
 			c.score += 2
 		}
 		if c.score > 0 {

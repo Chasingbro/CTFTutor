@@ -241,9 +241,11 @@ export default function AgentsPage() {
         <p className="leading-relaxed">
           多域模型调配：系统支持为{" "}
           <code className="rounded bg-muted px-1 font-mono text-[11px]">worker-binary</code>{" "}
-          角色单独绑定强推理模型（用于 Pwn/逆向/Fuzz 二进制 Profile 题目），而默认{" "}
+          角色单独绑定强推理模型（用于 Pwn/逆向/Fuzz 二进制 Profile 题目），并可为{" "}
+          <code className="rounded bg-muted px-1 font-mono text-[11px]">worker-cloud</code>{" "}
+          角色单独绑定模型（用于 K8s/容器逃逸/云安全 Profile 题目），而默认{" "}
           <code className="rounded bg-muted px-1 font-mono text-[11px]">worker</code>{" "}
-          保持高速低思考模型处理 Web 与内网渗透；未单独绑定时自动回退至{" "}
+          保持高速低思考模型处理 Web 与内网渗透；未单独绑定时均自动回退至{" "}
           <code className="rounded bg-muted px-1 font-mono text-[11px]">worker</code> 模型。
         </p>
       </div>

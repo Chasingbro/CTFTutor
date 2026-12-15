@@ -2,10 +2,11 @@
 // 工具底座镜像冒烟（L1，零 LLM 成本、零外网依赖）。
 //
 // 用法：
-//   node scripts/verify-toolbox-image.mjs [镜像:tag] [--profile default|pentest|binary] [--json]
+//   node scripts/verify-toolbox-image.mjs [镜像:tag] [--profile default|pentest|binary|cloud] [--json]
 //   默认镜像随 profile：default=ctf-toolbox-slim:stage-20261214
 //                     pentest=ctf-toolbox-pentest:local
 //                     binary=ctf-toolbox-binary:local
+//                     cloud=ctf-toolbox-cloud:local
 //
 // 判据：每个检查都在 `docker run --rm --network none` 的临时容器里跑，
 // 因此「工具可用」同时证明它不依赖外网（离线靶场/评测环境必须成立）。
@@ -16,6 +17,7 @@ const DEFAULT_IMAGES = {
   default: 'ctf-toolbox-slim:stage-20261214',
   pentest: 'ctf-toolbox-pentest:local',
   binary: 'ctf-toolbox-binary:local',
+  cloud: 'ctf-toolbox-cloud:local',
 };
 const TIMEOUT_MS = 180_000;
 
@@ -38,7 +40,7 @@ for (let i = 0; i < args.length; i++) {
   if (image === null) image = a;
 }
 if (!Object.prototype.hasOwnProperty.call(DEFAULT_IMAGES, profile)) {
-  const msg = `未知 profile：${profile}（支持 default / pentest / binary）`;
+  const msg = `未知 profile：${profile}（支持 default / pentest / binary / cloud）`;
   if (asJson) console.log(JSON.stringify({ profile, ok: false, error: msg }, null, 2));
   else console.error(msg);
   process.exit(2);
@@ -133,6 +135,42 @@ const PENTEST_EXTRA = [
     required: true,
     detail: out => `条目数=${firstLine(out)}`,
   },
+  { name: 'rg (ripgrep) 可执行', cmd: 'rg --version | head -n 1', expect: out => /ripgrep/i.test(out), required: true },
+  { name: 'tshark 可执行', cmd: 'tshark --version | head -n 1', expect: out => /tshark/i.test(out), required: true },
+  { name: 'binwalk 可执行', cmd: 'binwalk -h 2>&1 | head -n 2', expect: out => /binwalk/i.test(out), required: true },
+  {
+    name: 'pycryptodome 可导入',
+    cmd: 'python3 -c "import Crypto; print(Crypto.__version__)"',
+    expect: out => /\d+\.\d+/.test(out),
+    required: true,
+  },
+  {
+    name: 'gmpy2+sympy 可导入',
+    cmd: 'python3 -c "import gmpy2, sympy; print(gmpy2.version(), sympy.__version__)"',
+    expect: out => /\d+\.\d+/.test(out),
+    required: true,
+  },
+  {
+    name: 'scapy 可导入',
+    cmd: 'python3 -c "import scapy; print(scapy.__version__)"',
+    expect: out => /\d+\.\d+/.test(out),
+    required: true,
+  },
+];
+
+const CLOUD_CHECKS = [
+  { name: 'kubectl 可执行', cmd: 'kubectl version --client', expect: out => /Client Version/i.test(out), required: true },
+  { name: 'cdk 可执行', cmd: 'command -v cdk && (cdk --help 2>&1 | head -n 2)', expect: out => /cdk/i.test(out), required: true },
+  { name: 'etcdctl 可执行', cmd: 'etcdctl version', expect: out => /etcdctl/i.test(out), required: true },
+  { name: 'crictl 可执行', cmd: 'crictl --version', expect: out => /crictl/i.test(out), required: true },
+  { name: 'trivy 可执行', cmd: 'trivy --version | head -n 2', expect: out => /Version:\s*\d+\.\d+/i.test(out), required: true },
+  { name: 'yq 可执行', cmd: 'yq --version', expect: out => /yq/i.test(out), required: true },
+  {
+    name: 'boto3+kubernetes 可导入',
+    cmd: 'python3 -c "import boto3, kubernetes; print(boto3.__version__)"',
+    expect: out => /\d+\.\d+/.test(out),
+    required: true,
+  },
 ];
 
 const BINARY_CHECKS = [
@@ -174,6 +212,7 @@ const PROFILE_CHECKS = {
   default: CHECKS,
   pentest: [...CHECKS, ...PENTEST_EXTRA],
   binary: BINARY_CHECKS,
+  cloud: CLOUD_CHECKS,
 };
 
 function docker(argv, timeout = TIMEOUT_MS) {
