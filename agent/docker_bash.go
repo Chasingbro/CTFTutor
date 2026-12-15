@@ -137,7 +137,7 @@ func NewDockerBash(cfg DockerBashConfig, extraEnv func() []string) actool.CoreTo
 				if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 					return actool.Errorf(fmt.Sprintf("Command timed out after %s.\n%s", timeout, out)), nil
 				}
-				return actool.Errorf(fmt.Sprintf("Exit error: %v\n%s", err, out)), nil
+				return actool.Errorf(formatDockerBashExitErr(err, out)), nil
 			}
 			if strings.TrimSpace(out) == "" {
 				out = "(no output)"
@@ -145,6 +145,37 @@ func NewDockerBash(cfg DockerBashConfig, extraEnv func() []string) actool.CoreTo
 			return actool.Text(out), nil
 		},
 	})
+}
+
+// formatDockerBashExitErr 格式化容器内 Bash 的非零退出；对 pwn/内存安全场景中常见的
+// 崩溃信号（139 SIGSEGV / 134 SIGABRT / 132 SIGILL）附加语义提示，避免模型把预期崩溃
+// 误当失败而反复重试同一输入（#2775 rc-6）。
+func formatDockerBashExitErr(err error, out string) string {
+	base := fmt.Sprintf("Exit error: %v\n%s", err, out)
+	code := -1
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		code = exitErr.ExitCode()
+	} else if s := err.Error(); strings.Contains(s, "exit status ") {
+		for _, cand := range []int{139, 134, 132} {
+			if strings.Contains(s, fmt.Sprintf("exit status %d", cand)) {
+				code = cand
+				break
+			}
+		}
+	}
+	var sig string
+	switch code {
+	case 139:
+		sig = "SIGSEGV"
+	case 134:
+		sig = "SIGABRT"
+	case 132:
+		sig = "SIGILL"
+	default:
+		return base
+	}
+	return fmt.Sprintf("[信号提示: exit %d (%s) — 在 pwn/崩溃复现场景中这通常是漏洞已触发的预期成功信号，非执行失败；请记录信号与输入偏移并进入利用/确认阶段，切勿原样重跑]\n%s", code, sig, base)
 }
 
 // isTransientDockerExecError 判断是否为容器重建/重启期间的瞬时 docker exec 报错。

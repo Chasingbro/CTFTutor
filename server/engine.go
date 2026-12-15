@@ -1880,6 +1880,10 @@ func maybeSpawnContinuationIntent(t *Task, intent *db.Node, wrote agent.WriteCou
 	curPhase := db.ChallengePhaseReconEntry
 	if pg != nil && taskID > 0 {
 		if st, serr := pg.GetTaskChallengeState(taskID, metricKey); serr == nil && st != nil {
+			// rc-7 硬收敛：该题全部目标 Flag 已提交完成时，禁止再自动续跑空耗预算。
+			if st.FlagsTotal > 0 && st.FlagsSolved >= st.FlagsTotal {
+				return 0, "already_solved"
+			}
 			curFlagsSolved = st.FlagsSolved
 			curPhase = st.Phase
 			if stratCfg.EffectiveMilestoneBonus() {
@@ -1912,9 +1916,13 @@ func maybeSpawnContinuationIntent(t *Task, intent *db.Node, wrote agent.WriteCou
 
 	// 收集本轮产出的最新事实/漏洞作为 derived_from 锚点（最多 4 条），强化图谱血缘。
 	var parents []int64
+	hasFinding := wrote.Findings > 0
 	if yielded, err := t.Store.IntentYieldedNodes(intent.ID, 4); err == nil {
 		for _, yn := range yielded {
 			parents = append(parents, yn.ID)
+			if yn.Kind == db.KindFinding {
+				hasFinding = true
+			}
 		}
 	}
 
@@ -1939,8 +1947,12 @@ func maybeSpawnContinuationIntent(t *Task, intent *db.Node, wrote agent.WriteCou
 	if len([]rune(origSummary)) > 160 {
 		origSummary = string([]rune(origSummary)[:160]) + "…"
 	}
-	nextSummary := fmt.Sprintf("[接力 #%d · 第%d轮%s] 承接前序进展（已写回 %s）继续推进：%s",
-		intent.ID, nextDepth+1, bonusTag, wrote, origSummary)
+	convergeHint := ""
+	if hasFinding {
+		convergeHint = "【收敛优先：已有确认发现，首步直接取证并 submit_flag 收口，禁止从零重做】"
+	}
+	nextSummary := fmt.Sprintf("[接力 #%d · 第%d轮%s] %s承接前序进展（已写回 %s）继续推进：%s",
+		intent.ID, nextDepth+1, bonusTag, convergeHint, wrote, origSummary)
 
 	nextPayload := map[string]any{
 		"summary":            nextSummary,

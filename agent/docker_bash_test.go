@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	actool "github.com/Autumn-27/norma/tool"
@@ -50,5 +52,20 @@ func TestReplaceBashToolAndCatastrophicFloor(t *testing.T) {
 	}
 	if isTransientDockerExecError("bash: curl: command not found") {
 		t.Fatalf("ordinary command error must not be classified as transient")
+	}
+}
+
+func TestFormatDockerBashExitErrCrashSignals(t *testing.T) {
+	got139 := formatDockerBashExitErr(errors.New("exit status 139"), "Segmentation fault")
+	if !strings.Contains(got139, "SIGSEGV") || !strings.Contains(got139, "Exit error: exit status 139") {
+		t.Fatalf("expected SIGSEGV hint + Exit error preserved, got: %s", got139)
+	}
+	got134 := formatDockerBashExitErr(errors.New("exit status 134"), "Aborted")
+	if !strings.Contains(got134, "SIGABRT") {
+		t.Fatalf("expected SIGABRT hint, got: %s", got134)
+	}
+	got1 := formatDockerBashExitErr(errors.New("exit status 1"), "normal fail")
+	if strings.Contains(got1, "信号提示") {
+		t.Fatalf("unexpected crash signal hint for exit status 1: %s", got1)
 	}
 }
