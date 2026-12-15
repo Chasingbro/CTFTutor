@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { isWindowsConnection } from "@/components/ctf/agent-hub/connector-quick-add-state";
 import { EvaluationCompare } from "@/components/ctf/evaluation-compare";
 import { EvaluationMetricsCard } from "@/components/ctf/evaluation-metrics";
+import { EvaluationReview } from "@/components/ctf/evaluation-review";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -239,6 +240,7 @@ export default function EvaluationsPage() {
         </Button>
       </header>
 
+      <EvaluationReview />
       {hubDisabled ? (
         <div className="rounded-md border bg-muted px-4 py-2 text-muted-foreground text-sm">
           智能体平台未启用：请先前往「智能体」添加并启用 claude-cli / pi-cli 连接，再创建评测批次。

@@ -6,6 +6,10 @@
 
 ## 活跃工作
 
+- [运行质量 S1–S6](../docs/plans/2026-12-14-runtime-quality-s1-s6.md)：已完成只读统计、会话展示、复盘及离线报告。组件与独立库验收见计划 §11，未启动真实评测。
+
+- [TSecBench v1 测前计划](../docs/plans/2026-12-14-tsecbench-v1-readiness.md)：离线报告 v1 已收口，数据核对、对比与独立抽检见计划。真实托管链路未验证，未启动评测。
+
 - [Arena participant 接入](../docs/plans/2026-12-10-arena-participant-attempt.md)：Task 2–11 关账（已合 master），线上接口验收 PASS；残留见 `.superpowers/sdd/`。
 - [渗透遗产拆除](../docs/plans/2026-12-03-pentest-demolition-impl.md) / [服务自检](../docs/plans/2026-12-04-self-check-impl.md) / [Benchmark 技能沉淀](../docs/plans/2026-12-01-benchmark-harness-skill-retro-impl.md) / [复盘证据一期](../docs/plans/2026-12-03-task-retro-skill-evidence.md)：已实施通过回归，均待用户验收（生产迁移未执行，冻结镜像不重建）。
 - 设置同步与平台页重排（`ece1233`）、离线知识库重建（`7652279`→`0031ad3`）：已提交未 push，验证通过。

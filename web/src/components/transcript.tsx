@@ -24,6 +24,16 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ApprovalDetail } from "@/components/approval-records";
+import {
+  detailErrorState,
+  detailResultState,
+  groupSteps,
+  messageBody,
+  messageDetailItems,
+  messageDetailTargets,
+  type DetailState,
+  type Group,
+} from "@/lib/transcript-display";
 import type { Activity, InterceptPending } from "@/lib/types";
 
 // ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
@@ -77,61 +87,8 @@ function useInView(rootMargin = "400px"): [React.RefObject<HTMLDivElement | null
 
 // A tool group pairs a tool_use with its matching tool_result (by tool_use_id);
 // a run of consecutive conversational steps (text/thinking/result) from the same
-// agent is one "message".
-type Group =
-  | { type: "user"; key: number; step: Activity; intent?: boolean }
-  | { type: "answer"; key: number; step: Activity }
-  | { type: "round"; key: number; label: string }
-  | { type: "tool"; key: number; worker: string; use?: Activity; result?: Activity }
-  | { type: "msg"; key: number; worker: string; steps: Activity[] }
-  | { type: "intercept"; key: number; step: Activity };
-
-function groupSteps(steps: Activity[], chat: boolean): Group[] {
-  const out: Group[] = [];
-  const byToolId = new Map<string, Extract<Group, { type: "tool" }>>();
-  for (const s of steps) {
-    if (s.kind === "usage") continue; // live token-usage marker — not a rendered step
-    if (s.kind === "round") {
-      out.push({ type: "round", key: s.seq, label: s.summary || "新一轮" }); // planner round boundary
-      continue;
-    }
-    if (s.kind === "intercept_request") {
-      out.push({ type: "intercept", key: s.seq, step: s });
-      continue;
-    }
-    if (s.kind === "user" || s.kind === "intent") {
-      // human turn OR the LLM-generated intent leading a worker session — both are
-      // right-aligned bubbles; `intent` swaps the avatar to a non-human icon.
-      out.push({ type: "user", key: s.seq, step: s, intent: s.kind === "intent" });
-      continue;
-    }
-    // In a chat (main agent) the assistant's text/result IS the answer — render it
-    // full (markdown), never collapsed. thinking still folds into a compact block.
-    if (s.kind === "result" || (chat && s.kind === "text")) {
-      out.push({ type: "answer", key: s.seq, step: s });
-      continue;
-    }
-    if (s.kind === "tool_use") {
-      const g: Extract<Group, { type: "tool" }> = { type: "tool", key: s.seq, worker: s.worker, use: s };
-      if (s.tool_use_id) byToolId.set(s.tool_use_id, g);
-      out.push(g);
-      continue;
-    }
-    if (s.kind === "tool_result") {
-      // bind to its tool_use by id (NOT adjacency — tools can run in parallel)
-      const g = s.tool_use_id ? byToolId.get(s.tool_use_id) : undefined;
-      if (g && !g.result) g.result = s;
-      else out.push({ type: "tool", key: s.seq, worker: s.worker, result: s }); // orphan result
-      continue;
-    }
-    const last = out[out.length - 1];
-    if (last && last.type === "msg" && last.worker === s.worker) last.steps.push(s);
-    else out.push({ type: "msg", key: s.seq, worker: s.worker, steps: [s] });
-  }
-  return out;
-}
-
-const kindLabel = (k: string) => (k === "thinking" ? "推理" : k === "result" ? "总结" : "说明");
+// agent is one "message". Grouping lives in lib/transcript-display so the same
+// rules are unit-tested with synthetic activities.
 
 function ActivityTime({ ts }: { ts: string }) {
   const date = new Date(ts);
@@ -258,7 +215,7 @@ function InterceptCard({
     ? JSON.stringify(detail.input).slice(0, 200)
     : null;
 
-  const row = pending ? { ...pending, status: decided || pending.status, conv_title: "", conv_agent_key: "", rule_name: "" } : null;
+  const row = pending ? { ...pending, status: decided ?? pending.status, conv_title: "", conv_agent_key: "", rule_name: "" } : null;
 
   return (
     <div className="my-2 rounded-lg border border-amber-400/50 bg-amber-50/40 dark:bg-amber-950/15 p-3 text-xs">
@@ -400,7 +357,7 @@ function ToolBlock({
       segs.map((x) =>
         getDetail(x.seq)
           .then((d) => d || "（空）")
-          .catch(() => "（加载失败）"),
+          .catch(error => detailErrorState(error).status === "denied" ? "（无权限）" : "（加载失败，收起后可重新读取）"),
       ),
     ).then((parts) => {
       if (!live) return;
@@ -421,6 +378,10 @@ function ToolBlock({
   }, [focused]);
 
   function toggle() {
+    if (open) {
+      loadedKey.current = null;
+      setDetail(null);
+    }
     setOpen((o) => !o);
   }
 
@@ -448,6 +409,53 @@ function ToolBlock({
   );
 }
 
+// RoundBlock renders one planner round boundary. Consecutive same-name markers are
+// folded into a record run: the count is descriptive only, and expanding shows each
+// marker's own seq/time (distinct seqs are never deduped).
+function RoundBlock({ group }: { group: Extract<Group, { type: "round" }> }) {
+  const [open, setOpen] = React.useState(false);
+  const line = <span className="h-px flex-1 bg-border" />;
+  if (group.steps.length < 2) {
+    const step = group.steps[0];
+    return (
+      <div className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
+        {line}
+        <span>{group.label}</span>
+        <span className="tabular-nums">#{step.seq}</span>
+        <ActivityTime ts={step.ts} />
+        {line}
+      </div>
+    );
+  }
+  return (
+    <div className="my-2 text-[10px] font-medium text-muted-foreground">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full items-center gap-2 text-left hover:text-foreground"
+      >
+        {line}
+        <span>
+          {group.label} · 共 {group.steps.length} 条记录
+        </span>
+        {open ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
+        {line}
+      </button>
+      {open && (
+        <ul className="mt-1 space-y-0.5 pl-4">
+          {group.steps.map((step) => (
+            <li key={step.seq} className="flex items-center gap-2">
+              <span className="tabular-nums">#{step.seq}</span>
+              <ActivityTime ts={step.ts} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 // MessageBlock renders a coalesced agent message (merged streaming text/thinking/
 // result fragments into one block) so the conversation reads as messages, not rows.
 function MessageBlock({
@@ -460,44 +468,66 @@ function MessageBlock({
   showWorker?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
-  const [detail, setDetail] = React.useState<string | null>(null);
-  // like ToolBlock: keyed by the group's step seqs so streamed steps arriving
-  // after an early expand re-fetch instead of being cached out.
+  const [details, setDetails] = React.useState<Record<number, DetailState>>({});
+  // keyed by the group's step seqs so streamed steps arriving after an early expand
+  // re-fetch instead of being cached out.
   const loadedKey = React.useRef<string | null>(null);
-  const speak = group.steps.filter((s) => s.kind !== "thinking");
+  // per-step request generation: a late response for an older attempt (or a task
+  // switch) is dropped instead of overwriting the current state.
+  const requestIds = React.useRef<Record<number, number>>({});
+  const body = messageBody(group.steps);
   const hasThinking = group.steps.some((s) => s.kind === "thinking");
+  const hasVisible = group.steps.some((s) => s.kind !== "thinking");
   const isError = group.steps.some((s) => s.is_error);
-  const body = (speak.length ? speak : group.steps).map((s) => s.summary).join("  ") || "…";
   const Icon = isError ? Flag : MessageSquare;
   const tone = isError ? "text-red-600 dark:text-red-400" : "text-foreground";
 
   const detailKey = group.steps.map((s) => s.seq).join(",");
+
+  const loadStep = React.useCallback(
+    (step: Activity) => {
+      const requestId = (requestIds.current[step.seq] ?? 0) + 1;
+      requestIds.current[step.seq] = requestId;
+      setDetails((prev) => ({ ...prev, [step.seq]: { status: "loading" } }));
+      getDetail(step.seq)
+        .then((text) => {
+          if (requestIds.current[step.seq] !== requestId) return;
+          setDetails((prev) => ({ ...prev, [step.seq]: detailResultState(text ?? "", step.summary) }));
+        })
+        .catch((error) => {
+          if (requestIds.current[step.seq] !== requestId) return;
+          // denied reads replace any previously shown body; only an explicit retry
+          // of an authorized failure is offered.
+          setDetails((prev) => ({ ...prev, [step.seq]: detailErrorState(error) }));
+        });
+    },
+    [getDetail],
+  );
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: group.steps is derived fresh each render; detailKey is the stable identity of what must be fetched.
   React.useEffect(() => {
     if (!open || loadedKey.current === detailKey) return;
-    let live = true;
-    void Promise.all(
-      group.steps.map((s) =>
-        getDetail(s.seq)
-          .then((d) => d || s.summary)
-          .catch(() => s.summary),
-      ),
-    ).then((parts) => {
-      if (!live) return;
-      setDetail(group.steps.map((s, i) => `【${kindLabel(s.kind)}】\n${parts[i]}`).join("\n\n"));
-      loadedKey.current = detailKey;
-    });
+    loadedKey.current = detailKey;
+    setDetails({}); // drop the previous detail cache before loading this run
+    const targets = messageDetailTargets(group.steps);
+    for (const step of targets) loadStep(step);
+    const ids = requestIds.current;
     return () => {
-      live = false;
+      for (const step of targets) ids[step.seq]++;
+      loadedKey.current = null;
     };
-  }, [open, detailKey, group.steps, getDetail]);
+  }, [open, detailKey, loadStep]);
 
   function toggle() {
+    if (open) {
+      setDetails({});
+    }
     setOpen((o) => !o);
   }
 
   return (
     <div className="text-xs">
-      <button type="button" onClick={toggle} className="flex w-full items-start gap-2 py-1 text-left hover:bg-muted/40">
+      <button type="button" aria-expanded={open} onClick={toggle} className="flex w-full items-start gap-2 py-1 text-left hover:bg-muted/40">
         <span className="mt-0.5 text-muted-foreground">
           {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         </span>
@@ -505,13 +535,64 @@ function MessageBlock({
         {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
         <span className={"min-w-0 flex-1 truncate " + tone}>
           {body}
-          {hasThinking && <span className="ml-1 text-[10px] text-muted-foreground">· 含推理</span>}
+          {hasThinking && hasVisible && (
+            <span className="ml-1 text-[10px] text-muted-foreground">· 含推理</span>
+          )}
         </span>
       </button>
       {open && (
-        <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
-          {detail ?? "加载中…"}
-        </pre>
+        <div className="ml-7 mb-1 space-y-1">
+          {messageDetailItems(group.steps, details).map((item) => {
+            if (item.kind === "thinking") {
+              return (
+                <div
+                  key={"thinking-" + item.seq}
+                  className="rounded bg-muted/50 px-2 py-1 font-mono text-[11px] leading-relaxed text-muted-foreground"
+                >
+                  【推理】{item.length == null ? "长度未知" : `${item.length} 字符`}
+                </div>
+              );
+            }
+            const failed = item.state.status === "failed";
+            const denied = item.state.status === "denied";
+            return (
+              <div key={item.seq}>
+                <div className="text-[10px] text-muted-foreground">
+                  【{item.label}】#{item.seq}
+                </div>
+                <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
+                  {item.state.status === "loading"
+                    ? "加载中…"
+                    : item.state.status === "loaded"
+                      ? item.state.text
+                      : item.state.status === "summary"
+                        ? `（仅摘要）\n${item.state.text}`
+                        : item.state.message}
+                </pre>
+                {(failed || denied) && (
+                  <div className="flex flex-wrap items-center gap-2 py-1" role="alert">
+                    <span className="text-[11px] text-muted-foreground">
+                      {denied ? "未获授权，未显示或保留缓存内容。" : "详情读取失败，可重新读取。"}
+                    </span>
+                    {failed && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() => {
+                          const step = group.steps.find((s) => s.seq === item.seq);
+                          if (step) loadStep(step);
+                        }}
+                      >
+                        重新读取
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       )}
     </div>
   );
@@ -548,31 +629,41 @@ function parseUserBody(body: string): { text: string; attachments: MsgAttachment
   return { text: body, attachments: [] };
 }
 
+// An in-view read is tied to this row's lifetime. A failed request must
+// not make a truncated preview look like the full stored message.
+function useStoredText(step: Activity, getDetail: (seq: number) => Promise<string>, inline?: string | null) {
+  const [ref, inView] = useInView();
+  const [state, setState] = React.useState<DetailState>({status:"loading"});
+  const [request, setRequest] = React.useState({seq: step.seq});
+  const reader = React.useRef(getDetail);
+  React.useEffect(()=>{ reader.current=getDetail; },[getDetail]);
+  React.useEffect(()=>{
+    if (inline || !inView || request.seq !== step.seq) return;
+    let alive=true;
+    setState({status:"loading"});
+    reader.current(step.seq).then(text=>{
+      if(alive) setState(detailResultState(text,step.summary));
+    }).catch(error=>{ if(alive) setState(detailErrorState(error)); });
+    return ()=>{alive=false;};
+  },[inline,inView,step.seq,step.summary,request]);
+  const text = inline ? inline : (state.status==="loaded" || state.status==="summary" ? state.text : "");
+  const notice = !inline && state.status!=="loaded" ? (
+    <span role="status" className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
+      {state.status==="summary" ? "仅摘要" : state.status==="loading" ? "正在读取…" : state.message}
+      {state.status==="failed" && <button type="button" className="underline" onClick={()=>setRequest({seq:step.seq})}>重新读取</button>}
+    </span>
+  ) : null;
+  return {ref, text, notice};
+}
+
 function UserRow({ step, intent, getDetail }: { step: Activity; intent?: boolean; getDetail: (seq: number) => Promise<string> }) {
   const Icon = intent ? CrosshairIcon : UserIcon;
-  const [ref, inView] = useInView();
-  // Optimistic echoes carry their detail inline; persisted rows lazy-load it on scroll.
-  const inline = step.detail && step.detail.length > 0 ? step.detail : null;
-  const [full, setFull] = React.useState<string | null>(inline);
-  React.useEffect(() => {
-    if (inline) return; // already have the body (optimistic echo)
-    if (!inView) return; // fetch the full message only when the bubble nears view
-    let live = true;
-    getDetail(step.seq)
-      .then((d) => {
-        if (live) setFull(d || step.summary);
-      })
-      .catch(() => {
-        if (live) setFull(step.summary);
-      });
-    return () => {
-      live = false;
-    };
-  }, [inView, step.seq, getDetail, step.summary, inline]);
-  const { text, attachments } = parseUserBody(full ?? step.summary);
+  const { ref, text: full, notice } = useStoredText(step,getDetail,step.detail);
+  const { text, attachments } = parseUserBody(full);
   return (
     <div ref={ref} className="mt-3 mb-2 flex min-w-0 justify-end gap-2">
       <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1.5">
+        {notice}
         {attachments.length > 0 && (
           <div className="flex min-w-0 max-w-full flex-wrap justify-end gap-1.5">
             {attachments.map((a) => (
@@ -614,22 +705,7 @@ function AnswerBlock({
   getDetail: (seq: number) => Promise<string>;
   diagnostic?: () => string;
 }) {
-  const [ref, inView] = useInView();
-  const [full, setFull] = React.useState<string | null>(null);
-  React.useEffect(() => {
-    if (!inView) return; // fetch the full answer only when it nears view
-    let live = true;
-    getDetail(step.seq)
-      .then((d) => {
-        if (live) setFull(d || step.summary);
-      })
-      .catch(() => {
-        if (live) setFull(step.summary);
-      });
-    return () => {
-      live = false;
-    };
-  }, [inView, step.seq, getDetail, step.summary]);
+  const { ref, text: full, notice } = useStoredText(step, getDetail);
   return (
     <div ref={ref} className="mb-2 mt-1 flex min-w-0 flex-col gap-1">
       <div
@@ -638,10 +714,11 @@ function AnswerBlock({
           (step.is_error ? "text-sm text-red-600 dark:text-red-400" : "")
         }
       >
+        {notice}
         {step.is_error ? (
-          <span className="whitespace-pre-wrap">{full ?? step.summary}</span>
+          <span className="whitespace-pre-wrap">{full}</span>
         ) : (
-          <Markdown text={full ?? step.summary} />
+          <Markdown text={full} />
         )}
       </div>
       <div className="flex items-center gap-2">
@@ -695,9 +772,10 @@ function FocusAnchor({ focused, seq, children }: { focused: boolean; seq?: numbe
     <div
       ref={ref}
       data-log-focus-seq={focused ? seq : undefined}
-      aria-label={focused ? `定位到日志记录 #${seq ?? "-"}` : undefined}
+      title={focused ? `定位到日志记录 #${seq ?? "-"}` : undefined}
       className={focused ? "rounded-lg border-2 border-primary bg-primary/5 p-1" : undefined}
     >
+      {focused && <span className="sr-only">定位到日志记录 #{seq ?? "-"}</span>}
       {children}
     </div>
   );
@@ -720,7 +798,7 @@ function isGroupFocused(group: Group, seq: number | undefined): boolean {
   if (seq == null) return false;
   if (group.type === "tool") return group.use?.seq === seq || group.result?.seq === seq;
   if (group.type === "msg") return group.steps.some((step) => step.seq === seq);
-  if (group.type === "round") return group.key === seq;
+  if (group.type === "round") return group.steps.some((step) => step.seq === seq);
   return group.step.seq === seq;
 }
 
@@ -766,13 +844,7 @@ function ExecView({
         const seq = groupSeq(group);
         let element: React.ReactNode;
         if (group.type === "round") {
-          element = (
-            <div className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
-              <span className="h-px flex-1 bg-border" />
-              {group.label}
-              <span className="h-px flex-1 bg-border" />
-            </div>
-          );
+          element = <RoundBlock group={group} />;
         } else if (group.type === "user") {
           element = <UserRow step={group.step} intent={group.intent} getDetail={getDetail} />;
         } else if (group.type === "answer") {
@@ -803,7 +875,7 @@ function ExecView({
           element = <MessageBlock group={group} getDetail={getDetail} showWorker={showWorker} />;
         }
         return (
-          <FocusAnchor key={group.key} focused={focused} seq={seq}>
+          <FocusAnchor key={`${taskId}:${group.key}`} focused={focused} seq={seq}>
             {element}
           </FocusAnchor>
         );

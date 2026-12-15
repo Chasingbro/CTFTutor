@@ -29,6 +29,7 @@ func (s *Server) registerTaskRuntimeRetroRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/runtime-retros", s.createRuntimeRetros)
 	mux.HandleFunc("GET /api/runtime-retros", s.listRuntimeRetros)
 	mux.HandleFunc("GET /api/runtime-retros/{id}", s.getRuntimeRetro)
+	mux.HandleFunc("GET /api/runtime-retros/{id}/quality", s.getRuntimeQuality)
 	mux.HandleFunc("PATCH /api/runtime-retros/{id}/recommendations/{key}", s.patchRuntimeRetroRecommendation)
 	// P3：异步 LLM Judge 与提案人工决策（实现见 task_runtime_retro_judge.go）。
 	mux.HandleFunc("POST /api/runtime-retros/{id}/judge", s.postRuntimeRetroJudge)
@@ -192,6 +193,35 @@ func (s *Server) listRuntimeRetros(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"reports": items})
+}
+
+// Separate from the frozen audit. Fetch only on explicit expansion.
+func (s *Server) getRuntimeQuality(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	v, ok := viewerFrom(r)
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "未授权")
+		return
+	}
+	id, ok := parseCanonicalID(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "复盘不存在")
+		return
+	}
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	window, err := pg.ReadRuntimeQuality(r.Context(), id, v.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取运行质量失败")
+		return
+	}
+	if window == nil {
+		writeErr(w, http.StatusNotFound, "复盘不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, window)
 }
 
 // getRuntimeRetro 读回一份不可变快照与建议当前标注；越权/缺失/任务已删都 404。

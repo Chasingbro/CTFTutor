@@ -75,6 +75,8 @@ func retroRequest(s *Server, viewerID int64, role, method, target string, pathVa
 		s.getRuntimeRetroEligibility(rec, r.WithContext(ctx))
 	case strings.Contains(target, "/recommendations/"):
 		s.patchRuntimeRetroRecommendation(rec, r.WithContext(ctx))
+	case strings.HasSuffix(target, "/quality"):
+		s.getRuntimeQuality(rec, r.WithContext(ctx))
 	case method == http.MethodPost:
 		s.createRuntimeRetros(rec, r.WithContext(ctx))
 	case strings.Contains(target, "/api/runtime-retros/"):

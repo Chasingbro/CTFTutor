@@ -2,8 +2,11 @@
 // 固定题集跑批与报告（benchmark harness P2-2）：登录 → 读语料 → 建批 → 启动 →
 // 轮询至终态 → 取指标 → 落盘 report.json/report.md。
 // `--auto-retro`（P5-2）在候选批次 completed 后接上复盘闭环：retro → 宿主复核 →
-// 备份/追加 → 验证批次 → 判定 → verified/reverted；脚本不执行 git。
+// 备份/追加 → 验证批次 → 判定 → verified/reverted；版本清单只读 Git 元数据，不改动工作树。
 // decideVerification 是 P5-2 复用的纯函数。
+import { freezeInputs, observation } from './eval-observation.mjs';
+import { inspectReport, variableNames } from '../web/src/lib/evaluation-review.mjs';
+import { qualityCheck, qualityRows } from '../web/src/lib/quality-report.mjs';
 import fs from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -48,6 +51,7 @@ const FLAGS = new Map([
   ['--password-env', 'passwordEnv'],
   ['--corpus', 'corpus'],
   ['--connection-id', 'connectionId'],
+  ['--evidence', 'evidence'],
   ['--strategy', 'strategy'],
   ['--planner-profile-id', 'plannerProfileId'],
   ['--worker-profile-id', 'workerProfileId'],
@@ -136,6 +140,7 @@ export function parseArgs(argv) {
     username: raw.username,
     passwordEnv: raw.passwordEnv,
     corpus: raw.corpus,
+    ...(raw.evidence ? { evidence: raw.evidence } : {}),
     connectionId: intFlag(raw.connectionId, '--connection-id'),
     strategy: raw.strategy,
     ...planner,
@@ -196,14 +201,23 @@ export async function readCorpus(file) {
   const taskIds = [];
   const holdoutTaskIds = [];
   for (const task of data.tasks) {
+    if (task?.holdout !== undefined && typeof task.holdout !== 'boolean') throw new Error('holdout 必须为布尔值');
     const id = Number(task?.task_id);
-    if (!Number.isInteger(id) || id <= 0) throw new Error(`corpus 含非法 task_id: ${JSON.stringify(task?.task_id)}`);
-    if (taskIds.includes(id)) continue;
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('corpus 含非法 task_id');
+    if (taskIds.includes(id)) {
+      if (holdoutTaskIds.includes(id) !== Boolean(task.holdout)) throw new Error('同一题目的 holdout 标记冲突');
+      continue;
+    }
     taskIds.push(id);
     if (task.holdout) holdoutTaskIds.push(id);
   }
   if (!taskIds.length) throw new Error(`corpus 没有可用题目: ${file}`);
   return { taskIds, holdoutTaskIds };
+}
+
+function checkedQuality(raw) {
+  const {quality,level}=qualityCheck(raw);
+  return quality ?? (level === "阻塞" ? {version:1,invalid:true} : null);
 }
 
 export function buildReport(detail, metrics) {
@@ -219,6 +233,7 @@ export function buildReport(detail, metrics) {
   }
   return {
     batch: detail?.batch ?? null,
+    ...(detail?.runtime_quality != null ? {runtime_quality: checkedQuality(detail.runtime_quality)} : {}),
     summary: detail?.summary ?? null,
     metrics: metrics ?? null,
     items: [...merged.values()],
@@ -229,6 +244,7 @@ function mergeItem(detailItem, metricItem) {
   return {
     item_id: metricItem?.item_id ?? detailItem?.id ?? null,
     ordinal: detailItem?.ordinal ?? null,
+    snapshot_sha256: /^[a-f0-9]{64}$/.test(detailItem?.snapshot_sha256) ? detailItem.snapshot_sha256 : undefined,
     source_task_id: metricItem?.source_task_id ?? detailItem?.source_task_id ?? null,
     name: metricItem?.name ?? detailItem?.name ?? '',
     status: metricItem?.status ?? detailItem?.status ?? 'unknown',
@@ -236,6 +252,7 @@ function mergeItem(detailItem, metricItem) {
     wall_ms: metricItem?.wall_ms ?? null,
     input_tokens: metricItem?.input_tokens ?? null,
     output_tokens: metricItem?.output_tokens ?? null,
+    measured_calls: metricItem?.measured_calls,
     failure_reasons: metricItem?.failure_reasons ?? {},
   };
 }
@@ -1119,9 +1136,20 @@ export function renderMarkdown(report, corpus) {
   lines.push(`- 连接: ${batch.connection_id ?? '—'}`);
   lines.push(`- 并发: ${batch.max_concurrency ?? '—'}；每题尝试: ${batch.max_attempts ?? '—'}；单题超时: ${batch.attempt_timeout_seconds ?? '—'}s；批次截止: ${batch.batch_deadline_at ?? '—'}`);
   lines.push(`- 开始: ${batch.started_at ?? '—'}；结束: ${batch.ended_at ?? '—'}`);
-  const tokenLabel = tokenStatus === 'unavailable'
-    ? (report.metrics ? '不可用（direct_cli 无账本）' : '不可用（metrics 缺失）')
-    : tokenStatus;
+  const obs = report.observation ?? observation(report, report.metrics);
+  const tokenLabel = ({
+    platform: '不可用（平台侧用量）', direct_cli: '不可用（direct_cli 无账本）',
+    missing_metrics: '不可用（metrics 缺失）', missing_usage: '无有效用量记录',
+    partial: '已记录部分用量', measured: '结算账本', unknown: '历史记录，覆盖未知',
+  })[obs.usage];
+  if (report.manifest) {
+    const groups = report.manifest.groups;
+    const design = report.manifest.experiment;
+    if (design) lines.push(`- 自变量 ${variableNames[design.variable]} · 主指标 ${variableNames[design.primary]} · 对照批次 ${design.baseline ?? '未指定'} · 控制变量 ${design.controls.map(k => variableNames[k]).join('、') || '未声明'}`);
+    lines.push(`- 客户端版本 ${report.manifest.client_checkout?.commit ?? '未知'} · 输入清单 inputs-${report.manifest.batch_id}.json`);
+    lines.push(`- 回归 ${groups.regression.length} · 独立留出（声明） ${groups.independent.length} · 来源未核实 ${groups.unknown.length}`);
+    lines.push(`- 缺少版本摘要 ${report.manifest.missing.join('、') || '无'}`);
+  }
   lines.push(`- token 来源: ${tokenLabel}`);
   if (corpus) lines.push(`- 语料: ${corpus.path}（${corpus.taskIds.length} 题，holdout ${corpus.holdoutTaskIds.length} 题）`);
   lines.push('');
@@ -1134,8 +1162,23 @@ export function renderMarkdown(report, corpus) {
   const totalPassed = totals.passed ?? report.summary?.passed_items ?? 0;
   lines.push(`- 题数: ${totalItems}，通过: ${totalPassed}`);
   lines.push(`- 状态分布: ${Object.entries(byStatus).map(([k, v]) => `${k} ${v}`).join('，') || '—'}`);
-  lines.push(`- 总耗时: ${fmtSeconds(totals.wall_ms)}`);
-  lines.push(`- token（输入 / 输出）: ${fmtTokens(totals.input_tokens, totals.output_tokens, tokenStatus)}`);
+  lines.push(`- 实际用时 ${fmtSeconds(obs.elapsed_ms)} · 累计题时 ${fmtSeconds(obs.cumulative_ms)}`);
+  lines.push(`- 题项匹配 ${obs.items.matched ?? '—'} / ${obs.items.expected ?? '—'} · 有指标 ${obs.items.with_metrics ?? '—'} · 关联会话 ${obs.linked_sessions ?? '—'}`);
+  if (obs.platform_report !== 'not_applicable') lines.push(obs.platform_report === 'missing' ? '- 平台报告缺失' : '- 平台报告已取得');
+  if (obs.calls?.total === 0) lines.push('- 暂无调用记录');
+  else if (obs.calls) lines.push(`- 有效用量记录 ${obs.calls.measured} / ${obs.calls.total} · 输入峰值 ${obs.calls.peak_input ?? '—'} · 调用耗时 P95 ${fmtSeconds(obs.calls.p95_ms)}（n=${obs.calls.samples ?? "—"}）`);
+  if (obs.calls?.samples) {
+    const c = obs.calls;
+    lines.push(`- 已采集输入（字节） 系统 ${c.system_bytes} · 助手历史 ${c.history_bytes} · 技能 ${c.skill_bytes} · 工具 ${c.tool_bytes} · 其他 ${c.other_bytes}`);
+    lines.push(c.compaction_samples
+      ? `- 摘要压缩 ${c.compactions} 次 · 前后累计估算 ${c.before_estimate} → ${c.after_estimate} tokens（覆盖 ${c.compaction_samples} 次调用）`
+      : '- 摘要压缩未采集');
+  }
+  if (!obs.attempts) lines.push('- 无逐次尝试明细，无法分类');
+  if (obs.attempts && obs.expected_attempts != null) lines.push(`- 尝试明细 ${obs.attempts.terminal + obs.attempts.pending} / ${obs.expected_attempts} · 重复 ${obs.duplicate_attempts}`);
+  if (obs.retro_evidence?.reason === 'no_batch_link') lines.push('- 批次无可靠复盘关联，证据覆盖率未知');
+  if (obs.attempts) lines.push(`- 终态尝试 ${obs.attempts.terminal} · ${Object.entries(obs.attempts.counts).map(([k,v]) => k + ' × ' + v).join('，') || '—'}`);
+  lines.push(`- token（输入 / 输出）: ${fmtTokens(totals.input_tokens, totals.output_tokens, obs.usage === 'missing_usage' ? 'unavailable' : tokenStatus)}`);
   lines.push('');
 
   lines.push('## 逐题', '');
@@ -1144,22 +1187,40 @@ export function renderMarkdown(report, corpus) {
   for (const item of report.items ?? []) {
     const label = item.source_task_id == null ? `${item.name}（#${item.item_id}）` : `${item.name}（task ${item.source_task_id}）`;
     const reasons = Object.entries(item.failure_reasons ?? {}).map(([k, v]) => `${k}×${v}`).join('，');
-    lines.push(`| ${cell(label)} | ${cell(item.status)} | ${item.attempts ?? '—'} | ${fmtSeconds(item.wall_ms)} | ${fmtTokens(item.input_tokens, item.output_tokens, tokenStatus)} | ${cell(reasons)} |`);
+    lines.push(`| ${cell(label)} | ${cell(item.status)} | ${item.attempts ?? '—'} | ${fmtSeconds(item.wall_ms)} | ${fmtTokens(item.input_tokens, item.output_tokens, item.measured_calls === 0 ? 'unavailable' : tokenStatus)} | ${cell(reasons)} |`);
   }
   lines.push('');
   if (report.audit) lines.push(...renderAudit(report.audit));
+  const quality = qualityCheck(report.runtime_quality);
+  if (quality.quality) {
+    lines.push('## 运行质量（结果事件）', '');
+    for (const [label,value] of qualityRows(quality.quality)) lines.push(`- ${label} · ${value}`);
+    lines.push('取消与未知不计入比例。非错误结果不代表任务成功。', '');
+  }
+  if (report.checks) {
+    lines.push('## 数据核对', '');
+    const issues = report.checks.filter(c => c.level !== '通过');
+    lines.push(`已核对 ${report.checks.length} 项，其中 ${issues.length} 项需关注。`, '');
+    for (const c of issues) lines.push(`- ${c.level} · ${c.name} — ${c.detail}`);
+  }
   return lines.join('\n');
 }
 
 export async function runBench(opts, { password, pollIntervalMs = POLL_INTERVAL_MS, log = console.log, error = console.error } = {}) {
-  const token = await login(opts.baseUrl, opts.username, password);
   const corpus = await readCorpus(opts.corpus);
 
+  const body = buildCreateBody(opts, corpus.taskIds);
+  const frozen = await freezeInputs(opts, corpus, body);
+  const token = await login(opts.baseUrl, opts.username, password);
   const created = await requestJson(`${opts.baseUrl}/api/ctf/evaluations`, {
-    method: 'POST', token, body: buildCreateBody(opts, corpus.taskIds),
+    method: 'POST', token, body,
   });
   const batchId = Number(created?.batch_id);
   if (!Number.isInteger(batchId) || batchId <= 0) throw new Error('建批响应缺少 batch_id');
+  const outDir = path.resolve(opts.out);
+  await fs.mkdir(outDir, { recursive: true });
+  const manifest = { ...frozen, batch_id: batchId };
+  await fs.writeFile(path.join(outDir, `inputs-${batchId}.json`), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
   log(`批次 ${batchId} 已创建：${corpus.taskIds.length} 题，策略 ${opts.strategy}`);
 
   await requestJson(`${opts.baseUrl}/api/ctf/evaluations/${batchId}/start`, { method: 'POST', token, body: {} });
@@ -1179,9 +1240,8 @@ export async function runBench(opts, { password, pollIntervalMs = POLL_INTERVAL_
     metricsFailed = true;
     error(`批次 ${batchId} 指标获取失败（${metricsError.message}），报告降级为无指标版本`);
   }
-  const report = buildReport(detail, metrics);
-  const outDir = path.resolve(opts.out);
-  await fs.mkdir(outDir, { recursive: true });
+  const report = { ...buildReport(detail, metrics), manifest,
+    observation: observation(detail, metrics, corpus.taskIds) };
   const corpusInfo = { ...corpus, path: opts.corpus };
   // 复盘会改提案状态与技能文件：这里留出重写入口，否则磁盘上的报告永远停在复盘之前。
   const persist = async (current) => {
@@ -1189,8 +1249,9 @@ export async function runBench(opts, { password, pollIntervalMs = POLL_INTERVAL_
       ...current,
       corpus: { path: opts.corpus, task_ids: corpus.taskIds, holdout_task_ids: corpus.holdoutTaskIds },
     };
+    withCorpus.checks = inspectReport(withCorpus).checks;
     await fs.writeFile(path.join(outDir, 'report.json'), `${JSON.stringify(withCorpus, null, 2)}\n`);
-    await fs.writeFile(path.join(outDir, 'report.md'), renderMarkdown(current, corpusInfo));
+    await fs.writeFile(path.join(outDir, 'report.md'), renderMarkdown(withCorpus, corpusInfo));
   };
   await persist(report);
 
@@ -1218,11 +1279,37 @@ export async function runBench(opts, { password, pollIntervalMs = POLL_INTERVAL_
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const opts = parseArgs(process.argv.slice(2));
-    const password = process.env[opts.passwordEnv];
-    if (!password) throw new Error(`环境变量 ${opts.passwordEnv} 未设置（密码只从环境变量读取，不走命令行）`);
-    const result = await runBench(opts, { password });
-    process.exitCode = result.exitCode;
+    if (process.argv[2] === 'preview') {
+      if (![4,5].includes(process.argv.length)) throw new Error('用法：node scripts/eval-bench.mjs preview <corpus.json> [声明.json]');
+      const corpus = await readCorpus(process.argv[3]);
+      const { split_sha256, local_skills_sha256, experiment, groups, missing, client_checkout } =
+        await freezeInputs({ skillRoot: 'skills', evidence: process.argv[4] }, corpus, {});
+      const alerts = [];
+      if (missing.length) alerts.push('缺少版本摘要');
+      if (!experiment) alerts.push('未声明实验变量');
+      if (groups.unknown.length) alerts.push('存在来源未核实的样本');
+      if (client_checkout?.dirty !== false) alerts.push('客户端版本未固定');
+      console.log(JSON.stringify({ split_sha256, local_skills_sha256, experiment, missing,
+        sample_count: corpus.taskIds.length, unknown: groups.unknown.length, alerts }, null, 2));
+    } else if (process.argv[2] === 'inspect') {
+      if (process.argv.length !== 4) throw new Error('用法：node scripts/eval-bench.mjs inspect <report.json>');
+      let report;
+      try { report = JSON.parse(await fs.readFile(process.argv[3], 'utf8')); }
+      catch { throw new Error('无法读取本地评测报告'); }
+      if (!report?.batch || !Array.isArray(report.items)) throw new Error('缺少批次或题项');
+      const stats = observation(report, report.metrics);
+      // Old reports have no raw attempts. Only recover numeric aggregate counts.
+      const stored = report.observation?.attempts;
+      if (Number.isSafeInteger(stored?.terminal)) stats.recorded_terminal = stored.terminal;
+      const checked = inspectReport(report);
+      console.log(JSON.stringify({ frozen: report.manifest?.schema === 1, ...stats, checks: checked.checks }, null, 2));
+    } else {
+      const opts = parseArgs(process.argv.slice(2));
+      const password = process.env[opts.passwordEnv];
+      if (!password) throw new Error(`环境变量 ${opts.passwordEnv} 未设置（密码只从环境变量读取，不走命令行）`);
+      const result = await runBench(opts, { password });
+      process.exitCode = result.exitCode;
+    }
   } catch (error) {
     console.error(`eval-bench: ${error.message}`);
     process.exitCode = 1;

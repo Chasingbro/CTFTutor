@@ -7,6 +7,7 @@ import Link from "next/link";
 import { AlertTriangle, CheckCircle2, ClipboardList, Loader2, RefreshCw, Sparkles, XCircle } from "lucide-react";
 
 import { MultistageEfficiencyAuditCard } from "@/components/ctf/challenge-vault-panel";
+import { RetroQuality } from "@/components/ctf/retro-quality";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -265,6 +266,8 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
         <div className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive">{error}</div>
       ) : null}
 
+      <RetroQuality key={report.id} reportId={report.id} taskId={report.task_id} />
+
       {insufficient ? (
         <div className="flex items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-700 dark:text-amber-400">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
@@ -348,7 +351,7 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
         {judgeStatus === "failed" ? (
           <div className="flex items-start gap-2 border-b border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-destructive">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-            <span>AI 复盘失败：{judge?.error || "原因未知，可重试启动"}</span>
+            <span>AI 复盘失败：{judge?.error ? judge.error : "原因未知，可重试启动"}</span>
           </div>
         ) : null}
         <div className="px-2.5 py-1.5 text-[11px] text-muted-foreground">

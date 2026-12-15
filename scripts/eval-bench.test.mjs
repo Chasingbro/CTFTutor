@@ -301,6 +301,10 @@ test('readCorpus 拒绝坏语料', async (t) => {
   await assert.rejects(readCorpus(empty), /corpus/);
   const illegal = await writeCorpus(dir, [{ task_id: 0 }]);
   await assert.rejects(readCorpus(illegal), /task_id/);
+  const conflict = await writeCorpus(dir, [{ task_id: 1, holdout: true }, { task_id: 1, holdout: false }]);
+  await assert.rejects(readCorpus(conflict), /holdout/);
+  const stringFlag = await writeCorpus(dir, [{ task_id: 1, holdout: 'false' }]);
+  await assert.rejects(readCorpus(stringFlag), /holdout/);
 });
 
 // ---------- HTTP 流程（本地 stub） ----------
@@ -395,6 +399,11 @@ test('runBench 走完建批/启动/轮询/指标并落盘报告', async () => {
     assert.ok(stub.requests.some((r) => r.url === '/api/ctf/evaluations/7/metrics'));
 
     const report = JSON.parse(await fs.readFile(path.join(out, 'report.json'), 'utf8'));
+    const manifest = JSON.parse(await fs.readFile(path.join(out, 'inputs-7.json'), 'utf8'));
+    assert.deepEqual(report.manifest, manifest);
+    assert.equal(manifest.batch_id, 7);
+    assert.ok(report.checks.some(c => c.name === '调用用量' && c.level === '提醒'));
+    assert.equal(report.observation.usage, 'direct_cli');
     assert.equal(report.batch.status, 'completed');
     assert.equal(report.summary.passed_items, 1);
     assert.equal(report.metrics.token_status, 'unavailable');
@@ -406,6 +415,7 @@ test('runBench 走完建批/启动/轮询/指标并落盘报告', async () => {
 
     const markdown = await fs.readFile(path.join(out, 'report.md'), 'utf8');
     assert.match(markdown, /# 评测报告/);
+    assert.match(markdown, /## 数据核对/);
     assert.match(markdown, /web-mid/);
     assert.match(markdown, /flag_missing/);
     assert.match(markdown, /—/);

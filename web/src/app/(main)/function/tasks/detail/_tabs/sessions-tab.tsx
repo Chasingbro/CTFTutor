@@ -55,6 +55,12 @@ import { useSideQuestions } from "@/hooks/use-side-questions";
 import { api, sseUrl } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { buildDiagnosticDigest } from "@/lib/diagnostic-digest";
+import {
+  accountFrame,
+  highestSeq,
+  sessionConnectionPhase,
+  sessionConnectionView,
+} from "@/lib/session-connection";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
 import { logFocusResponseApplies, resolveLogFocus, sessionIdForKey } from "@/lib/task-log-focus";
@@ -130,6 +136,8 @@ type SessionState = {
   earliestSeq: number; // earliest loaded id — reverse-pagination anchor
   unread: number;
   lastTs: string; // most-recent activity time (drives live badge; updated even when unloaded)
+  lastSeq: number;
+  recentSeqs?: number[];
   error?: string;
 };
 type SessionStore = Record<string, SessionState>;
@@ -154,6 +162,7 @@ function emptyState(): SessionState {
     earliestSeq: 0,
     unread: 0,
     lastTs: "",
+    lastSeq: -1,
   };
 }
 
@@ -249,6 +258,12 @@ function fmtDuration(ms: number): string {
   return `${h}h${String(m % 60).padStart(2, "0")}m`;
 }
 
+// fmtClock renders the last-received record time in Asia/Shanghai. It is an
+// activity hint only — never evidence that the task is still running.
+function fmtClock(ms: number): string {
+  return new Date(ms).toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
+}
+
 const roleMeta = {
   mainagent: { label: "主 Agent", icon: UserIcon },
   planner: { label: "规划 Planner", icon: BrainIcon },
@@ -256,6 +271,21 @@ const roleMeta = {
   worker: { label: "解题 Workers", icon: RadioIcon },
   system: { label: "系统审计", icon: HistoryIcon },
 } as const;
+
+// Connection state is icon + text + tone, never colour alone (see S3.5).
+const CONNECTION_TONE_CLASS = {
+  success: "text-emerald-500",
+  warning: "text-amber-500",
+  danger: "text-red-500",
+  muted: "text-muted-foreground",
+} as const;
+
+function ConnectionIcon({ view }: { view: ReturnType<typeof sessionConnectionView> }) {
+  if (view.live) return <span className="size-1 animate-pulse rounded-full bg-emerald-500" />;
+  if (view.tone === "danger") return <CircleXIcon className="size-3" />;
+  if (view.tone === "muted") return <Loader2Icon className="size-3 animate-spin" />;
+  return <WifiOffIcon className="size-3" />;
+}
 
 function sessionStrategyLabel(key?: string): string {
   switch (key) {
@@ -479,9 +509,12 @@ function SessionItem({
           </span>
         ) : null}
         {s.live && (
-          <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+          <span
+            className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+            title="最近 5 秒内有新记录；不代表连接状态或任务仍在执行"
+          >
             <span className="size-1 animate-pulse rounded-full bg-blue-500" />
-            实时
+            活跃
           </span>
         )}
       </button>
@@ -666,7 +699,7 @@ export function SessionsTab({
     return Number.isFinite(saved) && saved >= 160 && saved <= 420 ? saved : 260;
   });
   const startResizeList = React.useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
+    (e: React.PointerEvent<HTMLHRElement>) => {
       e.preventDefault();
       const startX = e.clientX;
       const startW = listWidth;
@@ -807,9 +840,11 @@ export function SessionsTab({
     [controllingIntent, patchIntentState, taskId],
   );
 
-  // SSE connection state — surfaced so a dropped realtime link is visible, never
-  // silently shown as "no messages".
-  const [sseLive, setSseLive] = React.useState(false);
+  // Transport facts, surfaced so a dropped realtime link is visible and never
+  // silently shown as "no messages". Kept separate from activity recency and from
+  // task status (a paused task can still hold a healthy connection).
+  const [sseState, setSseState] = React.useState({ subscribed: false, open: false, everOpened: false });
+  const [bootHistory, setBootHistory] = React.useState<"loading" | "loaded" | "error">("loading");
   // Whole-task token total (all agents), polled from the backend aggregate.
   const [taskTokens, setTaskTokens] = React.useState<TokenTotal | null>(null);
   const [sessionTokens, setSessionTokens] = React.useState<Record<string, SessionTokenUsage>>({});
@@ -845,6 +880,10 @@ export function SessionsTab({
     (key: string) => {
       if (loadingKeysRef.current.has(key)) return; // already in flight (e.g. main on mount)
       loadingKeysRef.current.add(key);
+      // A response that lands after the task switched must not merge into the new
+      // task's cache (request tokens reset per task, so the token alone can collide).
+      const requestedTask = taskId;
+      const stillApplies = () => taskIdRef.current === requestedTask;
       const token = (reqTokenRef.current[key] ?? 0) + 1;
       reqTokenRef.current[key] = token;
       patchStore(key, (s) => ({ ...s, loading: true, error: undefined }));
@@ -855,7 +894,7 @@ export function SessionsTab({
           let systemItems: Activity[] = [];
           for (;;) {
             const page = await api.activity(taskId, { since, limit: SYSTEM_SCAN_PAGE });
-            if (reqTokenRef.current[key] !== token) return;
+            if (!stillApplies() || reqTokenRef.current[key] !== token) return;
             systemItems = mergeBySeq(
               systemItems,
               page.items.flatMap((item) => {
@@ -877,26 +916,29 @@ export function SessionsTab({
               earliestSeq: items.length ? items[0].seq : 0,
               unread: 0,
               lastTs: items.length ? items[items.length - 1].ts : s.lastTs,
+              lastSeq: highestSeq(items),
               error: undefined,
             };
           });
         })()
           .catch((error) => {
-            if (reqTokenRef.current[key] !== token) return;
+            if (!stillApplies() || reqTokenRef.current[key] !== token) return;
             patchStore(key, (s) => ({
               ...s,
               loading: false,
               error: (error as Error).message || "加载失败",
             }));
           })
-          .finally(() => loadingKeysRef.current.delete(key));
+          .finally(() => {
+            if (stillApplies()) loadingKeysRef.current.delete(key);
+          });
         return;
       }
 
       api
         .activityHistory(taskId, key, 0, PAGE)
         .then((r) => {
-          if (reqTokenRef.current[key] !== token) return; // superseded
+          if (!stillApplies() || reqTokenRef.current[key] !== token) return; // superseded
           if (r.snapshotCursor > snapshotRef.current) snapshotRef.current = r.snapshotCursor;
           patchStore(key, (s) => {
             const items = mergeBySeq(r.items, s.items); // keep any live frames arrived meanwhile
@@ -908,15 +950,18 @@ export function SessionsTab({
               hasMore: r.hasMore,
               earliestSeq: items.length ? items[0].seq : 0,
               unread: 0,
+              lastSeq: highestSeq(items),
               error: undefined,
             };
           });
         })
         .catch((e) => {
-          if (reqTokenRef.current[key] !== token) return;
+          if (!stillApplies() || reqTokenRef.current[key] !== token) return;
           patchStore(key, (s) => ({ ...s, loading: false, error: (e as Error).message || "加载失败" }));
         })
-        .finally(() => loadingKeysRef.current.delete(key));
+        .finally(() => {
+          if (stillApplies()) loadingKeysRef.current.delete(key);
+        });
     },
     [taskId, patchStore],
   );
@@ -944,6 +989,7 @@ export function SessionsTab({
               loadingMore: false,
               hasMore: r.hasMore,
               earliestSeq: items.length ? items[0].seq : s.earliestSeq,
+              lastSeq: highestSeq(items),
             };
           });
           requestAnimationFrame(() => {
@@ -1066,7 +1112,8 @@ export function SessionsTab({
     setTaskTokens(null);
     setSessionTokens({});
     setLLMResolutions(null);
-    setSseLive(false);
+    setSseState({ subscribed: false, open: false, everOpened: false });
+    setBootHistory("loading");
     setActiveId(MAIN_ID); // a stale worker id from the previous task must not leak in
     setMainSegs([{ seq: 0, created_at: "" }]);
     setCurrentSeg(0);
@@ -1111,16 +1158,24 @@ export function SessionsTab({
             hasMore: r.hasMore,
             earliestSeq: items.length ? items[0].seq : 0,
             unread: 0,
+            lastSeq: highestSeq(items),
           };
         });
+        setBootHistory("loaded");
         // Open the single task SSE from the snapshot cursor.
         const es = new EventSource(
           sseUrl(`/api/exploration/activity/stream?task=${encodeURIComponent(taskId)}&since=${snapshotRef.current}`),
         );
         esRef.current = es;
-        es.onopen = () => setSseLive(true);
-        es.onerror = () => setSseLive(false); // EventSource auto-reconnects; DB compensates the gap
+        setSseState((s) => ({ ...s, subscribed: true }));
+        es.onopen = () => {
+          if (alive) setSseState({ subscribed: true, open: true, everOpened: true });
+        };
+        es.onerror = () => {
+          if (alive) setSseState((s) => ({ ...s, open: false })); // auto-reconnects; DB compensates the gap
+        };
         es.onmessage = (e) => {
+          if (!alive) return;
           let a: Activity;
           try {
             a = JSON.parse(e.data) as Activity;
@@ -1148,7 +1203,8 @@ export function SessionsTab({
           }
           const k = sessionKeyOf(a);
           const audit = auditActivity(a);
-          setStore((prev) => {
+          setStore((previous) => {
+            let prev = previous;
             if (audit) {
               const system = prev.system ?? emptyState();
               prev = {
@@ -1159,6 +1215,20 @@ export function SessionsTab({
             if (k === "system") return prev;
             const cur = prev[k] ?? emptyState();
             const activeK = activeKeyRef.current;
+            // A reconnect can replay a seq already accounted for. Unread and the
+            // accounting usage tail count distinct records, so a replay is a no-op.
+            const recent = cur.recentSeqs ?? [];
+            const floor = cur.loaded ? cur.items[0]?.seq : recent.length === 512 ? Math.min(...recent) : undefined;
+            const account = accountFrame({
+              seen: a.seq <= cur.lastSeq && ((floor != null && a.seq < floor) ||
+                recent.includes(a.seq) || cur.items.some(item => item.seq === a.seq)),
+              key: k,
+              activeKey: activeK,
+              unread: cur.unread,
+              lastSeq: cur.lastSeq,
+              incomingSeq: a.seq,
+            });
+            if (!account.isNew) return prev;
             // Merge into sessions that are loaded, actively loading, or the current
             // view (so returning is instant + a frame that lands mid-load isn't lost).
             // A cold, inactive session also keeps a tiny accounting tail so the
@@ -1168,7 +1238,14 @@ export function SessionsTab({
                 a.kind === "usage" || a.kind === "result" ? mergeBySeq(cur.items, [a]).slice(-4) : cur.items;
               return {
                 ...prev,
-                [k]: { ...cur, items: accountingItems, lastTs: a.ts, unread: cur.unread + 1 },
+                [k]: {
+                  ...cur,
+                  items: accountingItems,
+                  lastTs: a.seq >= cur.lastSeq ? a.ts : cur.lastTs,
+                  unread: account.unread,
+                  lastSeq: account.lastSeq,
+                  recentSeqs: [...recent.slice(-511), a.seq],
+                },
               };
             }
             let items = mergeBySeq(cur.items, [a]);
@@ -1182,17 +1259,31 @@ export function SessionsTab({
               hasMore = true;
               earliestSeq = items[0].seq;
             }
-            const unread = k === activeK ? 0 : cur.unread + 1;
-            return { ...prev, [k]: { ...cur, items, lastTs: a.ts, unread, hasMore, earliestSeq } };
+            return {
+              ...prev,
+              [k]: {
+                ...cur,
+                items,
+                lastTs: a.seq >= cur.lastSeq ? a.ts : cur.lastTs,
+                unread: account.unread,
+                lastSeq: account.lastSeq,
+                recentSeqs: [...recent.slice(-511), a.seq],
+                hasMore,
+                earliestSeq,
+              },
+            };
           });
         };
       })
       .catch((err) => {
         if (!alive || reqTokenRef.current.mainboot !== token) return;
         if ((err as Error).message === "superseded") return;
+        setBootHistory((current) => (current === "loaded" ? current : "error"));
         patchStore(bootKey, (s) => ({ ...s, loading: false, error: (err as Error).message || "加载失败" }));
       })
-      .finally(() => loadingKeysRef.current.delete(bootKey));
+      .finally(() => {
+        if (alive) loadingKeysRef.current.delete(bootKey);
+      });
 
     return () => {
       alive = false;
@@ -1384,6 +1475,28 @@ export function SessionsTab({
   );
   const currentMainKey = mainSessionKey(currentSeg);
   const plannerLive = recentLive("plan");
+  // Connection is a transport fact derived only from history + EventSource events.
+  // It stays "已连接" through 30s+ of silence; activity recency never flips it.
+  const connectionView = sessionConnectionView(
+    sessionConnectionPhase({
+      historyLoaded: bootHistory === "loaded",
+      historyError: bootHistory === "error" ? "加载失败" : undefined,
+      subscribed: sseState.subscribed,
+      open: sseState.open,
+      everOpened: sseState.everOpened,
+    }),
+  );
+  // Latest record time across sessions — an activity hint shown beside, never
+  // instead of, the connection state.
+  const latestActivityTs = React.useMemo(() => {
+    let latest = 0;
+    for (const state of Object.values(store)) {
+      const ts = Date.parse(state.lastTs);
+      if (ts > latest) latest = ts;
+    }
+    return latest;
+  }, [store]);
+  const connectionTone = CONNECTION_TONE_CLASS[connectionView.tone];
 
   // Which main segment is streaming RIGHT NOW. A main turn is serialized per task, so at
   // most one segment is live. Gate on the real running flag (sending / mainChatRunning)
@@ -1464,7 +1577,8 @@ export function SessionsTab({
   const mainBusy = isMain && (sending || (!activeSettled && (mainChatRunning ?? recentLive(activeKey))));
   // 折叠态（手机端）标题栏要替代整张列表：显示当前会话名 + 其它会话的未读合计，
   // 否则收起后既不知道自己在看哪个会话，也看不到别处有新消息。
-  const activeDisplayTitle = (active.role === "worker" ? sessionMeta.get(active.id)?.title : "") || active.title;
+  const workerTitle = active.role === "worker" ? sessionMeta.get(active.id)?.title : undefined;
+  const activeDisplayTitle = workerTitle ? workerTitle : active.title;
   const hiddenUnread = React.useMemo(
     () => Object.entries(store).reduce((sum, [key, s]) => (key === activeKey ? sum : sum + s.unread), 0),
     [store, activeKey],
@@ -1507,6 +1621,7 @@ export function SessionsTab({
               loading: false,
               hasMore: page.hasMore,
               earliestSeq: items.length ? items[0].seq : s.earliestSeq,
+              lastSeq: highestSeq(items),
             };
           });
         })
@@ -1559,6 +1674,7 @@ export function SessionsTab({
             loadingMore: false,
             hasMore: page.hasMore,
             earliestSeq: items[0]?.seq ?? s.earliestSeq,
+            lastSeq: Math.max(s.lastSeq, highestSeq(items)),
           }));
           const resolution = resolveLogFocus(key, seq, {
             items,
@@ -1639,7 +1755,13 @@ export function SessionsTab({
       if (!focusKey) return;
       patchStore(focusKey, (s) => {
         const items = mergeBySeq(page.items, s.items);
-        return { ...s, items, hasMore: page.hasMore, earliestSeq: items[0]?.seq ?? s.earliestSeq };
+        return {
+          ...s,
+          items,
+          hasMore: page.hasMore,
+          earliestSeq: items[0]?.seq ?? s.earliestSeq,
+          lastSeq: highestSeq(items),
+        };
       });
     },
     [focusKey, patchStore],
@@ -1939,13 +2061,12 @@ export function SessionsTab({
       >
         {/* Left: session list (resizable on desktop via right edge handle) */}
         <div className="relative flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
-          <div
-            role="separator"
+          <hr
             aria-orientation="vertical"
             aria-label="拖拽调整会话列表宽度"
             title="左右拖拽调整会话列表宽度"
             onPointerDown={startResizeList}
-            className="absolute top-0 right-0 bottom-0 z-20 hidden w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-primary/40 lg:block"
+            className="absolute top-0 right-0 bottom-0 z-20 hidden h-full w-1.5 border-0 cursor-col-resize bg-transparent transition-colors hover:bg-primary/40 lg:block"
           />
           <div className="border-b px-3 py-2">
             <div className="flex items-center justify-between gap-2">
@@ -1974,23 +2095,12 @@ export function SessionsTab({
                 )}
               </button>
               <span
-                className={cn(
-                  "inline-flex items-center gap-1 text-[10px]",
-                  sseLive ? "text-emerald-500" : "text-amber-500",
-                )}
-                title={sseLive ? "实时连接正常" : "实时连接中断，正在自动重连（历史仍可见）"}
+                role="status"
+                aria-live="polite"
+                className={cn("inline-flex shrink-0 items-center gap-1 text-[10px]", connectionTone)}
+                title={active.inherited ? "只读历史记录" : connectionView.hint}
               >
-                {sseLive ? (
-                  <>
-                    <span className="size-1 animate-pulse rounded-full bg-emerald-500" />
-                    实时
-                  </>
-                ) : (
-                  <>
-                    <WifiOffIcon className="size-3" />
-                    重连中
-                  </>
-                )}
+                {active.inherited ? "历史回放" : <><ConnectionIcon view={connectionView} />{connectionView.label}</>}
               </span>
             </div>
             {taskTokens && (
@@ -2054,13 +2164,13 @@ export function SessionsTab({
                       )}
                     </div>
                     {role === "worker" && (
-                      <div role="group" aria-label="Work 会话查看方式" className="flex flex-wrap gap-1 px-2 pb-1">
+                      <fieldset aria-label="Work 会话查看方式" className="flex flex-wrap gap-1 px-2 pb-1">
                         {([['group', '按分组'], ['time', '按创建时间']] as const).map(([view, label]) => (
                           <Button key={view} size="sm" variant={workView === view ? "secondary" : "ghost"} aria-pressed={workView === view} onClick={() => setWorkView(view)}>
                             {label}
                           </Button>
                         ))}
-                      </div>
+                      </fieldset>
                     )}
                     {(role === "worker"
                       ? groupWorkSessions(items.map((s) => ({ ...s, ...sessionMeta.get(s.id) })), workView)
@@ -2189,7 +2299,7 @@ export function SessionsTab({
                   <TooltipContent side="bottom" className="max-w-xs [overflow-wrap:anywhere]">
                     {activeResolution.available
                       ? [resolutionLabel(activeResolution), activeResolution.model].filter(Boolean).join(" / ")
-                      : activeResolution.reason || "没有可用的 LLM 配置"}
+                      : activeResolution.reason ? activeResolution.reason : "没有可用的 LLM 配置"}
                   </TooltipContent>
                 </Tooltip>
               )}
@@ -2198,9 +2308,12 @@ export function SessionsTab({
                 <Badge variant="outline">来源任务 #{active.source_task_id} · 只读历史</Badge>
               )}
               {active.live && (
-                <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                <span
+                  className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400"
+                  title="最近 5 秒内有新记录；不代表连接状态或任务仍在执行"
+                >
                   <span className="size-1 animate-pulse rounded-full bg-blue-500" />
-                  实时
+                  活跃
                 </span>
               )}
               {activeState?.hasMore && (
@@ -2237,6 +2350,11 @@ export function SessionsTab({
                       {activeTokens.cache_write_tokens.toLocaleString()}
                     </TooltipContent>
                   </Tooltip>
+                )}
+                {latestActivityTs > 0 && (
+                  <span title="最近收到记录的时间（Asia/Shanghai）；不代表任务仍在执行">
+                    最近活动 {fmtClock(latestActivityTs)}
+                  </span>
                 )}
                 {runDuration != null && (
                   <span className="inline-flex items-center gap-1" title="运行时长（首步 → 末步）">
