@@ -790,6 +790,9 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 		MaxTokens:       l.maxTokens(),
 		Temperature:     l.in.Temperature,
 	}
+	if sampler, ok := l.in.Compactor.(interface{ TakeCompactionSample() *llm.CompactionSample }); ok {
+		req.Compaction = sampler.TakeCompactionSample()
+	}
 	if l.in.NonStreaming {
 		return l.completeAndExecute(req)
 	}

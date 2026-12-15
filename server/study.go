@@ -40,8 +40,14 @@ func (s *Server) getStudyStats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "任务不存在")
 		return
 	}
+	redactor := newKBRedactor(db.ChallengeCard{})
+	for i, item := range stats.Details {
+		if gateSensitive("code", item.Code) != nil || len(redactor.Scan(item.Code)) > 0 {
+			stats.Details[i].Code = ""
+		}
+	}
 	for _, group := range stats.Categories {
-		if gateSensitive("category", group.Category) != nil || len(newKBRedactor(db.ChallengeCard{}).Scan(group.Category)) > 0 {
+		if gateSensitive("category", group.Category) != nil || len(redactor.Scan(group.Category)) > 0 {
 			writeErr(w, 422, "分类数据需要脱敏后才能导出")
 			return
 		}

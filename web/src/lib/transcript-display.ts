@@ -92,6 +92,7 @@ export function kindLabel(kind: string): string {
 // length may be shown, and it is never fetched again. Missing/unstored bodies are
 // reported as unknown rather than inferred from the summary.
 export function thinkingLength(step: Activity): number | null {
+  if (typeof step.detail_len === "number" && step.detail_len > 0) return step.detail_len;
   if (typeof step.detail !== "string" || step.detail.length === 0) return null;
   return Array.from(step.detail).length;
 }
@@ -113,9 +114,9 @@ export function messageBody(steps: Activity[]): string {
   return markers.join("  ") || "…";
 }
 
-// Only non-thinking steps may be fetched from the detail endpoint.
+// Expanded rows fetch detail for all steps (including thinking when not already inlined).
 export function messageDetailTargets(steps: Activity[]): Activity[] {
-  return steps.filter((s) => s.kind !== "thinking");
+  return steps;
 }
 
 export type DetailState =
@@ -154,13 +155,22 @@ export function detailResultState(text: string, summary: string): DetailState {
 }
 
 export type MessageDetailItem =
-  | { kind: "thinking"; seq: number; label: string; length: number | null }
+  | { kind: "thinking"; seq: number; label: string; length: number | null; state: DetailState }
   | { kind: "step"; seq: number; label: string; state: DetailState };
 
 export function messageDetailItems(steps: Activity[], states: Record<number, DetailState>): MessageDetailItem[] {
   return steps.map((step) => {
     if (step.kind === "thinking") {
-      return { kind: "thinking", seq: step.seq, label: kindLabel(step.kind), length: thinkingLength(step) };
+      const inline = typeof step.detail === "string" && step.detail.length > 0 ? step.detail : "";
+      const state: DetailState =
+        states[step.seq] ?? (inline ? { status: "loaded", text: inline } : { status: "loading" });
+      return {
+        kind: "thinking",
+        seq: step.seq,
+        label: kindLabel(step.kind),
+        length: thinkingLength(step),
+        state,
+      };
     }
     return {
       kind: "step",

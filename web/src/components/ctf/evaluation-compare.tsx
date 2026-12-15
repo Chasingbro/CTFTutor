@@ -218,7 +218,7 @@ export function EvaluationCompare({ batches }: { batches: { id: number; title: s
                   </TableCell>
                 </TableRow>
                 <TableRow>
-                  <TableCell className="text-xs">总耗时</TableCell>
+                  <TableCell className="text-xs">累计题时</TableCell>
                   <TableCell className="tabular-nums text-xs">{formatWallMS(result.base.wall_ms)}</TableCell>
                   <TableCell className="tabular-nums text-xs">{formatWallMS(result.cand.wall_ms)}</TableCell>
                   <TableCell className={`tabular-nums text-xs ${deltaColor(totals.wall_ms, true)}`}>
@@ -229,12 +229,12 @@ export function EvaluationCompare({ batches }: { batches: { id: number; title: s
                   <TableCell className="text-xs">输入 token</TableCell>
                   <TableCell className="tabular-nums text-xs">
                     {result.base.input_tokens === null
-                      ? "—（direct_cli 无账本）"
+                      ? "—（无可用用量）"
                       : formatTokens(result.base.input_tokens)}
                   </TableCell>
                   <TableCell className="tabular-nums text-xs">
                     {result.cand.input_tokens === null
-                      ? "—（direct_cli 无账本）"
+                      ? "—（无可用用量）"
                       : formatTokens(result.cand.input_tokens)}
                   </TableCell>
                   <TableCell className={`tabular-nums text-xs ${deltaColor(totals.input_tokens, true)}`}>
@@ -245,12 +245,12 @@ export function EvaluationCompare({ batches }: { batches: { id: number; title: s
                   <TableCell className="text-xs">输出 token</TableCell>
                   <TableCell className="tabular-nums text-xs">
                     {result.base.output_tokens === null
-                      ? "—（direct_cli 无账本）"
+                      ? "—（无可用用量）"
                       : formatTokens(result.base.output_tokens)}
                   </TableCell>
                   <TableCell className="tabular-nums text-xs">
                     {result.cand.output_tokens === null
-                      ? "—（direct_cli 无账本）"
+                      ? "—（无可用用量）"
                       : formatTokens(result.cand.output_tokens)}
                   </TableCell>
                   <TableCell className={`tabular-nums text-xs ${deltaColor(totals.output_tokens, true)}`}>

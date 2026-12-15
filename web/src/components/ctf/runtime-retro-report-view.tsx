@@ -8,6 +8,7 @@ import { AlertTriangle, CheckCircle2, ClipboardList, Loader2, RefreshCw, Sparkle
 
 import { MultistageEfficiencyAuditCard } from "@/components/ctf/challenge-vault-panel";
 import { SavedStudyMaterials, StudyReview } from "@/components/ctf/study-panel";
+import { IssueList } from "./study-issues";
 import { RetroQuality } from "@/components/ctf/retro-quality";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -270,7 +271,9 @@ export function RuntimeRetroReportView({ reportId }: RuntimeRetroReportViewProps
         <div className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive">{error}</div>
       ) : null}
 
-      {judgeStatus === "done" && <SavedStudyMaterials key={report.id + ":" + Object.keys(judge?.decisions ?? {}).length} reportId={report.id} />}
+      {judgeStatus === "done" ? (
+        <SavedStudyMaterials key={report.id + ":" + Object.keys(judge?.decisions ?? {}).length} reportId={report.id} task={report.task_id} />
+      ) : <IssueList key={"issues-"+report.id} task={report.task_id} report={report.id} />}
       <RetroQuality key={report.id} reportId={report.id} taskId={report.task_id} />
 
       {insufficient ? (

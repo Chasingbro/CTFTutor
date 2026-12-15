@@ -521,43 +521,56 @@ function CtfChallengeDetailContent({
           <h1 className="truncate font-semibold text-sm tracking-tight" title={task.name || task.description}>
             {task.name || task.description}
           </h1>
-          <StatusBadge domain="task" value={task.status} dot />
-          {agg.can_manage && (task.status === "running" || task.status === "paused" || task.status === "created") ? (
-            <Button
-              type="button"
-              size="sm"
-              variant={task.status === "running" ? "outline" : "default"}
-              className={
-                task.status === "running"
-                  ? "h-6 gap-1 border-amber-500/40 px-2 text-amber-700 text-xs hover:bg-amber-500/10 dark:text-amber-300"
-                  : "h-6 gap-1 px-2 text-xs"
-              }
-              disabled={busy === "toggle-run"}
-              onClick={() => void toggleTaskRun()}
-              title={
-                task.status === "running"
-                  ? "暂停整场任务（唯一任务级控制）"
-                  : task.status === "paused"
-                    ? "恢复运行任务"
-                    : "启动执行任务"
-              }
-            >
-              {busy === "toggle-run" ? (
-                <Loader2 className="size-3 animate-spin" />
-              ) : task.status === "running" ? (
-                <Pause className="size-3" />
-              ) : (
-                <Play className="size-3" />
-              )}
-              <span>{task.status === "running" ? "暂停任务" : task.status === "paused" ? "继续运行" : "启动任务"}</span>
-            </Button>
+          <div className="inline-flex shrink-0 items-center gap-1">
+            <StatusBadge domain="task" value={task.status} dot />
+            {agg.can_manage && (task.status === "running" || task.status === "paused" || task.status === "created") ? (
+              <Button
+                type="button"
+                size="icon"
+                variant={task.status === "running" ? "outline" : "default"}
+                className={
+                  task.status === "running"
+                    ? "size-6 rounded-full border-amber-500/40 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+                    : "size-6 rounded-full"
+                }
+                disabled={busy === "toggle-run"}
+                onClick={() => void toggleTaskRun()}
+                title={
+                  task.status === "running"
+                    ? "暂停任务"
+                    : task.status === "paused"
+                      ? "继续运行"
+                      : "启动任务"
+                }
+                aria-label={
+                  task.status === "running"
+                    ? "暂停任务"
+                    : task.status === "paused"
+                      ? "继续运行"
+                      : "启动任务"
+                }
+              >
+                {busy === "toggle-run" ? (
+                  <Loader2 className="size-3 animate-spin" />
+                ) : task.status === "running" ? (
+                  <Pause className="size-3" />
+                ) : (
+                  <Play className="size-3 translate-x-[0.5px]" />
+                )}
+              </Button>
+            ) : null}
+          </div>
+          {challenge.category ? (
+            <Badge variant="outline" className="hidden h-5 shrink-0 px-1.5 text-[10px] font-normal sm:inline-flex">
+              {challenge.category}
+            </Badge>
           ) : null}
-          <Badge variant="outline" className="hidden h-5 px-1.5 text-[11px] font-normal sm:inline-flex">
-            {challenge.category || "未分类"}
-          </Badge>
-          <span className="hidden truncate text-muted-foreground text-xs md:inline">
-            · {agg.mode === "coach" ? "指导" : "解题"}
-            {dispatched ? " · 已派发" : " · 未派发"}
+          <span
+            className="hidden shrink-0 items-center gap-1 text-[11px] text-muted-foreground lg:inline-flex"
+            title={`分类：${challenge.category || "未分类"} · 模式：${agg.mode === "coach" ? "指导" : "解题"} · ${dispatched ? "已派发" : "未派发"}`}
+          >
+            {dispatched ? <Rocket className="size-3 text-emerald-600/80 dark:text-emerald-400/80" /> : null}
+            <span>{agg.mode === "coach" ? "指导" : "解题"}</span>
           </span>
         </div>
 

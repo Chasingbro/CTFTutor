@@ -458,6 +458,70 @@ function RoundBlock({ group }: { group: Extract<Group, { type: "round" }> }) {
 
 // MessageBlock renders a coalesced agent message (merged streaming text/thinking/
 // result fragments into one block) so the conversation reads as messages, not rows.
+const THINKING_FOLD_CHARS = 600;
+
+function ThinkingDetailBlock({
+  seq,
+  length,
+  state,
+  onRetry,
+}: {
+  seq: number;
+  length: number | null;
+  state: DetailState;
+  onRetry: () => void;
+}) {
+  const [expandedLong, setExpandedLong] = React.useState(false);
+  const text =
+    state.status === "loaded"
+      ? state.text
+      : state.status === "summary"
+        ? `（仅摘要）\n${state.text}`
+        : "";
+  const charCount = text ? Array.from(text).length : length;
+  const isLong = text.length > 0 && (charCount ?? 0) > THINKING_FOLD_CHARS;
+  const displayText =
+    state.status === "loading"
+      ? "加载中…"
+      : state.status === "failed" || state.status === "denied"
+        ? state.message
+        : isLong && !expandedLong
+          ? `${Array.from(text).slice(0, THINKING_FOLD_CHARS).join("")}\n…`
+          : text;
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+        <span>
+          【推理】#{seq}
+          {charCount != null ? ` · ${charCount} 字符` : ""}
+        </span>
+        {isLong && (
+          <button
+            type="button"
+            onClick={() => setExpandedLong((v) => !v)}
+            className="text-[10px] text-primary hover:underline"
+          >
+            {expandedLong ? "收起长推理" : `展开完整推理（共 ${charCount} 字符）`}
+          </button>
+        )}
+      </div>
+      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
+        {displayText}
+      </pre>
+      {state.status === "failed" && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="mt-1 text-[10px] text-primary hover:underline"
+        >
+          重新读取推理
+        </button>
+      )}
+    </div>
+  );
+}
+
 function MessageBlock({
   group,
   getDetail,
@@ -486,6 +550,10 @@ function MessageBlock({
 
   const loadStep = React.useCallback(
     (step: Activity) => {
+      if (step.kind === "thinking" && typeof step.detail === "string" && step.detail.length > 0) {
+        setDetails((prev) => ({ ...prev, [step.seq]: { status: "loaded", text: step.detail! } }));
+        return;
+      }
       const requestId = (requestIds.current[step.seq] ?? 0) + 1;
       requestIds.current[step.seq] = requestId;
       setDetails((prev) => ({ ...prev, [step.seq]: { status: "loading" } }));
@@ -544,13 +612,15 @@ function MessageBlock({
         <div className="ml-7 mb-1 space-y-1">
           {messageDetailItems(group.steps, details).map((item) => {
             if (item.kind === "thinking") {
+              const step = group.steps.find((s) => s.seq === item.seq);
               return (
-                <div
+                <ThinkingDetailBlock
                   key={"thinking-" + item.seq}
-                  className="rounded bg-muted/50 px-2 py-1 font-mono text-[11px] leading-relaxed text-muted-foreground"
-                >
-                  【推理】{item.length == null ? "长度未知" : `${item.length} 字符`}
-                </div>
+                  seq={item.seq}
+                  length={item.length}
+                  state={item.state}
+                  onRetry={() => step && loadStep(step)}
+                />
               );
             }
             const failed = item.state.status === "failed";

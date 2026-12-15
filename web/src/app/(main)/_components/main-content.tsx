@@ -29,6 +29,7 @@ function isFullBleed(pathname: string) {
 
 const PAGE_TITLES: Record<string, string> = {
   "/ctf/challenges": "题库与任务",
+  "/ctf/history": "题目档案",
   "/ctf/challenges/new": "新建题目",
   "/ctf/assistant": "建题助手",
   "/ctf/platform": "平台接入",

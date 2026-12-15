@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Chasingbro/ctftutor/db"
@@ -122,17 +123,16 @@ func (s *Server) relayComplete(r *http.Request, cap WorkerCapability, req execut
 	if err != nil {
 		return executor.CompleteResponseDTO{}, err
 	}
-	msg, stopReason, usage, callErr := prov.Complete(r.Context(), completionRequestFromDTO(req))
+	modelRequest := completionRequestFromDTO(req)
+	started := time.Now()
+	msg, stopReason, usage, callErr := prov.Complete(r.Context(), modelRequest)
 	if callErr != nil {
 		// 上游失败：保留预留交宽限回收，不立即释放。
 		return executor.CompleteResponseDTO{}, errUpstream
 	}
 	// 仅可信 usage 结算；无 usage 保留预留交宽限回收，不零结算。
 	if usage.InputTokens > 0 || usage.OutputTokens > 0 {
-		_, _ = ledger.Settle(ref, db.ModelCallUsage{
-			InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens),
-			CacheReadTokens: int64(usage.CacheReadTokens), CacheWriteTokens: int64(usage.CacheWriteTokens),
-		}, stopReason)
+		_, _ = ledger.Settle(ref, observedUsage(modelRequest, usage, time.Since(started)), stopReason)
 	}
 	return completeResponseToDTO(req.CallID, msg, stopReason, usage), nil
 }
@@ -170,7 +170,9 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, cap WorkerC
 		return true
 	}
 
-	for ev, streamErr := range prov.Stream(r.Context(), completionRequestFromDTO(req)) {
+	modelRequest := completionRequestFromDTO(req)
+	started := time.Now()
+	for ev, streamErr := range prov.Stream(r.Context(), modelRequest) {
 		if streamErr != nil {
 			// 在途断流：保留预留交宽限回收，不立即释放。
 			writeEvent(executor.StreamEventDTO{
@@ -195,10 +197,7 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, cap WorkerC
 	}
 	// 流正常结束：结算可信 usage；无 usage 保留预留交宽限回收（ReleaseStaleReserved）。
 	if lastUsage.InputTokens > 0 || lastUsage.OutputTokens > 0 {
-		_, _ = ledger.Settle(ref, db.ModelCallUsage{
-			InputTokens: int64(lastUsage.InputTokens), OutputTokens: int64(lastUsage.OutputTokens),
-			CacheReadTokens: int64(lastUsage.CacheReadTokens), CacheWriteTokens: int64(lastUsage.CacheWriteTokens),
-		}, stopReason)
+		_, _ = ledger.Settle(ref, observedUsage(modelRequest, lastUsage, time.Since(started)), stopReason)
 	}
 }
 
@@ -329,4 +328,3 @@ func blocksToDTO(in []llm.ContentBlock) []executor.ModelContentBlockDTO {
 	}
 	return out
 }
-

@@ -58,13 +58,31 @@ type RunBudget struct {
 	MaxOutputTokens int64 `json:"max_output_tokens"`
 }
 
+// CallObservation records lengths only. Diagnostics never contribute to billing.
+type CallObservation struct {
+	LatencyMS  int64             `json:"latency_ms"`
+	System     int64             `json:"system_bytes"`
+	History    int64             `json:"history_bytes"`
+	Skills     int64             `json:"skill_bytes"`
+	Tools      int64             `json:"tool_bytes"`
+	Other      int64             `json:"other_bytes"`
+	Compaction *CompactionSample `json:"compaction,omitempty"`
+}
+
+type CompactionSample struct {
+	Count  int `json:"count"`
+	Before int `json:"before_estimate"`
+	After  int `json:"after_estimate"`
+}
+
 // ModelCallUsage 是可信 usage 计数。CacheRead/CacheWrite 只记审计，不计入总量，
 // 避免与 input_tokens 重复计费。
 type ModelCallUsage struct {
-	InputTokens      int64 `json:"input_tokens"`
-	OutputTokens     int64 `json:"output_tokens"`
-	CacheReadTokens  int64 `json:"cache_read_tokens,omitempty"`
-	CacheWriteTokens int64 `json:"cache_write_tokens,omitempty"`
+	Observation      *CallObservation `json:"observation,omitempty"`
+	InputTokens      int64            `json:"input_tokens"`
+	OutputTokens     int64            `json:"output_tokens"`
+	CacheReadTokens  int64            `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int64            `json:"cache_write_tokens,omitempty"`
 }
 
 // TotalTokens 是计入预算的用量。

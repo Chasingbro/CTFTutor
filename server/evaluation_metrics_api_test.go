@@ -114,6 +114,9 @@ func TestEvaluationMetricsRouteSnakeCase(t *testing.T) {
 	connID := seedEvaluationConnection(t, s, "echo hi")
 	batchID := seedMetricsBatch(t, s, owner.ID, connID, templateID)
 
+	if _, err := s.m.pg.Exec(`UPDATE evaluation_batches SET started_at=now()-interval '10 seconds',ended_at=now() WHERE id=$1`, batchID); err != nil {
+		t.Fatal(err)
+	}
 	_, otherTok := seedMetricsOwner(t, s)
 	path := "/api/ctf/evaluations/" + intToStr(batchID) + "/metrics"
 
@@ -122,6 +125,9 @@ func TestEvaluationMetricsRouteSnakeCase(t *testing.T) {
 		t.Fatalf("owner metrics: %d %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
+	if !strings.Contains(body, `"elapsed_ms":10000`) {
+		t.Fatal("missing elapsed duration")
+	}
 	for _, key := range []string{`"batch_id"`, `"strategy"`, `"token_status"`, `"items"`, `"source_task_id"`, `"input_tokens"`, `"items_by_status"`} {
 		if !strings.Contains(body, key) {
 			t.Fatalf("响应缺少 %s: %s", key, body)
@@ -151,6 +157,15 @@ func TestEvaluationMetricsRouteSnakeCase(t *testing.T) {
 	}
 	if dto.Items[0].InputTokens != nil {
 		t.Fatal("direct_cli 的 input_tokens 必须为 null")
+	}
+
+	if _, err := s.m.pg.Exec(`UPDATE evaluation_batches SET strategy='planner_worker' WHERE id=$1`, batchID); err != nil {
+		t.Fatal(err)
+	}
+	empty := metricsAPICall(t, s, ownerTok, http.MethodGet, path, nil)
+	var view db.EvaluationMetrics
+	if err := json.Unmarshal(empty.Body.Bytes(), &view); err != nil || view.Calls == nil || view.Calls.Measured != 0 || view.Totals.InputTokens != nil || len(view.Items) != 1 || view.Items[0].InputTokens != nil {
+		t.Fatalf("empty ledger must not imply measured zero: %+v %v", view, err)
 	}
 
 	if rec := metricsAPICall(t, s, otherTok, http.MethodGet, path, nil); rec.Code != http.StatusNotFound {

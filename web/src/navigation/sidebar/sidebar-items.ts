@@ -1,4 +1,4 @@
-import { Bot, Flag, Gauge, type LucideIcon, Plug, Settings2, Sparkles } from "lucide-react";
+import { BookOpen, Bot, Flag, Gauge, type LucideIcon, Plug, Settings2, Sparkles } from "lucide-react";
 
 export type NavBadge = "new" | "soon";
 
@@ -46,6 +46,7 @@ export const sidebarItems: NavGroup[] = [
     label: "CTF 教学",
     items: [
       { id: "ctf-questions", title: "题库与任务", url: "/ctf/challenges", icon: Flag },
+      { id: "study-history", title: "题目档案", url: "/ctf/history", icon: BookOpen },
       { id: "ctf-assistant", title: "建题助手", url: "/ctf/assistant", icon: Sparkles },
       { id: "ctf-agent-hub", title: "智能体", url: "/ctf/agent-hub", icon: Bot },
       { id: "ctf-evaluations", title: "评测中心", url: "/ctf/evaluations", icon: Gauge },

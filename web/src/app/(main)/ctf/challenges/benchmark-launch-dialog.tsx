@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { CheckCircle2, Loader2, Play, Plus, ShieldCheck, Upload, XCircle } from "lucide-react";
 import { toast } from "sonner";
 
+import { StudyBoardField } from "@/components/ctf/study-board-field";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -24,6 +25,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { api, http } from "@/lib/api";
+import { resolveBoard } from "@/lib/study-history.mjs";
 import type { TaskCategory } from "@/lib/types";
 
 interface BenchmarkProfile {
@@ -87,6 +89,10 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
   const [checkResult, setCheckResult] = React.useState<{ ok: boolean; checks: CheckItem[] } | null>(null);
 
   const [runName, setRunName] = React.useState("");
+  const [boardInput, setBoardInput] = React.useState("");
+  const [boards, setBoards] = React.useState<string[] | null>(null);
+  const [boardError, setBoardError] = React.useState(false);
+  const board = resolveBoard(boardInput, boards ?? []).name;
   const [categories, setCategories] = React.useState<TaskCategory[]>([]);
   const [selectedCategoryId, setSelectedCategoryId] = React.useState<string>("__none__");
   const [accessMode, setAccessMode] = React.useState<"ephemeral" | "reusable">("ephemeral");
@@ -150,7 +156,16 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
   React.useEffect(() => {
     if (open) {
       setCheckResult(null);
+      setBoardInput("");
+      setBoards(null);
+      setBoardError(false);
+      let active = true;
+      void http<string[]>("/study-records?view=boards")
+        .then((names) => { if (active) setBoards(names); })
+        .catch(() => { if (active) setBoardError(true); });
       void loadProfiles();
+      return () => { active = false; };
+
     }
   }, [open, loadProfiles]);
 
@@ -236,6 +251,7 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
   };
 
   const handleLaunch = async () => {
+    if (!boards || !board) return;
     if (accessMode === "reusable" && selectedAccountId <= 0) {
       toast.error("请先选择一个可复用平台账号，或切换为「一次性临时接入」");
       return;
@@ -304,7 +320,7 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
             };
       const res = await http<{ task_id: number }>("/ctf/benchmark/launch", {
         method: "POST",
-        body: JSON.stringify(bodyPayload),
+        body: JSON.stringify({ ...bodyPayload, board }),
       });
       if (categoryIdNum && res.task_id > 0) {
         await api.updateTaskCategory(String(res.task_id), categoryIdNum).catch(() => {});
@@ -651,13 +667,20 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
           {/* 3. 评测运行参数（零靶机/容器字段） */}
           <div className="space-y-3 rounded-md border p-3">
             <Label className="font-medium text-sm">3. 评测运行参数（动态拉题，无需填写靶机/容器位置）</Label>
+            {boards ? (
+              <StudyBoardField value={boardInput} names={boards} onChange={setBoardInput} required />
+            ) : (
+              <p role="status" className="text-xs text-muted-foreground">
+                {boardError ? "读取题单失败，请关闭并重新打开窗口。" : "正在读取评测题单…"}
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="space-y-1">
                 <Label className="text-xs">任务名称（可选）</Label>
                 <Input value={runName} onChange={(e) => setRunName(e.target.value)} placeholder="自动生成" />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">归属分组（可选）</Label>
+                <Label className="text-xs">任务文件夹（可选，仅整理）</Label>
                 <Select value={selectedCategoryId} onValueChange={setSelectedCategoryId}>
                   <SelectTrigger className="h-9 text-xs">
                     <SelectValue placeholder="不分组" />
@@ -799,6 +822,8 @@ export function BenchmarkLaunchDialog({ onLaunched }: { onLaunched?: (taskId: nu
             type="button"
             onClick={handleLaunch}
             disabled={
+              !boards ||
+              !board ||
               launching ||
               !targetAuthorized ||
               (accessMode === "reusable" ? selectedAccountId <= 0 : !ephemToken.trim())

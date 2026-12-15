@@ -121,8 +121,12 @@ type ToolSchema struct {
 	InputSchema map[string]any `json:"input_schema"`
 }
 
+// CompactionSample counts completed summaries since the last model request.
+type CompactionSample struct{ Count, Before, After int }
+
 // CompletionRequest is a single, provider-neutral model invocation.
 type CompletionRequest struct {
+	Compaction *CompactionSample `json:"-"` // local diagnostics only
 	// System is the host-controlled system prompt, in segments. The SDK injects
 	// no presets (design decision 1). Segments are joined with blank lines.
 	System []string

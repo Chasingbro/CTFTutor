@@ -71,8 +71,16 @@ const (
 	maxAutoCompactFails   = 3                                   // == claude-code MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES
 )
 
+// TakeCompactionSample drains aggregate estimates without retaining any messages.
+func (c *Compactor) TakeCompactionSample() *llm.CompactionSample {
+	sample := c.sample
+	c.sample = llm.CompactionSample{}
+	return &sample
+}
+
 // Compactor applies the strategy. Construct with New.
 type Compactor struct {
+	sample    llm.CompactionSample
 	cfg       Config
 	summarize Summarizer
 	failures  int
@@ -335,6 +343,9 @@ func (c *Compactor) autoCompact(ctx context.Context, msgs []llm.Message, preTok 
 	out = append(out, boundary, summaryMsg)
 	out = append(out, reinjected...)
 	out = append(out, msgs[tailStart:]...)
+	c.sample.Count++
+	c.sample.Before += EstimateTokens(llm.MessagesForAPI(msgs))
+	c.sample.After += EstimateTokens(llm.MessagesForAPI(out))
 	return out, true
 }
 

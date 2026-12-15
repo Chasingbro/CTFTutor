@@ -5,6 +5,7 @@ import * as React from "react";
 import {
   Archive,
   ArchiveRestore,
+  BookOpen,
   ChevronRight,
   Folder,
   FolderKanban,
@@ -584,6 +585,17 @@ function ThreadSidebarInner() {
             <Link prefetch={false} href="/ctf/challenges">
               <FolderKanban className="size-3.5 shrink-0" />
               <span>全部题库与批量分组</span>
+            </Link>
+          </Button>
+          <Button
+            asChild
+            size="sm"
+            variant={normalizedPath === "/ctf/history" ? "default" : "outline"}
+            className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-xs font-medium shadow-xs"
+          >
+            <Link prefetch={false} href="/ctf/history">
+              <BookOpen className="size-3.5 shrink-0" />
+              <span>题目档案</span>
             </Link>
           </Button>
           </div>

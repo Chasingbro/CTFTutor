@@ -3247,3 +3247,28 @@ CREATE TABLE IF NOT EXISTS retro_study_materials (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_study_material_title
     ON retro_study_materials(owner_id,kind,lower(title));
+
+-- Personal study records are separate from task execution and platform scores.
+CREATE TABLE IF NOT EXISTS study_records (
+    owner_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    revision BIGINT NOT NULL DEFAULT 1,
+    settings JSONB NOT NULL DEFAULT '{}',
+    baseline JSONB,
+    frozen JSONB,
+    frozen_at TIMESTAMPTZ,
+    archived BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY(owner_id,task_id),
+    CHECK ((frozen IS NULL) = (frozen_at IS NULL)),
+    CHECK (NOT archived OR frozen IS NOT NULL)
+);
+CREATE TABLE IF NOT EXISTS study_issues (
+    id BIGSERIAL PRIMARY KEY,
+    owner_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    report_id BIGINT REFERENCES task_runtime_retro_reports(id) ON DELETE CASCADE,
+    revision BIGINT NOT NULL DEFAULT 1,
+    content JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS study_issues_owner ON study_issues(owner_id,task_id);

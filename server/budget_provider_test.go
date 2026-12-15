@@ -3,12 +3,50 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"github.com/Autumn-27/norma/compaction"
 	"iter"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Chasingbro/ctftutor/db"
 )
+
+func TestObservedUsage(t *testing.T) {
+	req := llm.CompletionRequest{System: []string{"系统"}, Messages: []llm.Message{
+		llm.UserText("unknown"), llm.SkillInvocationMessage("demo", "local", "sample"),
+		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("text"), {Type: llm.BlockThinking, Thinking: "private"}}},
+		{Role: llm.RoleUser, Content: []llm.ContentBlock{{Type: llm.BlockToolResult, Content: []llm.ContentBlock{llm.TextBlock("result")}}}}},
+	}
+	u := observedUsage(req, llm.Usage{InputTokens: 7, OutputTokens: 2, CacheReadTokens: 8}, 12*time.Millisecond)
+	o := u.Observation
+	if u.TotalTokens() != 9 || o.LatencyMS != 12 || o.System != 6 || o.History != 4 || o.Other != 7 || o.Tools != 6 || o.Skills == 0 || o.Compaction != nil {
+		t.Fatalf("bad counters %+v", o)
+	}
+	b, _ := json.Marshal(u)
+	for _, s := range []string{"private", "sample", "result", "unknown", "系统"} {
+		if strings.Contains(string(b), s) {
+			t.Error("unexpected message text")
+		}
+	}
+}
+
+func TestCompactionSample(t *testing.T) {
+	c := compaction.New(compaction.Config{}, func(context.Context, []llm.Message) (string, error) { return "short", nil })
+	var msgs []llm.Message
+	for i := 0; i < 30; i++ {
+		msgs = append(msgs, llm.UserText(strings.Repeat("x", 2048)))
+	}
+	out, ok := c.Reactive(context.Background(), msgs)
+	if !ok {
+		t.Fatal("expected summary")
+	}
+	sample := c.TakeCompactionSample()
+	if sample.Count != 1 || sample.Before != compaction.EstimateTokens(msgs) || sample.After != compaction.EstimateTokens(llm.MessagesForAPI(out)) || c.TakeCompactionSample().Count != 0 {
+		t.Fatalf("unexpected sample %+v", sample)
+	}
+}
 
 // fakeBudgetProvider 是返回固定产出的 llm.Provider，用于预算记账测试。
 type fakeBudgetProvider struct{ calls int }

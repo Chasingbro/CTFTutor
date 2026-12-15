@@ -82,6 +82,20 @@ func (s *Server) ownedEvaluationMetrics(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, 500, "读取指标失败: "+err.Error())
 		return nil, false
 	}
+	if batch.StartedAt != nil && batch.EndedAt != nil && !batch.EndedAt.Before(*batch.StartedAt) {
+		elapsed := batch.EndedAt.Sub(*batch.StartedAt).Milliseconds()
+		m.ElapsedMS = &elapsed
+	}
+	// Retain the DB legacy zero counters, but never compare absence as a real zero.
+	if m.Calls != nil && m.Calls.Measured == 0 {
+		m.Totals.InputTokens, m.Totals.OutputTokens = nil, nil
+	}
+	for i := range m.Items {
+		it := &m.Items[i]
+		if it.MeasuredCalls != nil && *it.MeasuredCalls == 0 {
+			it.InputTokens, it.OutputTokens = nil, nil
+		}
+	}
 	return m, true
 }
 

@@ -40,7 +40,7 @@ func TestEvaluationMetricsLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`INSERT INTO run_model_calls(session_id,epoch,role,worker_slot,call_id,status,usage)
-		VALUES ($1,1,'worker',0,'c1','settled','{"input_tokens":100,"output_tokens":20}'),
+		VALUES ($1,1,'worker',0,'c1','settled','{"input_tokens":100,"output_tokens":20,"cache_read_tokens":8,"observation":{"latency_ms":60,"system_bytes":9,"compaction":{"count":1,"before_estimate":500,"after_estimate":200}}}'),
 		       ($1,1,'worker',0,'c2','settled','{"input_tokens":20,"output_tokens":0}'),
 		       ($1,1,'worker',0,'c3','reserved','{"input_tokens":900,"output_tokens":900}')`, sessID); err != nil {
 		t.Fatal(err)
@@ -48,6 +48,9 @@ func TestEvaluationMetricsLedger(t *testing.T) {
 	m, err := d.EvaluationMetrics(batchID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if c := m.Calls; c == nil || c.Total != 3 || c.Measured != 2 || c.Samples != 1 || *c.P95 != 60 || *c.PeakInput != 100 || *c.CacheRead != 8 || *c.System != 9 || *c.Before != 500 || *c.After != 200 || *c.Compactions != 1 || c.CompactionSamples != 1 || *m.Items[0].MeasuredCalls != 2 {
+		t.Fatalf("deduplicated observations: %+v", c)
 	}
 	if m.Strategy != "planner_worker" {
 		t.Fatalf("策略快照错误: %q", m.Strategy)
@@ -67,6 +70,13 @@ func TestEvaluationMetricsLedger(t *testing.T) {
 	if m.Items[0].Status != "passed" || m.Items[1].Status != "failed" {
 		t.Fatalf("题项状态应取尝试终态: %+v", m.Items)
 	}
+	if _, err := d.Exec(`UPDATE run_model_calls SET usage='{"input_tokens":0,"output_tokens":0}' WHERE session_id=$1 AND status='settled'`, sessID); err != nil {
+		t.Fatal(err)
+	}
+	m, err = d.EvaluationMetrics(batchID)
+	if err != nil || m.Calls.Measured != 2 || *m.Calls.PeakInput != 0 || m.Calls.P95 != nil {
+		t.Fatalf("real zero: %+v %v", m, err)
+	}
 	if _, err := d.Exec(`UPDATE evaluation_batches SET strategy='direct_cli' WHERE id=$1`, batchID); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +84,7 @@ func TestEvaluationMetricsLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.TokenStatus != "unavailable" || m.Totals.InputTokens != nil || m.Totals.OutputTokens != nil {
+	if m.Calls != nil || m.TokenStatus != "unavailable" || m.Totals.InputTokens != nil || m.Totals.OutputTokens != nil {
 		t.Fatalf("direct_cli 应无账本: %+v", m.Totals)
 	}
 	for _, it := range m.Items {
@@ -97,7 +107,7 @@ func TestEvaluationMetricsEmptyLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Strategy != "planner_worker" || m.TokenStatus != "ledger" {
+	if m.Calls == nil || m.Calls.Measured != 0 || m.Calls.PeakInput != nil || m.Strategy != "planner_worker" || m.TokenStatus != "ledger" {
 		t.Fatalf("策略/账本口径错误: %+v", m)
 	}
 	if m.Totals.InputTokens == nil || *m.Totals.InputTokens != 0 || m.Totals.OutputTokens == nil || *m.Totals.OutputTokens != 0 {

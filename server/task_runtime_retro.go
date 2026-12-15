@@ -25,6 +25,10 @@ const (
 )
 
 func (s *Server) registerTaskRuntimeRetroRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/study-records", s.listStudyRecords)
+	mux.HandleFunc("POST /api/tasks/{id}/study-record", s.changeStudyRecord)
+	mux.HandleFunc("GET /api/study-issues", s.listStudyIssues)
+	mux.HandleFunc("POST /api/tasks/{id}/study-issues", s.saveStudyIssue)
 	mux.HandleFunc("GET /api/tasks/{id}/study-stats", s.getStudyStats)
 	mux.HandleFunc("GET /api/runtime-retros/{id}/study-materials", s.getStudyMaterials)
 	mux.HandleFunc("POST /api/runtime-retros/{id}/proposals/{pid}/study", s.reviewStudyMaterial)

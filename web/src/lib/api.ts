@@ -218,6 +218,7 @@ function interceptPageQuery(page: number, size: number, filter: InterceptApprova
 // ---- 固定评测指标与批次对比（benchmark harness §1.2）----
 // token 字段为 null 表示该批次（direct_cli）没有账本，不能当成 0 读。
 export interface EvaluationItemMetrics {
+  measured_calls?: number;
   item_id: number;
   source_task_id: number | null;
   name: string;
@@ -230,6 +231,9 @@ export interface EvaluationItemMetrics {
 }
 
 export interface EvaluationMetrics {
+  runtime_kind?: string;
+  elapsed_ms?: number | null;
+  calls?: { total: number; measured: number };
   batch_id: number;
   strategy: string;
   token_status: "ledger" | "unavailable";

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"iter"
+	"time"
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Chasingbro/ctftutor/db"
@@ -65,6 +66,7 @@ func (p *budgetProvider) Complete(ctx context.Context, req llm.CompletionRequest
 	if err != nil {
 		return llm.Message{}, "", llm.Usage{}, err
 	}
+	started := time.Now()
 	msg, stop, usage, callErr := p.inner.Complete(ctx, req)
 	if callErr != nil {
 		// 上游失败：保留预留交宽限回收（可能已计费），不立即释放。
@@ -72,10 +74,7 @@ func (p *budgetProvider) Complete(ctx context.Context, req llm.CompletionRequest
 	}
 	// 仅在可信 usage 到达时结算；无 usage 保留预留交宽限回收，不零结算解除预留。
 	if usage.InputTokens > 0 || usage.OutputTokens > 0 {
-		_, _ = p.ledger.Settle(ref, db.ModelCallUsage{
-			InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens),
-			CacheReadTokens: int64(usage.CacheReadTokens), CacheWriteTokens: int64(usage.CacheWriteTokens),
-		}, stop)
+		_, _ = p.ledger.Settle(ref, observedUsage(req, usage, time.Since(started)), stop)
 	}
 	return msg, stop, usage, nil
 }
@@ -89,6 +88,7 @@ func (p *budgetProvider) Stream(ctx context.Context, req llm.CompletionRequest) 
 		}
 		var lastUsage llm.Usage
 		var stop string
+		started := time.Now()
 		for ev, e := range p.inner.Stream(ctx, req) {
 			if e != nil {
 				// 在途断流：保留预留（供应商可能已计费），交宽限回收，不立即释放。
@@ -107,11 +107,47 @@ func (p *budgetProvider) Stream(ctx context.Context, req llm.CompletionRequest) 
 			}
 		}
 		if lastUsage.InputTokens > 0 || lastUsage.OutputTokens > 0 {
-			_, _ = p.ledger.Settle(ref, db.ModelCallUsage{
-				InputTokens: int64(lastUsage.InputTokens), OutputTokens: int64(lastUsage.OutputTokens),
-				CacheReadTokens: int64(lastUsage.CacheReadTokens), CacheWriteTokens: int64(lastUsage.CacheWriteTokens),
-			}, stop)
+			_, _ = p.ledger.Settle(ref, observedUsage(req, lastUsage, time.Since(started)), stop)
 		}
 		// 无 usage：保留预留交宽限回收（ReleaseStaleReserved），不按零用量立即释放。
 	}
+}
+
+// observedUsage only counts public text and tool payload sizes. Unlabelled user
+// messages cannot reliably distinguish a task statement from retrieved text.
+func observedUsage(req llm.CompletionRequest, usage llm.Usage, elapsed time.Duration) db.ModelCallUsage {
+	o := &db.CallObservation{LatencyMS: elapsed.Milliseconds()}
+	if c := req.Compaction; c != nil {
+		o.Compaction = &db.CompactionSample{Count: c.Count, Before: c.Before, After: c.After}
+	}
+	for _, s := range req.System {
+		o.System += int64(len(s))
+	}
+	for _, m := range req.Messages {
+		_, skill := llm.SkillInvocationName(m)
+		for _, b := range m.Content {
+			switch b.Type {
+			case llm.BlockToolResult:
+				for _, child := range b.Content {
+					if child.Type == llm.BlockText {
+						o.Tools += int64(len(child.Text))
+					}
+				}
+			case llm.BlockToolUse:
+				o.Tools += int64(len(b.Name) + len(b.Input))
+			case llm.BlockText:
+				n := int64(len(b.Text))
+				switch {
+				case skill:
+					o.Skills += n
+				case m.Role == llm.RoleAssistant:
+					o.History += n
+				default:
+					o.Other += n
+				}
+			}
+		}
+	}
+	return db.ModelCallUsage{InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens),
+		CacheReadTokens: int64(usage.CacheReadTokens), CacheWriteTokens: int64(usage.CacheWriteTokens), Observation: o}
 }

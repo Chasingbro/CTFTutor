@@ -13,6 +13,8 @@ import "encoding/json"
 
 // EvaluationMetrics 是一个批次的汇总指标。
 type EvaluationMetrics struct {
+	ElapsedMS   *int64                  `json:"elapsed_ms"`
+	Calls       *EvaluationCalls        `json:"calls,omitempty"`
 	BatchID     int64                   `json:"batch_id"`
 	Strategy    string                  `json:"strategy"`
 	RuntimeKind string                  `json:"runtime_kind"`
@@ -44,6 +46,7 @@ type ArenaChallengeMetrics struct {
 
 // EvaluationItemMetrics 是单个题项的指标；InputTokens/OutputTokens 为 nil 表示无账本。
 type EvaluationItemMetrics struct {
+	MeasuredCalls  *int64         `json:"measured_calls,omitempty"`
 	ItemID         int64          `json:"item_id"`
 	SourceTaskID   *int64         `json:"source_task_id"`
 	Name           string         `json:"name"`
@@ -66,7 +69,33 @@ type EvaluationMetricsTotals struct {
 }
 
 // tokenPair 是账本汇总值；nil 指针语义由调用方按 TokenStatus 决定。
-type tokenPair struct{ in, out int64 }
+type tokenPair struct{ in, out, measured int64 }
+
+// EvaluationCalls separates missing usage from measured zeros. All sample
+// denominators refer to distinct ledger rows, never summed item totals.
+type EvaluationCalls struct {
+	Total             int64  `json:"total"`
+	Measured          int64  `json:"measured"`
+	Failed            int64  `json:"failed"`
+	Retries           int64  `json:"retries"`
+	PeakInput         *int64 `json:"peak_input"`
+	CacheRead         *int64 `json:"cache_read"`
+	CacheWrite        *int64 `json:"cache_write"`
+	Samples           int64  `json:"samples"`
+	P50               *int64 `json:"p50_ms"`
+	P95               *int64 `json:"p95_ms"`
+	System            *int64 `json:"system_bytes"`
+	History           *int64 `json:"history_bytes"`
+	Skills            *int64 `json:"skill_bytes"`
+	Tools             *int64 `json:"tool_bytes"`
+	Other             *int64 `json:"other_bytes"`
+	CompactionSamples int64  `json:"compaction_samples"`
+	Compactions       *int64 `json:"compactions"`
+	Before            *int64 `json:"before_estimate"`
+	After             *int64 `json:"after_estimate"`
+}
+
+const measuredUsage = "status='settled' AND usage->>'input_tokens' IS NOT NULL AND usage->>'output_tokens' IS NOT NULL"
 
 // EvaluationMetrics 聚合一个批次的题项、耗时、失败原因与 token 用量。
 // 批次不存在时返回 sql.ErrNoRows。
@@ -110,7 +139,7 @@ func (d *DB) EvaluationMetrics(batchID int64) (*EvaluationMetrics, error) {
 		if itemTokens, err = d.metricsItemTokens(batchID); err != nil {
 			return nil, err
 		}
-		if batchTokens, err = d.metricsBatchTokens(batchID); err != nil {
+		if batchTokens, m.Calls, err = d.metricsBatchTokens(batchID); err != nil {
 			return nil, err
 		}
 	}
@@ -121,7 +150,9 @@ func (d *DB) EvaluationMetrics(batchID int64) (*EvaluationMetrics, error) {
 			it.FailureReasons = map[string]int{}
 		}
 		if ledger {
-			in, out := itemTokens[it.ItemID].in, itemTokens[it.ItemID].out
+			tp := itemTokens[it.ItemID]
+			it.MeasuredCalls = &tp.measured
+			in, out := tp.in, tp.out
 			it.InputTokens, it.OutputTokens = &in, &out
 		}
 		m.Items = append(m.Items, it)
@@ -213,7 +244,7 @@ func (d *DB) metricsItemTokens(batchID int64) (map[int64]tokenPair, error) {
 			SELECT DISTINCT item_id, session_id FROM evaluation_attempts
 			WHERE batch_id=$1 AND session_id IS NOT NULL
 		)
-		SELECT s.item_id,
+		SELECT s.item_id, count(*) FILTER (WHERE `+measuredUsage+`),
 			COALESCE(SUM((c.usage->>'input_tokens')::bigint) FILTER (WHERE c.status='settled'), 0),
 			COALESCE(SUM((c.usage->>'output_tokens')::bigint) FILTER (WHERE c.status='settled'), 0)
 		FROM s JOIN run_model_calls c ON c.session_id = s.session_id
@@ -228,7 +259,7 @@ func (d *DB) metricsItemTokens(batchID int64) (map[int64]tokenPair, error) {
 			itemID int64
 			tp     tokenPair
 		)
-		if err := rows.Scan(&itemID, &tp.in, &tp.out); err != nil {
+		if err := rows.Scan(&itemID, &tp.measured, &tp.in, &tp.out); err != nil {
 			return nil, err
 		}
 		out[itemID] = tp
@@ -238,14 +269,32 @@ func (d *DB) metricsItemTokens(batchID int64) (map[int64]tokenPair, error) {
 
 // metricsBatchTokens 汇总批次内全部尝试会话的 settled usage（会话去重后求和），
 // 因此即使同一会话挂在多个题项下，批次合计也不会重复计数。
-func (d *DB) metricsBatchTokens(batchID int64) (tokenPair, error) {
+func (d *DB) metricsBatchTokens(batchID int64) (tokenPair, *EvaluationCalls, error) {
 	var tp tokenPair
+	var a EvaluationCalls
 	err := d.QueryRow(`WITH s AS (
-			SELECT DISTINCT session_id FROM evaluation_attempts
-			WHERE batch_id=$1 AND session_id IS NOT NULL
-		)
-		SELECT COALESCE(SUM((c.usage->>'input_tokens')::bigint) FILTER (WHERE c.status='settled'), 0),
-			COALESCE(SUM((c.usage->>'output_tokens')::bigint) FILTER (WHERE c.status='settled'), 0)
-		FROM s JOIN run_model_calls c ON c.session_id = s.session_id`, batchID).Scan(&tp.in, &tp.out)
-	return tp, err
+   SELECT DISTINCT session_id FROM evaluation_attempts WHERE batch_id=$1 AND session_id IS NOT NULL
+ ), calls AS (
+   SELECT status, attempt_no, usage, (`+measuredUsage+`) AS measured,
+          CASE WHEN status='settled' THEN usage->'observation' END AS obs
+   FROM s JOIN run_model_calls USING(session_id)
+ )
+ SELECT COALESCE(sum((usage->>'input_tokens')::bigint) FILTER (WHERE status='settled'),0),
+        COALESCE(sum((usage->>'output_tokens')::bigint) FILTER (WHERE status='settled'),0),
+        count(*), count(*) FILTER (WHERE measured), count(*) FILTER (WHERE status='failed'),
+        count(*) FILTER (WHERE attempt_no>1),
+        max((usage->>'input_tokens')::bigint) FILTER (WHERE measured),
+        sum((usage->>'cache_read_tokens')::bigint) FILTER (WHERE measured),
+        sum((usage->>'cache_write_tokens')::bigint) FILTER (WHERE measured),
+        count(obs->>'latency_ms'),
+        percentile_disc(0.50) WITHIN GROUP (ORDER BY (obs->>'latency_ms')::bigint),
+        percentile_disc(0.95) WITHIN GROUP (ORDER BY (obs->>'latency_ms')::bigint),
+        sum((obs->>'system_bytes')::bigint), sum((obs->>'history_bytes')::bigint),
+        sum((obs->>'skill_bytes')::bigint), sum((obs->>'tool_bytes')::bigint), sum((obs->>'other_bytes')::bigint),
+        count(obs->'compaction'->>'count'), sum((obs->'compaction'->>'count')::bigint),
+        sum((obs->'compaction'->>'before_estimate')::bigint),sum((obs->'compaction'->>'after_estimate')::bigint)
+ FROM calls`, batchID).Scan(&tp.in, &tp.out, &a.Total, &a.Measured, &a.Failed, &a.Retries, &a.PeakInput,
+		&a.CacheRead, &a.CacheWrite, &a.Samples, &a.P50, &a.P95, &a.System, &a.History, &a.Skills, &a.Tools, &a.Other,
+		&a.CompactionSamples, &a.Compactions, &a.Before, &a.After)
+	return tp, &a, err
 }

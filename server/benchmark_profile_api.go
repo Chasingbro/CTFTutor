@@ -520,6 +520,7 @@ func trimCheckOutput(s string) string {
 }
 
 type launchBenchmarkEvalReq struct {
+	Board               string                 `json:"board"`
 	AccountID           int64                  `json:"account_id"`
 	Name                string                 `json:"name,omitempty"`
 	CategoryID          *int64                 `json:"category_id,omitempty"`
@@ -608,6 +609,11 @@ func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 	}
 	if !req.TargetAuthorized {
 		writeErr(w, 409, "请先勾选确认：已获目标靶场与 VPN 网段评测授权（target_authorized=true）")
+		return
+	}
+	req.Board = strings.Join(strings.Fields(req.Board), " ")
+	if req.Board == "" || !safeStudyText(req.Board, 80) {
+		writeErr(w, 400, "请指定评测题单，名称限 80 字且不能含敏感信息")
 		return
 	}
 	v, _ := viewerFrom(r)
@@ -816,6 +822,10 @@ func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec(`UPDATE tasks SET challenge_card=$2, mode=$3, owner_id=$4 WHERE id=$1`,
 		taskID, cardJSON, challengeModeSolve, v.ID); err != nil {
 		writeErr(w, 500, "写入评测元数据失败: "+err.Error())
+		return
+	}
+	if err := db.BindStudyBoardTx(tx, v.ID, taskID, req.Board); err != nil {
+		writeErr(w, 500, "保存评测题单失败")
 		return
 	}
 	if err := tx.Commit(); err != nil {

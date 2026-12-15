@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import type { CtfChallengeAggregate, Finding, IntelGraphResponse, Stats, TaskNode } from "@/lib/types";
+import { OverviewFreeze } from "./study-history";
 
 function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -132,6 +133,9 @@ export function ChallengeOverviewDashboard({
 
   return (
     <div className="grid gap-3 md:grid-cols-2">
+      <div className="min-w-0 md:col-span-2">
+        <OverviewFreeze key={taskId + ":" + agg.task.status} taskId={taskId} />
+      </div>
       {/* 1. 流程进度卡 → 点击跳转「会话」 */}
       <Card
         role="button"

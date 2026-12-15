@@ -108,6 +108,13 @@ export function EvaluationMetricsCard({ batchId }: { batchId: number }) {
   // 数据跟着批次走：批次已切换时旧指标一律不算数，等新批次结果。
   const view = metrics !== null && metrics.batch_id === batchId ? metrics : null;
   const ledger = view?.token_status === "ledger";
+  const calls = view?.calls;
+  const usageLabel = view?.runtime_kind === "arena" ? "平台侧用量未回传"
+    : !ledger ? "无本地账本"
+    : !calls ? "账本覆盖未知"
+    : calls.total === 0 ? "暂无调用记录"
+    : `有用量记录 ${calls.measured} / ${calls.total}`;
+  const missingUsage = !ledger || calls?.measured === 0;
 
   return (
     <Card>
@@ -116,7 +123,7 @@ export function EvaluationMetricsCard({ batchId }: { batchId: number }) {
           <div>
             <CardTitle className="text-base">指标</CardTitle>
             <CardDescription>
-              合计与逐题指标；token 取自模型调用账本，direct_cli 批次无账本，显示为「—」。
+              累计题时包含并发重叠时间。Token 仅统计已结算用量，缺失显示「—」。
             </CardDescription>
           </div>
           <Button size="sm" variant="outline" disabled={loading} onClick={() => void load()}>
@@ -138,31 +145,32 @@ export function EvaluationMetricsCard({ batchId }: { batchId: number }) {
           <>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Badge variant="outline">策略 {view.strategy || "未声明"}</Badge>
-              <Badge variant={ledger ? "secondary" : "outline"}>{ledger ? "账本可用" : "无账本（direct_cli）"}</Badge>
+              <Badge variant={ledger ? "secondary" : "outline"}>{usageLabel}</Badge>
               <span className="text-muted-foreground">
                 题项 {view.totals.items} · 解出 {view.totals.passed}
               </span>
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
               <TotalsBox label="题项" value={String(view.totals.items)} />
               <TotalsBox label="解出" value={String(view.totals.passed)} />
-              <TotalsBox label="总耗时" value={formatWallMS(view.totals.wall_ms)} />
+              <TotalsBox label="实际用时" value={view.elapsed_ms == null ? "—" : formatWallMS(view.elapsed_ms)} />
+              <TotalsBox label="累计题时" value={formatWallMS(view.totals.wall_ms)} />
               <TotalsBox
                 label="输入 token"
                 value={
-                  view.totals.input_tokens === null ? "—（direct_cli 无账本）" : formatTokens(view.totals.input_tokens)
+                  missingUsage || view.totals.input_tokens === null ? "—" : formatTokens(view.totals.input_tokens)
                 }
-                muted={view.totals.input_tokens === null}
+                muted={missingUsage || view.totals.input_tokens === null}
               />
               <TotalsBox
                 label="输出 token"
                 value={
-                  view.totals.output_tokens === null
-                    ? "—（direct_cli 无账本）"
+                  missingUsage || view.totals.output_tokens === null
+                    ? "—"
                     : formatTokens(view.totals.output_tokens)
                 }
-                muted={view.totals.output_tokens === null}
+                muted={missingUsage || view.totals.output_tokens === null}
               />
             </div>
 
@@ -197,8 +205,8 @@ export function EvaluationMetricsCard({ batchId }: { batchId: number }) {
                       </TableCell>
                       <TableCell className="text-right tabular-nums text-xs">{item.attempts}</TableCell>
                       <TableCell className="text-right tabular-nums text-xs">{formatWallMS(item.wall_ms)}</TableCell>
-                      <TableCell className="text-right tabular-nums text-xs">{tokenText(item.input_tokens)}</TableCell>
-                      <TableCell className="text-right tabular-nums text-xs">{tokenText(item.output_tokens)}</TableCell>
+                      <TableCell className="text-right tabular-nums text-xs">{item.measured_calls === 0 ? "—" : tokenText(item.input_tokens)}</TableCell>
+                      <TableCell className="text-right tabular-nums text-xs">{item.measured_calls === 0 ? "—" : tokenText(item.output_tokens)}</TableCell>
                       <TableCell className="text-muted-foreground max-w-64 truncate text-xs">
                         {formatFailureReasons(item.failure_reasons)}
                       </TableCell>
