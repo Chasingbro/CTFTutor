@@ -203,6 +203,10 @@ type Server struct {
 	// 交由 SyncKBEmbeddings 按 content_hash 增量填充；查询侧在未就绪时自动降级为关键词路。
 	kbVecMu  sync.Mutex
 	kbVecIdx *KBVectorIndex
+
+	// bootstrapping 记录正在执行 startTaskEngine（第 0 轮初始化）的任务 ID，
+	// 防止初始化期间用户点击「启动任务」并发启动第二轮 createGoals 写重目标与约束。
+	bootstrapping sync.Map
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.

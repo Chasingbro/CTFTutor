@@ -1184,6 +1184,18 @@ func (e *Engine) plannerLoopWithScope(ctx context.Context, t *Task, collab *coll
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
+		// 物理 Worker 槽位满载感知：当全局并发 Worker 数已被多路赛马/在跑意图全部占满时，
+		// 明确告知 Planner 当前空闲槽位为 0，避免误以为还有空位继续盲目多路派发或把 Easy 题饿死在队列。
+		if e.m != nil && store != nil {
+			if workers := e.m.Workers(); workers > 0 {
+				if runningCnt := countRunningIntents(store); runningCnt >= workers {
+					triggers = append(triggers, agent.TriggerEvent{
+						Kind:   "system",
+						Detail: fmt.Sprintf("[物理 Worker 槽位满载] 当前运行中意图 %d / 全局并发上限 %d（空闲 0）；新派发的意图将排队等待，如需让 Easy 题立即开跑请避免对单题开过多赛马路数，或在系统设置调高并发 Worker 数。", runningCnt, workers),
+					})
+				}
+			}
+		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		// 观测本轮 Planner 是否有显式决策动作或文字说明，用于严格区分「真异常/静默早退」与「按策略主动不派发」。
 		var sawActionTool, sawDecisionText bool
@@ -1762,6 +1774,24 @@ func spawnDeterministicOrphanFallback(t *Task, store *db.ExplorationStore, taskI
 
 // findOrphanedChallenges 返回本任务下「未通关（phase!=completed）、最新意图为 exhausted 被迫断链、
 // 且当前 0 open/running 意图」的题目列表，以及当前活跃题目数。
+// countRunningIntents 统计当前探索图谱中 state=='running' 的意图数，供物理 Worker 槽位感知使用。
+func countRunningIntents(store *db.ExplorationStore) int {
+	if store == nil {
+		return 0
+	}
+	nodes, err := store.Nodes(300)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, node := range nodes {
+		if node.Kind == db.KindIntent && node.State == "running" {
+			n++
+		}
+	}
+	return n
+}
+
 // 绝不把 Planner 主动 kill_work(stopped) 或已正常 done 的题目误判为断链孤儿题。
 func findOrphanedChallenges(store *db.ExplorationStore, taskID int64) ([]string, int) {
 	if store == nil || store.DB() == nil || taskID <= 0 {

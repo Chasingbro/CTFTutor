@@ -41,13 +41,68 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) erro
 	return nil
 }
 
+func (s *Server) isBenchmarkTask(t *Task) bool {
+	if s == nil || s.m == nil || s.m.pg == nil || t == nil {
+		return false
+	}
+	taskID, err := strconv.ParseInt(strings.TrimSpace(t.ID), 10, 64)
+	if err != nil || taskID <= 0 {
+		return false
+	}
+	card, _, _, err := s.m.pg.TaskChallengeMeta(taskID)
+	return err == nil && card.Benchmark != nil && card.Benchmark.Enabled
+}
+
+// seedBenchmarkGoalFast 为无人评测任务确定性写入初始目标（跳过耗时 1–2 分钟的 LLM
+// 第 0 轮拆解），让任务秒级进入第 1 轮 Planner 拉题与并发派发。
+func (s *Server) seedBenchmarkGoalFast(t *Task) []goalSpec {
+	if t == nil || t.Store == nil {
+		return nil
+	}
+	if open, err := t.Store.HasOpenGoal(); err == nil && open {
+		return nil
+	}
+	g := strings.TrimSpace(t.Goal)
+	if g == "" {
+		g = "完成本场在线无人评测：拉取开放题目、逐题攻克并提交通过验证的有效 Flag。"
+	}
+	origin, _ := t.Store.OriginFactID()
+	id, _ := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
+	if origin > 0 && id > 0 {
+		_ = t.Store.Link(origin, db.RelSpawns, id)
+	}
+	return []goalSpec{{Text: g}}
+}
+
 func (s *Server) startTaskEngine(t *Task) {
 	ctx := s.engine.execContextFor(s.ctx, t.ID)
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
+	// 一进入初始化即把状态从 created 切到 running，避免前端在拆解期间仍显示「已创建」
+	// 误导用户重复点击「启动任务」。
+	if s.m != nil && t.lifecycleSnapshot().Status == "created" {
+		_, _ = s.m.SetTaskStatusGuarded(t.ID, "running")
+	}
+	if s.isBenchmarkTask(t) {
+		s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
+			Summary: "第 0 轮快速初始化（无人评测模板）"})
+		goals := s.seedBenchmarkGoalFast(t)
+		s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text",
+			Summary: "无人评测已使用确定性目标模板完成初始化，跳过慢速模型拆解，立即启动第 1 轮规划。"})
+		for _, g := range goals {
+			s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text", Summary: g.Text})
+		}
+		if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
+			return
+		}
+		s.engine.Run(s.ctx, t)
+		return
+	}
 	s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
 		Summary: "第 0 轮目标拆解"})
+	s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text",
+		Summary: "正在拆解任务目标与约束（模型思考中，请稍候）…"})
 	goals := s.createGoals(ctx, t, func(r db.Activity) {
 		s.engine.emitActivity(t, r)
 	})
@@ -157,6 +212,12 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (queued
 	// planner/workers are still live. Still compare-and-commit the persisted
 	// status: a concurrent terminal transition must win instead of being silently
 	// reported as a successful follow-up admission.
+	if !wasTerminal && !wasPaused && !wasQueued {
+		if _, booting := s.bootstrapping.Load(t.ID); booting {
+			log.Printf("[bootstrap] task %s 正在初始化中，忽略重复准入请求", t.ID)
+			return false, nil
+		}
+	}
 	if !wasTerminal && !wasPaused && !wasQueued && s.engine.Started(t.ID) && (!enabled || ready) {
 		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false); err != nil {
 			return false, err
@@ -238,7 +299,12 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 		return
 	}
 	if mode == "bootstrap" {
+		if _, already := s.bootstrapping.LoadOrStore(t.ID, struct{}{}); already {
+			log.Printf("[bootstrap] task %s 已在初始化队列中，跳过重复 startTaskEngine", t.ID)
+			return
+		}
 		if !s.engine.beginTaskOperation(t.ID) {
+			s.bootstrapping.Delete(t.ID)
 			return
 		}
 		// A first-run task may have kept the Engine pause barrier while waiting
@@ -249,6 +315,7 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 			s.engine.Resume(t)
 		}
 		go func() {
+			defer s.bootstrapping.Delete(t.ID)
 			defer s.engine.decInflight(t.ID)
 			s.startTaskEngine(t)
 		}()

@@ -890,10 +890,26 @@ func (s *Server) launchBenchmarkEval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[benchmark-launch] task=%d account=%d vpn=%d container=%s", taskID, acct.ID, vpnConnID, benchmarkWorkerContainerName(taskID))
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"task_id":   taskID,
 		"status":    "running",
 		"container": benchmarkWorkerContainerName(taskID),
 		"vpn_id":    vpnConnID,
-	})
+	}
+	if s.m != nil {
+		workers := s.m.Workers()
+		maxActive := req.MaxActiveChallenges
+		if maxActive <= 0 {
+			maxActive = 3
+		}
+		recommended := maxActive + 2
+		resp["workers"] = workers
+		resp["recommended_workers"] = recommended
+		if workers > 0 && workers < recommended {
+			warn := fmt.Sprintf("当前全局并发 Worker 数仅 %d，而同时活跃题数上限为 %d（含多路赛马时建议调至 %d 以上），否则队列中的 Easy 题可能因物理槽位满载而等待", workers, maxActive, recommended)
+			log.Printf("[benchmark-launch] task=%d warning: %s", taskID, warn)
+			resp["worker_slot_warning"] = warn
+		}
+	}
+	writeJSON(w, 200, resp)
 }
